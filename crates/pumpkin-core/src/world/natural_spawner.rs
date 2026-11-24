@@ -37,6 +37,10 @@ const MAGIC_NUMBER: i32 = 17 * 17;
 
 pub(crate) const SPAWN_DISTANCE_CHUNK: u8 = 8;
 
+/// Vanilla `NaturalSpawner.INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK`, `floor(8 / sqrt(2))`: a
+/// player at most this many chunks away is always within 128 blocks of the chunk center.
+pub(crate) const INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK: u8 = 5;
+
 /// Vanilla `ChunkMap.playerIsCloseEnoughForSpawning` for a non-spectator player: the player is
 /// less than 128 blocks from the center of the chunk on the horizontal plane.
 pub(crate) const fn is_close_enough_for_spawning(

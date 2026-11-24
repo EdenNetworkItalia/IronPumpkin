@@ -309,7 +309,7 @@ pub struct World {
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// The chunks with a `NeoForge` ticket that forces natural spawning (`TicketStorage
     /// .shouldForceNaturalSpawning`): a spawn candidate chunk in it spawns with no player near.
-    /// The ticket controllers of `NeoForge` are not supported yet, so only the host writes it.
+    /// Nothing writes it until the ticket controllers of `NeoForge` land in M5; tests write it.
     pub forced_natural_spawning_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// The number of thunder rolls (vanilla `ServerLevel.tickThunder` in a thunderstorm), one
     /// per spawning chunk in entity ticking range and tick. A test reads it, because one roll in
@@ -631,7 +631,7 @@ impl World {
             players
                 .iter()
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
-                .map(|player| player.get_entity().chunk_pos.load()),
+                .map(|player| (player.get_entity().chunk_pos.load(), player.is_spectator())),
         );
         for pos in migrations {
             self.migrate_pending_block_entities(pos);
@@ -688,19 +688,23 @@ impl World {
             .forced_natural_spawning_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Vanilla `DistanceManager.hasPlayersNearby` gives the same answer as the scan of
+        // `anyPlayerCloseEnoughForSpawningInternal` outside the ring from 6 to 8 chunks.
         let mut candidates: Vec<_> = self
             .natural_spawn_chunk_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .chunks
             .iter()
-            .copied()
-            .filter(|&pos| {
-                forced.contains(&pos)
-                    || player_positions
-                        .iter()
-                        .any(|player| natural_spawner::is_close_enough_for_spawning(pos, player))
+            .filter(|&&(pos, distance)| {
+                distance <= natural_spawner::INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK
+                    || forced.contains(&pos)
+                    || (distance <= natural_spawner::SPAWN_DISTANCE_CHUNK
+                        && player_positions.iter().any(|player| {
+                            natural_spawner::is_close_enough_for_spawning(pos, player)
+                        }))
             })
+            .map(|&(pos, _)| pos)
             .collect();
         drop(forced);
         // Vanilla `ChunkHolder.getTickingChunk`: the loading level is block ticking, one below
@@ -727,7 +731,12 @@ impl World {
             .collect()
     }
 
-    fn count_natural_spawn_chunks(&self, player_chunks: impl Iterator<Item = Vector2<i32>>) -> i32 {
+    /// `player_chunks` gives the chunk of each player that loads chunks and whether it is a
+    /// spectator.
+    fn count_natural_spawn_chunks(
+        &self,
+        player_chunks: impl Iterator<Item = (Vector2<i32>, bool)>,
+    ) -> i32 {
         self.natural_spawn_chunk_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -8769,29 +8778,41 @@ fn bedrock_block_breaking_rate(speed: f32) -> i32 {
 }
 
 /// Vanilla `DistanceManager.getSpawnCandidateChunks`: the chunks within 8 of every player that
-/// loads chunks, independent of simulation distance.
-fn spawn_candidate_chunks(player_chunks: impl Iterator<Item = Vector2<i32>>) -> Vec<Vector2<i32>> {
+/// loads chunks, independent of simulation distance. Each chunk has its Chebyshev distance to
+/// the nearest non-spectator player chunk (vanilla `naturalSpawnChunkCounter` level), or
+/// `u8::MAX` when only spectators reach it.
+fn spawn_candidate_chunks(
+    player_chunks: impl Iterator<Item = (Vector2<i32>, bool)>,
+) -> Vec<(Vector2<i32>, u8)> {
     let offsets =
         pumpkin_data::chunk_view_lut::get_chebyshev_square(natural_spawner::SPAWN_DISTANCE_CHUNK);
-    let mut chunks = FxHashSet::default();
-    for center in player_chunks {
+    let mut chunks: FxHashMap<Vector2<i32>, u8> = FxHashMap::default();
+    for (center, is_spectator) in player_chunks {
         for &(dx, dz) in offsets {
-            chunks.insert(center.add_raw(i32::from(dx), i32::from(dz)));
+            let distance = if is_spectator {
+                u8::MAX
+            } else {
+                dx.unsigned_abs().max(dz.unsigned_abs())
+            };
+            chunks
+                .entry(center.add_raw(i32::from(dx), i32::from(dz)))
+                .and_modify(|level| *level = (*level).min(distance))
+                .or_insert(distance);
         }
     }
     chunks.into_iter().collect()
 }
 
-/// The spawn candidate chunks, computed again only when a player changes chunk.
+/// The spawn candidate chunks, computed again only when a player changes chunk or gamemode.
 #[derive(Default)]
 struct NaturalSpawnChunkCache {
-    player_chunks: Vec<Vector2<i32>>,
-    chunks: Vec<Vector2<i32>>,
+    player_chunks: Vec<(Vector2<i32>, bool)>,
+    chunks: Vec<(Vector2<i32>, u8)>,
 }
 
 impl NaturalSpawnChunkCache {
-    fn count(&mut self, mut player_chunks: Vec<Vector2<i32>>) -> i32 {
-        player_chunks.sort_unstable_by_key(|pos| (pos.x, pos.y));
+    fn count(&mut self, mut player_chunks: Vec<(Vector2<i32>, bool)>) -> i32 {
+        player_chunks.sort_unstable_by_key(|(pos, is_spectator)| (pos.x, pos.y, *is_spectator));
         player_chunks.dedup();
         if self.player_chunks != player_chunks {
             self.chunks = spawn_candidate_chunks(player_chunks.iter().copied());
@@ -9488,11 +9509,14 @@ mod tests {
     #[test]
     fn natural_spawn_cap_uses_fixed_eight_chunk_radius() {
         assert_eq!(
-            spawn_candidate_chunks([Vector2::new(0, 0)].into_iter()).len(),
+            spawn_candidate_chunks([(Vector2::new(0, 0), false)].into_iter()).len(),
             289
         );
         assert_eq!(
-            spawn_candidate_chunks([Vector2::new(0, 0), Vector2::new(1, 0)].into_iter()).len(),
+            spawn_candidate_chunks(
+                [(Vector2::new(0, 0), false), (Vector2::new(1, 0), false)].into_iter()
+            )
+            .len(),
             306
         );
     }
@@ -9500,12 +9524,38 @@ mod tests {
     #[test]
     fn natural_spawn_chunk_cache_invalidates_when_players_move() {
         let mut cache = NaturalSpawnChunkCache::default();
-        assert_eq!(cache.count(vec![Vector2::new(0, 0)]), 289);
+        assert_eq!(cache.count(vec![(Vector2::new(0, 0), false)]), 289);
         assert_eq!(
-            cache.count(vec![Vector2::new(0, 0), Vector2::new(1, 0)]),
+            cache.count(vec![
+                (Vector2::new(0, 0), false),
+                (Vector2::new(1, 0), false)
+            ]),
             306
         );
-        assert_eq!(cache.count(vec![Vector2::new(1, 0)]), 289);
+        assert_eq!(cache.count(vec![(Vector2::new(1, 0), false)]), 289);
+        assert_eq!(cache.count(vec![(Vector2::new(1, 0), true)]), 289);
+        assert!(
+            cache
+                .chunks
+                .iter()
+                .all(|&(_, distance)| distance == u8::MAX)
+        );
+    }
+
+    /// The level of a candidate is the Chebyshev distance to the nearest non-spectator player
+    /// chunk, as the vanilla `naturalSpawnChunkCounter`.
+    #[test]
+    fn spawn_candidate_chunks_carry_the_distance_to_the_nearest_player() {
+        let chunks: rustc_hash::FxHashMap<_, _> = spawn_candidate_chunks(
+            [(Vector2::new(0, 0), false), (Vector2::new(10, 0), true)].into_iter(),
+        )
+        .into_iter()
+        .collect();
+        assert_eq!(chunks[&Vector2::new(0, 0)], 0);
+        assert_eq!(chunks[&Vector2::new(-3, 7)], 7);
+        assert_eq!(chunks[&Vector2::new(5, 0)], 5);
+        assert_eq!(chunks[&Vector2::new(18, 0)], u8::MAX);
+        assert!(!chunks.contains_key(&Vector2::new(0, 9)));
     }
 
     #[tokio::test]
