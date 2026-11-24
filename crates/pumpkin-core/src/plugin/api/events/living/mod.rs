@@ -17,6 +17,10 @@ use pumpkin_util::{
 
 use crate::entity::{EntityBase, player::Player};
 
+mod damage_container;
+
+pub use damage_container::{DamageContainer, Reduction, ReductionFunction};
+
 /// The source of a damage, `NeoForge` `DamageSource`.
 #[derive(Clone)]
 pub struct DamageSource {
@@ -35,8 +39,8 @@ pub struct DamageReductions {
     /// The damage that the hurt cooldown took: the last damage of a hit during the cooldown.
     pub invulnerability: f32,
     pub armor: f32,
-    /// `ENCHANTMENTS` and `MOB_EFFECTS` together: Pumpkin computes the resistance effect and the
-    /// protection enchantments in one step.
+    /// `ENCHANTMENTS` and `MOB_EFFECTS` together. The WIT record has one field for both, and the
+    /// container of the event has them apart.
     pub magic: f32,
     pub absorption: f32,
 }
@@ -46,7 +50,11 @@ pub struct DamageReductions {
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Pre`, fired by
 /// `CommonHooks.onLivingDamagePre` in `LivingEntity.actuallyHurt`. `new_damage` is settable; the
-/// absorption and the health take it. Pumpkin has no modifiers of the reductions.
+/// absorption and the health take it. `container` is the damage container of `getContainer()`:
+/// a handler reads the reductions of the armor, the enchantments and the mob effects from it, and
+/// sets its post attack invulnerability ticks and its side effects. A function that a handler adds
+/// to it here runs for no reduction, because the reductions came before the event. A handler that
+/// changes both `new_damage` and the damage of the container gets the value of `new_damage`.
 #[derive(Event, Clone)]
 pub struct LivingDamageEventPre {
     pub entity: Arc<dyn EntityBase>,
@@ -55,21 +63,23 @@ pub struct LivingDamageEventPre {
     /// as `DamageContainer.originalDamage`.
     pub original_damage: f32,
     pub new_damage: f32,
+    pub container: DamageContainer,
 }
 
 impl LivingDamageEventPre {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         entity: Arc<dyn EntityBase>,
         source: DamageSource,
         original_damage: f32,
-        new_damage: f32,
+        container: DamageContainer,
     ) -> Self {
         Self {
             entity,
             source,
             original_damage,
-            new_damage,
+            new_damage: container.new_damage(),
+            container,
         }
     }
 }
@@ -97,6 +107,9 @@ pub struct LivingDamageEventPost {
     /// knockback.
     pub should_cause_side_effects: bool,
     pub reductions: DamageReductions,
+    /// The container of the damage sequence, `DamageContainer.getReduction` of `NeoForge`: it has
+    /// every reduction, `InnateResistance` included.
+    pub container: DamageContainer,
 }
 
 /// The concrete parent of the item use events, which the server never fires.

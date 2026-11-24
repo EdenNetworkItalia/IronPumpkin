@@ -1,0 +1,388 @@
+//! The damage container (`DamageContainer` of `NeoForge`) in the living damage path: a handler
+//! of the incoming event (`LivingIncomingDamageEvent`) adds a reduction function, and the final
+//! damage changes. One test per reduction kind compares a hit with a function and the same hit
+//! without. `MAGIC` damage bypasses the armor, so its numbers are exact.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails on the first missing value"
+)]
+
+mod support;
+
+use std::{
+    marker::PhantomData,
+    sync::{Arc, Mutex},
+};
+
+use pumpkin_core::{
+    entity::{EntityBase, living::LivingEntity, r#type::from_type},
+    plugin::{
+        BoxFuture, EventHandler, EventPriority, Payload,
+        entity::entity_damage::EntityDamageEvent,
+        living::{DamageContainer, LivingDamageEventPost, LivingDamageEventPre, Reduction},
+    },
+    server::Server,
+};
+use pumpkin_data::{
+    attributes::Attributes, damage::DamageType, data_component_impl::EquipmentSlot,
+    effect::StatusEffect, enchantment::Enchantment, entity::EntityType, item::Item,
+    item_stack::ItemStack, potion::Effect,
+};
+use pumpkin_util::math::vector3::Vector3;
+
+struct Blocking<E, F>(F, PhantomData<fn() -> E>);
+
+impl<E, F> EventHandler<E> for Blocking<E, F>
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync,
+{
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut E,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+fn on<E, F>(handler: F)
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync + 'static,
+{
+    support::server().plugin_manager.register_with::<E, _>(
+        Arc::new(Blocking(handler, PhantomData)),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+}
+
+fn id(entity: &Arc<dyn EntityBase>) -> i32 {
+    entity.get_entity().entity_id
+}
+
+fn living(entity: &Arc<dyn EntityBase>) -> &LivingEntity {
+    entity.get_living_entity().unwrap()
+}
+
+/// Spawns a mob of `entity_type` at `x`, in the air and away from the other tests.
+fn spawn(entity_type: &'static EntityType, x: f64) -> Arc<dyn EntityBase> {
+    let world = support::world();
+    let entity = from_type(
+        entity_type,
+        Vector3::new(x, 120.0, 40.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(entity.clone());
+    entity
+}
+
+/// Adds `function` to `reduction` of each hit of `entity`.
+fn modify(
+    entity: &Arc<dyn EntityBase>,
+    reduction: Reduction,
+    function: impl Fn(&DamageContainer, f32) -> f32 + Clone + Send + Sync + 'static,
+) {
+    let entity_id = id(entity);
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == entity_id {
+            event.container.add_modifier(reduction, function.clone());
+        }
+    });
+}
+
+/// The last `LivingDamageEvent.Post` of `entity`.
+fn watch(entity: &Arc<dyn EntityBase>) -> Arc<Mutex<Option<LivingDamageEventPost>>> {
+    let entity_id = id(entity);
+    let last = Arc::new(Mutex::new(None));
+    let slot = last.clone();
+    on::<LivingDamageEventPost, _>(move |event| {
+        if id(&event.entity) == entity_id {
+            *slot.lock().unwrap() = Some(event.clone());
+        }
+    });
+    last
+}
+
+fn post(last: &Arc<Mutex<Option<LivingDamageEventPost>>>) -> LivingDamageEventPost {
+    last.lock().unwrap().clone().unwrap()
+}
+
+fn hit(entity: &Arc<dyn EntityBase>, damage: f32, damage_type: DamageType) {
+    assert!(living(entity).damage(entity.as_ref(), damage, damage_type));
+}
+
+#[test]
+fn a_function_of_the_armor_reduction_changes_the_final_damage() {
+    let _serial = support::serial();
+    let plain = spawn(&EntityType::ZOMBIE, 400.5);
+    let changed = spawn(&EntityType::ZOMBIE, 402.5);
+    for zombie in [&plain, &changed] {
+        living(zombie).set_attribute_base(&Attributes::ARMOR, 10.0);
+    }
+    let (plain_post, changed_post) = (watch(&plain), watch(&changed));
+    modify(&changed, Reduction::Armor, |_, _| 0.0);
+
+    hit(&plain, 10.0, DamageType::MOB_ATTACK);
+    hit(&changed, 10.0, DamageType::MOB_ATTACK);
+
+    // `GENERIC` damage bypasses the armor. An armor of 10 takes a part of the damage.
+    let vanilla = post(&plain_post).container.reduction(Reduction::Armor);
+    assert!(vanilla > 0.0);
+    assert_eq!(post(&plain_post).health_damage, 10.0 - vanilla);
+    assert_eq!(
+        post(&changed_post).container.reduction(Reduction::Armor),
+        0.0
+    );
+    assert_eq!(post(&changed_post).health_damage, 10.0);
+    assert_eq!(living(&changed).health.load(), 10.0);
+}
+
+#[test]
+fn a_function_of_the_enchantment_reduction_changes_the_final_damage() {
+    let _serial = support::serial();
+    let enchanted = |x| {
+        let zombie = spawn(&EntityType::ZOMBIE, x);
+        let mut chestplate = ItemStack::new(1, &Item::IRON_CHESTPLATE);
+        chestplate.add_enchantment(&Enchantment::PROTECTION, 4);
+        living(&zombie)
+            .entity_equipment
+            .lock()
+            .unwrap()
+            .put(&EquipmentSlot::CHEST, chestplate);
+        zombie
+    };
+    let (plain, changed) = (enchanted(404.5), enchanted(406.5));
+    let (plain_post, changed_post) = (watch(&plain), watch(&changed));
+    modify(&changed, Reduction::Enchantments, |_, reduction| {
+        reduction * 2.0
+    });
+
+    hit(&plain, 10.0, DamageType::MAGIC);
+    hit(&changed, 10.0, DamageType::MAGIC);
+
+    let vanilla = post(&plain_post)
+        .container
+        .reduction(Reduction::Enchantments);
+    assert!(vanilla > 0.0);
+    assert_eq!(post(&plain_post).health_damage, 10.0 - vanilla);
+    assert_eq!(
+        post(&changed_post)
+            .container
+            .reduction(Reduction::Enchantments),
+        vanilla * 2.0
+    );
+    assert_eq!(post(&changed_post).health_damage, 10.0 - vanilla * 2.0);
+}
+
+#[test]
+fn a_function_of_the_mob_effect_reduction_changes_the_final_damage() {
+    let _serial = support::serial();
+    let resistant = |x| {
+        let zombie = spawn(&EntityType::ZOMBIE, x);
+        living(&zombie).add_effect(Effect {
+            effect_type: &StatusEffect::RESISTANCE,
+            duration: 600,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: false,
+            blend: false,
+        });
+        zombie
+    };
+    let (plain, changed) = (resistant(408.5), resistant(410.5));
+    let (plain_post, changed_post) = (watch(&plain), watch(&changed));
+    modify(&changed, Reduction::MobEffects, |_, reduction| {
+        reduction * 2.0
+    });
+
+    hit(&plain, 10.0, DamageType::MAGIC);
+    hit(&changed, 10.0, DamageType::MAGIC);
+
+    // Resistance I takes 20% of the damage.
+    assert_eq!(
+        post(&plain_post).container.reduction(Reduction::MobEffects),
+        2.0
+    );
+    assert_eq!(post(&plain_post).health_damage, 8.0);
+    assert_eq!(
+        post(&changed_post)
+            .container
+            .reduction(Reduction::MobEffects),
+        4.0
+    );
+    assert_eq!(post(&changed_post).health_damage, 6.0);
+}
+
+#[test]
+fn a_function_of_the_absorption_reduction_changes_the_split_with_the_health() {
+    let _serial = support::serial();
+    let padded = |x| {
+        let zombie = spawn(&EntityType::ZOMBIE, x);
+        living(&zombie).set_absorption(4.0);
+        zombie
+    };
+    let (plain, changed) = (padded(412.5), padded(414.5));
+    let (plain_post, changed_post) = (watch(&plain), watch(&changed));
+    modify(&changed, Reduction::Absorption, |_, reduction| {
+        reduction * 0.5
+    });
+
+    hit(&plain, 10.0, DamageType::MAGIC);
+    hit(&changed, 10.0, DamageType::MAGIC);
+
+    assert_eq!(
+        post(&plain_post).container.reduction(Reduction::Absorption),
+        4.0
+    );
+    assert_eq!(post(&plain_post).health_damage, 6.0);
+    assert_eq!(living(&plain).absorption.load(), 0.0);
+    // The function halves the absorption: the health takes 2 more, and the hearts keep 2.
+    assert_eq!(
+        post(&changed_post)
+            .container
+            .reduction(Reduction::Absorption),
+        2.0
+    );
+    assert_eq!(post(&changed_post).health_damage, 8.0);
+    assert_eq!(living(&changed).absorption.load(), 2.0);
+}
+
+#[test]
+fn a_function_of_the_invulnerability_reduction_changes_the_damage_within_the_cooldown() {
+    let _serial = support::serial();
+    let plain = spawn(&EntityType::ZOMBIE, 416.5);
+    let changed = spawn(&EntityType::ZOMBIE, 418.5);
+    let (plain_post, changed_post) = (watch(&plain), watch(&changed));
+    modify(&changed, Reduction::Invulnerability, |_, reduction| {
+        reduction * 0.5
+    });
+
+    for zombie in [&plain, &changed] {
+        hit(zombie, 5.0, DamageType::MAGIC);
+        // The second hit lands within the hurt cooldown: only the part above the first lands.
+        hit(zombie, 8.0, DamageType::MAGIC);
+    }
+
+    assert_eq!(
+        post(&plain_post)
+            .container
+            .reduction(Reduction::Invulnerability),
+        5.0
+    );
+    assert_eq!(post(&plain_post).health_damage, 3.0);
+    assert!(!post(&plain_post).should_cause_side_effects);
+    assert_eq!(
+        post(&changed_post)
+            .container
+            .reduction(Reduction::Invulnerability),
+        2.5
+    );
+    assert_eq!(post(&changed_post).health_damage, 5.5);
+}
+
+#[test]
+fn a_function_of_the_innate_resistance_reduction_changes_the_final_damage() {
+    let _serial = support::serial();
+    let plain = spawn(&EntityType::WITCH, 420.5);
+    let changed = spawn(&EntityType::WITCH, 422.5);
+    let (plain_post, changed_post) = (watch(&plain), watch(&changed));
+    modify(&changed, Reduction::InnateResistance, |_, _| 0.0);
+
+    hit(&plain, 10.0, DamageType::MAGIC);
+    hit(&changed, 10.0, DamageType::MAGIC);
+
+    // A witch takes 15% of magic damage.
+    assert_eq!(
+        post(&plain_post)
+            .container
+            .reduction(Reduction::InnateResistance),
+        8.5
+    );
+    assert_eq!(post(&plain_post).health_damage, 1.5);
+    assert_eq!(post(&changed_post).health_damage, 10.0);
+}
+
+#[test]
+fn a_reduction_that_does_not_happen_runs_no_function() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 424.5);
+    let last = watch(&zombie);
+    // The zombie has no resistance effect and no armor enchantment.
+    modify(&zombie, Reduction::MobEffects, |_, _| 5.0);
+    modify(&zombie, Reduction::Enchantments, |_, _| 5.0);
+
+    hit(&zombie, 10.0, DamageType::MAGIC);
+
+    assert_eq!(post(&last).container.reduction(Reduction::MobEffects), 0.0);
+    assert_eq!(
+        post(&last).container.reduction(Reduction::Enchantments),
+        0.0
+    );
+    assert_eq!(post(&last).health_damage, 10.0);
+}
+
+#[test]
+fn the_incoming_container_changes_the_damage_and_the_cooldown() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 426.5);
+    let entity_id = id(&zombie);
+    let last = watch(&zombie);
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == entity_id {
+            event.container.set_new_damage(3.0);
+            event.container.set_post_attack_invulnerability_ticks(5);
+        }
+    });
+
+    hit(&zombie, 10.0, DamageType::MAGIC);
+
+    assert_eq!(post(&last).original_damage, 10.0);
+    assert_eq!(post(&last).health_damage, 3.0);
+    assert_eq!(post(&last).post_attack_invulnerability_ticks, 5);
+    assert_eq!(
+        living(&zombie)
+            .hurt_cooldown
+            .load(std::sync::atomic::Ordering::Relaxed),
+        5
+    );
+}
+
+#[test]
+fn the_pre_container_changes_the_side_effects_and_shows_the_reductions() {
+    let _serial = support::serial();
+    let resistant = spawn(&EntityType::ZOMBIE, 428.5);
+    living(&resistant).add_effect(Effect {
+        effect_type: &StatusEffect::RESISTANCE,
+        duration: 600,
+        amplifier: 0,
+        ambient: false,
+        show_particles: false,
+        show_icon: false,
+        blend: false,
+    });
+    let entity_id = id(&resistant);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    on::<LivingDamageEventPre, _>(move |event| {
+        if id(&event.entity) == entity_id {
+            record
+                .lock()
+                .unwrap()
+                .push(event.container.reduction(Reduction::MobEffects));
+            event.container.set_should_cause_side_effects(false);
+        }
+    });
+    let last = watch(&resistant);
+
+    hit(&resistant, 10.0, DamageType::MAGIC);
+
+    assert_eq!(*seen.lock().unwrap(), [2.0]);
+    assert!(!post(&last).should_cause_side_effects);
+    assert_eq!(post(&last).inflicted_damage, 8.0);
+}

@@ -409,12 +409,12 @@ impl Mob for ArmadilloEntity {
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-        damage: f32,
+        container: &mut crate::plugin::api::events::living::DamageContainer,
     ) {
         self.mob_entity.reset_love_ticks();
         self.mob_entity
             .living_entity
-            .actually_hurt(caller, damage_type, source, cause, damage);
+            .actually_hurt(caller, damage_type, source, cause, container);
         if self.mob_entity.is_no_ai() || self.mob_entity.living_entity.is_dead_or_dying() {
             return;
         }
@@ -625,7 +625,7 @@ mod tests {
                 DamageType::MOB_ATTACK,
                 Some(attacker.as_ref()),
                 Some(attacker.as_ref()),
-                damage,
+                &mut crate::plugin::api::events::living::DamageContainer::new(damage),
             );
         }
         let after_kill = (killed.get_state(), killed.get_entity().velocity.load());

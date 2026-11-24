@@ -21,11 +21,12 @@ use pumpkin_core::{
     entity::{EntityBase, r#type::from_type},
     plugin::EventPriority,
     plugin::living::{
-        DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-        LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+        DamageContainer, DamageReductions, DamageSource, EffectParticleModificationEvent,
+        LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
+        LivingDestroyBlockEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
+        LivingEntityUseItemEventStop, LivingEntityUseItemEventTick, LivingEventLivingJumpEvent,
+        LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
+        LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
         MobEffectEventApplicable, MobEffectEventApplicableResult,
     },
 };
@@ -111,9 +112,11 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
         data.new_damage = 2.0;
     });
 
+    let mut container = DamageContainer::new(6.0);
+    container.set_new_damage(5.0);
     let event = fire(
         &pre,
-        LivingDamageEventPre::new(zombie.clone(), source(&skeleton), 6.0, 5.0),
+        LivingDamageEventPre::new(zombie.clone(), source(&skeleton), 6.0, container),
     );
 
     assert_eq!(event.new_damage, 2.0);
@@ -159,6 +162,7 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
                 magic: 0.0,
                 absorption: 2.0,
             },
+            container: DamageContainer::default(),
         },
     );
 }

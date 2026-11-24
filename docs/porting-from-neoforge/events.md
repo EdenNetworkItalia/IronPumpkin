@@ -430,6 +430,26 @@ The package `event.entity.living` maps to Pumpkin events. Where Pumpkin already 
 | `EffectParticleModificationEvent` | `living::EffectParticleModificationEvent` | `visible` and `particle_color` are settable. The particle is always `minecraft:entity_effect`, so its options are the ARGB colour. |
 | `MobEffectEvent.Applicable` | `living::MobEffectEventApplicable` | `result` is settable: `Apply`, `Default` or `DoNotApply`. `effect_source` is always `None`. |
 
+### The damage container
+
+`DamageContainer` of NeoForge is `living::DamageContainer`. The server creates one for each hit of a living entity and passes it through the events: `entity::EntityDamageEvent` (`LivingIncomingDamageEvent`) has it in `container`, `LivingDamageEventPre` has it in `container`, and `LivingDamageEventPost` has the final one in `container`.
+
+| NeoForge | IronPumpkin |
+| :--- | :--- |
+| `event.addReductionModifier(type, function)` | `event.container.add_modifier(Reduction::Armor, \|container, reduction\| ...)` |
+| `IReductionFunction.modify(container, reductionIn)` | a closure `Fn(&DamageContainer, f32) -> f32`. A result that is not finite is skipped. |
+| `DamageContainer.Reduction` | `Reduction`: `Invulnerability`, `Armor`, `Enchantments`, `MobEffects`, `Absorption` and `InnateResistance` |
+| `container.getReduction(type)` | `container.reduction(type)`. It is 0 until the server computes the reduction. |
+| `getOriginalDamage`, `getNewDamage`, `setNewDamage` | `original_damage()`, `new_damage()`, `set_new_damage(damage)`. A negative damage becomes 0. |
+| `getBlockedDamage`, `getShieldDamage` | `blocked_damage()`, `shield_damage()` |
+| `setPostAttackInvulnerabilityTicks`, `setShouldCauseSideEffects` | `set_post_attack_invulnerability_ticks`, `set_should_cause_side_effects` |
+| `getInflictedDamage` | `inflicted_damage()`: the damage after `LivingDamageEventPre`. |
+| `getSource` | `source()`: set when a handler of the incoming event listens. |
+
+The server runs the functions of a reduction on the vanilla value of that reduction, in the order of insertion, and takes the result from the damage. Only a handler of the incoming event adds a function early enough: the reductions of the armor, the enchantments and the mob effects are computed before `LivingDamageEventPre`, and the absorption after it. A reduction that does not happen runs no function: a hit with no resistance effect runs no `MobEffects` function. The `Armor` functions run for every hit, also for a damage that bypasses the armor, with a reduction of 0, as in NeoForge. `Enchantments` and `MobEffects` are two reductions, and `DamageReductions.magic` of the Post event is their sum. `InnateResistance` is the resistance of a witch to the damage of its resistant types.
+
+A handler that changes both `event.damage` (or `new_damage` of the Pre event) and `container.set_new_damage` gets the value of the event field. Custom `DamageScaling` and `DeathMessageType` values, and with them `IScalingFunction` and `IDeathMessageProvider`, have no counterpart: the damage types are generated enums.
+
 v0.2 Wasm plugins get these events through the same dispatch as native mods. The WIT records are in `neoforge-events.wit`, and a v0.2 handler writes back only the fields that NeoForge can set.
 
 `LivingEquipmentChangeEvent` stays planned: Pumpkin has no equipment diff in the living tick, so the server knows no previous stack of a slot. The mapping table gives the reason.

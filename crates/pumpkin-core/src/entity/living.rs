@@ -33,6 +33,7 @@ use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
+use crate::plugin::api::events::living::{DamageContainer, Reduction};
 use crate::server::Server;
 use crate::world::loot::{LootContextParameters, player_luck};
 use crossbeam::atomic::AtomicCell;
@@ -93,8 +94,6 @@ pub struct LivingEntity {
     remove_stinger_time: AtomicI32,
     /// Stores the amount of damage the entity last received.
     pub last_damage_taken: AtomicCell<f32>,
-    /// The hits of `damage_with_context` in progress, for the `NeoForge` damage events.
-    damage_containers: std::sync::Mutex<Vec<crate::plugin::living_events::DamageContainer>>,
     /// The current health level of the entity.
     pub health: AtomicCell<f32>,
     /// The current absorption (yellow hearts) on the entity.
@@ -498,7 +497,6 @@ impl LivingEntity {
             stinger_count: AtomicI32::new(0),
             remove_stinger_time: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
-            damage_containers: std::sync::Mutex::new(Vec::new()),
             absorption: AtomicCell::new(0.0),
             fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
@@ -4128,6 +4126,7 @@ impl LivingEntity {
     /// Calculates damage after magic/resistance/enchantment reduction, mirroring vanilla `LivingEntity.getDamageAfterMagicAbsorb`.
     pub fn get_damage_after_magic_absorb(
         &self,
+        container: &mut DamageContainer,
         mut damage: f32,
         damage_type: &DamageType,
         caller: &dyn EntityBase,
@@ -4147,7 +4146,7 @@ impl LivingEntity {
             let old_damage = damage;
             damage = (v / 25.0).max(0.0);
             let damage_resisted = old_damage - damage;
-            if damage_resisted > 0.0 {
+            if container.set_effect_reduction(damage_resisted) {
                 if let Some(victim_player) = caller.get_player() {
                     victim_player.increment_stat(
                         StatisticCategory::Custom,
@@ -4202,6 +4201,7 @@ impl LivingEntity {
 
         if epf > 0.0 {
             damage = CombatRules::get_damage_after_magic_absorb(damage, epf);
+            container.set_reduction(Reduction::Enchantments, container.new_damage() - damage);
         }
 
         damage
@@ -4219,6 +4219,9 @@ impl LivingEntity {
     ) -> bool {
         let hurt_amount = amount;
         let mut amount = amount;
+        // `NeoForge` `DamageContainer`: the hit carries it through the events and the reductions.
+        let mut container = DamageContainer::new(hurt_amount);
+        container.position = position;
 
         // Check invulnerability before applying damage
         if self.entity.is_invulnerable_to(&damage_type, cause) {
@@ -4235,17 +4238,29 @@ impl LivingEntity {
         let server = self.entity.world.load().server.upgrade();
         if let Some(server) = &server
             && let Some(damage_event) = server.plugin_manager.fire_blocking_with(server, || {
-                crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                // The source and the amount are for the handlers: no handler, no cost.
+                container.set_source(crate::plugin::living_events::damage_source(
+                    self,
+                    damage_type,
+                    position,
+                    source,
+                    cause,
+                ));
+                container.set_new_damage(amount);
+                crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::with_container(
                     self.entity.entity_id,
                     damage_type,
                     amount,
+                    std::mem::take(&mut container),
                 )
             })
         {
             if damage_event.cancelled {
                 return false;
             }
-            amount = damage_event.damage;
+            let at_fire = amount;
+            container = damage_event.container;
+            amount = container.settle_new_damage(damage_event.damage, at_fire);
         }
 
         if let Some(damager) = source.or(cause) {
@@ -4343,6 +4358,7 @@ impl LivingEntity {
         );
         let was_blocked = damage_blocked > 0.0;
         if was_blocked {
+            container.set_blocked_damage(damage_blocked, shield_damage as f32);
             amount = (amount - damage_blocked).max(0.0);
             if amount <= 0.0 {
                 if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
@@ -4379,18 +4395,20 @@ impl LivingEntity {
 
         // Vanilla `hurtServer` damage cooldown, on the damage before armor: within it only
         // the part above the last hit lands
+        container.set_new_damage(amount);
         let last_damage = self.last_damage_taken.load();
-        let (incoming, took_full_damage) = if self.hurt_cooldown.load(Relaxed) > 10
+        if self.hurt_cooldown.load(Relaxed) > 10
             && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_COOLDOWN)
         {
             if amount <= last_damage {
                 return false;
             }
-            (amount - last_damage, false)
+            container.set_should_cause_side_effects(false);
+            container.set_post_attack_invulnerability_ticks(self.hurt_cooldown.load(Relaxed));
+            container.set_reduction(Reduction::Invulnerability, last_damage);
         } else {
             self.hurt_cooldown.store(20, Relaxed);
-            (amount, true)
-        };
+        }
         self.last_damage_taken.store(amount);
 
         // Record the source once the hit is confirmed.
@@ -4412,24 +4430,14 @@ impl LivingEntity {
 
         // Vanilla `actuallyHurt`: armor, absorption and health come before the hurt animation,
         // the sound and the knockback.
-        self.damage_containers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(crate::plugin::living_events::DamageContainer {
-                position,
-                original_damage: hurt_amount,
-                ..Default::default()
-            });
         match caller.get_mob() {
-            Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, incoming),
-            None => self.actually_hurt(caller, damage_type, source, cause, incoming),
+            Some(mob) => mob.actually_hurt(caller, damage_type, source, cause, &mut container),
+            None => self.actually_hurt(caller, damage_type, source, cause, &mut container),
         }
-        let container = self
-            .damage_containers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pop()
-            .unwrap_or_default();
+        // `NeoForge`: the handlers of the events set the invulnerability and the side effects.
+        self.hurt_cooldown
+            .store(container.post_attack_invulnerability_ticks(), Relaxed);
+        let took_full_damage = container.should_cause_side_effects();
         let play_sound = took_full_damage && self.health.load() > 0.0;
 
         if let Some(attacker) = cause.or(source)
@@ -4541,25 +4549,28 @@ impl LivingEntity {
                     cause,
                 ),
                 original_damage: hurt_amount,
-                inflicted_damage: container.inflicted_damage,
-                health_damage: container.health_damage,
-                blocked_damage: damage_blocked,
-                shield_damage: shield_damage as f32,
-                post_attack_invulnerability_ticks: self.hurt_cooldown.load(Relaxed),
+                inflicted_damage: container.inflicted_damage(),
+                health_damage: container.new_damage(),
+                blocked_damage: container.blocked_damage(),
+                shield_damage: container.shield_damage(),
+                post_attack_invulnerability_ticks: container.post_attack_invulnerability_ticks(),
                 should_cause_side_effects: took_full_damage,
                 reductions: crate::plugin::api::events::living::DamageReductions {
-                    invulnerability: if took_full_damage { 0.0 } else { last_damage },
-                    armor: amount - container.after_armor,
-                    magic: container.after_armor - container.after_magic,
-                    absorption: container.absorbed_damage,
+                    invulnerability: container.reduction(Reduction::Invulnerability),
+                    armor: container.reduction(Reduction::Armor),
+                    magic: container.reduction(Reduction::Enchantments)
+                        + container.reduction(Reduction::MobEffects),
+                    absorption: container.reduction(Reduction::Absorption),
                 },
+                container,
             }
         });
         true
     }
 
     /// Vanilla `LivingEntity.actuallyHurt`: armor, enchantments and effects, then absorption and
-    /// health. A mob that overrides it through `Mob::actually_hurt` calls this first.
+    /// health. A mob that overrides it through `Mob::actually_hurt` calls this first. The
+    /// `container` holds the damage of the hit, and `NeoForge` takes every reduction through it.
     #[expect(clippy::too_many_lines)]
     pub(crate) fn actually_hurt(
         &self,
@@ -4567,45 +4578,51 @@ impl LivingEntity {
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-        damage: f32,
+        container: &mut DamageContainer,
     ) {
         let world = self.entity.world.load();
+        let damage = container.new_damage();
         let damage_after_armor =
             self.get_damage_after_armor_absorb(caller, damage, &damage_type, cause.or(source));
-        let effective_amount = self.get_damage_after_magic_absorb(
-            damage_after_armor,
+        container.set_reduction(Reduction::Armor, damage - damage_after_armor);
+        self.get_damage_after_magic_absorb(
+            container,
+            container.new_damage(),
             &damage_type,
             caller,
             cause.or(source),
         );
-        let damage_amount = effective_amount.max(0.0);
+        if let Some(resisted) = caller
+            .get_mob()
+            .and_then(|mob| mob.innate_damage_resistance(damage_type, container.new_damage()))
+        {
+            container.set_reduction(Reduction::InnateResistance, resisted);
+        }
+        let effective_amount = container.new_damage();
         // `NeoForge` `actuallyHurt`: `LivingDamageEvent.Pre` sets the damage for the absorption
         // and the health.
-        let container = self
-            .damage_containers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last()
-            .copied();
-        let damage_amount = crate::plugin::living_events::damage_pre(
+        let position = container.position;
+        crate::plugin::living_events::damage_pre(
             self,
             || {
                 crate::plugin::living_events::damage_source(
                     self,
                     damage_type,
-                    container.and_then(|container| container.position),
+                    position,
                     source,
                     cause,
                 )
             },
-            container.map_or(damage, |container| container.original_damage),
-            damage_amount,
+            container,
         );
-        let dmg_to_health = (damage_amount - self.absorption.load()).max(0.0);
-
-        let original_damage = damage_amount;
+        container.capture_inflicted_damage();
+        // The functions of the absorption reduction can change the split between the absorption
+        // and the health, so the reduction comes first.
+        let damage_amount = container.new_damage();
         let current_abs = self.absorption.load();
-        let absorbed_damage = original_damage - dmg_to_health;
+        container.set_reduction(Reduction::Absorption, damage_amount.min(current_abs));
+        let absorbed_damage = damage_amount.min(container.reduction(Reduction::Absorption));
+        let dmg_to_health = container.new_damage();
 
         if absorbed_damage > 0.0 {
             let new_abs = (current_abs - absorbed_damage).max(0.0);
@@ -4685,19 +4702,6 @@ impl LivingEntity {
                     cause,
                 );
             }
-        }
-
-        if let Some(container) = self
-            .damage_containers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .last_mut()
-        {
-            container.after_armor = damage_after_armor;
-            container.after_magic = effective_amount;
-            container.inflicted_damage = damage_amount;
-            container.health_damage = dmg_to_health;
-            container.absorbed_damage = absorbed_damage;
         }
     }
 

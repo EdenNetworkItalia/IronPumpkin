@@ -112,12 +112,27 @@ impl ToFromWasmEvent for EntityDamageEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageEvent(data) => Self {
-                entity_id: data.entity_id,
-                damage: data.damage,
-                damage_type: from_wit_damage_type(data.damage_type),
-                cancelled: data.cancelled,
-            },
+            Event::EntityDamageEvent(data) => {
+                let mut event = Self::new(
+                    data.entity_id,
+                    from_wit_damage_type(data.damage_type),
+                    data.damage,
+                );
+                event.cancelled = data.cancelled;
+                event
+            }
+            _ => panic!("unexpected event type"),
+        }
+    }
+
+    /// Keeps the damage container of the event: it has no WIT counterpart.
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        match event {
+            Event::EntityDamageEvent(data) => {
+                self.damage = data.damage;
+                self.damage_type = from_wit_damage_type(data.damage_type);
+                self.cancelled = data.cancelled;
+            }
             _ => panic!("unexpected event type"),
         }
     }
