@@ -66,4 +66,18 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.block_entity_nbts.push(nbt);
     }
+
+    fn schedule_fluid_tick(
+        &mut self,
+        pos: &Vector3<i32>,
+        fluid: &'static pumpkin_data::fluid::Fluid,
+        delay: u8,
+    ) {
+        self.world.schedule_fluid_tick(
+            fluid,
+            BlockPos::new(pos.x, pos.y, pos.z),
+            delay,
+            pumpkin_world::tick::TickPriority::Normal,
+        );
+    }
 }

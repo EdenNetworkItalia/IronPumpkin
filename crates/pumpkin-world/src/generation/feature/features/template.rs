@@ -206,6 +206,10 @@ impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
         };
         GenerationCache::add_block_entity(self.chunk, &Vector3::new(x, y, z), nbt);
     }
+
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8) {
+        GenerationCache::schedule_fluid_tick(self.chunk, pos, fluid, delay);
+    }
 }
 
 /// Vanilla `BlockBehaviour.UPDATE_SHAPE_ORDER`.
@@ -550,6 +554,7 @@ mod tests {
     use crate::ProtoChunk;
     use crate::generation::feature::placed_features::tests::empty_chunk;
     use crate::generation::structure::template::processor::{PosRuleTest, ProcessorRule, RuleTest};
+    use pumpkin_data::block_properties::WaterLikeProperties;
     use pumpkin_util::random::xoroshiro128::Xoroshiro;
     use pumpkin_util::random::{hash_block_pos, legacy_rand::LegacyRand};
 
@@ -942,6 +947,12 @@ mod tests {
         StructureTemplate::from_nbt_compound(&nbt).unwrap()
     }
 
+    fn water(level: u8) -> &'static BlockState {
+        WaterLikeProperties { level }
+            .to_state_id(&Block::WATER)
+            .to_state()
+    }
+
     fn set(chunk: &mut ProtoChunk, pos: Vector3<i32>, state: &BlockState) {
         GenerationCache::set_block_state(chunk, &pos, state);
     }
@@ -973,6 +984,80 @@ mod tests {
             .block_ticks
             .iter()
             .any(|tick| tick.position.0 == pos && tick.value.id == block.id)
+    }
+
+    #[test]
+    fn waterlogs_only_in_a_water_source() {
+        // Vanilla `SimpleWaterloggedBlock.placeLiquid` needs `fluidState.is(Fluids.WATER)`, a
+        // source. It schedules the water tick.
+        let template = template([1, 1, 1], &["minecraft:oak_fence"], &[[0, 0, 0]], &[]);
+        for (level, waterlogged) in [(0, true), (3, false), (8, false)] {
+            let mut chunk = empty_chunk();
+            set(&mut chunk, ORIGIN.0, water(level));
+            place_at_origin(&mut chunk, &template, &[]);
+            let state = GenerationCache::get_block_state(&chunk, &ORIGIN.0);
+            assert_eq!(state.to_block_id(), BlockId::OAK_FENCE, "level {level}");
+            assert_eq!(state.is_waterlogged(), waterlogged, "level {level}");
+            assert_eq!(
+                has_fluid_tick(&chunk, ORIGIN.0, &Fluid::WATER),
+                waterlogged,
+                "level {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn waterlogging_runs_after_the_processors() {
+        // Vanilla reads the processed state: a rule processor that turns stone into stairs in a
+        // water source gives waterlogged stairs.
+        let template = template([1, 1, 1], &["minecraft:stone"], &[[0, 0, 0]], &[]);
+        let processors = [rule_processor(
+            RuleTest::BlockMatch(BlockId::STONE),
+            PosRuleTest::AlwaysTrue,
+            &Block::OAK_STAIRS,
+        )];
+        let mut chunk = empty_chunk();
+        set(&mut chunk, ORIGIN.0, water(0));
+        place_at_origin(&mut chunk, &template, &processors);
+        let state = GenerationCache::get_block_state(&chunk, &ORIGIN.0);
+        assert_eq!(state.to_block_id(), BlockId::OAK_STAIRS);
+        assert!(state.is_waterlogged());
+    }
+
+    #[test]
+    fn fills_from_a_neighbor_source_the_template_did_not_place() {
+        // Vanilla `toFill`: a waterloggable block placed out of a source takes the source of a
+        // neighbor (up, north, east, south, west) unless the template placed that source.
+        let fence_only = template([1, 1, 1], &["minecraft:oak_fence"], &[[0, 0, 0]], &[]);
+        let mut chunk = empty_chunk();
+        let south = ORIGIN.0.add(&Vector3::new(0, 0, 1));
+        set(&mut chunk, south, water(0));
+        place_at_origin(&mut chunk, &fence_only, &[]);
+        assert!(GenerationCache::get_block_state(&chunk, &ORIGIN.0).is_waterlogged());
+
+        let below = ORIGIN.0.add(&Vector3::new(0, -1, 0));
+        let mut chunk = empty_chunk();
+        set(&mut chunk, below, water(0));
+        place_at_origin(&mut chunk, &fence_only, &[]);
+        assert!(
+            !GenerationCache::get_block_state(&chunk, &ORIGIN.0).is_waterlogged(),
+            "toFill does not look down"
+        );
+
+        // The template places the fence and the water south of it: the water is locked.
+        let fence_and_water = mixed_template(
+            [1, 1, 2],
+            &[
+                ("minecraft:oak_fence", [0, 0, 0]),
+                ("minecraft:water", [0, 0, 1]),
+            ],
+        );
+        let corner = template_corner(fence_and_water.size, ORIGIN.0, Rotation::None);
+        let mut chunk = empty_chunk();
+        place_at_origin(&mut chunk, &fence_and_water, &[]);
+        let fence = GenerationCache::get_block_state(&chunk, &corner);
+        assert_eq!(fence.to_block_id(), BlockId::OAK_FENCE);
+        assert!(!fence.is_waterlogged());
     }
 
     #[test]

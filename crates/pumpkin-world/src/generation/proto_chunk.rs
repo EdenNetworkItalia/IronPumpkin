@@ -2120,7 +2120,12 @@ impl BlockAccessor for ProtoChunk {
 }
 
 impl BlockPlacer for ProtoChunk {
+    /// A position outside this chunk reads as void air: `get_block_state` would wrap it into
+    /// this chunk.
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
+        if pos.x >> 4 != self.x || pos.z >> 4 != self.z {
+            return Block::VOID_AIR.default_state.id;
+        }
         self.get_block_state(pos)
     }
 
@@ -2130,6 +2135,10 @@ impl BlockPlacer for ProtoChunk {
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.add_block_entity(nbt);
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, _delay: u8) {
+        Self::schedule_fluid_tick(self, pos.x, pos.y, pos.z, fluid);
     }
 }
 

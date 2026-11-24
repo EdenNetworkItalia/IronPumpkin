@@ -33,11 +33,17 @@ mod template_piece;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::Mirror;
 use pumpkin_data::Rotation;
+use pumpkin_data::block_properties::{
+    CampfireLikeProperties, CandleLikeProperties, SlabType, WhiteWoolSlabLikeProperties,
+};
+use pumpkin_data::fluid::Fluid;
+use pumpkin_data::{BlockDirection, BlockId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
 
 use crate::ProtoChunk;
+use crate::generation::proto_chunk::fluid_and_fluid_state;
 
 pub use block_state_resolver::BlockStateResolver;
 pub use cache::{
@@ -61,6 +67,14 @@ pub trait BlockPlacer {
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
     fn add_block_entity(&mut self, nbt: NbtCompound);
+    /// Vanilla `LevelAccessor.scheduleTick` for a fluid. The default drops the tick.
+    fn schedule_fluid_tick(
+        &mut self,
+        _pos: &Vector3<i32>,
+        _fluid: &'static pumpkin_data::fluid::Fluid,
+        _delay: u8,
+    ) {
+    }
 }
 
 /// Places a template at a world origin with an un-rotated XZ offset.
@@ -285,13 +299,6 @@ fn place_blocks<'a>(
 
         let world_pos = Vector3::new(wx, wy, wz);
 
-        if flags.apply_waterlogging
-            && placer.get_block_state(&world_pos).to_block_id() == pumpkin_data::Block::WATER.id
-            && let Some(waterlogged_state) = state.set_waterlogged(true)
-        {
-            state = waterlogged_state;
-        }
-
         // Apply processors
         let mut should_place = true;
         let mut capped_idx = 0;
@@ -328,7 +335,12 @@ fn place_blocks<'a>(
         });
     }
 
-    place_processed(placer, processed, context.settings_random);
+    place_processed(
+        placer,
+        processed,
+        context.settings_random,
+        flags.apply_waterlogging,
+    );
 }
 
 /// The placement loop of vanilla `placeInWorld`: blocks, block entities and loot seeds.
@@ -336,10 +348,32 @@ fn place_processed(
     placer: &mut impl BlockPlacer,
     processed: Vec<ProcessedBlock>,
     mut settings_random: Option<&mut RandomGenerator>,
+    apply_waterlogging: bool,
 ) {
+    let mut to_fill = Vec::new();
+    let mut locked_fluids = Vec::new();
     for block in processed {
         let (wx, wy, wz) = (block.pos.x, block.pos.y, block.pos.z);
+        let previous_fluid =
+            apply_waterlogging.then(|| fluid_and_fluid_state(placer.get_block_state(&block.pos)));
         placer.set_block_state(&block.pos, block.state);
+
+        if let Some((previous_fluid, previous_fluid_state)) = previous_fluid {
+            if fluid_and_fluid_state(block.state.id).1.is_source {
+                locked_fluids.push(block.pos);
+            } else if is_liquid_block_container(block.state.id) {
+                place_liquid(
+                    placer,
+                    &block.pos,
+                    block.state.id,
+                    &previous_fluid,
+                    previous_fluid_state.is_source,
+                );
+                if !previous_fluid_state.is_source {
+                    to_fill.push(block.pos);
+                }
+            }
+        }
 
         // Create block entities for interactive blocks (furnaces, chests, etc.)
         let final_block = pumpkin_data::Block::from_id(block.state.id.to_block_id());
@@ -375,6 +409,103 @@ fn place_processed(
             placer.add_block_entity(placed_nbt);
         }
     }
+    fill_from_neighbor_sources(placer, to_fill, &locked_fluids);
+}
+
+/// The `toFill` pass of vanilla `placeInWorld`: a liquid container that was not placed in a
+/// source takes the source of a neighbor (up, north, east, south, west) that the template did not
+/// place, until a pass fills nothing.
+fn fill_from_neighbor_sources(
+    placer: &mut impl BlockPlacer,
+    mut to_fill: Vec<Vector3<i32>>,
+    locked_fluids: &[Vector3<i32>],
+) {
+    const DIRECTIONS: [BlockDirection; 5] = [
+        BlockDirection::Up,
+        BlockDirection::North,
+        BlockDirection::East,
+        BlockDirection::South,
+        BlockDirection::West,
+    ];
+    let mut filled = true;
+    while filled && !to_fill.is_empty() {
+        filled = false;
+        to_fill.retain(|pos| {
+            let (mut fluid, mut fluid_state) = fluid_and_fluid_state(placer.get_block_state(pos));
+            for direction in DIRECTIONS {
+                if fluid_state.is_source {
+                    break;
+                }
+                let neighbor_pos = pos.add(&direction.to_offset());
+                let (neighbor, neighbor_state) =
+                    fluid_and_fluid_state(placer.get_block_state(&neighbor_pos));
+                if neighbor_state.is_source && !locked_fluids.contains(&neighbor_pos) {
+                    (fluid, fluid_state) = (neighbor, neighbor_state);
+                }
+            }
+            if !fluid_state.is_source {
+                return true;
+            }
+            let state = placer.get_block_state(pos);
+            if !is_liquid_block_container(state) {
+                return true;
+            }
+            place_liquid(placer, pos, state, &fluid, true);
+            filled = true;
+            false
+        });
+    }
+}
+
+/// Vanilla `LiquidBlockContainer`: the waterloggable blocks (`SimpleWaterloggedBlock`), kelp and
+/// seagrass.
+fn is_liquid_block_container(state: BlockStateId) -> bool {
+    state.to_block().is_waterloggable()
+        || matches!(
+            state.to_block_id(),
+            BlockId::KELP | BlockId::KELP_PLANT | BlockId::SEAGRASS | BlockId::TALL_SEAGRASS
+        )
+}
+
+/// Vanilla `LiquidBlockContainer.placeLiquid` in world generation. A waterloggable block takes a
+/// water source and schedules its fluid tick. A lit candle or campfire goes out, and a double slab
+/// stays dry. Kelp and seagrass ignore the liquid.
+fn place_liquid(
+    placer: &mut impl BlockPlacer,
+    pos: &Vector3<i32>,
+    state: BlockStateId,
+    fluid: &Fluid,
+    is_source: bool,
+) {
+    let block = state.to_block();
+    if !is_source || fluid.id != Fluid::WATER.id || state.is_waterlogged() {
+        return;
+    }
+    if block.id.has_tag(pumpkin_data::tag::Block::MINECRAFT_SLABS)
+        && WhiteWoolSlabLikeProperties::from_state_id(state).r#type == SlabType::Double
+    {
+        return;
+    }
+    let Some(mut waterlogged) = block.set_waterlogged(state, true) else {
+        return;
+    };
+    if block
+        .id
+        .has_tag(pumpkin_data::tag::Block::MINECRAFT_CANDLES)
+    {
+        let mut properties = CandleLikeProperties::from_state_id(waterlogged);
+        properties.lit = false;
+        waterlogged = properties.to_state_id(block);
+    } else if block
+        .id
+        .has_tag(pumpkin_data::tag::Block::MINECRAFT_CAMPFIRES)
+    {
+        let mut properties = CampfireLikeProperties::from_state_id(waterlogged);
+        properties.lit = false;
+        waterlogged = properties.to_state_id(block);
+    }
+    placer.set_block_state(pos, waterlogged.to_state());
+    placer.schedule_fluid_tick(pos, &Fluid::WATER, 5);
 }
 
 pub(crate) fn place_template_entities(
