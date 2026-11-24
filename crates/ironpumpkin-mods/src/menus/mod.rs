@@ -23,6 +23,7 @@
 mod handler;
 pub mod layout;
 mod scope;
+mod stack_copy;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +49,7 @@ use crate::transfer::{ItemResource, ResourceHandler};
 
 use handler::ModMenu;
 pub use handler::{MenuAccess, MenuContainer};
+pub use stack_copy::StackCopyInventory;
 
 /// What a slot reads and writes.
 #[derive(Clone)]
