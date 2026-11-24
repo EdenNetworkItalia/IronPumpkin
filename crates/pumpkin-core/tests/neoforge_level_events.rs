@@ -1064,7 +1064,7 @@ fn log_chunk_events(chunk: Vector2<i32>) -> Log {
     let loaded = seen.clone();
     on::<ChunkLoad, _>(move |event| {
         if event.chunk.x == chunk.x && event.chunk.z == chunk.y {
-            push(&loaded, "load");
+            push(&loaded, format!("load new={}", event.is_new_chunk));
         }
     });
     let unloaded = seen.clone();
@@ -1111,7 +1111,8 @@ fn update_chunks_until(seen: &Log, expected: &[&str]) {
 }
 
 /// `ChunkEvent.Load` (`ChunkLoad`) and `ChunkEvent.Unload` (`ChunkUnloadEvent`) fire in the world
-/// tick after a chunk joined or left the loaded chunks of the world.
+/// tick after a chunk joined or left the loaded chunks of the world. `isNewChunk` is `true` for
+/// the load that generated the chunk, and `false` for the next load.
 #[test]
 fn one_event_per_fire_site_chunk_load_and_unload_events() {
     let _serial = support::serial();
@@ -1120,10 +1121,19 @@ fn one_event_per_fire_site_chunk_load_and_unload_events() {
     let seen = log_chunk_events(chunk);
 
     load(spot(64));
-    update_chunks_until(&seen, &["load"]);
+    update_chunks_until(&seen, &["load new=true"]);
 
     unload(chunk);
-    update_chunks_until(&seen, &["load", "unload"]);
+    update_chunks_until(&seen, &["load new=true", "unload"]);
+
+    load(spot(64));
+    update_chunks_until(&seen, &["load new=true", "unload", "load new=false"]);
+
+    unload(chunk);
+    update_chunks_until(
+        &seen,
+        &["load new=true", "unload", "load new=false", "unload"],
+    );
 }
 
 /// A chunk that loads and unloads again between two world ticks fires neither `ChunkLoad` nor

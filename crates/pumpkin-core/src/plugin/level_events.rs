@@ -454,7 +454,7 @@ pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
     let mut unloaded_again = Vec::new();
     for change in changes {
         match *change {
-            LoadedChunkChange::Loaded(pos) => {
+            LoadedChunkChange::Loaded(pos, new_chunk) => {
                 let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone()) else {
                     unloaded_again.push(pos);
                     continue;
@@ -462,6 +462,7 @@ pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
                 super::capabilities::invalidate_chunk(world, pos);
                 if listens_to_load {
                     let mut event = ChunkLoad::new(world.clone(), chunk);
+                    event.is_new_chunk = new_chunk;
                     server.plugin_manager.fire_blocking(&server, &mut event);
                 }
             }

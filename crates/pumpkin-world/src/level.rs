@@ -51,7 +51,9 @@ pub type SyncEntityChunk = Arc<ChunkEntityData>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    /// The chunk joined the public chunk map. The flag is `true` when the chunk generation made
+    /// the chunk full, and `false` for a full chunk read from disk or kept in memory.
+    Loaded(Vector2<i32>, bool),
     Unloaded(Vector2<i32>),
 }
 

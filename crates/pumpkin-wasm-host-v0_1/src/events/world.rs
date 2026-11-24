@@ -100,6 +100,7 @@ impl ToFromWasmEvent for ChunkLoad {
                 Self {
                     world,
                     chunk: Arc::new(chunk_data),
+                    is_new_chunk: false,
                     cancelled: data.cancelled,
                 }
             }

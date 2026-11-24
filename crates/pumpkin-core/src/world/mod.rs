@@ -582,7 +582,7 @@ impl World {
                 changes.push(change);
             }
             match change {
-                pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+                pumpkin_world::level::LoadedChunkChange::Loaded(pos, _) => {
                     if block_ticking_chunks.contains(&pos)
                         && self.level.is_chunk_loaded(&pos)
                         && tracker.loaded_block_ticking_chunks.insert(pos)
