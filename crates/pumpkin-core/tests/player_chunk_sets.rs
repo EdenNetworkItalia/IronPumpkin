@@ -1,6 +1,6 @@
-//! The chunk sets of a player: the chunks that load at the server view distance, the chunks that
-//! the server sends at the client view distance, and the vanilla spawning chunks, where natural
-//! spawning, inhabited time and thunder run. The server of this
+//! The chunk sets of a player: the chunks that load at the server view distance, with their
+//! entities, the chunks that the server sends at the client view distance, and the vanilla
+//! spawning chunks, where natural spawning, inhabited time and thunder run. The server of this
 //! binary runs at view and simulation distance 10, the vanilla defaults.
 #![expect(clippy::unwrap_used, reason = "a test fails on the first error")]
 
@@ -15,12 +15,18 @@ use std::{
 
 use pumpkin_config::AdvancedConfiguration;
 use pumpkin_core::{
-    entity::{EntityBase, player::Player},
+    entity::{EntityBase, player::Player, r#type::from_type},
     net::PlayerConfig,
     world::{World, chunker},
 };
-use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-use pumpkin_util::{GameMode, math::vector2::Vector2};
+use pumpkin_data::{
+    entity::EntityType,
+    game_rules::{GameRule, GameRuleValue},
+};
+use pumpkin_util::{
+    GameMode,
+    math::{vector2::Vector2, vector3::Vector3},
+};
 use pumpkin_world::{chunk_system::ChunkLoading, cylindrical_chunk_iterator::Cylindrical};
 
 const SERVER_VIEW_DISTANCE: u8 = 10;
@@ -76,6 +82,19 @@ fn wait_until_loaded(chunks: &[Vector2<i32>]) {
             .iter()
             .all(|chunk| world.level.is_chunk_loaded(chunk))
     });
+}
+
+/// Moves `player` to the center of chunk `chunk` and updates its chunk tickets.
+fn teleport(player: &Arc<Player>, chunk: Vector2<i32>) {
+    let entity = player.get_entity();
+    entity.set_pos(Vector3::new(
+        f64::from(chunk.x * 16 + 8),
+        200.0,
+        f64::from(chunk.y * 16 + 8),
+    ));
+    entity.chunk_pos.store(chunk);
+    chunker::update_position(player);
+    world().update_active_chunks();
 }
 
 /// The loading ticket levels at `chunk`.
@@ -208,6 +227,59 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
 
     world.set_chunk_forced(chunk, false);
     world.update_active_chunks();
+}
+
+/// Vanilla loads the entities of every full chunk (`ChunkMap.onFullChunkStatusChange`): a mob
+/// saved 9 chunks from a client at view distance 2 loads and is in an entity ticking chunk,
+/// though the server does not send its chunk.
+#[test]
+fn a_saved_mob_past_the_client_view_distance_loads_and_ticks() {
+    let _serial = support::serial();
+    let world = world();
+    let chunk = Vector2::new(-300, 300);
+
+    world.set_chunk_forced(chunk, true);
+    wait_until("the entities of the forced chunk did not load", |world| {
+        world.level.live_entity_chunk_positions().contains(&chunk)
+    });
+    let pig = from_type(
+        &EntityType::PIG,
+        Vector3::new(
+            f64::from(chunk.x * 16 + 8),
+            200.0,
+            f64::from(chunk.y * 16 + 8),
+        ),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let uuid = pig.get_entity().entity_uuid;
+    assert!(world.spawn_entity(pig));
+    world.set_chunk_forced(chunk, false);
+    wait_until("the chunk of the pig did not unload", |world| {
+        !world.level.is_chunk_loaded(&chunk)
+            && world.get_entity_by_uuid(uuid).is_none()
+            && world.level.get_entity_chunk_sync(&chunk).is_none()
+    });
+
+    let player = player("FarSight", 2);
+    teleport(&player, chunk.add_raw(-9, 0));
+    wait_until("the pig did not load", |world| {
+        world.get_entity_by_uuid(uuid).is_some()
+    });
+    assert!(world.active_chunks.read().unwrap().contains(&chunk));
+    assert!(world.level.is_chunk_loaded(&chunk));
+    assert!(
+        !player
+            .watched_section
+            .load()
+            .is_within_distance(chunk.x, chunk.y),
+        "the server does not send the chunk of the pig"
+    );
+
+    remove(&player);
+    wait_until("the pig did not unload", |world| {
+        world.get_entity_by_uuid(uuid).is_none()
+    });
 }
 
 /// Vanilla `ChunkMap.move` updates the ticket when only `skipPlayer` changes: a spectator

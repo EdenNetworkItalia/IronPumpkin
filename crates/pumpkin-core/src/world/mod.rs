@@ -586,12 +586,15 @@ impl World {
         }
         let collect_changes = crate::plugin::level_events::listens_to_chunk_changes(self);
         let mut changes = Vec::new();
+        let mut full_loaded = Vec::new();
+        let mut full_unloaded = Vec::new();
         for change in self.level.loaded_chunk_changes() {
             if collect_changes {
                 changes.push(change);
             }
             match change {
                 pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+                    full_loaded.push(pos);
                     if block_ticking_chunks.contains(&pos)
                         && self.level.is_chunk_loaded(&pos)
                         && tracker.loaded_block_ticking_chunks.insert(pos)
@@ -600,6 +603,7 @@ impl World {
                     }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                    full_unloaded.push(pos);
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_block_ticking_chunks.remove(&pos);
                     }
@@ -630,6 +634,7 @@ impl World {
         if !changes.is_empty() {
             crate::plugin::level_events::chunk_changes(self, &changes);
         }
+        self.update_full_chunk_entities(full_loaded, &full_unloaded);
 
         self.spawn_state.store(Arc::new(SpawnState::new(
             spawnable_chunks,
@@ -5094,6 +5099,80 @@ impl World {
 
     // NOTE: This function doesn't actually await on anything, it just spawns two tokio tasks
     /// IMPORTANT: Chunks have to be non-empty
+    /// First watcher: consumes the serialized entities of `chunk` and makes them live. The live
+    /// entity list becomes the single source of truth, so the NBT of the chunk is taken
+    /// (cleared) to avoid a duplicate copy that the next unload appends again. Placeholder
+    /// records stay.
+    fn make_entity_chunk_live(
+        self: &Arc<Self>,
+        chunk: &pumpkin_world::chunk::ChunkEntityData,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        let entity_nbts = crate::content::take_spawnable_records(
+            &mut chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        chunk.live.store(true, Relaxed);
+        entity_nbts
+            .iter()
+            .flat_map(|entity_nbt| self.load_chunk_entity(entity_nbt))
+            .collect()
+    }
+
+    /// Vanilla loads the entities of every full chunk (`ChunkMap.onFullChunkStatusChange`
+    /// -> `PersistentEntitySectionManager.updateChunkStatus`), also where no player watches.
+    /// A full chunk counts as one watcher of its entity chunk, so the entities stay until the
+    /// chunk unloads.
+    fn update_full_chunk_entities(
+        self: &Arc<Self>,
+        loaded: Vec<Vector2<i32>>,
+        unloaded: &[Vector2<i32>],
+    ) {
+        if !unloaded.is_empty() {
+            let chunks_to_clean = self.level.mark_chunks_as_not_watched(unloaded);
+            if !chunks_to_clean.is_empty()
+                && let Some(server) = self.server.upgrade()
+            {
+                let world = self.clone();
+                server.spawn_task(async move {
+                    world.remove_entities_in_chunks(&chunks_to_clean).await;
+                    world.level.clean_entity_chunks(&chunks_to_clean);
+                });
+            }
+        }
+        if loaded.is_empty() {
+            return;
+        }
+        self.level.mark_chunks_as_newly_watched(&loaded);
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let mut entity_receiver = self.level.receive_entity_chunks(loaded);
+        let world = self.clone();
+        server.spawn_task(async move {
+            while let Some((chunk_weak, first_load)) = entity_receiver.recv().await {
+                let Some(chunk) = chunk_weak.upgrade() else {
+                    continue;
+                };
+                if !first_load
+                    || !world
+                        .level
+                        .is_chunk_watched(&Vector2::new(chunk.x, chunk.z))
+                {
+                    continue;
+                }
+                let entities = world.make_entity_chunk_live(&chunk);
+                let players = world.players.load();
+                for entity in &entities {
+                    for player in players.iter() {
+                        player.try_restore_vehicle(entity);
+                    }
+                }
+            }
+        });
+    }
+
     fn spawn_world_entity_chunks(self: &Arc<Self>, player: Arc<Player>, chunks: Vec<Vector2<i32>>) {
         #[cfg(debug_assertions)]
         let inst = std::time::Instant::now();
@@ -5140,22 +5219,8 @@ impl World {
                 }
 
                 if first_load {
-                    // First watcher: consume the serialized entities and make them
-                    // live. The live entity list becomes the single source of
-                    // truth, so the chunk's NBT is taken (cleared) to avoid keeping
-                    // a duplicate copy that would be re-appended on the next unload
-                    // and doubled on every reload. Placeholder records stay.
-                    let entity_nbts = crate::content::take_spawnable_records(
-                        &mut chunk
-                            .data
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                    chunk.live.store(true, Relaxed);
-                    for entity_nbt in &entity_nbts {
-                        for entity in world.load_chunk_entity(entity_nbt) {
-                            player.try_restore_vehicle(&entity);
-                        }
+                    for entity in world.make_entity_chunk_live(&chunk) {
+                        player.try_restore_vehicle(&entity);
                     }
                 } else {
                     // Already live for other watchers: pair this player now so
