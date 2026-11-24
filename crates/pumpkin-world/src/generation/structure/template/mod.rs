@@ -447,22 +447,100 @@ pub fn template_entities(
             );
         }
 
-        if let Some(rotation_nbt) = nbt.get_list("Rotation")
-            && rotation_nbt.len() == 2
-        {
-            let yaw = rotation_nbt[0].extract_float().unwrap_or_default()
-                + match rotation {
-                    Rotation::None => 0.0,
-                    Rotation::Clockwise90 => 90.0,
-                    Rotation::Rotate180 => 180.0,
-                    Rotation::CounterClockwise90 => 270.0,
-                };
-            let pitch = rotation_nbt[1].extract_float().unwrap_or_default();
-            nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
-        }
+        let (yaw, pitch) = nbt
+            .get_list("Rotation")
+            .filter(|list| list.len() == 2)
+            .map_or((0.0, 0.0), |list| {
+                (
+                    list[0].extract_float().unwrap_or_default(),
+                    list[1].extract_float().unwrap_or_default(),
+                )
+            });
+        let yaw = rotate_entity(&mut nbt, yaw, rotation);
+        nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
 
         (world_block_pos, nbt)
     })
+}
+
+/// Vanilla `Mth.wrapDegrees`.
+fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// The yaw of vanilla `addEntitiesToWorld` with `Mirror.NONE`:
+/// `entity.rotate(rotation) + entity.mirror(NONE) - entity.getYRot()`.
+///
+/// `HangingEntity.rotate` (item frames and paintings) also turns the saved facing, and its load
+/// sets the yaw from the facing first.
+fn rotate_entity(nbt: &mut NbtCompound, yaw: f32, rotation: Rotation) -> f32 {
+    let id = nbt.get_string("id").unwrap_or_default();
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    // The facing key, and whether it holds a 3D (`Direction.LEGACY_ID_CODEC`) or a 2D
+    // (`LEGACY_ID_CODEC_2D`) value, with the default of the vanilla load.
+    let facing = match id {
+        "item_frame" | "glow_item_frame" => Some(("Facing", true, 0)),
+        "painting" => Some(("facing", false, 0)),
+        _ => None,
+    };
+    let Some((key, three_d, default)) = facing else {
+        let angle = wrap_degrees(yaw);
+        let rotated = angle
+            + match rotation {
+                Rotation::None => 0.0,
+                Rotation::Clockwise90 => 90.0,
+                Rotation::Rotate180 => 180.0,
+                Rotation::CounterClockwise90 => 270.0,
+            };
+        return rotated + angle - yaw;
+    };
+
+    // `Direction.get2DDataValue`: south 0, west 1, north 2, east 3.
+    let value = nbt.get_byte(key).unwrap_or(default);
+    let horizontal = if three_d {
+        match value {
+            2 => Some(2),
+            3 => Some(0),
+            4 => Some(1),
+            5 => Some(3),
+            _ => None,
+        }
+    } else {
+        Some(i8::rem_euclid(value, 4))
+    };
+    let hanging_delta = match rotation {
+        Rotation::None => 0.0,
+        Rotation::Clockwise90 => 270.0,
+        Rotation::Rotate180 => 180.0,
+        Rotation::CounterClockwise90 => 90.0,
+    };
+    let Some(horizontal) = horizontal else {
+        // `ItemFrame.setDirection` sets yaw 0 for a frame on a floor or a ceiling, and the
+        // rotation keeps the facing.
+        return hanging_delta;
+    };
+    let turned = match rotation {
+        Rotation::None => horizontal,
+        Rotation::Clockwise90 => (horizontal + 1) % 4,
+        Rotation::Rotate180 => (horizontal + 2) % 4,
+        Rotation::CounterClockwise90 => (horizontal + 3) % 4,
+    };
+    let stored = if three_d {
+        [3, 4, 2, 5][turned as usize]
+    } else {
+        turned
+    };
+    nbt.put_byte(key, stored);
+    let set_yaw = f32::from(turned) * 90.0;
+    let angle = wrap_degrees(set_yaw);
+    angle + hanging_delta + angle - set_yaw
 }
 
 /// Returns the block entity ID for blocks that require one, or None if not needed.

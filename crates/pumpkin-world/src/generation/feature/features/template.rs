@@ -853,6 +853,98 @@ mod tests {
         }
     }
 
+    /// Places one entity at the template origin with `rotation` and returns its placed NBT.
+    fn placed_entity(entity: NbtCompound, rotation: Rotation) -> NbtCompound {
+        let template = template(
+            [1, 1, 1],
+            &["minecraft:stone"],
+            &[[0, 0, 0]],
+            &[([0.5, 0.5, 0.5], entity)],
+        );
+        let mut chunk = empty_chunk();
+        let mut random = xoroshiro(1);
+        assert!(place(
+            &mut chunk,
+            &template,
+            rotation,
+            &[],
+            &mut random,
+            ORIGIN
+        ));
+        let mut entities = placed_entities(&mut chunk);
+        assert_eq!(entities.len(), 1, "{rotation:?}");
+        entities.remove(0)
+    }
+
+    fn yaw(nbt: &NbtCompound) -> f32 {
+        nbt.get_list("Rotation").unwrap()[0]
+            .extract_float()
+            .unwrap()
+    }
+
+    #[test]
+    fn hanging_entities_turn_their_facing() {
+        // Vanilla `HangingEntity.rotate` turns the facing (`getClockWise` for `CLOCKWISE_90`), and
+        // `addEntitiesToWorld` stores `rotate + mirror(NONE) - getYRot` with the yaw that
+        // `setDirection` gave the facing. Expected values from that algorithm, for a facing of
+        // north (`Facing` 2, `facing` 2): east is yaw 270 and the stored yaw is
+        // `wrap(270) + 270 + wrap(270) - 270 = -180`; north stays yaw 180 and the stored yaw is
+        // `wrap(180) + wrap(180) - 180 = -540`.
+        let cases = [
+            (Rotation::None, 2, 2, -540.0),
+            (Rotation::Clockwise90, 5, 3, -180.0),
+            (Rotation::Rotate180, 3, 0, 180.0),
+            (Rotation::CounterClockwise90, 4, 1, 180.0),
+        ];
+        for (rotation, frame_facing, painting_facing, expected_yaw) in cases {
+            let mut frame = NbtCompound::new();
+            frame.put_string("id", "minecraft:item_frame".to_string());
+            frame.put_byte("Facing", 2);
+            frame.put(
+                "Rotation",
+                NbtTag::List(vec![NbtTag::Float(180.0), NbtTag::Float(0.0)]),
+            );
+            let frame = placed_entity(frame, rotation);
+            assert_eq!(frame.get_byte("Facing"), Some(frame_facing), "{rotation:?}");
+            assert!((yaw(&frame) - expected_yaw).abs() < 1e-4, "{rotation:?}");
+
+            let mut painting = NbtCompound::new();
+            painting.put_string("id", "minecraft:painting".to_string());
+            painting.put_byte("facing", 2);
+            let painting = placed_entity(painting, rotation);
+            assert_eq!(
+                painting.get_byte("facing"),
+                Some(painting_facing),
+                "{rotation:?}"
+            );
+            assert!((yaw(&painting) - expected_yaw).abs() < 1e-4, "{rotation:?}");
+        }
+
+        // A frame on the floor keeps its facing; `setDirection` sets yaw 0 before the turn.
+        let mut floor_frame = NbtCompound::new();
+        floor_frame.put_string("id", "minecraft:glow_item_frame".to_string());
+        floor_frame.put_byte("Facing", 1);
+        let floor_frame = placed_entity(floor_frame, Rotation::Clockwise90);
+        assert_eq!(floor_frame.get_byte("Facing"), Some(1));
+        assert!((yaw(&floor_frame) - 270.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn entity_yaw_wraps_before_the_turn() {
+        // Vanilla `Entity.rotate`: `wrapDegrees(200) + 90 = -70`, and `mirror(NONE) - getYRot`
+        // adds `-160 - 200`.
+        let mut zombie = NbtCompound::new();
+        zombie.put_string("id", "minecraft:zombie".to_string());
+        zombie.put(
+            "Rotation",
+            NbtTag::List(vec![NbtTag::Float(200.0), NbtTag::Float(5.0)]),
+        );
+        let zombie = placed_entity(zombie, Rotation::Clockwise90);
+        assert!((yaw(&zombie) - -430.0).abs() < 1e-4, "yaw {}", yaw(&zombie));
+        let pitch = zombie.get_list("Rotation").unwrap()[1].extract_float();
+        assert_eq!(pitch, Some(5.0));
+    }
+
     #[test]
     fn zero_weight_template_is_never_picked() {
         const ROTATIONS: &[Rotation] = &[Rotation::None];
