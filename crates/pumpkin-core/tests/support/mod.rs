@@ -98,6 +98,10 @@ fn remove_ended_dirs(root: &Path, name: &str) {
     }
 }
 
+/// Changes the advanced configuration of the shared server. A test binary that needs another
+/// configuration sets it before the first call of [`server`].
+pub static CONFIGURE: OnceLock<fn(&mut AdvancedConfiguration)> = OnceLock::new();
+
 static SERVER: LazyLock<Arc<Server>> = LazyLock::new(|| {
     let dir = process_dir();
     // `VanillaData::load` and the plugin data folders use the working directory.
@@ -115,6 +119,9 @@ static SERVER: LazyLock<Arc<Server>> = LazyLock::new(|| {
     };
     let mut advanced = AdvancedConfiguration::default();
     advanced.networking.bedrock.enabled = false;
+    if let Some(configure) = CONFIGURE.get() {
+        configure(&mut advanced);
+    }
     RUNTIME.block_on(async {
         Server::new(
             basic,

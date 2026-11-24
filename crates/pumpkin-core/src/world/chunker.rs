@@ -12,14 +12,22 @@ use crate::{
     net::ClientPlatform,
 };
 
-pub fn get_view_distance(player: &Player) -> NonZero<u8> {
-    let fallback = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
-    let Some(server) = player.world().server.upgrade() else {
-        return fallback;
-    };
-    let max_view_distance = match player.client.as_ref() {
+/// The view distance of the server for the platform of `player` (vanilla
+/// `ChunkMap.serverViewDistance`). The chunks of every player load at this distance.
+fn get_server_view_distance(player: &Player) -> Option<NonZero<u8>> {
+    let server = player.world().server.upgrade()?;
+    Some(match player.client.as_ref() {
         ClientPlatform::Java(_) => server.advanced_config.networking.java.view_distance,
         ClientPlatform::Bedrock(_) => server.advanced_config.networking.bedrock.view_distance,
+    })
+}
+
+/// The view distance of the client clamped to the server view distance (vanilla
+/// `ChunkMap.getPlayerViewDistance`): the server sends the chunks within it.
+pub fn get_view_distance(player: &Player) -> NonZero<u8> {
+    let fallback = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
+    let Some(max_view_distance) = get_server_view_distance(player) else {
+        return fallback;
     };
     player
         .config
@@ -95,9 +103,12 @@ pub fn update_position(player: &Arc<Player>) {
         .game_rules
         .spectators_generate_chunks;
 
+    // Vanilla `DistanceManager.updatePlayerTickets` loads every player at the server view
+    // distance; the view distance of the client only limits the chunks that the server sends.
+    let load_distance = get_server_view_distance(player).unwrap_or(view_distance);
     let new_view_level = (!is_spectator || spectators_generate_chunks).then(|| {
         pumpkin_world::chunk_system::ChunkLoading::get_level_from_view_distance(
-            u8::from(view_distance) + 1,
+            u8::from(load_distance) + 1,
         )
     });
 
