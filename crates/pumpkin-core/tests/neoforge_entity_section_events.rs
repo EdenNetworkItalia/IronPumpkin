@@ -18,6 +18,7 @@ use std::{
 };
 
 use pumpkin_core::{
+    block::RandomTickArgs,
     entity::{EntityBase, r#type::from_type},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
@@ -393,5 +394,35 @@ fn one_event_per_entity_entity_constructing() {
             .lock()
             .unwrap()
             .contains("constructed")
+    );
+}
+
+/// Vanilla `FarmlandBlock.turnToDirt` in the random tick: dry farmland turns to dirt and pushes
+/// the entity on it up onto the dirt.
+#[test]
+fn dry_farmland_turns_to_dirt_and_pushes_the_entity_up() {
+    let pos = spot(6);
+    farmland(pos);
+    let pig = spawn(
+        &EntityType::PIG,
+        center(pos).add_raw(0.0, FARMLAND_HEIGHT, 0.0),
+    );
+    let world = support::world();
+
+    support::server()
+        .block_registry
+        .get_pumpkin_block(Block::FARMLAND.id)
+        .unwrap()
+        .random_tick(RandomTickArgs {
+            world: &world,
+            block: &Block::FARMLAND,
+            position: &pos,
+        });
+
+    assert_eq!(world.get_block(&pos), &Block::DIRT);
+    let feet = pig.get_entity().pos.load().y;
+    assert!(
+        (feet - f64::from(pos.0.y + 1)).abs() < 1.0E-9,
+        "the pig stands at y = {feet}"
     );
 }
