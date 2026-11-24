@@ -2463,7 +2463,6 @@ impl World {
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) {
         const BATCH_SIZE: usize = 32;
-        const INHABITED_TIME_BATCH_SIZE: usize = 1024;
         let random_tick_speed = self.level_info.load().game_rules.random_tick_speed;
 
         let active_chunks = self
@@ -2577,13 +2576,10 @@ impl World {
         }
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
-        if !spawn_list.is_empty() {
-            let mut spawning_chunks = self.collect_spawning_chunks();
-            spawning_chunks.shuffle(&mut rng());
-
-            for (pos, chunk) in spawning_chunks {
-                self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
-            }
+        let mut spawning_chunks = self.collect_spawning_chunks();
+        spawning_chunks.shuffle(&mut rng());
+        for (pos, chunk) in spawning_chunks {
+            self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
         }
 
         if spawn_mobs && self.dimension == Dimension::OVERWORLD {
@@ -2592,19 +2588,6 @@ impl World {
             self.village_siege.tick(self, spawn_enemies);
             self.wandering_trader_spawner.tick(self);
         }
-
-        // Batch these cheap lookups and atomic increments to avoid waking Rayon
-        // workers for tiny tasks every tick, while retaining parallelism for large sets.
-        let loaded_chunks = self.level.loaded_chunks.clone();
-        let active_chunks_vec: Vec<_> = active_chunks.iter().copied().collect();
-        active_chunks_vec
-            .par_iter()
-            .with_min_len(INHABITED_TIME_BATCH_SIZE)
-            .for_each(|pos| {
-                if let Some(chunk) = loaded_chunks.get(pos) {
-                    chunk.inhabited_time.fetch_add(1, Relaxed);
-                }
-            });
     }
 
     pub fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
@@ -3008,6 +2991,7 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
+        chunk.inhabited_time.fetch_add(1, Relaxed);
         if spawn_list.is_empty() {
             return;
         }

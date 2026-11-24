@@ -1,14 +1,14 @@
 //! The chunk sets of a player: the chunks that load at the server view distance, the chunks that
 //! the server sends at the client view distance, and the vanilla spawning chunks, where natural
-//! spawning runs. The server of this binary runs at view and simulation distance 10, the vanilla
-//! defaults.
+//! spawning and inhabited time run. The server of this binary runs at view and simulation
+//! distance 10, the vanilla defaults.
 #![expect(clippy::unwrap_used, reason = "a test fails on the first error")]
 
 mod support;
 
 use std::{
     num::NonZero,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering::Relaxed},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -116,6 +116,46 @@ fn a_player_loads_at_the_server_view_distance_and_receives_the_client_view_dista
             .get(&center)
             .is_none_or(Vec::is_empty)
     );
+}
+
+/// Vanilla adds inhabited time only in the spawning chunks (`ServerChunkCache
+/// .tickSpawningChunk`), so a forced chunk with no player near stays at its inhabited time.
+#[test]
+fn a_forced_chunk_without_a_player_gains_no_inhabited_time() {
+    let _serial = support::serial();
+    let world = world();
+    let chunk = Vector2::new(40, 40);
+    world.set_chunk_forced(chunk, true);
+    wait_until_loaded(&[chunk]);
+    world.update_active_chunks();
+    assert!(world.active_chunks.read().unwrap().contains(&chunk));
+    let data = world.level.loaded_chunks.get(&chunk).unwrap().clone();
+    let before = data.inhabited_time.load(Relaxed);
+
+    world.tick_chunks();
+    world.tick_chunks();
+
+    assert_eq!(data.inhabited_time.load(Relaxed), before);
+    world.set_chunk_forced(chunk, false);
+    world.update_active_chunks();
+}
+
+#[test]
+fn a_chunk_near_a_player_gains_inhabited_time_each_tick() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("Inhabitant", 10);
+    let center = player.get_entity().chunk_pos.load();
+    let near = center.add_raw(2, -1);
+    wait_until_loaded(&[center, near]);
+    let data = world.level.loaded_chunks.get(&near).unwrap().clone();
+    let before = data.inhabited_time.load(Relaxed);
+
+    world.tick_chunks();
+    world.tick_chunks();
+
+    assert_eq!(data.inhabited_time.load(Relaxed), before + 2);
+    remove(&player);
 }
 
 /// A forced chunk is entity ticking, but with no player near it is no spawning chunk: vanilla
