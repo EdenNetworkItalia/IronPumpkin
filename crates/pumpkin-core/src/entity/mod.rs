@@ -1905,7 +1905,7 @@ impl Entity {
             Self::make_bounding_box(entity_type, position, &bounding_box_size),
         );
 
-        Self {
+        let entity = Self {
             entity_id,
             entity_uuid,
             entity_type,
@@ -1997,7 +1997,8 @@ impl Entity {
             last_sent_velocity: AtomicCell::new(Vector3::default()),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             attachments: crate::plugin::attachments::Attachments::default(),
-        }
+        };
+        crate::plugin::entity_events::constructing(entity)
     }
 
     pub fn add_velocity(&self, velocity: Vector3<f64>) {
@@ -2411,6 +2412,7 @@ impl Entity {
                         get_section_cord(new_block_pos.z),
                     ));
                 }
+                crate::plugin::entity_events::entering_section(self, block_pos, new_bp);
             }
         }
     }

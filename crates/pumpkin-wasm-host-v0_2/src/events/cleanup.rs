@@ -730,13 +730,17 @@ pub fn cleanup_event(event: &Event, state: &mut PluginHostState) {
         | Event::MobSpawnEventSpawnPlacementCheck(_)
         | Event::MobSplitEvent(_)
         | Event::SpawnClusterSizeEvent(_)
-        | Event::EntityInvulnerabilityCheckEvent(_)) => {
+        | Event::EntityInvulnerabilityCheckEvent(_)
+        | Event::EntityEventEnteringSection(_)
+        | Event::EntityEventEntityConstructing(_)) => {
             super::neoforge_entity::cleanup_neoforge_entity_event(event, state);
         }
         event @ (Event::UseItemOnBlockEvent(_)
         | Event::BlockEventEntityPlaceEvent(_)
         | Event::BlockEventBlockToolModificationEvent(_)
         | Event::CropGrowEventPost(_)
+        | Event::BlockEventFarmlandTrampleEvent(_)
+        | Event::LevelEventCreateSpawnPosition(_)
         | Event::CreateFluidSourceEvent(_)
         | Event::NoteBlockEventChange(_)
         | Event::PistonEventPost(_)

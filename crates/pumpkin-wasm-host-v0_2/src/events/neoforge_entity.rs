@@ -6,24 +6,27 @@
 
 use std::sync::Arc;
 
+use pumpkin_core::server::Server;
 use pumpkin_core::{
-    entity::projectile::ProjectileHit,
+    entity::{Entity, projectile::ProjectileHit},
     plugin::{
-        Context, EventPriority,
+        BoxFuture, Context, EventHandler, EventPriority,
         level::{
-            EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
-            EntityMobGriefingEvent, EntitySpawnReason, EntityStruckByLightningEvent,
+            EndermanAngerEvent, EntityEventEnteringSection, EntityEventEntityConstructing,
+            EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent, EntityMobGriefingEvent,
+            EntitySpawnReason, EntityStruckByLightningEvent,
             EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
             MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
             MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
         },
     },
 };
+use pumpkin_data::entity::EntityType;
 use pumpkin_wasm_host_common::state::PluginHostState;
 
 use crate::{
     events::{
-        ToFromWasmEvent, WasmPluginEventHandler, from_wasm_position,
+        NotifiedEvent, ToFromWasmEvent, WasmPluginEventHandler, from_wasm_position,
         neoforge::{add, discard},
         to_wasm_block_position, to_wasm_entity_type, to_wasm_position,
     },
@@ -32,16 +35,19 @@ use crate::{
     pumpkin::plugin::{
         event::{Event, EventType},
         neoforge_events::{
-            EndermanAngerEventData, EntityInvulnerabilityCheckEventData, EntityLeaveLevelEventData,
-            EntityMobGriefingEventData, EntitySpawnReason as WitEntitySpawnReason,
-            EntityStruckByLightningEventData, EntityTeleportEventSpreadPlayersCommandData,
-            MobDespawnEventData, MobDespawnResult as WitMobDespawnResult,
-            MobSpawnEventPositionCheckData, MobSpawnEventSpawnPlacementCheckData,
-            MobSpawnResult as WitMobSpawnResult, MobSplitEventData, ProjectileBlockHit,
-            ProjectileEntityHit, ProjectileHit as WitProjectileHit, ProjectileImpactEventData,
+            EndermanAngerEventData, EntityEventEnteringSectionData,
+            EntityEventEntityConstructingData, EntityInvulnerabilityCheckEventData,
+            EntityLeaveLevelEventData, EntityMobGriefingEventData,
+            EntitySpawnReason as WitEntitySpawnReason, EntityStruckByLightningEventData,
+            EntityTeleportEventSpreadPlayersCommandData, MobDespawnEventData,
+            MobDespawnResult as WitMobDespawnResult, MobSpawnEventPositionCheckData,
+            MobSpawnEventSpawnPlacementCheckData, MobSpawnResult as WitMobSpawnResult,
+            MobSplitEventData, ProjectileBlockHit, ProjectileEntityHit,
+            ProjectileHit as WitProjectileHit, ProjectileImpactEventData,
             SpawnClusterSizeEventData,
         },
     },
+    uuid::UuidExt,
 };
 
 const fn to_wasm_spawn_reason(reason: EntitySpawnReason) -> WitEntitySpawnReason {
@@ -408,6 +414,106 @@ impl ToFromWasmEvent for EntityInvulnerabilityCheckEvent {
     }
 }
 
+impl ToFromWasmEvent for EntityEventEnteringSection {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+        Event::EntityEventEnteringSection(EntityEventEnteringSectionData {
+            entity: add(state, self.entity.clone()),
+            packed_old_pos: self.packed_old_pos,
+            packed_new_pos: self.packed_new_pos,
+        })
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_neoforge_entity_event(&event, state);
+    }
+
+    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct EntityEventEnteringSection from WASM")
+    }
+}
+
+/// The part of `EntityEventEntityConstructing` that a guest gets. The entity is not in an `Arc`
+/// while it is under construction, so it cannot be an `entity` resource.
+#[derive(Clone)]
+struct EntityConstructingData {
+    id: i32,
+    uuid: uuid::Uuid,
+    kind: &'static EntityType,
+}
+
+impl EntityConstructingData {
+    const fn of(entity: &Entity) -> Self {
+        Self {
+            id: entity.entity_id,
+            uuid: entity.entity_uuid,
+            kind: entity.entity_type,
+        }
+    }
+}
+
+impl ToFromWasmEvent for EntityConstructingData {
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
+        Event::EntityEventEntityConstructing(EntityEventEntityConstructingData {
+            entity_id: self.id,
+            entity_uuid: crate::pumpkin::plugin::uuid::Uuid::to_wit(&self.uuid),
+            entity_type: to_wasm_entity_type(self.kind),
+        })
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_neoforge_entity_event(&event, state);
+    }
+
+    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct EntityEventEntityConstructing from WASM")
+    }
+}
+
+impl ToFromWasmEvent for EntityEventEntityConstructing {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+        EntityConstructingData::of(&self.entity).to_wasm_event(state)
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_neoforge_entity_event(&event, state);
+    }
+
+    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct EntityEventEntityConstructing from WASM")
+    }
+}
+
+/// The handler of `EntityEventEntityConstructing` for a guest: the event has no settable field,
+/// so a blocking handler gets the same copy as a plain one.
+struct EntityConstructingHandler(Arc<WasmPluginEventHandler>);
+
+impl EntityConstructingHandler {
+    async fn dispatch(&self, server: &Arc<Server>, event: &EntityEventEntityConstructing) {
+        let pending = Box::new(NotifiedEvent(EntityConstructingData::of(&event.entity)));
+        if let Err(error) = self.0.dispatch(server.clone(), pending, false).await {
+            tracing::error!(handler_id = self.0.handler_id, %error, "Wasm event handler failed");
+        }
+    }
+}
+
+impl EventHandler<EntityEventEntityConstructing> for EntityConstructingHandler {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a EntityEventEntityConstructing,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.dispatch(server, event))
+    }
+
+    fn handle_blocking<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut EntityEventEntityConstructing,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.dispatch(server, event))
+    }
+}
+
 /// Discards the resources of a returned event of this module.
 pub(super) fn cleanup_neoforge_entity_event(event: &Event, state: &mut PluginHostState) {
     match event {
@@ -416,7 +522,8 @@ pub(super) fn cleanup_neoforge_entity_event(event: &Event, state: &mut PluginHos
             discard(state, &data.target_world);
         }
         Event::EntityMobGriefingEvent(EntityMobGriefingEventData { entity, .. })
-        | Event::SpawnClusterSizeEvent(SpawnClusterSizeEventData { entity, .. }) => {
+        | Event::SpawnClusterSizeEvent(SpawnClusterSizeEventData { entity, .. })
+        | Event::EntityEventEnteringSection(EntityEventEnteringSectionData { entity, .. }) => {
             discard(state, entity);
         }
         Event::EntityStruckByLightningEvent(data) => {
@@ -516,6 +623,16 @@ pub fn register_neoforge_entity_event(
         }
         EventType::EntityInvulnerabilityCheckEvent => {
             on::<EntityInvulnerabilityCheckEvent>(ctx, handler, priority, blocking);
+        }
+        EventType::EntityEventEnteringSection => {
+            on::<EntityEventEnteringSection>(ctx, handler, priority, blocking);
+        }
+        EventType::EntityEventEntityConstructing => {
+            ctx.register_event::<EntityEventEntityConstructing, _>(
+                Arc::new(EntityConstructingHandler(Arc::clone(handler))),
+                priority,
+                blocking,
+            );
         }
         _ => tracing::error!(
             "non-NeoForge entity event should not be routed to register_neoforge_entity_event"

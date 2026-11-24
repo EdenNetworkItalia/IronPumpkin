@@ -79,6 +79,8 @@ interface event {
         item-attribute-modifier-event-data, item-stacked-on-other-event-data,
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
+        block-event-farmland-trample-event-data, entity-event-entering-section-data,
+        entity-event-entity-constructing-data, level-event-create-spawn-position-data,
     };
 
     variant serverbound-packet {
@@ -2482,6 +2484,10 @@ interface event {
         enchanted-block-loot-event,
         enchanted-entity-loot-event,
         player-brewed-potion-event,
+        block-event-farmland-trample-event,
+        entity-event-entering-section,
+        entity-event-entity-constructing,
+        level-event-create-spawn-position,
     }
 
     variant event {
@@ -2850,5 +2856,9 @@ interface event {
         enchanted-block-loot-event(enchanted-block-loot-event-data),
         enchanted-entity-loot-event(enchanted-entity-loot-event-data),
         player-brewed-potion-event(player-brewed-potion-event-data),
+        block-event-farmland-trample-event(block-event-farmland-trample-event-data),
+        entity-event-entering-section(entity-event-entering-section-data),
+        entity-event-entity-constructing(entity-event-entity-constructing-data),
+        level-event-create-spawn-position(level-event-create-spawn-position-data),
     }
 }

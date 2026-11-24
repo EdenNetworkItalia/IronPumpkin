@@ -17,9 +17,10 @@ use pumpkin_core::plugin::{
     api::events::results::{InteractionResult, TriState},
     inventory::potion_brew_post::PotionBrewEventPost,
     level::{
-        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
-        CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
+        BlockEventFarmlandTrampleEvent, ChunkWatchEventUnWatch, CreateFluidSourceEvent,
+        CropGrowEventPost, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
+        ExplosionKnockbackEvent, GameRuleChangedEvent, LevelEventCreateSpawnPosition,
         LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
         PlayerTickEventPost, PlayerTickEventPre,
     },
@@ -46,15 +47,16 @@ use crate::{
         event::{Event, EventType},
         neoforge_events::{
             BlockEventBlockToolModificationEventData, BlockEventEntityPlaceEventData,
-            ChunkWatchEventUnWatchData, CreateFluidSourceEventData, CropGrowEventPostData,
-            EntityTickEventPostData, EntityTickEventPreData, ExplosionEventDetonateData,
-            ExplosionKnockbackEventData, GameRuleChangedEventData,
-            InteractionResult as WitInteractionResult,
-            LeftClickBlockAction as WitLeftClickBlockAction, LevelEventPotentialSpawnsData,
-            LevelTickEventPostData, LevelTickEventPreData, MobCategory as WitMobCategory,
-            NoteBlockEventChangeData, PistonEventPostData, PistonMoveType as WitPistonMoveType,
-            PlayerTickEventPostData, PlayerTickEventPreData, PotionBrewEventPostData, SpawnerData,
-            TriState as WitTriState, UseItemOnBlockEventData, UsePhase as WitUsePhase,
+            BlockEventFarmlandTrampleEventData, ChunkWatchEventUnWatchData,
+            CreateFluidSourceEventData, CropGrowEventPostData, EntityTickEventPostData,
+            EntityTickEventPreData, ExplosionEventDetonateData, ExplosionKnockbackEventData,
+            GameRuleChangedEventData, InteractionResult as WitInteractionResult,
+            LeftClickBlockAction as WitLeftClickBlockAction, LevelEventCreateSpawnPositionData,
+            LevelEventPotentialSpawnsData, LevelTickEventPostData, LevelTickEventPreData,
+            MobCategory as WitMobCategory, NoteBlockEventChangeData, PistonEventPostData,
+            PistonMoveType as WitPistonMoveType, PlayerTickEventPostData, PlayerTickEventPreData,
+            PotionBrewEventPostData, SpawnerData, TriState as WitTriState, UseItemOnBlockEventData,
+            UsePhase as WitUsePhase,
         },
     },
     world::{to_wit_game_rule, to_wit_game_rule_value},
@@ -348,6 +350,50 @@ impl ToFromWasmEvent for CropGrowEventPost {
 
     fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct CropGrowEventPost from WASM")
+    }
+}
+
+impl ToFromWasmEvent for BlockEventFarmlandTrampleEvent {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+        Event::BlockEventFarmlandTrampleEvent(BlockEventFarmlandTrampleEventData {
+            entity: add(state, self.entity.clone()),
+            target_world: add(state, self.world.clone()),
+            block_pos: to_wasm_block_position(self.pos),
+            state_id: self.state.id.as_u16(),
+            fall_distance: self.fall_distance,
+            cancelled: self.cancelled,
+        })
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_neoforge_event(&event, state);
+        if let Event::BlockEventFarmlandTrampleEvent(data) = event {
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct BlockEventFarmlandTrampleEvent from WASM")
+    }
+}
+
+impl ToFromWasmEvent for LevelEventCreateSpawnPosition {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+        Event::LevelEventCreateSpawnPosition(LevelEventCreateSpawnPositionData {
+            target_world: add(state, self.world.clone()),
+            cancelled: self.cancelled,
+        })
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_neoforge_event(&event, state);
+        if let Event::LevelEventCreateSpawnPosition(data) = event {
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct LevelEventCreateSpawnPosition from WASM")
     }
 }
 
@@ -710,6 +756,10 @@ pub(super) fn cleanup_neoforge_event(event: &Event, state: &mut PluginHostState)
             discard(state, &data.entity);
             discard(state, &data.target_world);
         }
+        Event::BlockEventFarmlandTrampleEvent(data) => {
+            discard(state, &data.entity);
+            discard(state, &data.target_world);
+        }
         Event::BlockEventBlockToolModificationEvent(data) => {
             discard(state, &data.target_world);
             if let Some(player) = &data.player {
@@ -723,6 +773,10 @@ pub(super) fn cleanup_neoforge_event(event: &Event, state: &mut PluginHostState)
         | Event::PistonEventPost(PistonEventPostData { target_world, .. })
         | Event::LevelEventPotentialSpawns(LevelEventPotentialSpawnsData {
             target_world, ..
+        })
+        | Event::LevelEventCreateSpawnPosition(LevelEventCreateSpawnPositionData {
+            target_world,
+            ..
         }) => discard(state, target_world),
         Event::ExplosionEventDetonate(data) => {
             discard(state, &data.target_world);
@@ -782,6 +836,9 @@ pub fn register_neoforge_event(
         EventType::BlockEventBlockToolModificationEvent => {
             on::<BlockEventBlockToolModificationEvent>(ctx, handler, priority, blocking);
         }
+        EventType::BlockEventFarmlandTrampleEvent => {
+            on::<BlockEventFarmlandTrampleEvent>(ctx, handler, priority, blocking);
+        }
         EventType::CropGrowEventPost => on::<CropGrowEventPost>(ctx, handler, priority, blocking),
         EventType::CreateFluidSourceEvent => {
             on::<CreateFluidSourceEvent>(ctx, handler, priority, blocking);
@@ -804,6 +861,9 @@ pub fn register_neoforge_event(
         }
         EventType::LevelEventPotentialSpawns => {
             on::<LevelEventPotentialSpawns>(ctx, handler, priority, blocking);
+        }
+        EventType::LevelEventCreateSpawnPosition => {
+            on::<LevelEventCreateSpawnPosition>(ctx, handler, priority, blocking);
         }
         EventType::EntityTickEventPre => {
             on::<EntityTickEventPre>(ctx, handler, priority, blocking);

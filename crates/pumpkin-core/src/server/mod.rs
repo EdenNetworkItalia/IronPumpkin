@@ -38,6 +38,7 @@ use pumpkin_protocol::java::client::play::{CChangeDifficulty, CTabList};
 use pumpkin_protocol::{ClientPacket, java::client::config::CPluginMessage};
 use pumpkin_util::Difficulty;
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::world_seed::Seed;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
@@ -47,6 +48,7 @@ use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use std::fs;
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
@@ -184,6 +186,29 @@ pub struct Server {
 }
 
 impl Server {
+    /// Vanilla `MinecraftServer.setInitialSpawn` for the overworld of a new world:
+    /// `LevelEvent.CreateSpawnPosition`, then the vanilla spawn search when no handler cancelled
+    /// it. It writes `level.dat` with the spawn.
+    pub async fn set_initial_spawn(
+        world: &Arc<World>,
+        world_path: &Path,
+    ) -> Result<(), WorldInfoError> {
+        if !crate::plugin::level_events::create_spawn_position(world).await {
+            let seed = Seed(world.level_info.load().world_gen_settings.seed as u64);
+            let generator = pumpkin_world::generation::generator::VanillaGenerator::new(
+                seed,
+                Dimension::OVERWORLD,
+            );
+            let spawn = generator.find_spawn_position();
+            world.level_info.rcu(|info| {
+                let mut info = LevelData::clone(info);
+                info.set_pos(spawn.0.x, spawn.0.z);
+                info
+            });
+        }
+        AnvilLevelInfo.write_world_info(&world.level_info.load(), world_path)
+    }
+
     #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -207,6 +232,7 @@ impl Server {
 
         let block_registry = super::block::registry::default_registry();
 
+        let mut new_world = false;
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
             Ok(level_info) => {
                 let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
@@ -224,17 +250,13 @@ impl Server {
                     world_path.display(),
                     basic_config.seed.0 as i64
                 );
-                let overworld_gen = pumpkin_world::generation::generator::VanillaGenerator::new(
-                    basic_config.seed,
-                    Dimension::OVERWORLD,
-                );
-                let mut default_data =
-                    LevelData::from_world_generator(basic_config.seed, &overworld_gen);
+                // The spawn search runs once the overworld exists: `set_initial_spawn`.
+                new_world = true;
+                let mut default_data = LevelData::default(basic_config.seed);
                 if basic_config.hardcore {
                     default_data.difficulty = Difficulty::Hard;
                     default_data.difficulty_locked = true;
                 }
-                AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
                 default_data
             }
             Err(
@@ -258,7 +280,7 @@ impl Server {
         };
 
         let mut level_info = level_info;
-        if basic_config.hardcore {
+        if basic_config.hardcore && !new_world {
             level_info.difficulty = Difficulty::Hard;
             level_info.difficulty_locked = true;
             if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
@@ -505,6 +527,10 @@ impl Server {
                 .plugin_manager
                 .fire(&server, &mut world_load_event)
                 .await;
+
+            if new_world && world.dimension == Dimension::OVERWORLD {
+                Self::set_initial_spawn(world, &world_path).await?;
+            }
         }
 
         server.worlds.store(Arc::new(worlds_vec));

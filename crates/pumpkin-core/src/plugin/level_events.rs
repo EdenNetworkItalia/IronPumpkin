@@ -21,16 +21,17 @@ use pumpkin_world::level::LoadedChunkChange;
 
 use crate::block::BlockMetadata;
 use crate::block::blocks::plant::tall_plant::TallPlantBlock;
-use crate::entity::{EntityBase, player::Player};
+use crate::entity::{Entity, EntityBase, player::Player};
 use crate::plugin::api::events::{
     block::{
         block_break::BlockBreakEvent, block_multi_place::BlockMultiPlaceEvent,
         block_place::BlockPlaceEvent,
     },
     level::{
-        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
-        CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
+        BlockEventFarmlandTrampleEvent, ChunkWatchEventUnWatch, CreateFluidSourceEvent,
+        CropGrowEventPost, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
+        ExplosionKnockbackEvent, GameRuleChangedEvent, LevelEventCreateSpawnPosition,
         LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
         PlayerTickEventPost, PlayerTickEventPre,
     },
@@ -295,6 +296,59 @@ pub fn crop_grow_post(world: &Arc<World>, pos: &BlockPos, original: BlockStateId
             world.get_block_state(pos),
         )
     });
+}
+
+/// Fires `BlockEventFarmlandTrampleEvent` after `canTrample` allowed `entity` to trample the
+/// farmland `state` at `pos`. Returns `true` when a handler cancelled it.
+pub fn farmland_trample(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: &'static BlockState,
+    fall_distance: f32,
+    entity: &Entity,
+) -> bool {
+    let Some(server) = world.server.upgrade().filter(|server| {
+        server
+            .plugin_manager
+            .has_handlers::<BlockEventFarmlandTrampleEvent>()
+    }) else {
+        return false;
+    };
+    let Some(entity) = super::entity_events::live(world, entity) else {
+        return false;
+    };
+    server
+        .plugin_manager
+        .fire_blocking_with(&server, || {
+            BlockEventFarmlandTrampleEvent::new(
+                entity,
+                world.clone(),
+                *pos,
+                state,
+                f64::from(fall_distance),
+            )
+        })
+        .is_some_and(|event| event.cancelled)
+}
+
+/// Fires `LevelEventCreateSpawnPosition` for the overworld of a new world, before the vanilla
+/// spawn search. Returns `true` when a handler cancelled it: the spawn that the handler set
+/// stays.
+pub async fn create_spawn_position(world: &Arc<World>) -> bool {
+    let Some(server) = world.server.upgrade().filter(|server| {
+        server
+            .plugin_manager
+            .has_handlers::<LevelEventCreateSpawnPosition>()
+    }) else {
+        return false;
+    };
+    server
+        .plugin_manager
+        .fire_with(&server, || {
+            LevelEventCreateSpawnPosition::new(world.clone())
+        })
+        .await
+        .is_some_and(|event| event.cancelled)
 }
 
 /// The highest note id of a note block (`NoteBlock.NOTE`).

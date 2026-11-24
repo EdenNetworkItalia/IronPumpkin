@@ -1710,7 +1710,9 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
             | EventType::MobSpawnEventSpawnPlacementCheck
             | EventType::MobSplitEvent
             | EventType::SpawnClusterSizeEvent
-            | EventType::EntityInvulnerabilityCheckEvent) => {
+            | EventType::EntityInvulnerabilityCheckEvent
+            | EventType::EntityEventEnteringSection
+            | EventType::EntityEventEntityConstructing) => {
                 crate::events::neoforge_entity::register_neoforge_entity_event(
                     ctx, &handler, priority, blocking, event_type,
                 );
@@ -1719,6 +1721,8 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
             | EventType::BlockEventEntityPlaceEvent
             | EventType::BlockEventBlockToolModificationEvent
             | EventType::CropGrowEventPost
+            | EventType::BlockEventFarmlandTrampleEvent
+            | EventType::LevelEventCreateSpawnPosition
             | EventType::CreateFluidSourceEvent
             | EventType::NoteBlockEventChange
             | EventType::PistonEventPost
