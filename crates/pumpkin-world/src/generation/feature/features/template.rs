@@ -498,7 +498,9 @@ mod tests {
 
     use crate::ProtoChunk;
     use crate::generation::feature::placed_features::tests::empty_chunk;
+    use crate::generation::structure::template::processor::{PosRuleTest, ProcessorRule, RuleTest};
     use pumpkin_util::random::xoroshiro128::Xoroshiro;
+    use pumpkin_util::random::{hash_block_pos, legacy_rand::LegacyRand};
 
     const ORIGIN: BlockPos = BlockPos(Vector3::new(8, 64, 8));
 
@@ -569,6 +571,129 @@ mod tests {
 
     fn xoroshiro(seed: u64) -> RandomGenerator {
         RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed))
+    }
+
+    fn rule_processor(
+        input: RuleTest,
+        position: PosRuleTest,
+        output: &'static Block,
+    ) -> StructureProcessor {
+        StructureProcessor::Rule(vec![ProcessorRule {
+            position_predicate: position,
+            input_predicate: input,
+            location_predicate: RuleTest::AlwaysTrue,
+            output_state: output.default_state,
+            block_entity_modifier: None,
+        }])
+    }
+
+    /// The first two floats of vanilla `RandomSource.create(Mth.getSeed(pos))`.
+    fn position_floats(pos: Vector3<i32>) -> (f32, f32) {
+        let mut random = LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64);
+        (random.next_f32(), random.next_f32())
+    }
+
+    /// Places a one block stone template at each position of a 16 x 16 layer and compares the
+    /// placed block with `expected` of the two position floats.
+    fn check_rule_layer(
+        processors: &[StructureProcessor],
+        expected: impl Fn(f32, f32) -> BlockId,
+        distinguishing: impl Fn(f32, f32) -> bool,
+    ) {
+        let template = template([1, 1, 1], &["minecraft:stone"], &[[0, 0, 0]], &[]);
+        let mut chunk = empty_chunk();
+        let mut distinguishing_positions = 0;
+        for x in 0..16 {
+            for z in 0..16 {
+                let origin = BlockPos(Vector3::new(x, 64, z));
+                let mut random = xoroshiro(0);
+                assert!(place(
+                    &mut chunk,
+                    &template,
+                    Rotation::None,
+                    processors,
+                    &mut random,
+                    origin
+                ));
+                let (first, second) = position_floats(origin.0);
+                distinguishing_positions += usize::from(distinguishing(first, second));
+                assert_eq!(
+                    GenerationCache::get_block_state(&chunk, &origin.0).to_block_id(),
+                    expected(first, second),
+                    "{origin:?}: floats {first} {second}"
+                );
+            }
+        }
+        assert!(
+            distinguishing_positions > 0,
+            "no position tells the readings apart"
+        );
+    }
+
+    #[test]
+    fn each_rule_processor_draws_from_a_new_position_random() {
+        // Vanilla `RuleProcessor.processBlock` makes `RandomSource.create(Mth.getSeed(pos))`
+        // for each processor: the second processor draws the first float again.
+        let processors = [
+            rule_processor(
+                RuleTest::RandomBlockMatch {
+                    block: BlockId::STONE,
+                    probability: 0.0,
+                },
+                PosRuleTest::AlwaysTrue,
+                &Block::GOLD_BLOCK,
+            ),
+            rule_processor(
+                RuleTest::RandomBlockMatch {
+                    block: BlockId::STONE,
+                    probability: 0.5,
+                },
+                PosRuleTest::AlwaysTrue,
+                &Block::DIAMOND_BLOCK,
+            ),
+        ];
+        check_rule_layer(
+            &processors,
+            |first, _| {
+                if first < 0.5 {
+                    BlockId::DIAMOND_BLOCK
+                } else {
+                    BlockId::STONE
+                }
+            },
+            |first, second| (first < 0.5) != (second < 0.5),
+        );
+    }
+
+    #[test]
+    fn rule_tests_input_then_location_then_position() {
+        // Vanilla `ProcessorRule.test`: the input predicate draws the first float and the
+        // position predicate the second.
+        let processors = [rule_processor(
+            RuleTest::RandomBlockMatch {
+                block: BlockId::STONE,
+                probability: 0.9,
+            },
+            PosRuleTest::LinearPos {
+                min_dist: 0,
+                max_dist: 1000,
+                min_chance: 0.1,
+                max_chance: 0.1,
+            },
+            &Block::DIAMOND_BLOCK,
+        )];
+        let vanilla = |first: f32, second: f32| first < 0.9 && second <= 0.1;
+        check_rule_layer(
+            &processors,
+            |first, second| {
+                if vanilla(first, second) {
+                    BlockId::DIAMOND_BLOCK
+                } else {
+                    BlockId::STONE
+                }
+            },
+            |first, second| vanilla(first, second) != (first <= 0.1 && second < 0.9),
+        );
     }
 
     #[test]

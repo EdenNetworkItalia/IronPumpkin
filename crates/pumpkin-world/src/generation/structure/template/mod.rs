@@ -295,9 +295,11 @@ fn place_blocks<'a>(
         // Apply processors
         let mut should_place = true;
         let mut capped_idx = 0;
-        let mut rng =
-            LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
         for processor in processors {
+            // Vanilla `RuleProcessor` and `StructurePlaceSettings.getRandom(pos)` make a new
+            // random from the block position for each processor.
+            let mut rng =
+                LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
             let Some(processed_state) = processor.process_with_context(
                 placer,
                 world_pos,
