@@ -99,6 +99,9 @@ impl LakeFeature {
                                 &place_pos.0,
                                 if place_air { air_state } else { fluid_state },
                             );
+                            if place_air {
+                                chunk.schedule_block_tick(&place_pos.0, &Block::CAVE_AIR, 0);
+                            }
                         }
                     }
                 }

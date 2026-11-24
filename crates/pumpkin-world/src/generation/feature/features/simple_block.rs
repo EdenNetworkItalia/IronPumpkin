@@ -84,6 +84,10 @@ impl SimpleBlockFeature {
         } else {
             chunk.set_block_state(&pos.0, state);
         }
+        if self.schedule_tick == Some(true) {
+            let block = GenerationCache::get_block_state(chunk, &pos.0).to_block();
+            chunk.schedule_block_tick(&pos.0, block, 1);
+        }
         true
     }
 

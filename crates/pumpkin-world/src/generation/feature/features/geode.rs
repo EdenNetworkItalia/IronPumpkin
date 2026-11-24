@@ -261,6 +261,15 @@ impl GeodeFeature {
                         BlockStateId::AIR.to_state(),
                         &can_replace_pred,
                     );
+                    for direction in BlockDirection::all() {
+                        let adjacent = point_inside.offset(direction.to_offset());
+                        let (fluid, _) = chunk.get_fluid_and_fluid_state(&adjacent.0);
+                        if fluid.id != pumpkin_data::fluid::Fluid::EMPTY.id
+                            && let Some(fluid) = pumpkin_data::fluid::Fluid::from_id(fluid.id)
+                        {
+                            chunk.schedule_fluid_tick(&adjacent.0, fluid, 0);
+                        }
+                    }
                 } else if dist_sum_shell >= inner_air {
                     let state =
                         self.filling_provider

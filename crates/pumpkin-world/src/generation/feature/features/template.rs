@@ -17,7 +17,7 @@ use pumpkin_util::{
 };
 
 use crate::generation::{
-    proto_chunk::GenerationCache,
+    proto_chunk::{GenerationCache, fluid_and_fluid_state},
     structure::template::{
         BlockPlacer, StructureProcessor, StructureTemplate, get_template, load_processor_list,
         place_template_palette_with_random, template_entities,
@@ -297,24 +297,31 @@ fn update_shapes<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]) {
         let pos = min.add(&local);
         let neighbor_pos = pos.add(&direction.to_offset());
         let state = GenerationCache::get_block_state(chunk, &pos);
-        if let Some(new_state) = update_shape(chunk, state, pos, direction) {
-            chunk.set_block_state(&pos, new_state);
-        }
         let neighbor = GenerationCache::get_block_state(chunk, &neighbor_pos);
-        if let Some(new_neighbor) =
-            update_shape(chunk, neighbor, neighbor_pos, direction.opposite())
-        {
-            chunk.set_block_state(&neighbor_pos, new_neighbor);
+        let new_state = update_shape(chunk, state, pos, direction, neighbor);
+        if new_state != state {
+            chunk.set_block_state(&pos, new_state.to_state());
+        }
+        let new_neighbor = update_shape(
+            chunk,
+            neighbor,
+            neighbor_pos,
+            direction.opposite(),
+            new_state,
+        );
+        if new_neighbor != neighbor {
+            chunk.set_block_state(&neighbor_pos, new_neighbor.to_state());
         }
     }
 
     for &pos in placed {
         let old_state = GenerationCache::get_block_state(chunk, &pos);
-        let new_state = UPDATE_SHAPE_ORDER
-            .iter()
-            .fold(old_state, |state, &direction| {
-                update_shape(chunk, state, pos, direction).map_or(state, |new| new.id)
-            });
+        let mut new_state = old_state;
+        for direction in UPDATE_SHAPE_ORDER {
+            let neighbor_pos = pos.add(&direction.to_offset());
+            let neighbor = GenerationCache::get_block_state(chunk, &neighbor_pos);
+            new_state = update_shape(chunk, new_state, pos, direction, neighbor);
+        }
         if new_state != old_state {
             chunk.set_block_state(&pos, new_state.to_state());
         }
@@ -322,23 +329,59 @@ fn update_shapes<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]) {
 }
 
 /// Vanilla `BlockState.updateShape` for the blocks of the vanilla feature templates that change
-/// state: speleothems (`SpeleothemBlock`) and potent sulfur (`PotentSulfurBlock`). Returns `None`
-/// when the state does not change. Scheduled ticks and block entity changes are not ported.
+/// state or schedule a tick: liquids (`LiquidBlock`), speleothems (`SpeleothemBlock`) and potent
+/// sulfur (`PotentSulfurBlock`). Block entity changes are not ported.
 fn update_shape<T: GenerationCache>(
-    chunk: &T,
+    chunk: &mut T,
     state: BlockStateId,
     pos: Vector3<i32>,
     direction: BlockDirection,
-) -> Option<&'static BlockState> {
+    neighbor: BlockStateId,
+) -> BlockStateId {
     let block = Block::from_state_id(state);
-    let new_state = if block.id.has_tag(tag::Block::MINECRAFT_SPELEOTHEMS) {
-        update_speleothem_shape(chunk, block, state, pos, direction)?
+    if block.id.has_tag(tag::Block::MINECRAFT_SPELEOTHEMS) {
+        update_speleothem_shape(chunk, block, state, pos, direction)
     } else if block.id == BlockId::POTENT_SULFUR {
         potent_sulfur_state(chunk, state, pos)
     } else {
-        return None;
-    };
-    (new_state != state).then(|| new_state.to_state())
+        if block.id == BlockId::WATER || block.id == BlockId::LAVA {
+            update_liquid_shape(chunk, block, state, pos, direction, neighbor);
+        }
+        state
+    }
+}
+
+/// The scheduled ticks of vanilla `LiquidBlock.updateShape`.
+fn update_liquid_shape<T: GenerationCache>(
+    chunk: &mut T,
+    block: &'static Block,
+    state: BlockStateId,
+    pos: Vector3<i32>,
+    direction: BlockDirection,
+    neighbor: BlockStateId,
+) {
+    let (fluid, fluid_state) = fluid_and_fluid_state(state);
+    if (fluid_state.is_source || fluid_and_fluid_state(neighbor).1.is_source)
+        && let Some(fluid) = Fluid::from_id(fluid.id)
+    {
+        // Vanilla `getTickDelay`: water 5, lava 30 outside a `fast_lava` dimension. A proto
+        // chunk drops the delay.
+        let delay = if block.id == BlockId::WATER { 5 } else { 30 };
+        chunk.schedule_fluid_tick(&pos, fluid, delay);
+    }
+    // Vanilla `shouldBubbleColumnOccupy` and `tryScheduleBubbleBlockColumn`.
+    if direction == BlockDirection::Down
+        && block.id == BlockId::WATER
+        && fluid_state.is_source
+        && (neighbor
+            .to_block_id()
+            .has_tag(tag::Block::MINECRAFT_ENABLES_BUBBLE_COLUMN_DRAG_DOWN)
+            || neighbor
+                .to_block_id()
+                .has_tag(tag::Block::MINECRAFT_ENABLES_BUBBLE_COLUMN_PUSH_UP))
+    {
+        chunk.schedule_block_tick(&pos, block, 20);
+    }
 }
 
 fn speleothem_tip(state: BlockStateId) -> BlockDirection {
@@ -356,32 +399,40 @@ fn is_speleothem_with_direction(state: BlockStateId, tip: BlockDirection) -> boo
         && speleothem_tip(state) == tip
 }
 
-/// Vanilla `SpeleothemBlock.updateShape`, without the scheduled ticks.
+/// Vanilla `SpeleothemBlock.updateShape`.
 fn update_speleothem_shape<T: GenerationCache>(
-    chunk: &T,
+    chunk: &mut T,
     block: &'static Block,
     state: BlockStateId,
     pos: Vector3<i32>,
     direction: BlockDirection,
-) -> Option<BlockStateId> {
+) -> BlockStateId {
+    if state.is_waterlogged() {
+        chunk.schedule_fluid_tick(&pos, &Fluid::WATER, 5);
+    }
     if direction != BlockDirection::Up && direction != BlockDirection::Down {
-        return None;
+        return state;
     }
     let tip = speleothem_tip(state);
+    if tip == BlockDirection::Down && chunk.has_scheduled_block_tick(&pos, block) {
+        return state;
+    }
     let base = tip.opposite();
-    let get = |p: Vector3<i32>| GenerationCache::get_block_state(chunk, &p);
     if direction == base {
-        // Vanilla `isValidSpeleothemPlacement`. A speleothem that cannot survive only schedules a
-        // tick here.
+        // Vanilla `isValidSpeleothemPlacement`. A speleothem that cannot survive schedules its
+        // break tick and keeps its state.
         let behind = pos.add(&base.to_offset());
-        let behind_state = get(behind);
+        let behind_state = GenerationCache::get_block_state(chunk, &behind);
         let survives = behind_state.to_state().is_side_solid(tip)
             || (is_speleothem_with_direction(behind_state, tip)
                 && Block::from_state_id(behind_state) == block);
         if !survives {
-            return None;
+            let delay = if tip == BlockDirection::Down { 2 } else { 1 };
+            chunk.schedule_block_tick(&pos, block, delay);
+            return state;
         }
     }
+    let get = |p: Vector3<i32>| GenerationCache::get_block_state(chunk, &p);
 
     // Vanilla `calculateSpeleothemThickness`.
     let mut properties = PointedDripstoneLikeProperties::from_state_id(state);
@@ -412,7 +463,7 @@ fn update_speleothem_shape<T: GenerationCache>(
             SpeleothemThickness::Base
         }
     };
-    Some(properties.to_state_id(block))
+    properties.to_state_id(block)
 }
 
 /// Vanilla `PotentSulfurBlock.validBlockState`, without the countdown reset of the block entity.
@@ -860,6 +911,105 @@ mod tests {
                 "{rotation:?}: yaw {yaw}"
             );
         }
+    }
+
+    /// A one palette template with one block per entry: the block name and its position.
+    fn mixed_template(size: [i32; 3], blocks: &[(&str, [i32; 3])]) -> StructureTemplate {
+        let mut nbt = NbtCompound::new();
+        nbt.put("size", int_list(size));
+        nbt.put(
+            "palettes",
+            NbtTag::List(vec![NbtTag::List(
+                blocks.iter().map(|(name, _)| block_entry(name)).collect(),
+            )]),
+        );
+        nbt.put(
+            "blocks",
+            NbtTag::List(
+                blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(state, (_, pos))| {
+                        let mut block = NbtCompound::new();
+                        block.put("pos", int_list(*pos));
+                        block.put_int("state", state as i32);
+                        NbtTag::Compound(block)
+                    })
+                    .collect(),
+            ),
+        );
+        nbt.put("entities", NbtTag::List(Vec::new()));
+        StructureTemplate::from_nbt_compound(&nbt).unwrap()
+    }
+
+    fn set(chunk: &mut ProtoChunk, pos: Vector3<i32>, state: &BlockState) {
+        GenerationCache::set_block_state(chunk, &pos, state);
+    }
+
+    fn place_at_origin(
+        chunk: &mut ProtoChunk,
+        template: &StructureTemplate,
+        processors: &[StructureProcessor],
+    ) {
+        assert!(place(
+            chunk,
+            template,
+            Rotation::None,
+            processors,
+            &mut xoroshiro(0),
+            ORIGIN
+        ));
+    }
+
+    fn has_fluid_tick(chunk: &ProtoChunk, pos: Vector3<i32>, fluid: &Fluid) -> bool {
+        chunk
+            .fluid_ticks
+            .iter()
+            .any(|tick| tick.position.0 == pos && tick.value.id == fluid.id)
+    }
+
+    fn has_block_tick(chunk: &ProtoChunk, pos: Vector3<i32>, block: &Block) -> bool {
+        chunk
+            .block_ticks
+            .iter()
+            .any(|tick| tick.position.0 == pos && tick.value.id == block.id)
+    }
+
+    #[test]
+    fn template_water_next_to_air_gets_a_fluid_tick() {
+        // Vanilla `LiquidBlock.updateShape` schedules the fluid tick of a source in the shape
+        // update pass, and `tryScheduleBubbleBlockColumn` the water block tick above magma.
+        let template = mixed_template(
+            [2, 1, 1],
+            &[("minecraft:water", [0, 0, 0]), ("minecraft:air", [1, 0, 0])],
+        );
+        let corner = template_corner(template.size, ORIGIN.0, Rotation::None);
+        let mut chunk = empty_chunk();
+        set(
+            &mut chunk,
+            corner.add(&Vector3::new(0, -1, 0)),
+            Block::MAGMA_BLOCK.default_state,
+        );
+        place_at_origin(&mut chunk, &template, &[]);
+        assert!(has_fluid_tick(&chunk, corner, &Fluid::WATER));
+        assert!(has_block_tick(&chunk, corner, &Block::WATER));
+        let air = corner.add(&Vector3::new(1, 0, 0));
+        assert!(!has_fluid_tick(&chunk, air, &Fluid::WATER));
+    }
+
+    #[test]
+    fn unsupported_speleothem_schedules_its_break_tick() {
+        // Vanilla `SpeleothemBlock.updateShape`: the default state (tip up) without a support
+        // below schedules a tick of the block and keeps its state.
+        let template = template(
+            [1, 1, 1],
+            &["minecraft:pointed_dripstone"],
+            &[[0, 0, 0]],
+            &[],
+        );
+        let mut chunk = empty_chunk();
+        place_at_origin(&mut chunk, &template, &[]);
+        assert!(has_block_tick(&chunk, ORIGIN.0, &Block::POINTED_DRIPSTONE));
     }
 
     /// Places one entity at the template origin with `rotation` and returns its placed NBT.

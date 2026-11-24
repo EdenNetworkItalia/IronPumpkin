@@ -13,6 +13,7 @@ use pumpkin_world::{
         blender::blending_data::BlendingData, height_limit::HeightLimitView,
         proto_chunk::GenerationCache,
     },
+    tick::TickPriority,
     world::{BlockAccessor, BlockFlags},
 };
 use rustc_hash::FxHashMap;
@@ -28,6 +29,8 @@ pub struct WorldGenerationCache {
     overlay: FxHashMap<BlockPos, BlockStateId>,
     block_entities: Vec<NbtCompound>,
     entities: Vec<NbtCompound>,
+    block_ticks: Vec<(BlockPos, &'static Block, u8)>,
+    fluid_ticks: Vec<(BlockPos, &'static Fluid, u8)>,
 }
 
 impl WorldGenerationCache {
@@ -42,6 +45,8 @@ impl WorldGenerationCache {
             overlay: FxHashMap::default(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            block_ticks: Vec::new(),
+            fluid_ticks: Vec::new(),
         }
     }
 
@@ -77,6 +82,14 @@ impl WorldGenerationCache {
             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
                 self.world.add_block_entity(block_entity);
             }
+        }
+        for (pos, block, delay) in self.block_ticks {
+            self.world
+                .schedule_block_tick(block, pos, delay, TickPriority::Normal);
+        }
+        for (pos, fluid, delay) in self.fluid_ticks {
+            self.world
+                .schedule_fluid_tick(fluid, pos, delay, TickPriority::Normal);
         }
         for nbt in self.entities {
             if let Some(entity) = load_static_entity_from_nbt(&nbt, Vector3::default(), &self.world)
@@ -155,6 +168,22 @@ impl GenerationCache for WorldGenerationCache {
 
     fn add_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {
         self.entities.push(nbt);
+    }
+
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, delay: u8) {
+        self.block_ticks.push((BlockPos(*pos), block, delay));
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8) {
+        self.fluid_ticks.push((BlockPos(*pos), fluid, delay));
+    }
+
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
+        let pos = BlockPos(*pos);
+        self.block_ticks
+            .iter()
+            .any(|(tick_pos, tick_block, _)| *tick_pos == pos && *tick_block == block)
+            || self.world.is_block_tick_scheduled(&pos, block)
     }
 
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {

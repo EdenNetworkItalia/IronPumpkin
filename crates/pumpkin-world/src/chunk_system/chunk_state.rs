@@ -332,7 +332,7 @@ impl Chunk {
             x: proto_chunk.x,
             z: proto_chunk.z,
             dirty: AtomicBool::new(true),
-            block_ticks: ChunkTickScheduler::default(),
+            block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
@@ -349,7 +349,43 @@ impl Chunk {
 
 #[cfg(test)]
 mod tests {
-    use super::StagedChunkEnum;
+    use super::{Chunk, StagedChunkEnum};
+    use crate::generation::generator::GeneratorInit;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, dimension::Dimension, fluid::Fluid};
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn generation_ticks_move_into_the_full_chunk() {
+        // Vanilla `LevelChunk(ServerLevel, ProtoChunk, ...)` takes the block and fluid ticks of
+        // the proto chunk.
+        let world_gen = crate::generation::generator::WorldGenerator::Noise(Box::new(
+            crate::generation::generator::VanillaGenerator::new(
+                pumpkin_util::world_seed::Seed(42),
+                Dimension::OVERWORLD,
+            ),
+        ));
+        let mut proto = crate::ProtoChunk::new(0, 0, &world_gen);
+        proto.schedule_block_tick(1, 64, 2, &Block::CAVE_AIR);
+        proto.schedule_block_tick(1, 64, 2, &Block::CAVE_AIR);
+        proto.schedule_fluid_tick(3, 65, 4, &Fluid::WATER);
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(data) = chunk else {
+            unreachable!()
+        };
+        let block_ticks = data.block_ticks.to_vec();
+        assert_eq!(
+            block_ticks.len(),
+            1,
+            "the full chunk keeps one tick per position"
+        );
+        assert_eq!(block_ticks[0].position, BlockPos::new(1, 64, 2));
+        assert_eq!(block_ticks[0].value.id, Block::CAVE_AIR.id);
+        let fluid_ticks = data.fluid_ticks.to_vec();
+        assert_eq!(fluid_ticks.len(), 1);
+        assert_eq!(fluid_ticks[0].position, BlockPos::new(3, 65, 4));
+    }
 
     #[test]
     fn surface_reads_neighbor_biomes_without_owning_neighbors() {

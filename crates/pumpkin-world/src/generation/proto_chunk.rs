@@ -88,6 +88,14 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     /// Vanilla `WorldGenRegion.addFreshEntity`: stores the entity in the chunk that holds `pos`,
     /// the block position of the entity. The chunk spawns it when it is complete.
     fn add_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
+    /// Vanilla `WorldGenRegion.scheduleTick` for a block: the chunk that holds `pos` keeps the
+    /// tick until it becomes full. A proto chunk drops the delay, as vanilla `ProtoChunkTicks`
+    /// does.
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, delay: u8);
+    /// Vanilla `WorldGenRegion.scheduleTick` for a fluid, as [`Self::schedule_block_tick`].
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8);
+    /// Vanilla `WorldGenRegion.getBlockTicks().hasScheduledTick`.
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool;
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn get_top_y(&self, heightmap: &HeightMap, x: i32, z: i32) -> i32;
@@ -230,6 +238,8 @@ pub struct ProtoChunk {
     pub attachments: crate::attachments::Attachments,
     /// The entity NBT and whether the spawn runs vanilla `Mob.finalizeSpawn`.
     pending_structure_entities: Vec<(NbtCompound, bool)>,
+    /// Vanilla `ProtoChunk.blockTicks`: the full chunk takes them.
+    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
@@ -355,6 +365,7 @@ impl ProtoChunk {
             custom_data: NbtCompound::new(),
             attachments: crate::attachments::Attachments::default(),
             pending_structure_entities: Vec::new(),
+            block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
@@ -394,6 +405,8 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         proto_chunk.attachments = chunk_data.attachments.share();
+        proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
+        proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
 
         let section_data = &chunk_data.section;
         let heightmap_data = chunk_data
@@ -578,6 +591,17 @@ impl ProtoChunk {
         std::mem::take(&mut self.pending_structure_entities)
     }
 
+    /// Vanilla `ProtoChunkTicks.schedule`: the tick keeps delay 0. The full chunk drops a
+    /// second tick of the same block at the same position.
+    pub fn schedule_block_tick(&mut self, x: i32, y: i32, z: i32, block: &'static Block) {
+        self.block_ticks.push(ScheduledTick {
+            delay: 0,
+            priority: TickPriority::Normal,
+            position: BlockPos::new(x, y, z),
+            value: block,
+        });
+    }
+
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
         self.fluid_ticks.push(ScheduledTick {
             delay: 0,
@@ -585,6 +609,14 @@ impl ProtoChunk {
             position: BlockPos::new(x, y, z),
             value: fluid,
         });
+    }
+
+    #[must_use]
+    pub fn has_scheduled_block_tick(&self, x: i32, y: i32, z: i32, block: &'static Block) -> bool {
+        let position = BlockPos::new(x, y, z);
+        self.block_ticks
+            .iter()
+            .any(|tick| tick.position == position && tick.value == block)
     }
 
     fn update_height_map_column(
@@ -2129,6 +2161,15 @@ impl GenerationCache for ProtoChunk {
 
     fn add_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {
         self.add_fresh_entity(nbt);
+    }
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, _delay: u8) {
+        Self::schedule_block_tick(self, pos.x, pos.y, pos.z, block);
+    }
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, _delay: u8) {
+        Self::schedule_fluid_tick(self, pos.x, pos.y, pos.z, fluid);
+    }
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
+        Self::has_scheduled_block_tick(self, pos.x, pos.y, pos.z, block)
     }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         Self::top_motion_blocking_block_height_exclusive(self, x, z)
