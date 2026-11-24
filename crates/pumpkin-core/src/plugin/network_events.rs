@@ -18,8 +18,10 @@ use std::{
 use pumpkin_data::translation;
 use pumpkin_protocol::{
     ServerPacket,
+    codec::var_int::VarInt,
     java::{client::play::CCustomPayload, server::play::SCustomPayload},
     packet::MultiVersionJavaPacket,
+    ser::NetworkWriteExt,
 };
 use pumpkin_util::{
     identifier::Identifier,
@@ -518,6 +520,33 @@ pub fn send_to_player(player: &Player, channel: &str, data: &[u8]) -> Result<(),
     negotiated_channels(player.negotiated_state()).check_send(ConnectionProtocol::Play, channel)?;
     player.try_send_client_packet(&CCustomPayload::new(channel, data));
     Ok(())
+}
+
+/// The channel of the spawn data of an entity with `IEntityWithComplexSpawn`.
+pub const ADVANCED_ADD_ENTITY_CHANNEL: &str = "neoforge:advanced_add_entity";
+
+/// Sends the spawn data of `entity` to `player`, which starts to track it.
+///
+/// The entity needs spawn data, and the client of the player must have negotiated the channel. The
+/// payload is the entity id as a `VarInt` and the data as a length-prefixed byte array.
+///
+/// `NeoForge`: `IEntityExtension.sendPairingData` with `AdvancedAddEntityPayload`.
+pub fn send_spawn_data(entity: &dyn EntityBase, player: &Player) {
+    let mut data = Vec::new();
+    if !entity.write_spawn_data(&mut data) {
+        return;
+    }
+    let mut payload = Vec::with_capacity(data.len() + 10);
+    if payload
+        .write_var_int(&VarInt(entity.get_entity().entity_id))
+        .and_then(|()| payload.write_var_int(&VarInt(data.len() as i32)))
+        .and_then(|()| payload.write_slice(&data))
+        .is_err()
+    {
+        return;
+    }
+    // A vanilla client did not negotiate the channel: it gets nothing.
+    let _ = send_to_player(player, ADVANCED_ADD_ENTITY_CHANNEL, &payload);
 }
 
 /// Sends a payload to every player of the server whose client negotiated `channel`, skips the

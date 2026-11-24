@@ -724,6 +724,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         &[]
     }
 
+    /// `IEntityWithComplexSpawn.writeSpawnData`: writes the extra data that a `NeoForge` client
+    /// reads when it learns of this entity, and returns `true`. An entity with no such data
+    /// returns `false`, writes nothing and gets no payload. The server sends the data after the
+    /// spawn packet, through `neoforge:advanced_add_entity`, to each client that tracks the
+    /// entity and negotiated the channel.
+    fn write_spawn_data(&self, _buffer: &mut Vec<u8>) -> bool {
+        false
+    }
+
     fn can_control_vehicle(&self) -> bool {
         !self
             .get_entity()
