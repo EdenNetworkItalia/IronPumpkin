@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 508 | 508 | 0 | 0 | 0 | 416 | 97 |
-| Inventory, planned | 439 | 434 | 3 | 2 | 0 | 287 | 15 |
+| Inventory, supported | 513 | 513 | 0 | 0 | 0 | 419 | 97 |
+| Inventory, planned | 434 | 429 | 3 | 2 | 0 | 284 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -654,7 +654,7 @@ How to read it:
 | `PayloadRegistrar#configurationBidirectional` | 0 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::configuration_bidirectional` | supported |
 | `IPayloadContext#handle` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
 | `IPayloadContext#channelHandlerContext` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
-| `neoforge:advanced_add_entity` | 0 | Payloads | gap: spawn data of a mod entity type; M5 (`neoforge:advanced_add_entity`) | planned |
+| `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::send_spawn_data` | supported |
 | `neoforge:advanced_container_set_data` | 0 | Payloads | gap: 32-bit data slots of a mod menu; M5 | planned |
 | `neoforge:advanced_open_screen` | 0 | Payloads | gap: extra data of `openMenu` and mod menu types; M5 | planned |
 | `neoforge:auxiliary_light_data` | 0 | Payloads | `network` doc, not supported | planned |
@@ -1186,7 +1186,7 @@ How to read it:
 | `fluids.crafting` | 28 | Packages outside the families above | `types` doc (other packages), not supported | planned |
 | `SoundAction` | 23 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `common.world` | 22 | Packages outside the families above | `types` doc (other packages), not supported | planned |
-| `entity` | 20 | Packages outside the families above | gap: `IEntityWithComplexSpawn` spawn data needs the M3 `advanced_add_entity` payload; `PartEntity` has no target (documented in `types`) | planned |
+| `entity` | 20 | Packages outside the families above | `IEntityWithComplexSpawn` is `EntityBase::write_spawn_data`; `PartEntity` is an M5 engine extension (documented in `types`) | planned |
 | `MutableDataComponentHolder` | 20 | Types in the root `common` package | `ItemStack::{get_data_component, set_data_component, remove_data_component, has_data_component}`; `data_components::DataComponentType::{get, set, remove, has}` for mod components | supported |
 | `SoundActions` | 20 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `Tags.EntityTypes` | 20 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
@@ -1197,16 +1197,16 @@ How to read it:
 | `Tags.DamageTypes` | 11 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `UsernameCache` | 10 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `server.command` | 9 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
-| `resource` | 8 | Packages outside the families above | `lifecycle.add-server-reload-listeners-event`, `callbacks.on-server-reload` | planned |
+| `resource` | 8 | Packages outside the families above | `lifecycle.add-server-reload-listeners-event`, `callbacks.on-server-reload` | supported |
 | `SpecialPlantable` | 8 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `server.permission` | 7 | Packages outside the families above | `pumpkin:plugin/player.has-permission` (`PermissionAPI.getPermission`) | supported |
-| `server.permission.nodes` | 7 | Packages outside the families above | `pumpkin:plugin/permission.permission` via `event-bus` `permission-gather-event-nodes` | planned |
+| `server.permission.nodes` | 7 | Packages outside the families above | `pumpkin:plugin/permission.permission` via `event-bus` `permission-gather-event-nodes` | supported |
 | `PercentageAttribute` | 7 | Types in the root `common` package | `entity_attributes::AttributeBuilder::ranged` | supported |
 | `Tags.Biomes` | 4 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `BooleanAttribute` | 3 | Types in the root `common` package | `entity_attributes::AttributeBuilder::boolean` | supported |
 | `CreativeModeTabRegistry` | 3 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `TranslatableEnum` | 3 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
-| `common.world.poi` | 2 | Packages outside the families above | `registration.extend-poi-types-event` | planned |
+| `common.world.poi` | 2 | Packages outside the families above | `registration.extend-poi-types-event` | supported |
 | `FarmlandWaterManager` | 2 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `common.enums` | 1 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `common.ticket` | 1 | Packages outside the families above | `types` doc (other packages), not supported | planned |
@@ -1240,7 +1240,7 @@ How to read it:
 | `transfer.access` | 0 | Packages outside the families above | `ironpumpkin_mods::transfer::ItemAccess`, `StackItemAccess` | planned |
 | `transfer.resource` | 0 | Packages outside the families above | `ironpumpkin_mods::transfer::Resource`, `ResourceStack` | planned |
 | `transfer.transaction` | 0 | Packages outside the families above | `ironpumpkin_mods::transfer::Transaction`, `TransactionContext`, `SnapshotJournal`, `RootCommitJournal` | supported |
-| `world.inventory` | 0 | Packages outside the families above | gap: custom menu slots are M5 (`registration.menu-type-definition`) | planned |
+| `world.inventory` | 0 | Packages outside the families above | `menus::StackCopyInventory` as a `SlotSource::Container` | supported |
 | `CommonHooks.BiomeCallbackFunction` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `DataMapHooks` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `IMinecartCollisionHandler` | 0 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
