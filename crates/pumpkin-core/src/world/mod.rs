@@ -1222,6 +1222,9 @@ impl World {
             crate::plugin::level_events::game_rule_changed(&server, rule, || {
                 self.get_game_rule(rule)
             });
+            if *rule == GameRule::SpectatorsGenerateChunks {
+                chunker::update_spectator_tickets(&server);
+            }
         }
         if *rule == GameRule::AdvanceTime {
             let level_time = self

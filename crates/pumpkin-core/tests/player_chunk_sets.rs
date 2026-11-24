@@ -1,7 +1,7 @@
 //! The chunk sets of a player: the chunks that load at the server view distance, the chunks that
 //! the server sends at the client view distance, and the vanilla spawning chunks, where natural
-//! spawning, inhabited time and thunder run. The server of this binary runs at view and
-//! simulation distance 10, the vanilla defaults.
+//! spawning, inhabited time and thunder run. The server of this
+//! binary runs at view and simulation distance 10, the vanilla defaults.
 #![expect(clippy::unwrap_used, reason = "a test fails on the first error")]
 
 mod support;
@@ -19,7 +19,8 @@ use pumpkin_core::{
     net::PlayerConfig,
     world::{World, chunker},
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+use pumpkin_util::{GameMode, math::vector2::Vector2};
 use pumpkin_world::{chunk_system::ChunkLoading, cylindrical_chunk_iterator::Cylindrical};
 
 const SERVER_VIEW_DISTANCE: u8 = 10;
@@ -55,16 +56,39 @@ fn remove(player: &Arc<Player>) {
     world.update_active_chunks();
 }
 
-fn wait_until_loaded(chunks: &[Vector2<i32>]) {
+/// Waits until `done` holds, and lets the world see the loaded chunk changes meanwhile.
+fn wait_until(what: &str, mut done: impl FnMut(&World) -> bool) {
     let world = world();
     let deadline = Instant::now() + support::SLOW_RUNNER;
-    while !chunks
-        .iter()
-        .all(|chunk| world.level.is_chunk_loaded(chunk))
-    {
-        assert!(Instant::now() < deadline, "the chunks did not load");
+    loop {
+        world.update_active_chunks();
+        if done(&world) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}");
         sleep(Duration::from_millis(10));
     }
+}
+
+fn wait_until_loaded(chunks: &[Vector2<i32>]) {
+    wait_until("the chunks did not load", |world| {
+        chunks
+            .iter()
+            .all(|chunk| world.level.is_chunk_loaded(chunk))
+    });
+}
+
+/// The loading ticket levels at `chunk`.
+fn tickets(world: &World, chunk: Vector2<i32>) -> Vec<i8> {
+    world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap()
+        .ticket
+        .get(&chunk)
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn is_spawning_chunk(world: &World, chunk: Vector2<i32>) -> bool {
@@ -88,9 +112,17 @@ fn a_player_loads_at_the_server_view_distance_and_receives_the_client_view_dista
         player.watched_section.load() == Cylindrical::new(center, NonZero::new(2).unwrap()),
         "the sent set follows the client view distance"
     );
+    // Vanilla `PLAYER_LOADING` at level 31 (entity ticking, FULL - 2) on every chunk within the
+    // view distance. The simulation ticket of vanilla does not load, so the player holds no
+    // other ticket.
+    let view_level = ChunkLoading::get_level_from_view_distance(SERVER_VIEW_DISTANCE + 2);
+    let entity_ticking = ChunkLoading::FULL_CHUNK_LEVEL - 2;
+    assert_eq!(
+        view_level,
+        entity_ticking - i8::try_from(SERVER_VIEW_DISTANCE).unwrap()
+    );
+    assert_eq!(tickets(&world, center), [view_level]);
     let loading = world.level.chunk_loading.lock().unwrap();
-    let view_level = ChunkLoading::get_level_from_view_distance(SERVER_VIEW_DISTANCE + 1);
-    assert!(loading.ticket[&center].contains(&view_level));
     let level = |dx: i32, dz: i32| {
         loading
             .pos_level
@@ -98,24 +130,27 @@ fn a_player_loads_at_the_server_view_distance_and_receives_the_client_view_dista
             .copied()
             .unwrap_or(ChunkLoading::MAX_LEVEL)
     };
-    let edge = i32::from(SERVER_VIEW_DISTANCE) + 1;
-    for (dx, dz) in [(edge, 0), (-edge, edge), (3, -edge)] {
-        assert!(level(dx, dz) <= ChunkLoading::FULL_CHUNK_LEVEL, "{dx} {dz}");
+    let view = i32::from(SERVER_VIEW_DISTANCE);
+    for (dx, dz) in [(view, 0), (-view, view), (3, -view)] {
+        assert_eq!(level(dx, dz), entity_ticking, "entity ticking at {dx} {dz}");
+        assert_eq!(
+            level(dx + dx.signum(), dz + dz.signum()),
+            entity_ticking + 1,
+            "block ticking"
+        );
     }
-    assert!(level(edge + 1, 0) > ChunkLoading::FULL_CHUNK_LEVEL);
+    for (dx, dz) in [(view + 2, 0), (-view - 2, view + 2), (3, -view - 2)] {
+        assert_eq!(
+            level(dx, dz),
+            ChunkLoading::FULL_CHUNK_LEVEL,
+            "full at {dx} {dz}"
+        );
+    }
+    assert!(level(view + 3, 0) > ChunkLoading::FULL_CHUNK_LEVEL);
     drop(loading);
 
     remove(&player);
-    assert!(
-        world
-            .level
-            .chunk_loading
-            .lock()
-            .unwrap()
-            .ticket
-            .get(&center)
-            .is_none_or(Vec::is_empty)
-    );
+    assert!(tickets(&world, center).is_empty());
 }
 
 /// Vanilla adds inhabited time only in the spawning chunks (`ServerChunkCache
@@ -168,12 +203,44 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
     world.set_chunk_forced(chunk, true);
     wait_until_loaded(&[chunk]);
     world.update_active_chunks();
-
     assert!(world.active_chunks.read().unwrap().contains(&chunk));
     assert!(!is_spawning_chunk(&world, chunk));
 
     world.set_chunk_forced(chunk, false);
     world.update_active_chunks();
+}
+
+/// Vanilla `ChunkMap.move` updates the ticket when only `skipPlayer` changes: a spectator
+/// loads no chunks unless `spectatorsGenerateChunks` is on.
+#[test]
+fn the_loading_ticket_follows_the_gamemode_and_spectators_generate_chunks() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("Watcher", 10);
+    let center = player.get_entity().chunk_pos.load();
+    let level = ChunkLoading::get_level_from_view_distance(SERVER_VIEW_DISTANCE + 2);
+    assert_eq!(tickets(&world, center), [level]);
+
+    // The vanilla default is true: a spectator keeps its ticket.
+    assert!(player.set_gamemode(GameMode::Spectator));
+    assert_eq!(tickets(&world, center), [level]);
+    world.set_game_rule(
+        &GameRule::SpectatorsGenerateChunks,
+        GameRuleValue::Bool(false),
+    );
+    assert!(tickets(&world, center).is_empty());
+    assert!(player.set_gamemode(GameMode::Survival));
+    assert_eq!(tickets(&world, center), [level]);
+    assert!(player.set_gamemode(GameMode::Spectator));
+    assert!(tickets(&world, center).is_empty());
+    world.set_game_rule(
+        &GameRule::SpectatorsGenerateChunks,
+        GameRuleValue::Bool(true),
+    );
+    assert_eq!(tickets(&world, center), [level]);
+
+    remove(&player);
+    assert!(tickets(&world, center).is_empty());
 }
 
 /// Vanilla `ChunkMap.collectSpawningChunks`: a candidate chunk within 8 of a player chunk is a
