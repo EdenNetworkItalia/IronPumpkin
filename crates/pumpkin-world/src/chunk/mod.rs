@@ -18,6 +18,7 @@ use thiserror::Error;
 pub mod format;
 pub mod io;
 pub mod palette;
+pub mod post_processing;
 
 // TODO
 pub const CHUNK_WIDTH: usize = BlockPalette::SIZE;
@@ -87,6 +88,8 @@ pub struct ChunkData {
     pub structures: NbtCompound,
     /// The `NeoForge` data attachments of the chunk.
     pub attachments: crate::attachments::Attachments,
+    /// The blocks that world generation marked for an update when the chunk becomes full.
+    pub post_processing: std::sync::Mutex<post_processing::PostProcessing>,
 }
 
 pub struct ChunkEntityData {
@@ -652,6 +655,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             attachments: crate::attachments::Attachments::default(),
             structures: NbtCompound::new(),
+            post_processing: std::sync::Mutex::default(),
         }
     }
 

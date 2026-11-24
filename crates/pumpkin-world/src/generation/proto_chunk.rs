@@ -96,6 +96,24 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8);
     /// Vanilla `WorldGenRegion.getBlockTicks().hasScheduledTick`.
     fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool;
+    /// Vanilla `ChunkAccess.markPosForPostProcessing` on the chunk that holds `pos`: the full
+    /// chunk runs the fluid tick and the shape update of the block.
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>);
+    /// Vanilla `Feature.markAboveForPostProcessing`: marks the blocks above `pos` up to the
+    /// first block that is not air.
+    fn mark_above_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        let mut above = *pos;
+        for _ in 0..2 {
+            above.y += 1;
+            if GenerationCache::get_block_state(self, &above)
+                .to_state()
+                .is_air()
+            {
+                return;
+            }
+            self.mark_pos_for_post_processing(&above);
+        }
+    }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn get_top_y(&self, heightmap: &HeightMap, x: i32, z: i32) -> i32;
@@ -241,6 +259,8 @@ pub struct ProtoChunk {
     /// Vanilla `ProtoChunk.blockTicks`: the full chunk takes them.
     pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    /// Vanilla `ProtoChunk.postProcessing`: the full chunk takes the marks.
+    pub post_processing: crate::chunk::post_processing::PostProcessing,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -367,6 +387,7 @@ impl ProtoChunk {
             pending_structure_entities: Vec::new(),
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
+            post_processing: crate::chunk::post_processing::PostProcessing::default(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
@@ -407,6 +428,11 @@ impl ProtoChunk {
         proto_chunk.attachments = chunk_data.attachments.share();
         proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
         proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
+        proto_chunk.post_processing = chunk_data
+            .post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
 
         let section_data = &chunk_data.section;
         let heightmap_data = chunk_data
@@ -617,6 +643,16 @@ impl ProtoChunk {
         self.block_ticks
             .iter()
             .any(|tick| tick.position == position && tick.value == block)
+    }
+
+    /// Vanilla `ProtoChunk.markPosForPostProcessing`. The x and z of `pos` wrap into this chunk.
+    pub fn mark_pos_for_post_processing(&mut self, x: i32, y: i32, z: i32) {
+        let bottom_y = i32::from(self.bottom_y);
+        self.post_processing.mark(
+            (y >> 4) - (bottom_y >> 4),
+            usize::from(self.height) / 16,
+            crate::chunk::post_processing::PostProcessing::pack(x, y, z),
+        );
     }
 
     fn update_height_map_column(
@@ -2179,6 +2215,9 @@ impl GenerationCache for ProtoChunk {
     }
     fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
         Self::has_scheduled_block_tick(self, pos.x, pos.y, pos.z, block)
+    }
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        Self::mark_pos_for_post_processing(self, pos.x, pos.y, pos.z);
     }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         Self::top_motion_blocking_block_height_exclusive(self, x, z)

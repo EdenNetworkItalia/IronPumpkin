@@ -96,6 +96,7 @@ impl ToFromWasmEvent for ChunkLoad {
                     custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
                     attachments: pumpkin_world::attachments::Attachments::default(),
                     structures: pumpkin_nbt::compound::NbtCompound::new(),
+                    post_processing: std::sync::Mutex::default(),
                 };
                 Self {
                     world,
@@ -151,6 +152,7 @@ impl ToFromWasmEvent for ChunkSave {
                     custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
                     attachments: pumpkin_world::attachments::Attachments::default(),
                     structures: pumpkin_nbt::compound::NbtCompound::new(),
+                    post_processing: std::sync::Mutex::default(),
                 };
                 Self {
                     world,
@@ -202,6 +204,7 @@ impl ToFromWasmEvent for ChunkSend {
                     custom_data: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
                     attachments: pumpkin_world::attachments::Attachments::default(),
                     structures: pumpkin_nbt::compound::NbtCompound::new(),
+                    post_processing: std::sync::Mutex::default(),
                 };
                 Self {
                     world,

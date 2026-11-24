@@ -291,6 +291,7 @@ impl Chunk {
                 custom_data: Mutex::new(NbtCompound::new()),
                 attachments: crate::attachments::Attachments::default(),
                 structures: NbtCompound::new(),
+                post_processing: Mutex::default(),
             })),
         ) {
             Self::Proto(proto) => proto,
@@ -341,6 +342,7 @@ impl Chunk {
             custom_data: Mutex::new(proto_chunk.custom_data),
             attachments: proto_chunk.attachments,
             structures,
+            post_processing: Mutex::new(proto_chunk.post_processing),
         };
 
         *self = Self::Level(Arc::new(chunk));
@@ -369,6 +371,7 @@ mod tests {
         proto.schedule_block_tick(1, 64, 2, &Block::CAVE_AIR);
         proto.schedule_block_tick(1, 64, 2, &Block::CAVE_AIR);
         proto.schedule_fluid_tick(3, 65, 4, &Fluid::WATER);
+        proto.mark_pos_for_post_processing(5, -60, 6);
         let mut chunk = Chunk::Proto(Box::new(proto));
         chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
         let Chunk::Level(data) = chunk else {
@@ -385,6 +388,20 @@ mod tests {
         let fluid_ticks = data.fluid_ticks.to_vec();
         assert_eq!(fluid_ticks.len(), 1);
         assert_eq!(fluid_ticks[0].position, BlockPos::new(3, 65, 4));
+        // Vanilla `LevelChunk(ServerLevel, ProtoChunk, ...)` takes the post-processing marks,
+        // and a proto chunk read back from the chunk data keeps them.
+        let marks: Vec<_> = data
+            .post_processing
+            .lock()
+            .unwrap()
+            .positions(0, 0, -4)
+            .collect();
+        assert_eq!(marks, [BlockPos::new(5, -60, 6)]);
+        let resumed = crate::ProtoChunk::from_chunk_data(&data, &world_gen);
+        assert_eq!(
+            resumed.post_processing,
+            *data.post_processing.lock().unwrap()
+        );
     }
 
     #[test]

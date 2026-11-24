@@ -543,6 +543,9 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             structures,
             attachments: crate::attachments::Attachments::default(),
+            post_processing: std::sync::Mutex::new(
+                crate::chunk::post_processing::PostProcessing::read(&root_tag),
+            ),
         };
         crate::attachments::read_chunk(&chunk, &root_tag);
         Ok(chunk)
@@ -730,6 +733,10 @@ impl ChunkData {
         if !self.structures.is_empty() {
             root_compound.put_compound("structures", self.structures.clone());
         }
+        self.post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write(&mut root_compound);
         crate::attachments::write_chunk(self, &mut root_compound);
 
         let nbt = pumpkin_nbt::Nbt::from(root_compound);
@@ -1191,8 +1198,9 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(inhabited_time),
             custom_data: std::sync::Mutex::new(custom_data),
             attachments: crate::attachments::Attachments::default(),
-            // The pump format has no structure starts or references.
+            // The pump format has no structure starts, references or post-processing marks.
             structures: NbtCompound::new(),
+            post_processing: std::sync::Mutex::default(),
         })
     }
 

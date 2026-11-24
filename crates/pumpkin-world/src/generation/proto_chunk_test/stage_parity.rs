@@ -445,6 +445,11 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
             chunk.schedule_fluid_tick(pos.x, pos.y, pos.z, fluid);
         }
     }
+    fn mark_pos_for_post_processing(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>) {
+        if let Some(chunk) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) {
+            chunk.mark_pos_for_post_processing(pos.x, pos.y, pos.z);
+        }
+    }
     fn has_scheduled_block_tick(
         &self,
         pos: &pumpkin_util::math::vector3::Vector3<i32>,

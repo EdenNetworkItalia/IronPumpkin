@@ -45,6 +45,7 @@ mod neighbor_updater;
 pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
+mod post_processing;
 pub mod raid;
 pub mod random_sequences;
 pub mod sound;
@@ -309,6 +310,8 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
+    /// Block ticking chunks whose post-processing marks wait for a neighbour chunk to load.
+    pending_post_processing: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
@@ -479,6 +482,7 @@ impl World {
             server,
             block_entities: DashMap::new(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
+            pending_post_processing: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
@@ -606,6 +610,7 @@ impl World {
                 migrations.push(pos);
             }
         }
+        let retry_post_processing = Arc::clone(&block_ticking_chunks);
         drop(block_ticking_chunks);
         drop(active_chunks);
         drop(tracker);
@@ -615,7 +620,11 @@ impl World {
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
                 .map(|player| player.get_entity().chunk_pos.load()),
         );
+        self.retry_post_processing(&retry_post_processing);
         for pos in migrations {
+            // Vanilla `LevelChunk.postProcessGeneration` runs the marks, then creates the
+            // pending block entities.
+            self.post_process_generation(pos);
             self.migrate_pending_block_entities(pos);
         }
         if !changes.is_empty() {

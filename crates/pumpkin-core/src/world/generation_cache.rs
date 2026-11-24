@@ -31,6 +31,7 @@ pub struct WorldGenerationCache {
     entities: Vec<NbtCompound>,
     block_ticks: Vec<(BlockPos, &'static Block, u8)>,
     fluid_ticks: Vec<(BlockPos, &'static Fluid, u8)>,
+    post_processing: Vec<BlockPos>,
 }
 
 impl WorldGenerationCache {
@@ -47,6 +48,7 @@ impl WorldGenerationCache {
             entities: Vec::new(),
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
+            post_processing: Vec::new(),
         }
     }
 
@@ -83,6 +85,8 @@ impl WorldGenerationCache {
                 self.world.add_block_entity(block_entity);
             }
         }
+        // A live world has no full chunk step: the marks run after the blocks are placed.
+        self.world.run_post_processing(&self.post_processing);
         for (pos, block, delay) in self.block_ticks {
             self.world
                 .schedule_block_tick(block, pos, delay, TickPriority::Normal);
@@ -176,6 +180,13 @@ impl GenerationCache for WorldGenerationCache {
 
     fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8) {
         self.fluid_ticks.push((BlockPos(*pos), fluid, delay));
+    }
+
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        let pos = BlockPos(*pos);
+        if !self.post_processing.contains(&pos) {
+            self.post_processing.push(pos);
+        }
     }
 
     fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
