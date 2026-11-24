@@ -228,7 +228,8 @@ pub struct ProtoChunk {
     pub custom_data: NbtCompound,
     /// The `NeoForge` data attachments of the chunk data this chunk resumed from.
     pub attachments: crate::attachments::Attachments,
-    pending_structure_entities: Vec<NbtCompound>,
+    /// The entity NBT and whether the spawn runs vanilla `Mob.finalizeSpawn`.
+    pending_structure_entities: Vec<(NbtCompound, bool)>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
@@ -562,11 +563,18 @@ impl ProtoChunk {
         std::mem::take(&mut self.pending_block_entities)
     }
 
+    /// A mob of a structure piece: vanilla runs `Mob.finalizeSpawn` before `addFreshEntity`.
     pub fn add_structure_entity(&mut self, nbt: NbtCompound) {
-        self.pending_structure_entities.push(nbt);
+        self.pending_structure_entities.push((nbt, true));
     }
 
-    pub fn take_pending_structure_entities(&mut self) -> Vec<NbtCompound> {
+    /// Vanilla `WorldGenRegion.addFreshEntity` without `Mob.finalizeSpawn`: the entity keeps its
+    /// saved data.
+    pub fn add_fresh_entity(&mut self, nbt: NbtCompound) {
+        self.pending_structure_entities.push((nbt, false));
+    }
+
+    pub fn take_pending_structure_entities(&mut self) -> Vec<(NbtCompound, bool)> {
         std::mem::take(&mut self.pending_structure_entities)
     }
 
@@ -1253,9 +1261,11 @@ impl ProtoChunk {
         let entities = center
             .take_pending_structure_entities()
             .into_iter()
-            .map(|nbt| {
-                let entity_biome = structure_entity_position(&nbt)
-                    .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
+            .map(|(nbt, finalize)| {
+                let entity_biome = finalize.then(|| {
+                    structure_entity_position(&nbt)
+                        .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z))
+                });
                 (nbt, entity_biome)
             })
             .collect();
@@ -2118,7 +2128,7 @@ impl GenerationCache for ProtoChunk {
     }
 
     fn add_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {
-        self.add_structure_entity(nbt);
+        self.add_fresh_entity(nbt);
     }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         Self::top_motion_blocking_block_height_exclusive(self, x, z)

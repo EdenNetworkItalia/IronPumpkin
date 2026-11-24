@@ -422,7 +422,7 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
         nbt: pumpkin_nbt::compound::NbtCompound,
     ) {
         if let Some(chunk) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) {
-            chunk.add_structure_entity(nbt);
+            chunk.add_fresh_entity(nbt);
         }
     }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {

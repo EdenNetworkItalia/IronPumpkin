@@ -783,7 +783,16 @@ mod tests {
     }
 
     fn placed_entities(chunk: &mut ProtoChunk) -> Vec<NbtCompound> {
-        chunk.take_pending_structure_entities()
+        chunk
+            .take_pending_structure_entities()
+            .into_iter()
+            .map(|(nbt, finalize)| {
+                // Vanilla `TemplateFeature` leaves `finalizeEntities` false: the entity keeps
+                // its saved equipment.
+                assert!(!finalize, "template feature entity runs finalizeSpawn");
+                nbt
+            })
+            .collect()
     }
 
     #[test]

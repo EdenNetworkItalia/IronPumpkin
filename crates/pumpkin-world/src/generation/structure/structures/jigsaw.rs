@@ -956,6 +956,8 @@ impl StructurePieceBase for PoolElementStructurePiece {
                     placement_origin,
                     self.rotation,
                     chunk_box,
+                    // Vanilla `SinglePoolElement.getSettings` sets `finalizeEntities`.
+                    true,
                 );
             });
 

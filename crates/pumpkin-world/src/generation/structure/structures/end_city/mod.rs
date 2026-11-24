@@ -199,7 +199,7 @@ impl EndCityTemplatePiece {
             return;
         }
         if marker.starts_with("Sentry") {
-            chunk.add_structure_entity(entity_nbt(
+            chunk.add_fresh_entity(entity_nbt(
                 "minecraft:shulker",
                 Vector3::new(
                     f64::from(position.x) + 0.5,
@@ -208,7 +208,7 @@ impl EndCityTemplatePiece {
                 ),
             ));
         } else if marker.starts_with("Elytra") {
-            chunk.add_structure_entity(self.item_frame_nbt(position));
+            chunk.add_fresh_entity(self.item_frame_nbt(position));
         }
     }
 

@@ -351,7 +351,7 @@ impl GenerationCache for Cache {
                 debug!("add_entity on non-proto chunk at {pos:?}");
             }
             Chunk::Proto(data) => {
-                data.add_structure_entity(nbt);
+                data.add_fresh_entity(nbt);
             }
         }
     }

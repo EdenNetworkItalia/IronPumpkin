@@ -383,10 +383,15 @@ pub(crate) fn place_template_entities(
     origin: Vector3<i32>,
     rotation: Rotation,
     chunk_box: &pumpkin_util::math::block_box::BlockBox,
+    finalize_entities: bool,
 ) {
     for (block_pos, nbt) in template_entities(template, origin, rotation) {
         if chunk_box.contains_pos(&block_pos) {
-            chunk.add_structure_entity(nbt);
+            if finalize_entities {
+                chunk.add_structure_entity(nbt);
+            } else {
+                chunk.add_fresh_entity(nbt);
+            }
         }
     }
 }
