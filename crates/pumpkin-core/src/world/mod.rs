@@ -3004,6 +3004,17 @@ impl World {
         }
     }
 
+    /// Vanilla `WorldBorder.isWithinBounds(ChunkPos)`: both corner blocks are inside the border.
+    fn is_chunk_within_border(&self, chunk_pos: Vector2<i32>) -> bool {
+        let border = self
+            .worldborder
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (min_x, min_z) = (f64::from(chunk_pos.x * 16), f64::from(chunk_pos.y * 16));
+        border.is_within_bounds(min_x, min_z, 0.0)
+            && border.is_within_bounds(min_x + 15.0, min_z + 15.0, 0.0)
+    }
+
     /// Vanilla `ServerChunkCache.tickSpawningChunk`. `in_entity_ticking_range` is vanilla
     /// `DistanceManager.inEntityTickingRange`: thunder runs only there.
     pub fn tick_spawning_chunk(
@@ -3021,7 +3032,11 @@ impl World {
         if spawn_list.is_empty() {
             return;
         }
-        // TODO this.level.canSpawnEntitiesInChunk(chunkPos)
+        // Vanilla `ServerLevel.canSpawnEntitiesInChunk`: the entities of the chunk tick
+        // (`PersistentEntitySectionManager.canPositionTick`) and the chunk is inside the border.
+        if !in_entity_ticking_range || !self.is_chunk_within_border(chunk_pos) {
+            return;
+        }
         spawn_for_chunk(
             self,
             chunk_pos,
