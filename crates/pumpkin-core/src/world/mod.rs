@@ -311,6 +311,10 @@ pub struct World {
     /// .shouldForceNaturalSpawning`): a spawn candidate chunk in it spawns with no player near.
     /// The ticket controllers of `NeoForge` are not supported yet, so only the host writes it.
     pub forced_natural_spawning_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// The number of thunder rolls (vanilla `ServerLevel.tickThunder` in a thunderstorm), one
+    /// per spawning chunk in entity ticking range and tick. A test reads it, because one roll in
+    /// 100000 strikes.
+    pub thunder_rolls: std::sync::atomic::AtomicU64,
     /// Serializes the writes of `chunk_tickets.dat`, which share one temporary file.
     forced_chunks_write: std::sync::Mutex<()>,
     /// Block entities indexed by chunk, so ticking only visits the currently
@@ -484,6 +488,7 @@ impl World {
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             forced_natural_spawning_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            thunder_rolls: std::sync::atomic::AtomicU64::new(0),
             forced_chunks_write: std::sync::Mutex::new(()),
             server,
             block_entities: DashMap::new(),
@@ -3187,7 +3192,11 @@ impl World {
     }
 
     fn tick_thunder(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
-        if !(self.is_raining() && self.is_thundering() && rng().random_range(0..100_000) == 0) {
+        if !(self.is_raining() && self.is_thundering()) {
+            return;
+        }
+        self.thunder_rolls.fetch_add(1, Relaxed);
+        if rng().random_range(0..100_000) != 0 {
             return;
         }
         let rand_value = rng().random::<i32>() >> 2;

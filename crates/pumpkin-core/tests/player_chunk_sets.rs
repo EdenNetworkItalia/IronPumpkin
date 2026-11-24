@@ -110,6 +110,14 @@ fn tickets(world: &World, chunk: Vector2<i32>) -> Vec<i8> {
         .unwrap_or_default()
 }
 
+fn set_thunderstorm(world: &World, on: bool) {
+    world
+        .weather
+        .lock()
+        .unwrap()
+        .set_weather_parameters(world, 0, 6000, on, on);
+}
+
 fn is_spawning_chunk(world: &World, chunk: Vector2<i32>) -> bool {
     world
         .collect_spawning_chunks()
@@ -225,6 +233,35 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
     assert!(world.active_chunks.read().unwrap().contains(&chunk));
     assert!(!is_spawning_chunk(&world, chunk));
 
+    set_thunderstorm(&world, true);
+    let before = world.thunder_rolls.load(Relaxed);
+    world.tick_chunks();
+    world.tick_chunks();
+    assert_eq!(world.thunder_rolls.load(Relaxed), before, "no thunder roll");
+
+    let player = player("Thunder", 10);
+    let center = player.get_entity().chunk_pos.load();
+    wait_until_loaded(&[center]);
+    let spawning_in_range = {
+        let active = world.active_chunks.read().unwrap().clone();
+        world
+            .collect_spawning_chunks()
+            .iter()
+            .filter(|(pos, _)| active.contains(pos))
+            .count() as u64
+    };
+    assert!(spawning_in_range > 0);
+    let before = world.thunder_rolls.load(Relaxed);
+    world.tick_chunks();
+    world.tick_chunks();
+    assert_eq!(
+        world.thunder_rolls.load(Relaxed) - before,
+        2 * spawning_in_range,
+        "one roll per spawning chunk in entity ticking range and tick"
+    );
+
+    set_thunderstorm(&world, false);
+    remove(&player);
     world.set_chunk_forced(chunk, false);
     world.update_active_chunks();
 }
