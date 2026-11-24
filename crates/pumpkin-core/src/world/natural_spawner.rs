@@ -37,6 +37,15 @@ const MAGIC_NUMBER: i32 = 17 * 17;
 
 pub(crate) const SPAWN_DISTANCE_CHUNK: u8 = 8;
 
+/// Vanilla `ChunkMap.playerIsCloseEnoughForSpawning` for a non-spectator player: the player is
+/// less than 128 blocks from the center of the chunk on the horizontal plane.
+pub(crate) const fn is_close_enough_for_spawning(
+    chunk_pos: Vector2<i32>,
+    player_pos: &Vector3<f64>,
+) -> bool {
+    LocalMobCapCalculator::calc_distance(chunk_pos, player_pos) < 16384.0
+}
+
 pub struct MobCounts([AtomicI32; 8]);
 
 impl Default for MobCounts {
@@ -198,7 +207,7 @@ impl LocalMobCapCalculator {
             for p in active_players.iter() {
                 if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
                     && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
-                    && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
+                    && is_close_enough_for_spawning(chunk_pos, &p.pos)
                 {
                     players.push(p.entity_id);
                 }
@@ -208,7 +217,7 @@ impl LocalMobCapCalculator {
                 if player.gamemode.load() == GameMode::Spectator {
                     continue;
                 }
-                if Self::calc_distance(chunk_pos, &player.position()) < 16384.0 {
+                if is_close_enough_for_spawning(chunk_pos, &player.position()) {
                     players.push(player.entity_id());
                 }
             }

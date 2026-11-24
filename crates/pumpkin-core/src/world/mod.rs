@@ -176,7 +176,11 @@ use pumpkin_world::{
     CURRENT_BEDROCK_MC_VERSION, biome,
     chunk::{io::Dirtiable, palette::bedrock_water_state},
 };
-use pumpkin_world::{chunk::ChunkData, chunk_system::ChunkPos, world::BlockAccessor};
+use pumpkin_world::{
+    chunk::ChunkData,
+    chunk_system::{ChunkLoading, ChunkPos},
+    world::BlockAccessor,
+};
 use pumpkin_world::{
     level::{Level, SyncChunk},
     tick::{TickPriority, order},
@@ -303,6 +307,10 @@ pub struct World {
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// The chunks with a `NeoForge` ticket that forces natural spawning (`TicketStorage
+    /// .shouldForceNaturalSpawning`): a spawn candidate chunk in it spawns with no player near.
+    /// The ticket controllers of `NeoForge` are not supported yet, so only the host writes it.
+    pub forced_natural_spawning_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Serializes the writes of `chunk_tickets.dat`, which share one temporary file.
     forced_chunks_write: std::sync::Mutex<()>,
     /// Block entities indexed by chunk, so ticking only visits the currently
@@ -475,6 +483,7 @@ impl World {
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
+            forced_natural_spawning_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks_write: std::sync::Mutex::new(()),
             server,
             block_entities: DashMap::new(),
@@ -651,6 +660,61 @@ impl World {
         for chunk in chunks {
             poi_scan::scan_chunk(&mut storage, &chunk);
         }
+    }
+
+    /// Vanilla `ChunkMap.collectSpawningChunks`: the spawn candidate chunks that are loaded at the
+    /// block ticking level and have a non-spectator player within 128 blocks or a `NeoForge`
+    /// ticket that forces natural spawning. Natural spawning, inhabited time and thunder run in
+    /// these chunks.
+    pub fn collect_spawning_chunks(&self) -> Vec<(Vector2<i32>, Arc<ChunkData>)> {
+        let player_positions: Vec<_> = self
+            .players
+            .load()
+            .iter()
+            .filter(|player| !player.is_spectator())
+            .map(|player| player.get_entity().pos.load())
+            .collect();
+        let forced = self
+            .forced_natural_spawning_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut candidates: Vec<_> = self
+            .natural_spawn_chunk_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .chunks
+            .iter()
+            .copied()
+            .filter(|&pos| {
+                forced.contains(&pos)
+                    || player_positions
+                        .iter()
+                        .any(|player| natural_spawner::is_close_enough_for_spawning(pos, player))
+            })
+            .collect();
+        drop(forced);
+        // Vanilla `ChunkHolder.getTickingChunk`: the loading level is block ticking, one below
+        // FULL.
+        let loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        candidates.retain(|pos| {
+            loading
+                .pos_level
+                .get(pos)
+                .is_some_and(|&level| level < ChunkLoading::FULL_CHUNK_LEVEL)
+        });
+        drop(loading);
+        candidates
+            .into_iter()
+            .filter_map(|pos| {
+                self.level
+                    .read_chunk_sync(&pos, std::clone::Clone::clone)
+                    .map(|chunk| (pos, chunk))
+            })
+            .collect()
     }
 
     fn count_natural_spawn_chunks(&self, player_chunks: impl Iterator<Item = Vector2<i32>>) -> i32 {
@@ -2514,13 +2578,7 @@ impl World {
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
         if !spawn_list.is_empty() {
-            let mut spawning_chunks = Vec::new();
-            for pos in active_chunks.iter() {
-                if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
-                    spawning_chunks.push((*pos, chunk));
-                }
-            }
-
+            let mut spawning_chunks = self.collect_spawning_chunks();
             spawning_chunks.shuffle(&mut rng());
 
             for (pos, chunk) in spawning_chunks {
@@ -8621,9 +8679,9 @@ fn bedrock_block_breaking_rate(speed: f32) -> i32 {
     (speed.clamp(0.0, 1.0) * f32::from(u16::MAX)) as i32
 }
 
-/// Fixed radius-8 spawning footprint around every player that loads chunks,
-/// independent of simulation distance.
-fn natural_spawn_chunk_count(player_chunks: impl Iterator<Item = Vector2<i32>>) -> i32 {
+/// Vanilla `DistanceManager.getSpawnCandidateChunks`: the chunks within 8 of every player that
+/// loads chunks, independent of simulation distance.
+fn spawn_candidate_chunks(player_chunks: impl Iterator<Item = Vector2<i32>>) -> Vec<Vector2<i32>> {
     let offsets =
         pumpkin_data::chunk_view_lut::get_chebyshev_square(natural_spawner::SPAWN_DISTANCE_CHUNK);
     let mut chunks = FxHashSet::default();
@@ -8632,13 +8690,14 @@ fn natural_spawn_chunk_count(player_chunks: impl Iterator<Item = Vector2<i32>>) 
             chunks.insert(center.add_raw(i32::from(dx), i32::from(dz)));
         }
     }
-    chunks.len() as i32
+    chunks.into_iter().collect()
 }
 
+/// The spawn candidate chunks, computed again only when a player changes chunk.
 #[derive(Default)]
 struct NaturalSpawnChunkCache {
     player_chunks: Vec<Vector2<i32>>,
-    count: i32,
+    chunks: Vec<Vector2<i32>>,
 }
 
 impl NaturalSpawnChunkCache {
@@ -8646,10 +8705,10 @@ impl NaturalSpawnChunkCache {
         player_chunks.sort_unstable_by_key(|pos| (pos.x, pos.y));
         player_chunks.dedup();
         if self.player_chunks != player_chunks {
-            self.count = natural_spawn_chunk_count(player_chunks.iter().copied());
+            self.chunks = spawn_candidate_chunks(player_chunks.iter().copied());
             self.player_chunks = player_chunks;
         }
-        self.count
+        self.chunks.len() as i32
     }
 }
 
@@ -8874,7 +8933,7 @@ mod tests {
 
     use super::{
         NaturalSpawnChunkCache, World, bedrock_block_breaking_rate, bedrock_chest_block_actor,
-        merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
+        merge_entity_records, spawn_candidate_chunks, spawn_list_for_tick,
     };
 
     fn record(uuid: Option<Uuid>, id: &str) -> NbtCompound {
@@ -9340,11 +9399,11 @@ mod tests {
     #[test]
     fn natural_spawn_cap_uses_fixed_eight_chunk_radius() {
         assert_eq!(
-            natural_spawn_chunk_count([Vector2::new(0, 0)].into_iter()),
+            spawn_candidate_chunks([Vector2::new(0, 0)].into_iter()).len(),
             289
         );
         assert_eq!(
-            natural_spawn_chunk_count([Vector2::new(0, 0), Vector2::new(1, 0)].into_iter()),
+            spawn_candidate_chunks([Vector2::new(0, 0), Vector2::new(1, 0)].into_iter()).len(),
             306
         );
     }
