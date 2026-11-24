@@ -7,6 +7,9 @@
 //! test wraps x and z with `& 15`. The biome is plains and the sea level is 63. The first line gives
 //! the result of `place` and the next `nextInt()` of the random. Each other line is a block that
 //! differs from the start world, sorted by x, y and z, with its vanilla block state id.
+//!
+//! Vanilla updates the shapes of a template at placement. Pumpkin marks the blocks, and the
+//! full chunk updates them, so a marked block is compared by its block alone.
 
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
@@ -113,24 +116,41 @@ fn assert_matches_vanilla(
         origin,
     );
 
+    let marked: Vec<Vector3<i32>> = chunk
+        .post_processing
+        .positions(0, 0, -4)
+        .map(|pos| pos.0)
+        .collect();
+    let key = |&(x, y, z, state): &(i32, i32, i32, u16)| {
+        if marked.contains(&Vector3::new(x, y, z)) {
+            (
+                x,
+                y,
+                z,
+                0x1_0000 | u32::from(BlockStateId::new_or_air(state).to_block_id().as_u16()),
+            )
+        } else {
+            (x, y, z, u32::from(state))
+        }
+    };
     let mut blocks = Vec::new();
     for x in 0..16 {
         for y in -64..320 {
             for z in 0..16 {
                 let state = GenerationCache::get_block_state(&chunk, &Vector3::new(x, y, z));
                 if state != world.state(y).id {
-                    blocks.push((x, y, z, state.as_u16()));
+                    blocks.push(key(&(x, y, z, state.as_u16())));
                 }
             }
         }
     }
+    let expected_blocks: Vec<_> = expected.blocks.iter().map(key).collect();
     let differences: Vec<_> = blocks
         .iter()
-        .filter(|block| !expected.blocks.contains(block))
+        .filter(|block| !expected_blocks.contains(block))
         .map(|block| ("extra", *block))
         .chain(
-            expected
-                .blocks
+            expected_blocks
                 .iter()
                 .filter(|block| !blocks.contains(block))
                 .map(|block| ("missing", *block)),
