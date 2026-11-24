@@ -448,17 +448,33 @@ impl StructurePiece {
             block = block.rotate(self.rotation);
         }
 
-        // World interaction
         world.set_block_state(block_pos.x, block_pos.y, block_pos.z, block);
 
-        // let fluid_state = world.get_fluid_state(&block_pos);
-        // if !fluid_state.is_empty() {
-        //     world.schedule_fluid_tick(&block_pos, fluid_state.fluid(), 0);
-        // }
+        let (fluid, _) = crate::generation::proto_chunk::fluid_and_fluid_state(block.id);
+        if fluid.id != pumpkin_data::fluid::Fluid::EMPTY.id
+            && let Some(fluid) = pumpkin_data::fluid::Fluid::from_id(fluid.id)
+        {
+            world.schedule_fluid_tick(block_pos.x, block_pos.y, block_pos.z, fluid);
+        }
 
-        // if block.needs_post_processing() {
-        //     world.mark_block_for_post_processing(&block_pos);
-        // }
+        // Vanilla `StructurePiece.SHAPE_CHECK_BLOCKS`.
+        if matches!(
+            block.id.to_block_id(),
+            BlockId::NETHER_BRICK_FENCE
+                | BlockId::TORCH
+                | BlockId::WALL_TORCH
+                | BlockId::OAK_FENCE
+                | BlockId::SPRUCE_FENCE
+                | BlockId::DARK_OAK_FENCE
+                | BlockId::PALE_OAK_FENCE
+                | BlockId::ACACIA_FENCE
+                | BlockId::BIRCH_FENCE
+                | BlockId::JUNGLE_FENCE
+                | BlockId::LADDER
+                | BlockId::IRON_BARS
+        ) {
+            world.mark_pos_for_post_processing(block_pos.x, block_pos.y, block_pos.z);
+        }
     }
 
     #[inline]
@@ -929,6 +945,42 @@ pub enum StructureInstance {
 #[cfg(test)]
 mod structure_random_tests {
     use super::*;
+    use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+
+    #[test]
+    fn add_block_marks_shape_check_blocks_and_ticks_fluids() {
+        // Vanilla `StructurePiece.placeBlock`: a fluid gets a tick and a block of
+        // `SHAPE_CHECK_BLOCKS` a post-processing mark.
+        let piece = StructurePiece::new(
+            StructurePieceType::Jigsaw,
+            BlockBox::new(0, 60, 0, 15, 70, 15),
+            0,
+        );
+        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            pumpkin_util::world_seed::Seed(42),
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        )));
+        let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+        let chunk_box = BlockBox::new(0, -64, 0, 15, 319, 15);
+        piece.add_block(
+            &mut chunk,
+            Block::OAK_FENCE.default_state,
+            2,
+            64,
+            3,
+            &chunk_box,
+        );
+        piece.add_block(&mut chunk, Block::STONE.default_state, 3, 64, 3, &chunk_box);
+        piece.add_block(&mut chunk, Block::WATER.default_state, 4, 64, 3, &chunk_box);
+        let marks: Vec<_> = chunk
+            .post_processing
+            .positions(0, 0, -4)
+            .map(|pos| pos.0)
+            .collect();
+        assert_eq!(marks, [Vector3::new(2, 64, 3)]);
+        assert_eq!(chunk.fluid_ticks.len(), 1);
+        assert_eq!(chunk.fluid_ticks[0].position, BlockPos::new(4, 64, 3));
+    }
 
     #[test]
     fn large_feature_seed_matches_java_random() {
