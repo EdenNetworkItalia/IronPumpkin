@@ -1,10 +1,6 @@
 use std::sync::Arc;
 
-use pumpkin_data::{
-    Block, BlockState, BlockStateId,
-    biome::Biome,
-    fluid::{Fluid, FluidState},
-};
+use pumpkin_data::{Block, BlockState, BlockStateId, biome::Biome, fluid::Fluid};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     HeightMap,
@@ -142,11 +138,6 @@ impl GenerationCache for WorldGenerationCache {
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
         self.read(&BlockPos(*pos))
-    }
-
-    fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (Fluid, FluidState) {
-        let (fluid, state) = self.world.get_fluid_and_fluid_state(&BlockPos(*position));
-        (fluid.clone(), state)
     }
 
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
