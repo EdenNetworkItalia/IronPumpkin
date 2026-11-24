@@ -2570,16 +2570,23 @@ impl World {
         let spawn_enemies = !peaceful && spawn_monsters && spawn_mobs;
         let spawn_list = spawn_list_for_tick(self, &spawn_state, spawn_mobs, spawn_enemies);
 
-        // 5. Chunk Weather (thunder, ice, snow, cauldron precipitation)
-        for &chunk_pos in active_chunks.iter() {
-            self.tick_chunk_weather(chunk_pos, random_tick_speed);
-        }
-
-        // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
+        // 5. Sequential Chunk Spawners (vanilla `tickSpawningChunks`): inhabited time, thunder
+        // and natural spawning
         let mut spawning_chunks = self.collect_spawning_chunks();
         spawning_chunks.shuffle(&mut rng());
         for (pos, chunk) in spawning_chunks {
-            self.tick_spawning_chunk(pos, &chunk, &spawn_list, &spawn_state);
+            self.tick_spawning_chunk(
+                pos,
+                &chunk,
+                &spawn_list,
+                &spawn_state,
+                active_chunks.contains(&pos),
+            );
+        }
+
+        // 6. Chunk Weather (ice, snow, cauldron precipitation)
+        for &chunk_pos in active_chunks.iter() {
+            self.tick_chunk_weather(chunk_pos, random_tick_speed);
         }
 
         if spawn_mobs && self.dimension == Dimension::OVERWORLD {
@@ -2984,14 +2991,20 @@ impl World {
         }
     }
 
+    /// Vanilla `ServerChunkCache.tickSpawningChunk`. `in_entity_ticking_range` is vanilla
+    /// `DistanceManager.inEntityTickingRange`: thunder runs only there.
     pub fn tick_spawning_chunk(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
         chunk: &Arc<ChunkData>,
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
+        in_entity_ticking_range: bool,
     ) {
         chunk.inhabited_time.fetch_add(1, Relaxed);
+        if in_entity_ticking_range {
+            self.tick_thunder(chunk_pos);
+        }
         if spawn_list.is_empty() {
             return;
         }
@@ -3011,9 +3024,6 @@ impl World {
             return;
         }
         let mut rand_gen = rng();
-        if self.is_raining() && self.is_thundering() && rand_gen.random_range(0..100_000) == 0 {
-            self.tick_thunder(chunk_pos);
-        }
         let samples = random_tick_speed.max(0);
         let min_x = chunk_pos.x << 4;
         let min_z = chunk_pos.y << 4;
@@ -3169,6 +3179,9 @@ impl World {
     }
 
     fn tick_thunder(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
+        if !(self.is_raining() && self.is_thundering() && rng().random_range(0..100_000) == 0) {
+            return;
+        }
         let rand_value = rng().random::<i32>() >> 2;
         let random_pos = BlockPos(Vector3::new(
             (chunk_pos.x << 4) + (rand_value & 15),

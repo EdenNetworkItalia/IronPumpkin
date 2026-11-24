@@ -1,7 +1,7 @@
 //! The chunk sets of a player: the chunks that load at the server view distance, the chunks that
 //! the server sends at the client view distance, and the vanilla spawning chunks, where natural
-//! spawning and inhabited time run. The server of this binary runs at view and simulation
-//! distance 10, the vanilla defaults.
+//! spawning, inhabited time and thunder run. The server of this binary runs at view and
+//! simulation distance 10, the vanilla defaults.
 #![expect(clippy::unwrap_used, reason = "a test fails on the first error")]
 
 mod support;
@@ -159,9 +159,9 @@ fn a_chunk_near_a_player_gains_inhabited_time_each_tick() {
 }
 
 /// A forced chunk is entity ticking, but with no player near it is no spawning chunk: vanilla
-/// makes no spawn attempt there.
+/// runs no thunder (`tickSpawningChunk` -> `tickThunder`) and no spawn attempt there.
 #[test]
-fn a_forced_chunk_without_a_player_gets_no_spawn_attempt() {
+fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
     let _serial = support::serial();
     let world = world();
     let chunk = Vector2::new(44, 44);
