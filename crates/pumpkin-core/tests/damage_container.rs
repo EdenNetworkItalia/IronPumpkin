@@ -386,3 +386,43 @@ fn the_pre_container_changes_the_side_effects_and_shows_the_reductions() {
     assert!(!post(&last).should_cause_side_effects);
     assert_eq!(post(&last).inflicted_damage, 8.0);
 }
+
+#[test]
+fn an_infinite_or_not_a_number_damage_kills_with_the_largest_float() {
+    let _serial = support::serial();
+    // Vanilla `hurtServer` turns a damage that is not finite into `Float.MAX_VALUE`, so the
+    // armor reduction stays a number and the entity dies.
+    for (x, damage) in [
+        (430.5, f32::INFINITY),
+        (432.5, f32::NAN),
+        (434.5, f32::INFINITY),
+    ] {
+        let zombie = spawn(&EntityType::ZOMBIE, x);
+        living(&zombie).set_attribute_base(&Attributes::ARMOR, 10.0);
+        let last = watch(&zombie);
+
+        hit(&zombie, damage, DamageType::MOB_ATTACK);
+
+        assert_eq!(living(&zombie).health.load(), 0.0);
+        let post = post(&last);
+        assert!(post.inflicted_damage.is_finite());
+        assert!(post.inflicted_damage > 1.0e30);
+        assert!(post.reductions.armor.is_finite());
+    }
+}
+
+#[test]
+fn an_infinite_damage_that_a_handler_sets_kills_with_the_largest_float() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 436.5);
+    let entity_id = id(&zombie);
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == entity_id {
+            event.container.set_new_damage(f32::INFINITY);
+        }
+    });
+
+    hit(&zombie, 1.0, DamageType::MAGIC);
+
+    assert_eq!(living(&zombie).health.load(), 0.0);
+}

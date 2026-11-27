@@ -4232,8 +4232,11 @@ impl LivingEntity {
             return false; // Dying or dead
         }
 
-        // Like vanilla, negative damage is still a hit, just of zero.
-        amount = amount.max(0.0);
+        // Like vanilla, negative damage is still a hit, just of zero. A damage that is not a number
+        // stays so until the vanilla check below.
+        if amount < 0.0 {
+            amount = 0.0;
+        }
 
         let server = self.entity.world.load().server.upgrade();
         if let Some(server) = &server
@@ -4395,6 +4398,11 @@ impl LivingEntity {
 
         // Vanilla `hurtServer` damage cooldown, on the damage before armor: within it only
         // the part above the last hit lands
+        // Vanilla `hurtServer`: a damage that is not finite is the largest float, so the
+        // reductions stay numbers.
+        if !amount.is_finite() {
+            amount = f32::MAX;
+        }
         container.set_new_damage(amount);
         let last_damage = self.last_damage_taken.load();
         if self.hurt_cooldown.load(Relaxed) > 10

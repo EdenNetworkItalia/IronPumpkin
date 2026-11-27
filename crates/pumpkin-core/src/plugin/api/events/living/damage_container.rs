@@ -112,11 +112,12 @@ impl DamageContainer {
         self.new_damage
     }
 
-    /// Sets the damage that the next step of the sequence uses. A negative damage becomes 0 and a
-    /// damage that is not a number changes nothing.
+    /// Sets the damage that the next step of the sequence uses. A negative damage becomes 0, an
+    /// infinite damage becomes the largest float as in vanilla `hurtServer`, and a damage that is
+    /// not a number changes nothing.
     pub const fn set_new_damage(&mut self, damage: f32) {
         if !damage.is_nan() {
-            self.new_damage = damage.max(0.0);
+            self.new_damage = damage.max(0.0).min(f32::MAX);
         }
     }
 
@@ -234,7 +235,7 @@ impl DamageContainer {
     /// when a handler changed it from `at_fire`, the value that the event got. Otherwise the
     /// container value, which a handler can change through the container, stays.
     pub(crate) const fn settle_new_damage(&mut self, event_damage: f32, at_fire: f32) -> f32 {
-        if event_damage.to_bits() != at_fire.to_bits() && event_damage.is_finite() {
+        if event_damage.to_bits() != at_fire.to_bits() {
             self.set_new_damage(event_damage);
         }
         self.new_damage
@@ -382,6 +383,10 @@ mod tests {
         container.set_new_damage(7.0);
         container.set_new_damage(f32::NAN);
         assert_eq!(container.new_damage(), 7.0);
+        container.set_new_damage(f32::INFINITY);
+        assert_eq!(container.new_damage(), f32::MAX);
+        container.set_new_damage(f32::NEG_INFINITY);
+        assert_eq!(container.new_damage(), 0.0);
     }
 
     #[test]
@@ -400,7 +405,7 @@ mod tests {
         container.set_new_damage(5.0);
         assert_eq!(container.settle_new_damage(20.0, 20.0), 5.0);
         assert_eq!(container.settle_new_damage(3.0, 20.0), 3.0);
-        assert_eq!(container.settle_new_damage(f32::INFINITY, 3.0), 3.0);
+        assert_eq!(container.settle_new_damage(f32::INFINITY, 3.0), f32::MAX);
     }
 
     #[test]
