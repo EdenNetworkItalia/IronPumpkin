@@ -891,7 +891,8 @@ impl Level {
                                     .entry(pos)
                                     .or_insert(chunk)
                                     .clone();
-                                if let Some((_, waiters)) = level.pending_entity_loads.remove(&pos) {
+                                if let Some((_, waiters)) = level.pending_entity_loads.remove(&pos)
+                                {
                                     for waiter in waiters {
                                         let _ = waiter.send(chunk.clone());
                                     }
@@ -946,7 +947,10 @@ impl Level {
 
         if let Ok((chunk, _)) = self.load_single_entity_chunk(pos).await {
             // Another loader may have inserted the chunk meanwhile: keep one copy.
-            self.loaded_entity_chunks.entry(pos).or_insert(chunk).clone()
+            self.loaded_entity_chunks
+                .entry(pos)
+                .or_insert(chunk)
+                .clone()
         } else {
             let (tx, rx) = oneshot::channel();
             match self.pending_entity_generations.entry(pos) {

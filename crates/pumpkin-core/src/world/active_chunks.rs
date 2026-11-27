@@ -199,7 +199,11 @@ impl ActiveChunkTracker {
     }
 
     /// Applies the loading level changes `changes` (chunk, old level, new level) to the sets.
-    pub fn update_levels(&mut self, changes: &[(Vector2<i32>, i8, i8)], sets: &mut TickingSets<'_>) {
+    pub fn update_levels(
+        &mut self,
+        changes: &[(Vector2<i32>, i8, i8)],
+        sets: &mut TickingSets<'_>,
+    ) {
         for &(pos, _, level) in changes {
             if self.entity_counts.contains_key(&pos) {
                 if level <= ENTITY_TICKING_LEVEL {

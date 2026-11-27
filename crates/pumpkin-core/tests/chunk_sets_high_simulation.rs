@@ -94,7 +94,10 @@ fn the_loading_level_limits_the_ticking_sets_past_the_view_distance() {
     let entity = world.active_chunks.read().unwrap().clone();
     let block = world.block_ticking_chunks.read().unwrap().clone();
     assert!(entity.contains(&center.add_raw(4, 4)));
-    assert!(!entity.contains(&center.add_raw(5, 0)), "a block ticking chunk ticks entities");
+    assert!(
+        !entity.contains(&center.add_raw(5, 0)),
+        "a block ticking chunk ticks entities"
+    );
     assert!(block.contains(&center.add_raw(5, -5)));
     assert!(
         !entity.contains(&full_ring) && !block.contains(&full_ring),

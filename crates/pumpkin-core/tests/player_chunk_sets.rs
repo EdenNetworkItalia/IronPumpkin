@@ -558,7 +558,11 @@ fn the_spawn_state_counts_only_the_mobs_of_full_chunks() {
 
     assert!(world.spawn_entity(zombie(full)));
     world.update_active_chunks();
-    assert_eq!(monsters(&world), before + 1, "the control zombie does not count");
+    assert_eq!(
+        monsters(&world),
+        before + 1,
+        "the control zombie does not count"
+    );
     remove(&player);
 }
 
@@ -620,14 +624,18 @@ fn spectators_that_disconnect_while_spectators_generate_chunks_changes_do_not_de
     let center = Arc::new(std::sync::Mutex::new(None));
     {
         let center = center.clone();
-        within(Duration::from_secs(120), "a ticket update deadlocked", move || {
-            for i in 0..200 {
-                let player = player(&format!("Leaver{i}"), 10);
-                *center.lock().unwrap() = Some(player.get_entity().chunk_pos.load());
-                assert!(player.set_gamemode(GameMode::Spectator));
-                remove(&player);
-            }
-        });
+        within(
+            Duration::from_secs(120),
+            "a ticket update deadlocked",
+            move || {
+                for i in 0..200 {
+                    let player = player(&format!("Leaver{i}"), 10);
+                    *center.lock().unwrap() = Some(player.get_entity().chunk_pos.load());
+                    assert!(player.set_gamemode(GameMode::Spectator));
+                    remove(&player);
+                }
+            },
+        );
     }
     stop.store(true, Relaxed);
     toggler.join().unwrap();
@@ -656,7 +664,10 @@ fn a_gamemode_change_after_the_player_left_adds_no_ticket() {
 
     assert!(player.set_gamemode(GameMode::Creative));
 
-    assert!(tickets(&world, center).is_empty(), "the late update added a ticket");
+    assert!(
+        tickets(&world, center).is_empty(),
+        "the late update added a ticket"
+    );
 }
 
 /// A gamemode change updates only the ticket. It runs on another thread than the moves of the
@@ -966,7 +977,10 @@ fn the_spawning_chunks_match_the_vanilla_128_block_scan() {
             .map(|(pos, _)| pos)
             .collect();
         spawning.sort_unstable_by_key(|pos| (pos.x, pos.y));
-        let positions = [first.get_entity().pos.load(), second.get_entity().pos.load()];
+        let positions = [
+            first.get_entity().pos.load(),
+            second.get_entity().pos.load(),
+        ];
         let mut scan: Vec<_> = candidates
             .iter()
             .copied()
