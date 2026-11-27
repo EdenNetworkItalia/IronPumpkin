@@ -6,9 +6,16 @@
 //! radius `simulation distance` entity ticking and a square one chunk wider block ticking. A
 //! forced ticket (`ChunkMap.FORCED_TICKET_LEVEL`, level 31) makes its own chunk entity ticking
 //! and its 8 neighbours block ticking.
+//!
+//! Vanilla also needs the loading level: an entity ticks only where its section is ticking
+//! (`PersistentEntitySectionManager.canPositionTick`, loading level 31) and a chunk block ticks
+//! only where `ChunkHolder.getTickingChunk` exists (loading level 32). A chunk is in a set only
+//! when both levels allow it, so a simulation distance above the view distance ticks no chunk
+//! that is only full.
 
 use pumpkin_data::chunk_view_lut::{MAX_CHEBYSHEV_RADIUS, get_chebyshev_square};
 use pumpkin_util::math::vector2::Vector2;
+use pumpkin_world::chunk_system::ChunkLoading;
 use rustc_hash::{FxHashMap, FxHashSet};
 use uuid::Uuid;
 
@@ -18,11 +25,26 @@ pub(super) struct ActivePlayerArea {
     pub simulation_distance: i32,
 }
 
-/// The ticking sets that the tracker writes, and the chunks that became block ticking.
+/// The loading level at which entities tick (vanilla 31).
+const ENTITY_TICKING_LEVEL: i8 = ChunkLoading::FULL_CHUNK_LEVEL - 2;
+/// The loading level at which blocks tick (vanilla 32).
+const BLOCK_TICKING_LEVEL: i8 = ChunkLoading::FULL_CHUNK_LEVEL - 1;
+
+/// The ticking sets that the tracker writes, the chunks that became block ticking, and the
+/// loading level of a chunk.
 pub(super) struct TickingSets<'a> {
     pub entity: &'a mut FxHashSet<Vector2<i32>>,
     pub block: &'a mut FxHashSet<Vector2<i32>>,
     pub newly_block_ticking: &'a mut Vec<Vector2<i32>>,
+    pub loading_level: &'a dyn Fn(Vector2<i32>) -> i8,
+}
+
+impl TickingSets<'_> {
+    fn insert_block(&mut self, pos: Vector2<i32>) {
+        if self.block.insert(pos) {
+            self.newly_block_ticking.push(pos);
+        }
+    }
 }
 
 /// A source of ticking chunks: the chunks within `radius` are entity ticking, the chunks within
@@ -75,7 +97,7 @@ impl ActiveChunkTracker {
     fn add_entity(&mut self, pos: Vector2<i32>, sets: &mut TickingSets<'_>) {
         let count = self.entity_counts.entry(pos).or_default();
         *count += 1;
-        if *count == 1 {
+        if *count == 1 && (sets.loading_level)(pos) <= ENTITY_TICKING_LEVEL {
             sets.entity.insert(pos);
         }
     }
@@ -94,9 +116,8 @@ impl ActiveChunkTracker {
     fn add_block(&mut self, pos: Vector2<i32>, sets: &mut TickingSets<'_>) {
         let count = self.block_counts.entry(pos).or_default();
         *count += 1;
-        if *count == 1 {
-            sets.block.insert(pos);
-            sets.newly_block_ticking.push(pos);
+        if *count == 1 && (sets.loading_level)(pos) <= BLOCK_TICKING_LEVEL {
+            sets.insert_block(pos);
         }
     }
 
@@ -171,6 +192,32 @@ impl ActiveChunkTracker {
         }
     }
 
+    /// Whether a change of the loading level from `old` to `new` can change a ticking set.
+    pub const fn crosses_ticking_level(old: i8, new: i8) -> bool {
+        (old <= ENTITY_TICKING_LEVEL) != (new <= ENTITY_TICKING_LEVEL)
+            || (old <= BLOCK_TICKING_LEVEL) != (new <= BLOCK_TICKING_LEVEL)
+    }
+
+    /// Applies the loading level changes `changes` (chunk, old level, new level) to the sets.
+    pub fn update_levels(&mut self, changes: &[(Vector2<i32>, i8, i8)], sets: &mut TickingSets<'_>) {
+        for &(pos, _, level) in changes {
+            if self.entity_counts.contains_key(&pos) {
+                if level <= ENTITY_TICKING_LEVEL {
+                    sets.entity.insert(pos);
+                } else {
+                    sets.entity.remove(&pos);
+                }
+            }
+            if self.block_counts.contains_key(&pos) {
+                if level <= BLOCK_TICKING_LEVEL {
+                    sets.insert_block(pos);
+                } else if sets.block.remove(&pos) {
+                    self.loaded_block_ticking_chunks.remove(&pos);
+                }
+            }
+        }
+    }
+
     pub fn forced_chunks_equal(&self, forced_chunks: &FxHashSet<Vector2<i32>>) -> bool {
         self.forced_chunks == *forced_chunks
     }
@@ -217,14 +264,75 @@ mod tests {
         newly_block_ticking: Vec<Vector2<i32>>,
     }
 
+    /// Every chunk is entity ticking by its loading level.
+    const fn ticking(_: Vector2<i32>) -> i8 {
+        ENTITY_TICKING_LEVEL
+    }
+
     impl Sets {
         fn view(&mut self) -> TickingSets<'_> {
+            self.view_at(&ticking)
+        }
+
+        fn view_at<'a>(&'a mut self, level: &'a dyn Fn(Vector2<i32>) -> i8) -> TickingSets<'a> {
             TickingSets {
                 entity: &mut self.entity,
                 block: &mut self.block,
                 newly_block_ticking: &mut self.newly_block_ticking,
+                loading_level: level,
             }
         }
+    }
+
+    /// A loading ticket at the chunk (0, 0) with the level of a player at view distance 2.
+    fn view_distance_2(pos: Vector2<i32>) -> i8 {
+        ENTITY_TICKING_LEVEL - 2 + pos.x.abs().max(pos.y.abs()) as i8
+    }
+
+    /// At simulation distance 4 and view distance 2, vanilla ticks entities to 2 and blocks to 3.
+    #[test]
+    fn the_loading_level_limits_a_simulation_distance_above_the_view_distance() {
+        let mut tracker = ActiveChunkTracker::default();
+        let mut sets = Sets::default();
+
+        tracker.update_player(
+            Uuid::from_u128(1),
+            area(0, 0, 4),
+            &mut sets.view_at(&view_distance_2),
+        );
+
+        assert_eq!(sets.entity.len(), 5 * 5);
+        assert_eq!(sets.block.len(), 7 * 7);
+        assert!(sets.entity.contains(&Vector2::new(2, -2)));
+        assert!(!sets.entity.contains(&Vector2::new(3, 0)));
+        assert!(sets.block.contains(&Vector2::new(3, 3)));
+        assert!(!sets.block.contains(&Vector2::new(4, 0)));
+    }
+
+    /// A level change moves a chunk of the simulation square in and out of the sets.
+    #[test]
+    fn a_loading_level_change_updates_the_sets() {
+        let mut tracker = ActiveChunkTracker::default();
+        let mut sets = Sets::default();
+        tracker.update_player(
+            Uuid::from_u128(1),
+            area(0, 0, 4),
+            &mut sets.view_at(&view_distance_2),
+        );
+        sets.newly_block_ticking.clear();
+        let pos = Vector2::new(4, 0);
+        let full = ChunkLoading::FULL_CHUNK_LEVEL;
+
+        tracker.update_levels(&[(pos, full + 2, ENTITY_TICKING_LEVEL)], &mut sets.view());
+        assert!(sets.entity.contains(&pos) && sets.block.contains(&pos));
+        assert_eq!(sets.newly_block_ticking, [pos]);
+
+        tracker.update_levels(&[(pos, ENTITY_TICKING_LEVEL, full)], &mut sets.view());
+        assert!(!sets.entity.contains(&pos) && !sets.block.contains(&pos));
+
+        let outside = Vector2::new(9, 0);
+        tracker.update_levels(&[(outside, full, ENTITY_TICKING_LEVEL)], &mut sets.view());
+        assert!(!sets.entity.contains(&outside) && !sets.block.contains(&outside));
     }
 
     #[test]

@@ -535,11 +535,8 @@ fn one_event_per_fire_site_player_tick_events() {
 fn item_at(pos: BlockPos) -> Arc<ItemEntity> {
     load(pos);
     let world = support::world();
-    world
-        .forced_chunks
-        .lock()
-        .unwrap()
-        .insert(pos.chunk_position());
+    // The forced ticket makes the chunk entity ticking, so the item ticks.
+    world.set_chunk_forced(pos.chunk_position(), true);
     let entity = Entity::new(
         world.clone(),
         Vector3::new(

@@ -515,6 +515,20 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        // Lock order: `chunk_loading`, then the tracker, then the ticking sets.
+        let mut loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let level_changes = loading.take_level_changes();
+        let loading_level = |pos: Vector2<i32>| {
+            loading
+                .pos_level
+                .get(&pos)
+                .copied()
+                .unwrap_or(ChunkLoading::MAX_LEVEL)
+        };
         let mut tracker = self
             .active_chunk_tracker
             .lock()
@@ -553,6 +567,7 @@ impl World {
                         entity: Arc::make_mut(&mut active_chunks),
                         block: Arc::make_mut(&mut block_ticking_chunks),
                         newly_block_ticking: &mut newly_block_ticking,
+                        loading_level: &loading_level,
                     },
                 );
             }
@@ -570,6 +585,7 @@ impl World {
                     entity: Arc::make_mut(&mut active_chunks),
                     block: Arc::make_mut(&mut block_ticking_chunks),
                     newly_block_ticking: &mut newly_block_ticking,
+                    loading_level: &loading_level,
                 },
             );
         }
@@ -580,6 +596,23 @@ impl World {
                     entity: Arc::make_mut(&mut active_chunks),
                     block: Arc::make_mut(&mut block_ticking_chunks),
                     newly_block_ticking: &mut newly_block_ticking,
+                    loading_level: &loading_level,
+                },
+            );
+        }
+        let ticking_changes: Vec<_> = level_changes
+            .iter()
+            .copied()
+            .filter(|&(_, old, new)| ActiveChunkTracker::crosses_ticking_level(old, new))
+            .collect();
+        if !ticking_changes.is_empty() {
+            tracker.update_levels(
+                &ticking_changes,
+                &mut TickingSets {
+                    entity: Arc::make_mut(&mut active_chunks),
+                    block: Arc::make_mut(&mut block_ticking_chunks),
+                    newly_block_ticking: &mut newly_block_ticking,
+                    loading_level: &loading_level,
                 },
             );
         }
@@ -629,30 +662,21 @@ impl World {
         drop(block_ticking_chunks);
         drop(active_chunks);
         drop(tracker);
-        let full_changes = {
-            let mut loading = self
-                .level
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (pos, old, new) in loading.take_level_changes() {
-                if (old <= ChunkLoading::FULL_CHUNK_LEVEL) != (new <= ChunkLoading::FULL_CHUNK_LEVEL)
-                {
-                    full_changed.insert(pos);
-                }
+        for &(pos, old, new) in &level_changes {
+            if (old <= ChunkLoading::FULL_CHUNK_LEVEL) != (new <= ChunkLoading::FULL_CHUNK_LEVEL) {
+                full_changed.insert(pos);
             }
-            full_changed
-                .into_iter()
-                .map(|pos| {
-                    let full = loading
-                        .pos_level
-                        .get(&pos)
-                        .is_some_and(|&level| level <= ChunkLoading::FULL_CHUNK_LEVEL)
-                        && self.level.is_chunk_loaded(&pos);
-                    (pos, full)
-                })
-                .collect::<Vec<_>>()
-        };
+        }
+        let full_changes: Vec<_> = full_changed
+            .into_iter()
+            .map(|pos| {
+                let full = loading_level(pos) <= ChunkLoading::FULL_CHUNK_LEVEL
+                    && self.level.is_chunk_loaded(&pos);
+                (pos, full)
+            })
+            .collect();
+        // Plugin events fire below: a listener may change a ticket.
+        drop(loading);
         let spawnable_chunks = self.count_natural_spawn_chunks(
             players
                 .iter()
