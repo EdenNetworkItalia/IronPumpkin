@@ -9554,6 +9554,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+        // The forced ticket makes the chunk entity ticking. Not sent, so no generation replaces
+        // the empty chunk.
+        world
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .add_forced_chunk_ticket(chunk);
         world.update_active_chunks();
         world.set_block_state(&near, Block::DIRT.default_state.id, flags);
         world.set_block_state(

@@ -94,10 +94,14 @@ fn bench(c: &mut Criterion) {
         }
     }
     {
+        // A forced chunk ticks by its forced ticket. The ticket starts no generation: the bench
+        // does not send the change to the chunk system.
         let mut forced = world.forced_chunks.lock().unwrap();
+        let mut loading = world.level.chunk_loading.lock().unwrap();
         for x in -RADIUS..=RADIUS {
             for z in -RADIUS..=RADIUS {
                 forced.insert(Vector2::new(x, z));
+                loading.add_forced_chunk_ticket(Vector2::new(x, z));
             }
         }
     }
