@@ -5075,6 +5075,20 @@ impl EntityBase for LivingEntity {
                     }
                 }
 
+                // `Consumable.onConsume`: after the effects, before the stack shrinks.
+                if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+                    self.entity.world.load().emit_game_event_by(
+                        if consumable.animation == ConsumeAnimation::Drink {
+                            pumpkin_data::game_event::GameEvent::Drink
+                        } else {
+                            pumpkin_data::game_event::GameEvent::Eat
+                        }
+                        .name(),
+                        self.entity.pos.load(),
+                        &self.entity,
+                    );
+                }
+
                 if let Some(player) = caller.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {

@@ -247,6 +247,11 @@ impl Mob for WitchEntity {
                         None,
                         None,
                     );
+                    world.emit_game_event_by(
+                        pumpkin_data::game_event::GameEvent::Drink.name(),
+                        entity.pos.load(),
+                        entity,
+                    );
                 }
             }
         } else {

@@ -372,3 +372,32 @@ fn a_chest_vehicle_emits_container_close_with_the_viewer() {
         );
     }
 }
+
+/// A mob that finishes eating or drinking emits `eat` or `drink` with itself as the cause
+/// (`Consumable.onConsume`: `DRINK` for the drink animation, else `EAT`).
+#[test]
+fn a_consumed_item_emits_eat_or_drink() {
+    let _serial = support::serial();
+    let world = support::world();
+    place(&world, BlockPos::new(32_800, 99, 0), &Block::STONE);
+
+    for (index, (item, key)) in [(&Item::APPLE, "eat"), (&Item::POTION, "drink")]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 32_800.0 + 10.0 * index as f64;
+        let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+        let id = pig.get_entity().entity_id;
+        let living = pig.get_living_entity().unwrap();
+        living.set_active_hand(Hand::Right, ItemStack::new(1, item), 1);
+        let seen = watch(x);
+
+        pig.tick(pig.as_ref(), support::server());
+
+        let consumed: Vec<_> = taken(&seen)
+            .into_iter()
+            .filter(|(event, ..)| event == key)
+            .collect();
+        assert_eq!(consumed, [(key.to_owned(), Some(id), None)]);
+    }
+}
