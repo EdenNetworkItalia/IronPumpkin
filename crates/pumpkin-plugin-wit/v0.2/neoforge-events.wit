@@ -1038,4 +1038,19 @@ interface neoforge-events {
         /// The stack that the slot holds now.
         to: item-stack,
     }
+
+    /// NeoForge `Player.BedSleepingProblem`: why a sleeper cannot sleep.
+    record bed-sleeping-problem {
+        message: option<text-component>,
+    }
+
+    /// NeoForge `CanContinueSleepingEvent`: the game checks whether a sleeping entity may go on
+    /// sleeping. `problem` is `other-problem` (no message) when the bed is gone or the bed rule
+    /// of the level no longer allows sleep, and none otherwise. Settable: `may-continue-sleeping`,
+    /// which starts as true when there is no problem. The entity wakes up when it is false.
+    record can-continue-sleeping-event-data {
+        entity: entity,
+        problem: option<bed-sleeping-problem>,
+        may-continue-sleeping: bool,
+    }
 }

@@ -35,8 +35,8 @@ use pumpkin_core::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
         events::entity::EntityRegainHealthEvent,
         living::{
-            EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
-            LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+            CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
+            LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
             LivingEntityUseItemEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
             LivingEntityUseItemEventTick, LivingEventLivingJumpEvent,
             LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
@@ -1163,4 +1163,115 @@ fn change_a_settable_field_living_get_projectile_event_of_a_crossbow() {
 
     assert_eq!(entries(&seen), ["crossbow arrow"]);
     assert_eq!(inventory.get_stack(1).item_count, 4);
+}
+
+/// Puts a bed at `pos` and lets `player` sleep in it, at night.
+fn sleep_in_a_bed(player: &Arc<Player>, pos: BlockPos) {
+    load(pos);
+    let world = support::world();
+    world.set_block_state(&pos, Block::RED_BED.default_state.id, BlockFlags::empty());
+    set_time_of_day(NIGHT);
+    player.sleep(pos);
+    assert!(player.is_sleeping());
+}
+
+const DAY: i64 = 1000;
+const NIGHT: i64 = 18000;
+
+fn set_time_of_day(time: i64) {
+    support::world().level_time.lock().unwrap().time_of_day = time;
+}
+
+/// `Player.tick` of vanilla wakes a sleeping player when the bed rule of the level no longer
+/// allows sleep (the day), and asks `CanContinueSleepingEvent` first with the problem
+/// `OTHER_PROBLEM`; with no problem (the night) the event still fires and the player sleeps on.
+#[test]
+fn a_sleeping_player_wakes_at_day_and_a_handler_can_keep_it_asleep() {
+    let _serial = support::serial();
+    let player = player_at("DaySleeper", 400.5);
+    let player_id = player.entity_id();
+    let seen = log();
+    let sink = seen.clone();
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keeping = keep.clone();
+    on::<CanContinueSleepingEvent, _>(move |event| {
+        if id(&event.entity) == player_id {
+            push(
+                &sink,
+                format!(
+                    "problem {} continue {}",
+                    event.problem.is_some(),
+                    event.may_continue_sleeping
+                ),
+            );
+            if keeping.load(Ordering::Relaxed) {
+                event.may_continue_sleeping = true;
+            }
+        }
+    });
+    sleep_in_a_bed(&player, BlockPos::new(400, 100, 0));
+
+    // At night both vanilla checks fire, the bed rule check of `Player.tick` and the bed check of
+    // `LivingEntity.tick`, and neither has a problem.
+    player.tick(support::server());
+    assert!(player.is_sleeping());
+    assert_eq!(
+        entries(&seen),
+        ["problem false continue true", "problem false continue true"]
+    );
+
+    // At day with a handler that keeps the player asleep.
+    set_time_of_day(DAY);
+    keep.store(true, Ordering::Relaxed);
+    player.tick(support::server());
+    assert!(player.is_sleeping());
+
+    // At day with no handler decision: the player wakes up, so the bed check does not fire.
+    keep.store(false, Ordering::Relaxed);
+    player.tick(support::server());
+    assert!(!player.is_sleeping());
+    let problems: Vec<String> = entries(&seen)
+        .into_iter()
+        .filter(|entry| entry.starts_with("problem true"))
+        .collect();
+    assert_eq!(
+        problems,
+        ["problem true continue false", "problem true continue false"]
+    );
+    set_time_of_day(NIGHT);
+}
+
+/// `LivingEntity.tick` of vanilla wakes a sleeper whose bed is gone (`checkBedExists`), and the
+/// event can keep it asleep.
+#[test]
+fn a_sleeping_player_wakes_when_the_bed_is_gone_unless_a_handler_keeps_it() {
+    let _serial = support::serial();
+    let player = player_at("BedlessSleeper", 416.5);
+    let player_id = player.entity_id();
+    let seen = log();
+    let sink = seen.clone();
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keeping = keep.clone();
+    on::<CanContinueSleepingEvent, _>(move |event| {
+        if id(&event.entity) == player_id && event.problem.is_some() {
+            push(&sink, "problem");
+            event.may_continue_sleeping = keeping.load(Ordering::Relaxed);
+        }
+    });
+    let pos = BlockPos::new(416, 100, 0);
+    sleep_in_a_bed(&player, pos);
+    support::world().set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+
+    keep.store(true, Ordering::Relaxed);
+    player
+        .living_entity
+        .tick(player.as_ref(), support::server());
+    assert!(player.is_sleeping());
+
+    keep.store(false, Ordering::Relaxed);
+    player
+        .living_entity
+        .tick(player.as_ref(), support::server());
+    assert!(!player.is_sleeping());
+    assert_eq!(entries(&seen), ["problem", "problem"]);
 }

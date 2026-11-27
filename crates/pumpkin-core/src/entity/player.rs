@@ -2764,6 +2764,47 @@ impl Player {
         self.sleeping_bed_pos.store(None);
     }
 
+    /// Whether `block` is a bed that a player sleeps in.
+    fn is_bed(block: &Block) -> bool {
+        block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS)
+    }
+
+    /// The bed rule check of vanilla `Player.tick` while the player sleeps: when the bed rule of
+    /// the level no longer allows sleep (the day), the player wakes up, unless a handler of
+    /// `CanContinueSleepingEvent` lets it sleep on.
+    fn wake_when_the_bed_rule_ends_sleep(&self) {
+        if !self.is_sleeping() {
+            return;
+        }
+        let world = self.world();
+        let in_block = world.get_block(&self.living_entity.entity.block_pos.load());
+        if !Self::is_bed(in_block) {
+            return;
+        }
+        let can_sleep = world.dimension.bed_rule.can_sleep(world.is_dark_outside());
+        if !crate::plugin::living_events::can_continue_sleeping(&self.living_entity, can_sleep) {
+            self.wake_up();
+        }
+    }
+
+    /// The bed check of vanilla `LivingEntity.tick` while the entity sleeps: a player that
+    /// cannot interact with the level or whose bed is gone wakes up (`stopSleeping`, which resets
+    /// the sleep timer), unless a handler of `CanContinueSleepingEvent` lets it sleep on.
+    pub(crate) fn wake_when_the_bed_is_gone(&self) {
+        let Some(bed_pos) = self.sleeping_bed_pos.load() else {
+            return;
+        };
+        let can_interact = self.living_entity.is_alive() && !self.is_spectator();
+        let wakes = !can_interact || {
+            let has_bed = Self::is_bed(self.world().get_block(&bed_pos));
+            !crate::plugin::living_events::can_continue_sleeping(&self.living_entity, has_bed)
+        };
+        if wakes {
+            self.wake_up();
+            self.sleeping_since.store(None);
+        }
+    }
+
     #[must_use]
     pub fn get_sleep_timer(&self) -> u8 {
         self.sleeping_since.load().unwrap_or(0)
@@ -3237,6 +3278,7 @@ impl Player {
             client.tick_network_latency(self);
         }
         self.tick_shoulders();
+        self.wake_when_the_bed_rule_ends_sleep();
 
         if self.is_spectator() {
             self.living_entity

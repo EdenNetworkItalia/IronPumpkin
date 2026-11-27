@@ -4889,6 +4889,9 @@ impl EntityBase for LivingEntity {
             self.set_stinger_count(stinger_count - 1);
         }
         self.detect_equipment_updates(caller);
+        if let Some(player) = caller.get_player() {
+            player.wake_when_the_bed_is_gone();
+        }
 
         // Only tick movement if the entity is alive. This prevents a dead "corpse"
         // from continuing to be simulated (accumulating fall_distance/velocity).

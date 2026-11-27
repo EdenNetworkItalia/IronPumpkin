@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 509 | 509 | 0 | 0 | 0 | 417 | 97 |
-| Inventory, planned | 438 | 433 | 3 | 2 | 0 | 286 | 15 |
+| Inventory, supported | 510 | 510 | 0 | 0 | 0 | 418 | 97 |
+| Inventory, planned | 437 | 432 | 3 | 2 | 0 | 285 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -241,7 +241,7 @@ How to read it:
 | `MobSplitEvent` | 1 | event class | `pumpkin_core::plugin::level::MobSplitEvent` | supported |
 | `AdvancementEvent.AdvancementProgressEvent` | 1 | event class | `event-bus.event::advancement-event-advancement-progress-event` | planned |
 | `ArrowNockEvent` | 1 | event class | `pumpkin_core::plugin::player::ArrowNockEvent` (a set `action` stops the draw) | supported |
-| `CanContinueSleepingEvent` | 1 | event class | `event-bus.event::can-continue-sleeping-event` | planned |
+| `CanContinueSleepingEvent` | 1 | event class | `event-bus.event::can-continue-sleeping-event` | supported |
 | `CanPlayerSleepEvent` | 1 | event class | `event-bus.event::can-player-sleep-event` | supported |
 | `ItemFishedEvent` | 1 | event class | `event-bus.event::item-fished-event` | supported |
 | `PlayerEvent.LoadFromFile` | 1 | event class | `pumpkin_core::plugin::player::PlayerEventLoadFromFile` | supported |

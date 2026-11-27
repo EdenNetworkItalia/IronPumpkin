@@ -338,7 +338,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 
 | Family | Rows | Supported | Planned | Client-only | Not supported |
 |:--|:--|:--|:--|:--|:--|
-| Events, server and common | 283 | 227 | 35 | 1 | 20 |
+| Events, server and common | 283 | 228 | 34 | 1 | 20 |
 | Events, client | 189 | 0 | 0 | 189 | 0 |
 | Registries | 150 | 37 | 99 | 0 | 14 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
@@ -351,7 +351,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 | Extension interfaces | 373 | 12 | 253 | 27 | 81 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
 | Other server-side packages | 87 | 18 | 28 | 0 | 41 |
-| Total | 1408 | 509 | 438 | 237 | 224 |
+| Total | 1408 | 510 | 437 | 237 | 224 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -507,7 +507,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | MobSplitEvent | game | both | yes | - | supported | `MobSplitEvent` | fired in `entity/mob/slime.rs` for a dead slime or magma cube before the children spawn; `children` is settable, and the server spawns only new entities of the list; a cancel spawns no child; Pumpkin's `SlimeSplitEvent` still fires nowhere; tests `change_a_settable_field_mob_split_event`, `cancel_mob_split_event`; WIT v0.2, where a handler keeps a subset of the children |
 | SpawnClusterSizeEvent | game | both | no | - | supported | `SpawnClusterSizeEvent` | fired in `spawn_category_for_position` after each natural spawn, with the mob and the limit per chunk of its type (vanilla `getMaxSpawnClusterSize`); `size` is settable; gap: the mob is not in the world yet, because the natural spawner of Pumpkin adds the pack after the loop, where vanilla fires after `addFreshEntityWithPassengers`; test `change_a_settable_field_spawn_cluster_size_event`; WIT v0.2 |
 
-#### `event.entity.player` (68: 56 supported, 7 planned, 5 not supported)
+#### `event.entity.player` (68: 57 supported, 6 planned, 5 not supported)
 
 | Event | Bus | Side | Cancel | Result | Status | Pumpkin event or concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|:--|
@@ -521,7 +521,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | ArrowNockEvent | game | both | yes | setAction(InteractionResult) | supported | `ArrowNockEvent` | fired in the bow `normal_use`; a cancel or a set `action` stops the draw, Pumpkin's item use returns no result; WIT v0.2, test `a_plugin_sets_the_action_of_a_nock_and_the_charge_of_a_loose` (`crates/pumpkin-wasm-host-v0_2/tests`); test `cancel_arrow_nock_event` |
 | AttackEntityEvent | game | both | yes | - | supported | `EntityDamageByEntityEvent` | fired in `entity/living.rs`; WIT v0.2; fires later, after the damage is computed |
 | BonemealEvent | game | both | yes | - | supported | `BlockFertilizeEvent` | fired in `block/registry.rs`; WIT v0.2 |
-| CanContinueSleepingEvent | game | both | no | - | planned | sleep checks in the `Player` tick | `Player::tick` has no check that wakes a sleeping player (vanilla `Player.tick` wakes the player at day, `LivingEntity.tick` when the bed is gone), so there is no decision for the event to change |
+| CanContinueSleepingEvent | game | both | no | - | supported | `CanContinueSleepingEvent` (`pumpkin_core::plugin::living`) | fired by `Player::wake_when_the_bed_rule_ends_sleep` (vanilla `Player.tick`, each tick that a player sleeps in a bed block: the problem is `OTHER_PROBLEM` when the bed rule of the level does not allow sleep, as at day) and by `Player::wake_when_the_bed_is_gone` (vanilla `LivingEntity.tick`, `checkBedExists`: `OTHER_PROBLEM` when the block of the bed is no bed) and by the villager tick (`check_bed_exists`); no lock is held at the fires; `may_continue_sleeping` is settable and a false value wakes the entity (`wake_up`, and the bed check also clears the sleep timer as `stopSleeping` does); gap: Pumpkin has one bed rule per dimension for all beds, where vanilla reads an environment attribute per bed block, and `BedSleepingProblem` has the message only; tests `a_sleeping_player_wakes_at_day_and_a_handler_can_keep_it_asleep`, `a_sleeping_player_wakes_when_the_bed_is_gone_unless_a_handler_keeps_it`; WIT v0.2, test `a_plugin_keeps_a_sleeper_asleep_after_a_problem` (`crates/pumpkin-wasm-host-v0_2/tests`) |
 | CanPlayerSleepEvent | game | server | no | - | supported | `PlayerBedEnterEvent` | fired in `block/blocks/bed.rs`, `block/blocks/straw_bed.rs`; WIT v0.2 |
 | ClientInformationUpdatedEvent | game | server | no | - | supported | `ClientInformationUpdatedEvent` | fired in `net/java/play/client_information.rs` after the settings are stored; Java only; WIT v0.2, test `a_plugin_reads_a_trade_and_the_client_information` (`crates/pumpkin-wasm-host-v0_2/tests`); test `one_event_per_fire_site_client_information_updated_event` |
 | CriticalHitEvent | game | both | no | - | supported | `CriticalHitEvent` | fired in `Player::attack`; `critical_hit`, `damage_multiplier`, `disable_sweep` written back; the sprint knockback and the mace smash keep the vanilla attack type, only the sound and the particle follow the event; Pumpkin's `AttackType::new` never marks a falling mace hit critical (vanilla does), so `vanilla_critical` is `false` there; WIT v0.2, test `a_plugin_changes_a_critical_hit_and_stops_a_sweep` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `change_a_settable_field_critical_hit_event`, `forced_critical_hit_keeps_the_sprint_knockback_and_the_mace_smash` |

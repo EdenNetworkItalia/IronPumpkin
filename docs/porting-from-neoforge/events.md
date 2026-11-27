@@ -286,8 +286,9 @@ The package `event.entity.player` maps to `ironpumpkin_mods::event::player`. A n
 | `PlayerInteractEvent.RightClickItem` | `PlayerInteractEvent` with the action right click air | Fires before every item use with a non-empty hand, whatever the player looks at, but not while the item is on cooldown. A cancel skips the use and ends it with `cancellation_result`. |
 | `UseItemOnBlockEvent` | the same name | Fires once per phase that runs (`phase`: `ItemBeforeBlock`, `Block`, `ItemAfterBlock`). A cancel skips the phase and gives `cancellation_result`, `TryWithEmptyHand` by default. |
 | `PlayerContainerEvent` | `PlayerContainerEvent` | A concrete parent: register a `ParentEventHandler` with `register_parent_event` to get `InventoryOpenEvent` and `InventoryCloseEvent`. |
+| `CanContinueSleepingEvent` | `living::CanContinueSleepingEvent` | Fires each tick that a player sleeps in a bed block (the problem is `OTHER_PROBLEM` when the bed rule of the level does not allow sleep, as at day), and from the living tick when the bed is gone, also for a villager. `may_continue_sleeping` is settable: false wakes the entity. `problem` carries the message only. |
 
-`PlayerEvent` and the other abstract classes have no struct, as NeoForge rejects a listener on an abstract event. `PlayerEvent.Clone` stays planned: Pumpkin keeps the same `Player` across a respawn, so there is no old player to copy from. `CanContinueSleepingEvent`, `PlayerNegotiationEvent` and `AdvancementEvent.AdvancementProgressEvent` stay planned too; the mapping table gives the reason. `PermissionsChangedEvent` is in [the server section](#the-server-data-pack-and-command-events).
+`PlayerEvent` and the other abstract classes have no struct, as NeoForge rejects a listener on an abstract event. `PlayerEvent.Clone` stays planned: Pumpkin keeps the same `Player` across a respawn, so there is no old player to copy from. `PlayerNegotiationEvent` and `AdvancementEvent.AdvancementProgressEvent` stay planned too; the mapping table gives the reason. `PermissionsChangedEvent` is in [the server section](#the-server-data-pack-and-command-events).
 
 ## The level and block events
 

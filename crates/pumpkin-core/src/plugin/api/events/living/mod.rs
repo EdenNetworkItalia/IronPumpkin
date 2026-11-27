@@ -16,6 +16,7 @@ use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
 };
 
 use crate::entity::{EntityBase, player::Player};
@@ -622,6 +623,45 @@ impl LivingEquipmentChangeEvent {
             slot,
             from,
             to,
+        }
+    }
+}
+
+/// Why a sleeper cannot sleep, `NeoForge` `Player.BedSleepingProblem`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BedSleepingProblem {
+    /// The message that vanilla shows the player, `None` for no message.
+    pub message: Option<TextComponent>,
+}
+
+impl BedSleepingProblem {
+    /// `BedSleepingProblem.OTHER_PROBLEM`: the problem that the wake checks of the server fire.
+    pub const OTHER_PROBLEM: Self = Self { message: None };
+}
+
+/// Fires when the game checks whether a sleeping living entity may go on sleeping.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.player.CanContinueSleepingEvent`, fired by
+/// `EventHooks.canEntityContinueSleeping` from `Player.tick` while the player sleeps (the problem
+/// is `OTHER_PROBLEM` when the bed rule of the level no longer allows sleep, as at day, else none)
+/// and from `LivingEntity.checkBedExists` in the living tick (the problem is `OTHER_PROBLEM` when
+/// the bed is gone). `may_continue_sleeping` starts as `problem.is_none()` and is settable; when
+/// it is false after the handlers, the entity wakes up. It has no cancel.
+#[derive(Event, Clone)]
+pub struct CanContinueSleepingEvent {
+    pub entity: Arc<dyn EntityBase>,
+    pub problem: Option<BedSleepingProblem>,
+    pub may_continue_sleeping: bool,
+}
+
+impl CanContinueSleepingEvent {
+    #[must_use]
+    pub const fn new(entity: Arc<dyn EntityBase>, problem: Option<BedSleepingProblem>) -> Self {
+        let may_continue_sleeping = problem.is_none();
+        Self {
+            entity,
+            problem,
+            may_continue_sleeping,
         }
     }
 }

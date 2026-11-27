@@ -1756,7 +1756,8 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
             | EventType::LivingConversionEventPost
             | EventType::EffectParticleModificationEvent
             | EventType::MobEffectEventApplicable
-            | EventType::LivingEquipmentChangeEvent) => {
+            | EventType::LivingEquipmentChangeEvent
+            | EventType::CanContinueSleepingEvent) => {
                 crate::events::neoforge_living::register_neoforge_living_event(
                     ctx, &handler, priority, blocking, event_type,
                 );

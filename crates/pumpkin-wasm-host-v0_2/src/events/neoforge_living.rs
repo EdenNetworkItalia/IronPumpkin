@@ -9,12 +9,13 @@ use std::sync::Arc;
 use pumpkin_core::plugin::{
     Context, EventPriority,
     living::{
-        DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-        LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
-        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
-        LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
+        CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
+        LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
+        LivingDestroyBlockEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
+        LivingEntityUseItemEventStop, LivingEntityUseItemEventTick, LivingEquipmentChangeEvent,
+        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
+        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+        MobEffectEventApplicable, MobEffectEventApplicableResult,
     },
 };
 use pumpkin_data::{item_stack::ItemStack, potion::Effect};
@@ -28,6 +29,7 @@ use crate::{
     pumpkin::plugin::{
         event::{Event, EventType},
         neoforge_events::{
+            BedSleepingProblem as WitBedSleepingProblem, CanContinueSleepingEventData,
             DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,
             EffectParticleModificationEventData, LivingConversionEventPostData,
             LivingDamageEventPostData, LivingDamageEventPreData, LivingDestroyBlockEventData,
@@ -391,6 +393,21 @@ living_event!(
 );
 
 living_event!(
+    CanContinueSleepingEvent,
+    CanContinueSleepingEvent,
+    |this, state| CanContinueSleepingEventData {
+        entity: add(state, this.entity.clone()),
+        problem: this.problem.as_ref().map(|problem| WitBedSleepingProblem {
+            message: problem.message.clone().map(|message| add(state, message)),
+        }),
+        may_continue_sleeping: this.may_continue_sleeping,
+    },
+    |target, data| {
+        target.may_continue_sleeping = data.may_continue_sleeping;
+    }
+);
+
+living_event!(
     EffectParticleModificationEvent,
     EffectParticleModificationEvent,
     |this, state| EffectParticleModificationEventData {
@@ -467,6 +484,16 @@ pub(super) fn cleanup_neoforge_living_event(event: &Event, state: &mut PluginHos
         Event::LivingConversionEventPost(data) => {
             discard(state, &data.entity);
             discard(state, &data.outcome);
+        }
+        Event::CanContinueSleepingEvent(data) => {
+            discard(state, &data.entity);
+            if let Some(message) = data
+                .problem
+                .as_ref()
+                .and_then(|problem| problem.message.as_ref())
+            {
+                discard(state, message);
+            }
         }
         Event::LivingEquipmentChangeEvent(data) => {
             discard(state, &data.entity);
@@ -556,6 +583,9 @@ pub fn register_neoforge_living_event(
         }
         EventType::MobEffectEventApplicable => {
             on::<MobEffectEventApplicable>(ctx, handler, priority, blocking);
+        }
+        EventType::CanContinueSleepingEvent => {
+            on::<CanContinueSleepingEvent>(ctx, handler, priority, blocking);
         }
         EventType::LivingEquipmentChangeEvent => {
             on::<LivingEquipmentChangeEvent>(ctx, handler, priority, blocking);

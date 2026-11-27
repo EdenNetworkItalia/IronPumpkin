@@ -20,8 +20,9 @@ use crate::entity::{EntityBase, living::LivingEntity, player::Player};
 use crate::plugin::api::events::{
     Payload,
     living::{
-        DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        BedSleepingProblem, CanContinueSleepingEvent, DamageSource,
+        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
+        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
         LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
         LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
@@ -480,4 +481,16 @@ pub fn equipment_change(
     let _ = fire(&living.entity, |entity| {
         LivingEquipmentChangeEvent::new(entity, slot.clone(), from.clone(), to.clone())
     });
+}
+
+/// Fires `CanContinueSleepingEvent` for a sleeping `living` and returns whether it may go on
+/// sleeping. `vanilla` is the vanilla answer: `false` is the problem `OTHER_PROBLEM`.
+pub fn can_continue_sleeping(living: &LivingEntity, vanilla: bool) -> bool {
+    fire(&living.entity, |entity| {
+        CanContinueSleepingEvent::new(
+            entity,
+            (!vanilla).then_some(BedSleepingProblem::OTHER_PROBLEM),
+        )
+    })
+    .map_or(vanilla, |event| event.may_continue_sleeping)
 }

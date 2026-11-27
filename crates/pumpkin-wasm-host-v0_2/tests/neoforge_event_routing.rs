@@ -25,8 +25,8 @@ use pumpkin_core::plugin::{
         PlayerTickEventPre,
     },
     living::{
-        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
-        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
+        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
         LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
         LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
@@ -310,7 +310,7 @@ fn each_player_event_type_registers_its_own_event() {
 
 #[test]
 fn each_living_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 18] = [
+    let cases: [(EventType, Listens); 19] = [
         (
             EventType::LivingDamageEventPre,
             listens::<LivingDamageEventPre>,
@@ -376,6 +376,10 @@ fn each_living_event_type_registers_its_own_event() {
         (
             EventType::LivingEquipmentChangeEvent,
             listens::<LivingEquipmentChangeEvent>,
+        ),
+        (
+            EventType::CanContinueSleepingEvent,
+            listens::<CanContinueSleepingEvent>,
         ),
     ];
     assert_each_registers_its_own_event(

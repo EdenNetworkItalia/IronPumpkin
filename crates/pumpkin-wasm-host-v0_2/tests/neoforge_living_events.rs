@@ -21,8 +21,9 @@ use pumpkin_core::{
     entity::{EntityBase, r#type::from_type},
     plugin::EventPriority,
     plugin::living::{
-        DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        BedSleepingProblem, CanContinueSleepingEvent, DamageReductions, DamageSource,
+        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
+        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
         LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
         LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
@@ -556,4 +557,39 @@ fn a_plugin_reads_the_slot_and_the_stacks_of_an_equipment_change() {
             ItemStack::new(1, &Item::IRON_CHESTPLATE),
         ),
     );
+}
+
+#[test]
+fn a_plugin_keeps_a_sleeper_asleep_after_a_problem() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let zombie_id = id(&zombie);
+    let sleep = plugin::<CanContinueSleepingEvent, _>(move |event, state| {
+        let Event::CanContinueSleepingEvent(data) = event else {
+            panic!("expected can continue sleeping");
+        };
+        assert_eq!(
+            resource(state, &data.entity).get_entity().entity_id,
+            zombie_id
+        );
+        let problem = data.problem.as_ref().expect("a problem");
+        assert!(problem.message.is_none());
+        assert!(!data.may_continue_sleeping);
+        data.may_continue_sleeping = true;
+    });
+    let event = fire(
+        &sleep,
+        CanContinueSleepingEvent::new(zombie.clone(), Some(BedSleepingProblem::OTHER_PROBLEM)),
+    );
+    assert!(event.may_continue_sleeping);
+
+    // With no problem the event starts as "may continue", and a plugin that does not write
+    // back keeps the native value.
+    let quiet = plugin::<CanContinueSleepingEvent, _>(|event, _state| {
+        let Event::CanContinueSleepingEvent(data) = event else {
+            panic!("expected can continue sleeping");
+        };
+        assert!(data.problem.is_none());
+        assert!(data.may_continue_sleeping);
+    });
+    assert!(fire(&quiet, CanContinueSleepingEvent::new(zombie, None)).may_continue_sleeping);
 }
