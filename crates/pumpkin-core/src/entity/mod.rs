@@ -5734,7 +5734,7 @@ impl Entity {
         );
         passenger_entity.send_bedrock_actor_data(&rider_meta);
 
-        passengers.push(passenger);
+        passengers.push(passenger.clone());
         let link_type = if passengers.len() == 1 { 1 } else { 2 };
 
         let passenger_ids: Vec<VarInt> = passengers
@@ -5742,6 +5742,13 @@ impl Entity {
             .map(|p| VarInt(p.get_entity().entity_id))
             .collect();
         drop(passengers);
+
+        // `Entity.startRiding`: the passenger causes the event, at the position of the vehicle.
+        self.world.load().emit_game_event_with_context(
+            GameEvent::EntityMount.name(),
+            self.pos.load(),
+            &crate::world::game_event::GameEventContext::of_owner(&passenger),
+        );
 
         let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
@@ -5805,7 +5812,25 @@ impl Entity {
         }
     }
 
+    /// `Entity.removeVehicle`: the event happens unless the passenger leaves the world to be
+    /// saved, which is a removal that keeps it.
+    fn emit_dismount(&self, passenger: &Arc<dyn EntityBase>) {
+        if passenger
+            .get_entity()
+            .removal_reason
+            .load()
+            .is_none_or(|reason| reason.should_destroy())
+        {
+            self.world.load().emit_game_event_with_context(
+                GameEvent::EntityDismount.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::of_owner(passenger),
+            );
+        }
+    }
+
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
+        let mut removed = None;
         let mut passengers = self
             .passengers
             .lock()
@@ -5820,6 +5845,7 @@ impl Entity {
                 .vehicle
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            removed = Some(passenger);
         }
 
         let passenger_ids: Vec<VarInt> = passengers
@@ -5827,6 +5853,9 @@ impl Entity {
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
             .collect();
         drop(passengers);
+        if let Some(passenger) = removed {
+            self.emit_dismount(&passenger);
+        }
 
         let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
@@ -5937,7 +5966,7 @@ impl Entity {
 
             // Vanilla: ridingCooldown = 60 (prevents immediate re-mount)
             passenger_entity.riding_cooldown.store(60, Relaxed);
-            // TODO: world.emitGameEvent(passenger, GameEvent.ENTITY_DISMOUNT, vehicle.pos)
+            self.emit_dismount(&passenger);
 
             passenger_entity
                 .bedrock_flags

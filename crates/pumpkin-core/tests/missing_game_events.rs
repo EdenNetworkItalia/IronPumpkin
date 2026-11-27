@@ -401,3 +401,29 @@ fn a_consumed_item_emits_eat_or_drink() {
         assert_eq!(consumed, [(key.to_owned(), Some(id), None)]);
     }
 }
+
+/// A passenger that mounts a vehicle emits `entity_mount` at the vehicle, and one that leaves it
+/// emits `entity_dismount`, with the passenger as the cause (`startRiding`, `removeVehicle`).
+#[test]
+fn a_rider_emits_entity_mount_and_entity_dismount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_900.0;
+    place(&world, BlockPos::new(32_900, 99, 0), &Block::STONE);
+    let boat = spawn(&world, &EntityType::OAK_BOAT, Vector3::new(x, 100.0, 0.5));
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let pig_id = pig.get_entity().entity_id;
+    let seen = watch(x);
+
+    boat.get_entity().add_passenger(boat.clone(), pig.clone());
+    assert_eq!(
+        taken(&seen),
+        [("entity_mount".to_owned(), Some(pig_id), None)]
+    );
+
+    boat.get_entity().remove_passenger(pig_id);
+    assert_eq!(
+        taken(&seen),
+        [("entity_dismount".to_owned(), Some(pig_id), None)]
+    );
+}
