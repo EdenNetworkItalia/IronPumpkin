@@ -714,3 +714,97 @@ fn gamemode_changes_during_moves_leave_no_watched_chunk_after_the_player_leaves(
         sleep(Duration::from_millis(20));
     }
 }
+
+/// The player path and the full chunk path read the same entity chunk at once: one disk read,
+/// one chunk, and one loader that makes it live.
+#[test]
+fn two_reads_of_one_entity_chunk_share_one_chunk() {
+    let _serial = support::serial();
+    let world = world();
+    let chunk = Vector2::new(700, -700);
+    save_pig(&world, chunk);
+
+    let mut first = world.level.receive_entity_chunks(vec![chunk]);
+    let mut second = world.level.receive_entity_chunks(vec![chunk]);
+    let (first, second) = support::RUNTIME.block_on(async {
+        let first = first.recv().await.unwrap();
+        let second = second.recv().await.unwrap();
+        (first, second)
+    });
+
+    assert!(
+        Arc::ptr_eq(&first.0.upgrade().unwrap(), &second.0.upgrade().unwrap()),
+        "two reads made two copies of one entity chunk"
+    );
+    assert_eq!(
+        u8::from(first.1) + u8::from(second.1),
+        1,
+        "not exactly one read is the first load"
+    );
+}
+
+/// Two loaders that add the same entity on two threads keep one live copy.
+#[test]
+fn concurrent_adds_of_one_entity_keep_one_copy() {
+    let _serial = support::serial();
+    let world = world();
+    let position = Vector3::new(8.0, 200.0, 8.0);
+    let mut duplicated = 0;
+    for _ in 0..50 {
+        let uuid = uuid::Uuid::new_v4();
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let adders: Vec<_> = (0..8)
+            .map(|_| {
+                let world = world.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let pig = from_type(&EntityType::PIG, position, &world, uuid);
+                    barrier.wait();
+                    world.add_entity_silent(pig);
+                })
+            })
+            .collect();
+        for adder in adders {
+            adder.join().unwrap();
+        }
+        let copies: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .cloned()
+            .collect();
+        if copies.len() > 1 {
+            duplicated += 1;
+        }
+        for copy in copies {
+            world.remove_entity(copy.as_ref());
+        }
+    }
+    assert_eq!(duplicated, 0, "an entity was live twice");
+}
+
+/// A record that loads while its entity is live adds no copy and returns none, so the vehicle
+/// restore of the loader cannot seat a player on an entity outside the world.
+#[test]
+fn a_record_of_a_live_entity_loads_no_copy() {
+    let _serial = support::serial();
+    let world = world();
+    let pig = from_type(
+        &EntityType::PIG,
+        Vector3::new(8.0, 200.0, 8.0),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let mut record = pumpkin_nbt::compound::NbtCompound::new();
+    pig.write_nbt(&mut record);
+
+    let first = world.load_chunk_entity(&record);
+    let second = world.load_chunk_entity(&record);
+
+    assert_eq!(first.len(), 1);
+    assert!(second.is_empty(), "the copy that stayed out came back");
+    for entity in first {
+        world.remove_entity(entity.as_ref());
+    }
+}

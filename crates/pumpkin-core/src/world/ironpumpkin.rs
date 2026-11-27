@@ -87,10 +87,12 @@ impl World {
                 continue;
             }
 
-            // UUID-dedupes if another watcher already loaded this entity.
-            // Tracker owns pairing (spawn packets + vehicle restore).
-            self.add_entity_silent(entity.clone());
-            loaded.push(entity);
+            // UUID-dedupes if another watcher already loaded this entity. Only the entities that
+            // joined are returned, so a vehicle restore never seats a player on a copy that is
+            // not in the world. Tracker owns pairing (spawn packets + vehicle restore).
+            if self.add_entity_silent(entity.clone()) {
+                loaded.push(entity);
+            }
         }
         loaded
     }

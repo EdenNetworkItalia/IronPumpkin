@@ -112,6 +112,9 @@ pub struct Level {
     pub autosave_ticks: u64,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
+    /// The entity chunks that a disk read fetches now, with the fetches that wait for it: one
+    /// read per chunk, so all loaders get the same chunk.
+    pending_entity_loads: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -350,6 +353,7 @@ impl Level {
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
+            pending_entity_loads: Arc::new(DashMap::new()),
             level_channel: level_channel.clone(),
             thread_tracker,
             chunk_listener: listener.clone(),
@@ -388,7 +392,12 @@ impl Level {
             dirty: AtomicBool::new(false),
         });
 
-        self.loaded_entity_chunks.insert(pos, arc_chunk.clone());
+        // A disk read of the same chunk may have finished meanwhile: keep its chunk.
+        let arc_chunk = self
+            .loaded_entity_chunks
+            .entry(pos)
+            .or_insert(arc_chunk)
+            .clone();
 
         if let Some((_, waiters)) = self.pending_entity_generations.remove(&pos) {
             for tx in waiters {
@@ -825,16 +834,36 @@ impl Level {
             let cancel_notifier = level.cancel_token.cancelled();
 
             let fetch_task = async {
-                let to_fetch: Vec<_> = chunks
-                    .iter()
-                    .filter(|pos| {
-                        level.loaded_entity_chunks.get(pos).is_none_or(|chunk| {
-                            let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
-                            false // Don't fetch
-                        })
-                    })
-                    .copied()
-                    .collect();
+                let mut to_fetch = Vec::new();
+                for pos in chunks {
+                    if let Some(chunk) = level.loaded_entity_chunks.get(&pos) {
+                        let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
+                        continue;
+                    }
+                    match level.pending_entity_loads.entry(pos) {
+                        dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                            // Another fetch reads this chunk: wait for its result.
+                            let (tx, rx) = oneshot::channel();
+                            entry.get_mut().push(tx);
+                            let sender = sender.clone();
+                            level.spawn_task(async move {
+                                if let Ok(chunk) = rx.await {
+                                    let _ = sender.send((Arc::downgrade(&chunk), false)).await;
+                                }
+                            });
+                        }
+                        dashmap::mapref::entry::Entry::Vacant(entry) => {
+                            // The read that held the entry inserts the chunk before it removes
+                            // the entry, so check again under the entry lock.
+                            if let Some(chunk) = level.loaded_entity_chunks.get(&pos) {
+                                let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
+                                continue;
+                            }
+                            entry.insert(Vec::new());
+                            to_fetch.push(pos);
+                        }
+                    }
+                }
 
                 if !to_fetch.is_empty() {
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
@@ -850,17 +879,34 @@ impl Level {
                         match data {
                             LoadedData::Loaded(chunk) => {
                                 let pos = Vector2::new(chunk.x, chunk.z);
-                                level.loaded_entity_chunks.insert(pos, chunk.clone());
+                                let chunk = level
+                                    .loaded_entity_chunks
+                                    .entry(pos)
+                                    .or_insert(chunk)
+                                    .clone();
+                                if let Some((_, waiters)) = level.pending_entity_loads.remove(&pos) {
+                                    for waiter in waiters {
+                                        let _ = waiter.send(chunk.clone());
+                                    }
+                                }
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
+                                let waiters = level
+                                    .pending_entity_loads
+                                    .remove(&pos)
+                                    .map(|(_, waiters)| waiters)
+                                    .unwrap_or_default();
                                 match level.pending_entity_generations.entry(pos) {
                                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
                                         entry.get_mut().push(tx);
+                                        entry.get_mut().extend(waiters);
                                     }
                                     dashmap::mapref::entry::Entry::Vacant(entry) => {
-                                        entry.insert(vec![tx]);
+                                        let mut all = vec![tx];
+                                        all.extend(waiters);
+                                        entry.insert(all);
                                         level.spawn_entity_generation(pos);
                                     }
                                 }
@@ -892,8 +938,8 @@ impl Level {
         }
 
         if let Ok((chunk, _)) = self.load_single_entity_chunk(pos).await {
-            self.loaded_entity_chunks.insert(pos, chunk.clone());
-            chunk
+            // Another loader may have inserted the chunk meanwhile: keep one copy.
+            self.loaded_entity_chunks.entry(pos).or_insert(chunk).clone()
         } else {
             let (tx, rx) = oneshot::channel();
             match self.pending_entity_generations.entry(pos) {

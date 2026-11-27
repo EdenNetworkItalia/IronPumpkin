@@ -298,6 +298,8 @@ pub struct World {
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     /// The full chunks that hold one watcher of their entity chunk.
     full_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Makes the UUID check and the add of [`Self::add_entity_silent`] one step.
+    entity_add_lock: std::sync::Mutex<()>,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -484,6 +486,7 @@ impl World {
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             full_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            entity_add_lock: std::sync::Mutex::new(()),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
@@ -5202,22 +5205,26 @@ impl World {
     /// First watcher: consumes the serialized entities of `chunk` and makes them live. The live
     /// entity list becomes the single source of truth, so the NBT of the chunk is taken
     /// (cleared) to avoid a duplicate copy that the next unload appends again. Placeholder
-    /// records stay.
+    /// records stay. Returns `None` when another loader made the chunk live already.
     fn make_entity_chunk_live(
         self: &Arc<Self>,
         chunk: &pumpkin_world::chunk::ChunkEntityData,
-    ) -> Vec<Arc<dyn EntityBase>> {
-        let entity_nbts = crate::content::take_spawnable_records(
-            &mut chunk
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        chunk.live.store(true, Relaxed);
-        entity_nbts
-            .iter()
-            .flat_map(|entity_nbt| self.load_chunk_entity(entity_nbt))
-            .collect()
+    ) -> Option<Vec<Arc<dyn EntityBase>>> {
+        let mut data = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if chunk.live.swap(true, Relaxed) {
+            return None;
+        }
+        let entity_nbts = crate::content::take_spawnable_records(&mut data);
+        drop(data);
+        Some(
+            entity_nbts
+                .iter()
+                .flat_map(|entity_nbt| self.load_chunk_entity(entity_nbt))
+                .collect(),
+        )
     }
 
     /// Vanilla loads the entities of every full chunk (`ChunkMap.onFullChunkStatusChange`
@@ -5268,18 +5275,19 @@ impl World {
         let mut entity_receiver = self.level.receive_entity_chunks(loaded);
         let world = self.clone();
         server.spawn_task(async move {
-            while let Some((chunk_weak, first_load)) = entity_receiver.recv().await {
+            while let Some((chunk_weak, _)) = entity_receiver.recv().await {
                 let Some(chunk) = chunk_weak.upgrade() else {
                     continue;
                 };
-                if !first_load
-                    || !world
-                        .level
-                        .is_chunk_watched(&Vector2::new(chunk.x, chunk.z))
+                if !world
+                    .level
+                    .is_chunk_watched(&Vector2::new(chunk.x, chunk.z))
                 {
                     continue;
                 }
-                let entities = world.make_entity_chunk_live(&chunk);
+                let Some(entities) = world.make_entity_chunk_live(&chunk) else {
+                    continue;
+                };
                 let players = world.players.load();
                 for entity in &entities {
                     for player in players.iter() {
@@ -5314,7 +5322,7 @@ impl World {
                     }
                 };
 
-                let Some((chunk_weak, first_load)) = recv_result else {
+                let Some((chunk_weak, _)) = recv_result else {
                     break;
                 };
 
@@ -5335,8 +5343,9 @@ impl World {
                     continue 'main;
                 }
 
-                if first_load {
-                    for entity in world.make_entity_chunk_live(&chunk) {
+                // The first loader makes the chunk live, whichever path it came from.
+                if let Some(entities) = world.make_entity_chunk_live(&chunk) {
+                    for entity in entities {
                         player.try_restore_vehicle(&entity);
                     }
                 } else {
@@ -6066,22 +6075,29 @@ impl World {
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
+    /// Adds `entity` to the world and returns whether it did: an entity with the UUID of a live
+    /// one stays out.
+    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
         if base_entity.entity_type.is_placeholder() {
-            return;
+            return false;
         }
 
         // Guard against duplicate entities with the same UUID.
         // This can happen when chunk entity data is loaded while the entity
         // already exists in the world (e.g. another player is still tracking it).
+        // The check and the add are one step: two loaders of one entity run on two threads.
+        let add_lock = self
+            .entity_add_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let already_exists = self
             .entities
             .load()
             .iter()
             .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid);
         if already_exists {
-            return;
+            return false;
         }
 
         // The entity stays live-only: it is written to its chunk's saved data on
@@ -6095,8 +6111,10 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        drop(add_lock);
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
+        true
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
