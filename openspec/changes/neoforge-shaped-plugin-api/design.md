@@ -338,7 +338,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 
 | Family | Rows | Supported | Planned | Client-only | Not supported |
 |:--|:--|:--|:--|:--|:--|
-| Events, server and common | 283 | 228 | 34 | 1 | 20 |
+| Events, server and common | 283 | 229 | 33 | 1 | 20 |
 | Events, client | 189 | 0 | 0 | 189 | 0 |
 | Registries | 150 | 37 | 99 | 0 | 14 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
@@ -351,7 +351,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 | Extension interfaces | 373 | 12 | 253 | 27 | 81 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
 | Other server-side packages | 87 | 18 | 28 | 0 | 41 |
-| Total | 1408 | 510 | 437 | 237 | 224 |
+| Total | 1408 | 511 | 436 | 237 | 224 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -693,7 +693,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | ModLifecycleEvent (abstract) | mod | both | no | - | supported | shared fields of 7 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 6 supported, 1 client-only |
 | ParallelDispatchEvent (abstract) | mod | both | no | - | supported | shared fields of 7 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 6 supported, 1 client-only |
 
-#### Events in other packages (19: 9 supported, 6 planned, 4 not supported)
+#### Events in other packages (19: 10 supported, 5 planned, 4 not supported)
 
 | Event | Bus | Side | Cancel | Result | Status | Pumpkin event or concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|:--|
@@ -703,7 +703,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | GatherDataEvent (abstract) (`data.event`) | mod | both | no | - | not supported | shared fields of 2 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 2 not supported |
 | GatherDataEvent.Client (`data.event`) | mod | both | no | - | not supported | - | data generation runs at build time |
 | GatherDataEvent.Server (`data.event`) | mod | both | no | - | not supported | - | data generation runs at build time; ported mods ship the generated files |
-| XpOrbTargetingEvent (`entity`) | game | both | no | - | planned | experience orb entity | the vanilla code path is missing: Pumpkin's experience orb never follows a player (no `followNearbyPlayer`), so there is no fire site |
+| XpOrbTargetingEvent (`entity`) | game | both | no | - | supported | `XpOrbTargetingEvent` (`pumpkin_core::plugin::level`) | fired by `ExperienceOrbEntity::follow_nearby_player` (vanilla `followNearbyPlayer`) in each tick in which the orb follows nobody, follows a spectator or follows a player more than 8 blocks away, behind the handler check; `scan_distance` is 8; no decision keeps the default search of `Level.getNearestPlayer` (the nearest player that is no spectator), which runs after the handlers as the getter of NeoForge does, and a decision of `None` follows nobody; the orb still refuses a spectator or a dying player; the experience orb of Pumpkin already followed the nearest player (also in upstream Pumpkin), but picked the nearest player that is alive where vanilla picks the nearest non-spectator and then refuses a dying one, which this change fixes; gap: the orb has no `scanForMerges` and no count of merged orbs; tests `an_experience_orb_follows_the_nearest_player`, `a_handler_clears_or_picks_the_target_of_an_experience_orb`; WIT v0.2, test `a_plugin_picks_the_player_that_an_experience_orb_follows` (`crates/pumpkin-wasm-host-v0_2/tests`) |
 | RegisterCauldronFluidContentEvent (`fluids`) | mod | both | no | - | planned | engine extension point (M5) | M5 engine extension: part of the NeoForge transfer API, which has no Pumpkin equivalent |
 | RegisterConfigurationTasksEvent (`network.event`) | mod | server | no | - | supported | `ironpumpkin_mods::network::RegisterConfigurationTasksEvent` (`pumpkin_core::plugin::api::events::network`) | fires once per Java connection after the channel negotiation, when the tasks are queued; `register` takes a `CustomConfigurationTask`; parity trace slice 1, boot test `neoforge_network_with_the_headless_client` |
 | RegisterPayloadHandlersEvent (`network.event`) | mod | both | no | - | supported | `ironpumpkin_mods::network::RegisterPayloadHandlersEvent` (`pumpkin_core::plugin::api::events::network`) | fires once after `load_complete` and before the synced configs load, as `NetworkRegistry.setup`; `registrar` gives a `PayloadRegistrar`; parity trace slice 1, tests `lifecycle_runs_in_neoforge_order_on_each_mod_and_delivers_imc`, `neoforge_lifecycle_events` |

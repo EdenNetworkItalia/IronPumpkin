@@ -17,13 +17,16 @@ use std::sync::Arc;
 
 use guest::{drop_resource, fire, is_shared_world, plugin, resource};
 use pumpkin_core::{
-    entity::{EntityBase, projectile::ProjectileHit, r#type::from_type},
+    entity::{
+        Entity, EntityBase, experience_orb::ExperienceOrbEntity, projectile::ProjectileHit,
+        r#type::from_type,
+    },
     plugin::level::{
         EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
         EntityMobGriefingEvent, EntitySpawnReason, EntityStruckByLightningEvent,
         EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
         MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
-        MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
+        MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
     },
 };
 use pumpkin_data::{BlockDirection, damage::DamageType, entity::EntityType};
@@ -35,6 +38,7 @@ use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     neoforge_events::{
         EntitySpawnReason as WitEntitySpawnReason, MobDespawnResult as WitMobDespawnResult,
         MobSpawnResult as WitMobSpawnResult, ProjectileHit as WitProjectileHit,
+        XpOrbTarget as WitXpOrbTarget,
     },
     world::BlockDirection as WitBlockDirection,
 };
@@ -419,4 +423,41 @@ fn a_plugin_makes_an_entity_invulnerable() {
         !event.original_invulnerable,
         "the original result has no setter"
     );
+}
+
+#[test]
+fn a_plugin_picks_the_player_that_an_experience_orb_follows() {
+    let orb: Arc<dyn EntityBase> = Arc::new(ExperienceOrbEntity::new(
+        Entity::new(
+            support::world(),
+            Vector3::new(0.5, 70.0, 0.5),
+            &EntityType::EXPERIENCE_ORB,
+        ),
+        1,
+    ));
+    let player = support::player("XpOrbTarget");
+    let picked = player.clone();
+    let manager = plugin::<XpOrbTargetingEvent, _>(move |event, state| {
+        let Event::XpOrbTargetingEvent(data) = event else {
+            panic!("expected xp orb targeting");
+        };
+        assert_eq!(data.scan_distance, 8.0);
+        assert!(matches!(data.target, WitXpOrbTarget::Vanilla));
+        data.target = WitXpOrbTarget::Follow(state.add(picked.clone()).expect("a player"));
+    });
+    let event = fire(&manager, XpOrbTargetingEvent::new(orb.clone(), 8.0));
+    let followed = event
+        .following_player
+        .expect("a decision")
+        .expect("a player");
+    assert_eq!(followed.entity_id(), player.entity_id());
+
+    let nobody = plugin::<XpOrbTargetingEvent, _>(|event, _state| {
+        let Event::XpOrbTargetingEvent(data) = event else {
+            panic!("expected xp orb targeting");
+        };
+        data.target = WitXpOrbTarget::Nobody;
+    });
+    let event = fire(&nobody, XpOrbTargetingEvent::new(orb, 8.0));
+    assert!(matches!(event.following_player, Some(None)));
 }

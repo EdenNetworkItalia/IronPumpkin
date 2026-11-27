@@ -18,7 +18,7 @@ use crate::plugin::api::events::{
         EntityMobGriefingEvent, EntitySpawnReason, EntityStruckByLightningEvent,
         EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
         MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
-        MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
+        MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
     },
 };
 use crate::server::Server;
@@ -304,4 +304,23 @@ pub fn is_entity_invulnerable_to(
             EntityInvulnerabilityCheckEvent::new(target, *damage_type, attacker, invulnerable)
         })
         .map_or(invulnerable, |event| event.invulnerable)
+}
+
+/// Fires `XpOrbTargetingEvent` for an orb that looks for a player and returns the player that it
+/// follows. `nearest` is the vanilla search, which runs after the handlers when none decided.
+pub fn xp_orb_target(
+    orb: &Entity,
+    scan_distance: f64,
+    nearest: impl FnOnce() -> Option<Arc<Player>>,
+) -> Option<Arc<Player>> {
+    let world = orb.world.load_full();
+    let Some(server) = listening::<XpOrbTargetingEvent>(&world) else {
+        return nearest();
+    };
+    let Some(xp_orb) = live(&world, orb) else {
+        return nearest();
+    };
+    let mut event = XpOrbTargetingEvent::new(xp_orb, scan_distance);
+    server.plugin_manager.fire_blocking(&server, &mut event);
+    event.following_player.unwrap_or_else(nearest)
 }

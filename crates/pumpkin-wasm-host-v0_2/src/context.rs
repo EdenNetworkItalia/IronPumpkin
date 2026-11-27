@@ -1711,7 +1711,8 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
             | EventType::MobSpawnEventSpawnPlacementCheck
             | EventType::MobSplitEvent
             | EventType::SpawnClusterSizeEvent
-            | EventType::EntityInvulnerabilityCheckEvent) => {
+            | EventType::EntityInvulnerabilityCheckEvent
+            | EventType::XpOrbTargetingEvent) => {
                 crate::events::neoforge_entity::register_neoforge_entity_event(
                     ctx, &handler, priority, blocking, event_type,
                 );

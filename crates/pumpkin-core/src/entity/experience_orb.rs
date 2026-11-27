@@ -33,6 +33,8 @@ pub struct ExperienceOrbEntity {
 impl ExperienceOrbEntity {
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
+    /// The scan distance that `ExperienceOrb.followNearbyPlayer` gives `XpOrbTargetingEvent`.
+    const FOLLOW_SCAN_DISTANCE: f64 = 8.0;
 
     pub fn new(entity: Entity, amount: u32) -> Self {
         entity.yaw.store(rand::random::<f32>() * 360.0);
@@ -135,12 +137,26 @@ impl ExperienceOrbEntity {
                 || player.get_entity().pos.load().squared_distance_to_vec(&pos) > 64.0
         });
         if lost {
-            let nearest = entity.world.load().get_nearest_player(pos, 8.0, |player| {
-                !player.is_spectator() && !player.living_entity.is_dead_or_dying()
-            });
+            // Vanilla `Level.getNearestPlayer(entity, 8.0)` skips spectators only: a dying player
+            // that is the nearest makes the orb follow nobody.
+            let nearest = crate::plugin::entity_events::xp_orb_target(
+                entity,
+                Self::FOLLOW_SCAN_DISTANCE,
+                || {
+                    entity.world.load().get_nearest_player(
+                        pos,
+                        Self::FOLLOW_SCAN_DISTANCE,
+                        |player| !player.is_spectator(),
+                    )
+                },
+            );
             match nearest {
-                Some(player) => self.following_player.set(&player),
-                None => self.following_player.clear(),
+                Some(player)
+                    if !player.is_spectator() && !player.living_entity.is_dead_or_dying() =>
+                {
+                    self.following_player.set(&player);
+                }
+                _ => self.following_player.clear(),
             }
         }
         let Some(player) = self.following_player.get() else {

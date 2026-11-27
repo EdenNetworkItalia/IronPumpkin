@@ -15,7 +15,7 @@ use pumpkin_core::{
             EntityMobGriefingEvent, EntitySpawnReason, EntityStruckByLightningEvent,
             EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
             MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
-            MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
+            MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
         },
     },
 };
@@ -39,7 +39,7 @@ use crate::{
             MobSpawnEventPositionCheckData, MobSpawnEventSpawnPlacementCheckData,
             MobSpawnResult as WitMobSpawnResult, MobSplitEventData, ProjectileBlockHit,
             ProjectileEntityHit, ProjectileHit as WitProjectileHit, ProjectileImpactEventData,
-            SpawnClusterSizeEventData,
+            SpawnClusterSizeEventData, XpOrbTarget as WitXpOrbTarget, XpOrbTargetingEventData,
         },
     },
 };
@@ -381,6 +381,38 @@ impl ToFromWasmEvent for SpawnClusterSizeEvent {
     }
 }
 
+impl ToFromWasmEvent for XpOrbTargetingEvent {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+        let target = match &self.following_player {
+            None => WitXpOrbTarget::Vanilla,
+            Some(None) => WitXpOrbTarget::Nobody,
+            Some(Some(player)) => WitXpOrbTarget::Follow(add(state, player.clone())),
+        };
+        Event::XpOrbTargetingEvent(XpOrbTargetingEventData {
+            xp_orb: add(state, self.xp_orb.clone()),
+            scan_distance: self.scan_distance,
+            target,
+        })
+    }
+
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        let Event::XpOrbTargetingEvent(data) = event else {
+            cleanup_neoforge_entity_event(&event, state);
+            return;
+        };
+        discard(state, &data.xp_orb);
+        self.following_player = match data.target {
+            WitXpOrbTarget::Vanilla => None,
+            WitXpOrbTarget::Nobody => Some(None),
+            WitXpOrbTarget::Follow(player) => state.take(player).ok().map(Some),
+        };
+    }
+
+    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct XpOrbTargetingEvent from WASM")
+    }
+}
+
 impl ToFromWasmEvent for EntityInvulnerabilityCheckEvent {
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
         let attacker = self
@@ -457,6 +489,12 @@ pub(super) fn cleanup_neoforge_entity_event(event: &Event, state: &mut PluginHos
                 discard(state, child);
             }
         }
+        Event::XpOrbTargetingEvent(data) => {
+            discard(state, &data.xp_orb);
+            if let WitXpOrbTarget::Follow(player) = &data.target {
+                discard(state, player);
+            }
+        }
         Event::EntityInvulnerabilityCheckEvent(data) => {
             discard(state, &data.entity);
             if let Some(attacker) = &data.attacker {
@@ -516,6 +554,9 @@ pub fn register_neoforge_entity_event(
         }
         EventType::EntityInvulnerabilityCheckEvent => {
             on::<EntityInvulnerabilityCheckEvent>(ctx, handler, priority, blocking);
+        }
+        EventType::XpOrbTargetingEvent => {
+            on::<XpOrbTargetingEvent>(ctx, handler, priority, blocking);
         }
         _ => tracing::error!(
             "non-NeoForge entity event should not be routed to register_neoforge_entity_event"

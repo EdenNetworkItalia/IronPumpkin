@@ -378,3 +378,37 @@ impl EntityInvulnerabilityCheckEvent {
         }
     }
 }
+
+/// An experience orb looks for a player to follow.
+///
+/// `NeoForge`: `net.neoforged.neoforge.entity.XpOrbTargetingEvent`, fired by
+/// `ExperienceOrb.followNearbyPlayer` in each tick that the orb follows nobody, follows a
+/// spectator or follows a player more than 8 blocks away. With no decision the orb follows the
+/// nearest player within `scan_distance` that is no spectator, as the getter of `NeoForge` finds it
+/// when the handlers ended. A handler picks another player, also one farther than
+/// `scan_distance` (the orb then asks again after the vanilla check of 8 blocks), or `None` to
+/// follow nobody. The orb never follows a spectator or a dying player, whatever the handlers pick.
+#[derive(Event, Clone)]
+pub struct XpOrbTargetingEvent {
+    pub xp_orb: Arc<dyn EntityBase>,
+    /// The maximum distance of the default search: 8 for a vanilla orb.
+    pub scan_distance: f64,
+    /// The decision of a handler: `None` is no decision, `Some(None)` is no player.
+    pub following_player: Option<Option<Arc<Player>>>,
+}
+
+impl XpOrbTargetingEvent {
+    #[must_use]
+    pub const fn new(xp_orb: Arc<dyn EntityBase>, scan_distance: f64) -> Self {
+        Self {
+            xp_orb,
+            scan_distance,
+            following_player: None,
+        }
+    }
+
+    /// `setFollowingPlayer`: `None` makes the orb follow nobody.
+    pub fn set_following_player(&mut self, player: Option<Arc<Player>>) {
+        self.following_player = Some(player);
+    }
+}

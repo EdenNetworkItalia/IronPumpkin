@@ -730,7 +730,8 @@ pub fn cleanup_event(event: &Event, state: &mut PluginHostState) {
         | Event::MobSpawnEventSpawnPlacementCheck(_)
         | Event::MobSplitEvent(_)
         | Event::SpawnClusterSizeEvent(_)
-        | Event::EntityInvulnerabilityCheckEvent(_)) => {
+        | Event::EntityInvulnerabilityCheckEvent(_)
+        | Event::XpOrbTargetingEvent(_)) => {
             super::neoforge_entity::cleanup_neoforge_entity_event(event, state);
         }
         event @ (Event::UseItemOnBlockEvent(_)

@@ -452,6 +452,7 @@ The package `event.entity` and the mob and spawn events of `event.entity.living`
 | `MobSplitEvent` | `level::MobSplitEvent` | `children` is settable. A child must be a new entity: the server skips a child that is already in the world. A cancel spawns no child. |
 | `SpawnClusterSizeEvent` | `level::SpawnClusterSizeEvent` | `size` is settable and starts at the limit per chunk of the entity type. |
 | `EntityInvulnerabilityCheckEvent` | `level::EntityInvulnerabilityCheckEvent` | `invulnerable` is settable. `damage_type` and `attacker` stand for the `DamageSource`. Fires for living entities, item entities, armor stands, item frames, paintings and end crystals. |
+| `XpOrbTargetingEvent` | `level::XpOrbTargetingEvent` | Fires in each tick that an experience orb follows nobody, follows a spectator or follows a player more than 8 blocks away. `following_player` is a decision: `None` is no decision, `Some(None)` follows nobody, `Some(Some(player))` follows that player, also one farther than `scan_distance` (8). With no decision the orb follows the nearest player that is no spectator. The orb never follows a spectator or a dying player. Orbs do not merge in Pumpkin. |
 
 The despawn, griefing, invulnerability, spawn and cluster events fire for each mob and check, behind the handler check of the fire site. Keep these handlers short. Some fire under a lock, so a handler must not go back to the locked object:
 
@@ -459,7 +460,7 @@ The despawn, griefing, invulnerability, spawn and cluster events fire for each m
 - The spawn checks of chunk generation (`MobSpawnEventPositionCheck` and `MobSpawnEventSpawnPlacementCheck` with `ChunkGeneration`) fire on the generation thread, while the chunk is generated. A handler that reads or changes the world around the new chunk can wait for that chunk and deadlock.
 - `EntityLeaveLevelEvent` of an ender dragon that the dragon fight removes on its first scan fires under the lock of the dragon fight. Do not damage an end crystal from that handler. v0.2 Wasm plugins get the events through the same dispatch; the records are in `neoforge-events.wit`. A Wasm handler of `MobSplitEvent` can only drop or reorder the children, and a spread target that is not finite is ignored.
 
-`XpOrbTargetingEvent` stays planned: the experience orb of Pumpkin never follows a player. `EntityEvent.EnteringSection`, `EntityEvent.EntityConstructing` and `EntityEvent.Size` stay planned too; the mapping table gives the reasons.
+`EntityEvent.EnteringSection`, `EntityEvent.EntityConstructing` and `EntityEvent.Size` stay planned too; the mapping table gives the reasons.
 
 ## Causes: what a `FakePlayer` did
 

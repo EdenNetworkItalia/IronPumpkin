@@ -57,7 +57,7 @@ use pumpkin_core::plugin::level::{
     EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
     EntityMobGriefingEvent, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
     MobDespawnEvent, MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSplitEvent,
-    ProjectileImpactEvent, SpawnClusterSizeEvent,
+    ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
 };
 use pumpkin_wasm_host_common::{
     concurrent_store::{LegacySyncReentry, StoreMode, TokioSpawner, start_legacy_store},
@@ -405,7 +405,7 @@ fn each_entity_event_type_registers_its_own_event() {
         },
     );
     let handler = handler();
-    let cases: [(EventType, Listens); 12] = [
+    let cases: [(EventType, Listens); 13] = [
         (
             EventType::EntityLeaveLevelEvent,
             listens::<EntityLeaveLevelEvent>,
@@ -444,6 +444,10 @@ fn each_entity_event_type_registers_its_own_event() {
         (
             EventType::EntityInvulnerabilityCheckEvent,
             listens::<EntityInvulnerabilityCheckEvent>,
+        ),
+        (
+            EventType::XpOrbTargetingEvent,
+            listens::<XpOrbTargetingEvent>,
         ),
     ];
     let manager = &server.plugin_manager;

@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 510 | 510 | 0 | 0 | 0 | 418 | 97 |
-| Inventory, planned | 437 | 432 | 3 | 2 | 0 | 285 | 15 |
+| Inventory, supported | 511 | 511 | 0 | 0 | 0 | 418 | 97 |
+| Inventory, planned | 436 | 431 | 3 | 2 | 0 | 285 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -311,7 +311,7 @@ How to read it:
 | `GatherDataEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GatherDataEvent.Client` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GatherDataEvent.Server` | 0 | event class | `event-bus` doc, not supported | not supported |
-| `XpOrbTargetingEvent` | 0 | event class | `event-bus.event::xp-orb-targeting-event` | planned |
+| `XpOrbTargetingEvent` | 0 | event class | `event-bus.event::xp-orb-targeting-event` | supported |
 | `NewDatapackRegistryEvent` | 0 | event class | `event-bus` doc, not supported | planned |
 | `PermissionGatherEvent.Handler` | 0 | event class | `event-bus` doc, not supported | not supported |
 

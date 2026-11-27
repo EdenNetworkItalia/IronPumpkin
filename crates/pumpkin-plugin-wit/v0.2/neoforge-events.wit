@@ -1053,4 +1053,25 @@ interface neoforge-events {
         problem: option<bed-sleeping-problem>,
         may-continue-sleeping: bool,
     }
+
+    /// The decision of a handler of `xp-orb-targeting-event-data`.
+    variant xp-orb-target {
+        /// No decision: the orb follows the nearest player that is no spectator within
+        /// `scan-distance`.
+        vanilla,
+        /// The orb follows nobody.
+        nobody,
+        /// The orb follows this player, also one farther than `scan-distance`.
+        follow(player),
+    }
+
+    /// NeoForge `XpOrbTargetingEvent`: an experience orb looks for a player to follow. It fires in
+    /// each tick in which the orb follows nobody, follows a spectator or follows a player more
+    /// than 8 blocks away. Settable: `target`. The orb never follows a spectator or a dying player.
+    record xp-orb-targeting-event-data {
+        xp-orb: entity,
+        /// The maximum distance of the default search: 8 for a vanilla orb.
+        scan-distance: f64,
+        target: xp-orb-target,
+    }
 }
