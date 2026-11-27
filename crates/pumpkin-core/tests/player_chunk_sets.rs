@@ -241,7 +241,12 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
 
     let player = player("Thunder", 10);
     let center = player.get_entity().chunk_pos.load();
-    wait_until_loaded(&[center]);
+    // The spawning chunks are the loaded candidates: wait for all of them, so the set stays the
+    // same over both ticks.
+    let candidates: Vec<_> = (-8..=8)
+        .flat_map(|dx| (-8..=8).map(move |dz| center.add_raw(dx, dz)))
+        .collect();
+    wait_until_loaded(&candidates);
     let spawning_in_range = {
         let active = world.active_chunks.read().unwrap().clone();
         world
