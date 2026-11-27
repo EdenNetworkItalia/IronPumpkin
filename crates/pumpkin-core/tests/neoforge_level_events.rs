@@ -973,6 +973,59 @@ fn change_a_settable_field_explosion_event_detonate() {
     assert_eq!(state_at(pos), Block::DIRT.default_state.id);
 }
 
+/// `ExplosionEvent.Detonate` posts only from `ServerExplosion.hurtEntities`, which does nothing
+/// for a radius below `1.0E-5`: an explosion of no power fires no `ExplosionEventDetonate`.
+#[test]
+fn explosion_event_detonate_does_not_fire_below_the_minimum_radius() {
+    let _serial = support::serial();
+    let pos = spot(40);
+    dirt_at(pos);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<ExplosionEventDetonate, _>(move |event| {
+        if event.center == center(pos) {
+            push(&seen_by_handler, format!("detonate {}", event.power));
+        }
+    });
+
+    support::world().explode(center(pos), 0.0, ExplosionInteraction::Tnt);
+    assert!(entries(&seen).is_empty());
+
+    support::world().explode(center(pos), 4.0, ExplosionInteraction::Tnt);
+    assert_eq!(entries(&seen), ["detonate 4"]);
+}
+
+/// The entity list of `ExplosionEventDetonate` is written back: an entity that the handler
+/// removes takes no push, and the entity that it leaves does.
+#[test]
+fn explosion_event_detonate_writes_back_the_entity_list() {
+    let _serial = support::serial();
+    let pos = spot(41);
+    dirt_at(pos);
+    let kept = item_at(pos.up().offset(Vector3::new(1, 0, 0)));
+    let removed = item_at(pos.up().offset(Vector3::new(-1, 0, 0)));
+    let (kept_id, removed_id) = (kept.get_entity().entity_id, removed.get_entity().entity_id);
+    on::<ExplosionEventDetonate, _>(move |event| {
+        if event.center == center(pos.up()) {
+            event
+                .affected_entities
+                .retain(|entity| entity.get_entity().entity_id != removed_id);
+        }
+    });
+    let pushed = log();
+    let pushed_by_handler = pushed.clone();
+    on::<ExplosionKnockbackEvent, _>(move |event| {
+        let id = event.entity.get_entity().entity_id;
+        if id == kept_id || id == removed_id {
+            push(&pushed_by_handler, id.to_string());
+        }
+    });
+
+    explode(pos.up());
+
+    assert_eq!(entries(&pushed), [kept_id.to_string()]);
+}
+
 /// `ExplosionKnockbackEvent` fires for an entity that the explosion pushes, and the entity takes
 /// the knockback of the last handler.
 #[test]

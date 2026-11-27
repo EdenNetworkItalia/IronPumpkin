@@ -182,6 +182,9 @@ impl ExplosionDamageCalculator for SimpleExplosionDamageCalculator {
     }
 }
 
+/// The smallest radius for which `ServerExplosion.hurtEntities` looks for entities.
+const MIN_EXPLOSION_RADIUS: f32 = 1.0e-5;
+
 pub struct Explosion<'a> {
     power: f32,
     pos: Vector3<f64>,
@@ -491,7 +494,7 @@ impl<'a> Explosion<'a> {
     /// The entities around the explosion that it may damage.
     fn entities_in_range(&self, world: &World) -> Vec<Arc<dyn EntityBase>> {
         // Explosion is too small
-        if self.power < 1.0e-5 {
+        if self.power < MIN_EXPLOSION_RADIUS {
             return Vec::new();
         }
 
@@ -713,7 +716,16 @@ impl<'a> Explosion<'a> {
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
         let mut blocks = self.get_blocks_to_destroy(world);
         let mut entities = self.entities_in_range(world);
-        level_events::explosion_detonate(world, self.pos, self.power, &mut blocks, &mut entities);
+        // Vanilla `hurtEntities` does nothing below this radius, so `ExplosionEvent.Detonate` never posts.
+        if self.power >= MIN_EXPLOSION_RADIUS {
+            level_events::explosion_detonate(
+                world,
+                self.pos,
+                self.power,
+                &mut blocks,
+                &mut entities,
+            );
+        }
         self.damage_entities(world, entities, &blocks);
 
         match self.block_interaction {
