@@ -266,6 +266,38 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_marked_water_source_on_soul_sand_becomes_a_bubble_column()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `postProcessGeneration` runs `LiquidBlock.tick` for a liquid block, and it
+        // calls `BubbleColumnBlock.updateColumn` for a water source.
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let center = ChunkData::empty(0, 0);
+        place(&center, 4, 63, 4, Block::SOUL_SAND.default_state.id, false);
+        place(&center, 4, 64, 4, Block::WATER.default_state.id, true);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), std::sync::Arc::new(center));
+        for (x, z) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+        world
+            .forced_chunks
+            .lock()
+            .unwrap()
+            .insert(Vector2::new(0, 0));
+        world.update_active_chunks();
+        let block = world.get_block(&BlockPos::new(4, 64, 4));
+        world.level.shutdown().await;
+        assert_eq!(block.id, Block::BUBBLE_COLUMN.id);
+        Ok(())
+    }
+
     /// The world of the oracle captures: air from y 60 to 72, stone elsewhere.
     fn cave_state(y: i32) -> BlockStateId {
         if (60..=72).contains(&y) {
