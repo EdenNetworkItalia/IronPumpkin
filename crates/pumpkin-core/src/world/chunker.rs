@@ -112,25 +112,20 @@ pub fn update_position(player: &Arc<Player>) {
     crate::plugin::level_events::chunk_unwatch(player, &world, unloading_chunks.iter().copied());
     player.watched_section.store(new_cylindrical);
 
-    // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-    // ensure what we unload when the player disconnects is correct.
+    // The watcher counts change here, in the order of the moves. One task per move could run
+    // after the task of the next move, or after the disconnect, and leave a chunk watched.
     if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
-        let level = world.level.clone();
-        let world_clone = world.clone();
-        let loading_chunks_clone = loading_chunks.clone();
-        let unloading_chunks_clone = unloading_chunks;
-
-        if let Some(server) = world.server.upgrade() {
+        world.level.mark_chunks_as_newly_watched(&loading_chunks);
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
+        if !chunks_to_clean.is_empty()
+            && let Some(server) = world.server.upgrade()
+        {
+            let world_clone = world.clone();
             server.spawn_task(async move {
-                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
-                let chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
-
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
+                world_clone
+                    .remove_entities_in_chunks(&chunks_to_clean)
+                    .await;
+                world_clone.level.clean_entity_chunks(&chunks_to_clean);
             });
         }
     }

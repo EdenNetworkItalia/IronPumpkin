@@ -659,3 +659,58 @@ fn a_gamemode_change_after_the_player_left_adds_no_ticket() {
     assert!(tickets(&world, center).is_empty(), "the late update added a ticket");
 }
 
+/// A gamemode change updates only the ticket. It runs on another thread than the moves of the
+/// player, so a full position update there would send the same chunk diff twice and count the
+/// new chunks as watched twice.
+#[test]
+fn gamemode_changes_during_moves_leave_no_watched_chunk_after_the_player_leaves() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("Mover", 10);
+    let (a, b) = (Vector2::new(-600, 0), Vector2::new(-600, 3));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switcher = {
+        let player = player.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut creative = false;
+            while !stop.load(Relaxed) {
+                let mode = if creative {
+                    GameMode::Creative
+                } else {
+                    GameMode::Survival
+                };
+                player.set_gamemode(mode);
+                creative = !creative;
+            }
+        })
+    };
+    for i in 0..400 {
+        teleport(&player, if i % 2 == 0 { a } else { b });
+    }
+    stop.store(true, Relaxed);
+    switcher.join().unwrap();
+
+    support::RUNTIME.block_on(player.remove(false));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let area: Vec<_> = (-14..=14)
+        .flat_map(|dx| (-14..=17).map(move |dz| a.add_raw(dx, dz)))
+        .collect();
+    loop {
+        world.update_active_chunks();
+        let watched: Vec<_> = area
+            .iter()
+            .filter(|chunk| world.level.is_chunk_watched(chunk))
+            .collect();
+        if watched.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} chunks stay watched, such as {:?}",
+            watched.len(),
+            watched[0]
+        );
+        sleep(Duration::from_millis(20));
+    }
+}
