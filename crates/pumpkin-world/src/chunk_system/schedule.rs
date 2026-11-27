@@ -91,10 +91,11 @@ pub struct GenerationSchedule {
 
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk, generated: bool) -> Option<SyncChunk> {
+        let new_chunk = generated.then(|| chunk.clone());
         let previous = self.public_chunk_map.insert(pos, chunk);
         if previous.is_none() {
             self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos, generated));
+                .push(LoadedChunkChange::Loaded(pos, new_chunk));
         }
         previous
     }

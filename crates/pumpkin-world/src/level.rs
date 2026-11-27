@@ -49,11 +49,12 @@ use tokio_util::task::TaskTracker;
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum LoadedChunkChange {
-    /// The chunk joined the public chunk map. The flag is `true` when the chunk generation made
-    /// the chunk full, and `false` for a full chunk read from disk or kept in memory.
-    Loaded(Vector2<i32>, bool),
+    /// The chunk joined the public chunk map. It carries the chunk when the chunk generation made
+    /// the chunk full, so the load of a new chunk can fire after the chunk left the map; it is
+    /// `None` for a full chunk read from disk or kept in memory.
+    Loaded(Vector2<i32>, Option<SyncChunk>),
     Unloaded(Vector2<i32>),
 }
 

@@ -498,8 +498,8 @@ pub fn listens_to_chunk_changes(world: &World) -> bool {
 }
 
 /// Fires `ChunkLoad` and `ChunkUnloadEvent` for the chunks that joined or left the loaded chunks
-/// of `world` since the last world tick. A chunk that loaded and unloaded again in that time
-/// fires neither.
+/// of `world` since the last world tick. A chunk read from disk or kept in memory that loaded
+/// and unloaded again in that time fires neither; a generated chunk fires both.
 pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
     let Some(server) = world.server.upgrade() else {
         return;
@@ -507,20 +507,30 @@ pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
     let listens_to_load = server.plugin_manager.has_handlers::<ChunkLoad>();
     let mut unloaded_again = Vec::new();
     for change in changes {
-        match *change {
+        match change {
             LoadedChunkChange::Loaded(pos, new_chunk) => {
-                let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone()) else {
-                    unloaded_again.push(pos);
-                    continue;
+                let pos = *pos;
+                // `NeoForge` fires the load of a generated chunk when the chunk turns full, so a
+                // new chunk that left the map again still fires its load and its unload.
+                let chunk = match new_chunk {
+                    Some(chunk) => chunk.clone(),
+                    None => {
+                        let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone())
+                        else {
+                            unloaded_again.push(pos);
+                            continue;
+                        };
+                        chunk
+                    }
                 };
                 super::capabilities::invalidate_chunk(world, pos);
                 if listens_to_load {
                     let mut event = ChunkLoad::new(world.clone(), chunk);
-                    event.is_new_chunk = new_chunk;
+                    event.is_new_chunk = new_chunk.is_some();
                     server.plugin_manager.fire_blocking(&server, &mut event);
                 }
             }
-            LoadedChunkChange::Unloaded(pos) => {
+            &LoadedChunkChange::Unloaded(pos) => {
                 if let Some(index) = unloaded_again.iter().position(|loaded| *loaded == pos) {
                     unloaded_again.swap_remove(index);
                 } else {
