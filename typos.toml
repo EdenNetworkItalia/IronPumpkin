@@ -18,6 +18,9 @@ shs = "shs"
 # Vanilla method names
 areMergable = "areMergable"
 isMergable = "isMergable"
+# NeoForge method name of `GetEnchantmentLevelEvent`
+isTargetting = "isTargetting"
+is_targetting = "is_targetting"
 noCollission = "noCollission"
 # Vanilla class name (`net.minecraft.world.entity.player.ChatVisiblity`)
 ChatVisiblity = "ChatVisiblity"
