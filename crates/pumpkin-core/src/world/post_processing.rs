@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use pumpkin_data::{Block, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
-use pumpkin_world::{chunk::io::Dirtiable, world::BlockFlags};
+use pumpkin_world::{
+    chunk::{io::Dirtiable, post_processing::PostProcessing},
+    world::BlockFlags,
+};
 
 use super::World;
 use crate::block::OnScheduledTickArgs;
@@ -49,19 +52,23 @@ impl World {
         let positions: Vec<BlockPos> = self
             .level
             .read_chunk_sync(&chunk_pos, |chunk| {
-                let marks = std::mem::take(
-                    &mut *chunk
-                        .post_processing
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner),
-                );
-                chunk.mark_dirty(true);
-                marks
+                chunk
+                    .post_processing
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .positions(chunk_pos.x, chunk_pos.y, min_section_y)
                     .collect()
             })
             .unwrap_or_default();
         self.run_post_processing(&positions);
+        // Vanilla clears the marks after the run, so a save during the run keeps them.
+        self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            *chunk
+                .post_processing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = PostProcessing::default();
+            chunk.mark_dirty(true);
+        });
     }
 
     /// Retries the chunks of [`Self::post_process_generation`] that waited for a neighbour.
@@ -280,7 +287,16 @@ mod tests {
             .level
             .loaded_chunks
             .insert(Vector2::new(0, 0), std::sync::Arc::new(center));
-        for (x, z) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)] {
+        for (x, z) in [
+            (-1, -1),
+            (-1, 0),
+            (-1, 1),
+            (0, -1),
+            (0, 1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+        ] {
             world
                 .level
                 .loaded_chunks
