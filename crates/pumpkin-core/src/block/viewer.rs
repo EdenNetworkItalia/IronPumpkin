@@ -1,8 +1,12 @@
 use std::sync::{Arc, atomic::Ordering};
 
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_util::math::position::BlockPos;
 
-use crate::{block::entities::BlockEntity, world::World};
+use crate::{
+    block::entities::BlockEntity,
+    world::{World, game_event::GameEventContext},
+};
 
 pub use pumpkin_inventory::ViewerCountTracker;
 
@@ -23,6 +27,15 @@ impl ViewerCountTrackerExt for ViewerCountTracker {
             match (old, current) {
                 (n, 0) if n > 0 => {
                     entity.on_container_close(world, position);
+                    // `ContainerOpenersCounter.decrementOpeners`: the cause is the closing entity.
+                    let closer = self
+                        .take_last_closer()
+                        .and_then(|id| world.get_entity_by_id(id));
+                    world.emit_game_event_with_context(
+                        GameEvent::ContainerClose.name(),
+                        position.to_centered_f64(),
+                        &GameEventContext::of_entity(closer.as_deref()),
+                    );
                 }
                 (0, n) if n > 0 => {
                     entity.on_container_open(world, position);

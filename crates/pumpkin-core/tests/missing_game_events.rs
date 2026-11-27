@@ -272,3 +272,103 @@ fn a_killed_entity_that_is_not_alive_emits_entity_die() {
     assert!(stand.get_entity().is_removed());
     assert_eq!(deaths(&seen), [Some(player_id)]);
 }
+
+/// A container block whose last viewer closes emits `container_close` at the block center, with
+/// the viewer as the cause (`ContainerOpenersCounter.decrementOpeners`). The close shows on the
+/// tick of the block entity, as the sound of the close does.
+#[test]
+fn a_container_block_emits_container_close_with_the_viewer() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("ChestViewer");
+    let player_id = player.living_entity.entity.entity_id;
+
+    for (index, block) in [&Block::CHEST, &Block::BARREL, &Block::SHULKER_BOX]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 32_500 + 10 * index as i32;
+        let pos = BlockPos::new(x, 100, 0);
+        place(&world, pos, block);
+        let container = world.get_block_entity(&pos).unwrap();
+        let inventory = container.clone().get_inventory().unwrap();
+        let seen = watch(f64::from(x) + 0.5);
+
+        inventory.on_open();
+        container.tick(&world);
+        assert!(taken(&seen).is_empty(), "an open emits no close");
+        inventory.on_close_by(Some(player_id));
+        container.tick(&world);
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{}",
+            block.name
+        );
+    }
+}
+
+/// A shulker that closes emits `container_close` with itself as the cause (`Shulker.setRawPeekAmount`).
+#[test]
+fn a_shulker_that_closes_emits_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_600.0;
+    let shulker = spawn(&world, &EntityType::SHULKER, Vector3::new(x, 100.0, 0.5));
+    let id = shulker.get_entity().entity_id;
+    let shulker_entity = shulker
+        .cast_any()
+        .downcast_ref::<pumpkin_core::entity::mob::shulker::ShulkerEntity>()
+        .unwrap();
+    shulker_entity.set_raw_peek(100);
+    let seen = watch(x);
+
+    shulker_entity.set_raw_peek(0);
+
+    assert_eq!(
+        taken(&seen),
+        [("container_close".to_owned(), Some(id), None)]
+    );
+}
+
+/// A chest boat and a chest minecart emit `container_close` at the vehicle when a player closes
+/// their screen, with the player as the cause (`stopOpen`).
+#[test]
+fn a_chest_vehicle_emits_container_close_with_the_viewer() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("VehicleViewer");
+    let player_id = player.living_entity.entity.entity_id;
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 32_700.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 100.0, 2.0));
+        let seen = watch(x);
+
+        let opened = vehicle
+            .cast_any()
+            .downcast_ref::<pumpkin_core::entity::vehicle::boat::BoatEntity>()
+            .map_or_else(
+                || vehicle.interact(&player, &mut ItemStack::EMPTY.clone()),
+                |boat| boat.open_custom_inventory_screen(&player),
+            );
+        assert!(opened);
+        taken(&seen);
+        player.on_handled_screen_closed();
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{}",
+            entity_type.resource_name
+        );
+    }
+}

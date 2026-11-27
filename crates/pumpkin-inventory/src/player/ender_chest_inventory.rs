@@ -162,13 +162,17 @@ impl Inventory for EnderChestInventory {
     }
 
     fn on_close(&self) {
+        self.on_close_by(None);
+    }
+
+    fn on_close_by(&self, closer: Option<i32>) {
         let tracker = self
             .tracker
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(tracker) = tracker {
-            tracker.close_container();
+            tracker.close_container_by(closer);
         }
     }
 
