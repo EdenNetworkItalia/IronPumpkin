@@ -617,9 +617,18 @@ impl ProtoChunk {
         std::mem::take(&mut self.pending_structure_entities)
     }
 
+    /// Whether `x` and `z` are in this chunk. Vanilla `WorldGenRegion` gives a position of
+    /// another chunk to that chunk, so this chunk ignores it.
+    const fn holds(&self, x: i32, z: i32) -> bool {
+        x >> 4 == self.x && z >> 4 == self.z
+    }
+
     /// Vanilla `ProtoChunkTicks.schedule`: the tick keeps delay 0. The full chunk drops a
     /// second tick of the same block at the same position.
     pub fn schedule_block_tick(&mut self, x: i32, y: i32, z: i32, block: &'static Block) {
+        if !self.holds(x, z) {
+            return;
+        }
         self.block_ticks.push(ScheduledTick {
             delay: 0,
             priority: TickPriority::Normal,
@@ -629,6 +638,9 @@ impl ProtoChunk {
     }
 
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
+        if !self.holds(x, z) {
+            return;
+        }
         self.fluid_ticks.push(ScheduledTick {
             delay: 0,
             priority: TickPriority::Normal,
@@ -645,8 +657,11 @@ impl ProtoChunk {
             .any(|tick| tick.position == position && tick.value == block)
     }
 
-    /// Vanilla `ProtoChunk.markPosForPostProcessing`. The x and z of `pos` wrap into this chunk.
+    /// Vanilla `ProtoChunk.markPosForPostProcessing`, for a position of this chunk.
     pub fn mark_pos_for_post_processing(&mut self, x: i32, y: i32, z: i32) {
+        if !self.holds(x, z) {
+            return;
+        }
         let bottom_y = i32::from(self.bottom_y);
         self.post_processing.mark(
             (y >> 4) - (bottom_y >> 4),
@@ -2311,5 +2326,33 @@ mod fluid_state_tests {
         let (fluid, state) = fluid_and_fluid_state(waterlogged.unwrap().id);
         assert_eq!(fluid.id, Fluid::WATER.id);
         assert!(state.is_source);
+    }
+
+    #[test]
+    fn a_position_of_another_chunk_gets_no_mark_and_no_tick() {
+        // Vanilla `WorldGenRegion` routes a mark and a tick to the chunk that holds the
+        // position. A proto chunk keeps only its own positions: a mark of another chunk would
+        // wrap into this one.
+        use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            pumpkin_util::world_seed::Seed(42),
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        )));
+        let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+        for (x, z) in [(16, 3), (-1, 3), (3, 16), (3, -1)] {
+            chunk.mark_pos_for_post_processing(x, 64, z);
+            chunk.schedule_block_tick(x, 64, z, &Block::STONE);
+            chunk.schedule_fluid_tick(x, 64, z, &Fluid::WATER);
+        }
+        assert!(chunk.post_processing.is_empty());
+        assert!(chunk.block_ticks.is_empty());
+        assert!(chunk.fluid_ticks.is_empty());
+
+        chunk.mark_pos_for_post_processing(3, 64, 3);
+        chunk.schedule_block_tick(3, 64, 3, &Block::STONE);
+        chunk.schedule_fluid_tick(3, 64, 3, &Fluid::WATER);
+        assert!(!chunk.post_processing.is_empty());
+        assert_eq!(chunk.block_ticks.len(), 1);
+        assert_eq!(chunk.fluid_ticks.len(), 1);
     }
 }
