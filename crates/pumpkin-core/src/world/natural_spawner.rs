@@ -86,6 +86,12 @@ impl MobCounts {
     }
 
     #[inline]
+    #[must_use]
+    pub fn get(&self, category: &'static MobCategory) -> i32 {
+        self.0[category.id].load(Relaxed)
+    }
+
+    #[inline]
     pub fn can_spawn(&self, category: &'static MobCategory) -> bool {
         self.0[category.id].load(Relaxed) < category.max
     }
@@ -446,10 +452,13 @@ impl SpawnState {
         self.mob_category_counts.remove(entity_type.category);
     }
 
+    /// Vanilla `NaturalSpawner.createState` counts the entities of full chunks only
+    /// (`ServerChunkCache.getFullChunk`): `is_full_chunk` tells them apart.
     pub fn new(
         chunk_count: i32,
         entities: &ArcSwap<Vec<Arc<dyn EntityBase>>>,
         world: &World,
+        is_full_chunk: impl Fn(Vector2<i32>) -> bool,
     ) -> Self {
         let potential = PotentialCalculator::default();
         let local_mob_cap = LocalMobCapCalculator::for_world(world);
@@ -467,6 +476,9 @@ impl SpawnState {
                 continue;
             }
             let chunk_pos = base_entity.chunk_pos.load();
+            if !is_full_chunk(chunk_pos) {
+                continue;
+            }
             let entity_pos = base_entity.block_pos.load();
             let biome = base_entity.current_biome.load();
             if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
@@ -1237,7 +1249,7 @@ mod tests {
         );
         let entities = ArcSwap::from_pointee(vec![entity]);
 
-        let state = SpawnState::new(289, &entities, &world);
+        let state = SpawnState::new(289, &entities, &world, |_| true);
 
         assert_eq!(
             state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),

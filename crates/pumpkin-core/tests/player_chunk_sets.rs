@@ -424,3 +424,135 @@ fn a_chunk_that_loads_and_unloads_between_two_updates_keeps_no_entity_watcher() 
         "an unloaded chunk keeps a watcher, so its entity chunk never unloads"
     );
 }
+
+/// The loading level at `chunk`.
+fn level_at(world: &World, chunk: Vector2<i32>) -> i8 {
+    world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap()
+        .pos_level
+        .get(&chunk)
+        .copied()
+        .unwrap_or(ChunkLoading::MAX_LEVEL)
+}
+
+/// Saves a pig in `chunk` with a forced ticket and waits until the chunk and the pig unload.
+fn save_pig(world: &Arc<World>, chunk: Vector2<i32>) -> uuid::Uuid {
+    world.set_chunk_forced(chunk, true);
+    wait_until("the entities of the forced chunk did not load", |world| {
+        world.level.live_entity_chunk_positions().contains(&chunk)
+    });
+    let pig = from_type(
+        &EntityType::PIG,
+        Vector3::new(
+            f64::from(chunk.x * 16 + 8),
+            200.0,
+            f64::from(chunk.y * 16 + 8),
+        ),
+        world,
+        uuid::Uuid::new_v4(),
+    );
+    let uuid = pig.get_entity().entity_uuid;
+    assert!(world.spawn_entity(pig));
+    world.set_chunk_forced(chunk, false);
+    wait_until("the chunk of the pig did not unload", |world| {
+        !world.level.is_chunk_loaded(&chunk)
+            && world.get_entity_by_uuid(uuid).is_none()
+            && world.level.get_entity_chunk_sync(&chunk).is_none()
+    });
+    uuid
+}
+
+/// Lets the world see the chunk changes for a second.
+fn settle() {
+    let world = world();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        world.update_active_chunks();
+        sleep(Duration::from_millis(20));
+    }
+}
+
+/// Vanilla makes the entities of a chunk accessible at FULL or better
+/// (`Visibility.fromFullChunkStatus`). The scheduler publishes a chunk read from disk at its
+/// saved stage, also at a border level: its entities wait until the level reaches FULL and
+/// unload when it drops below FULL again.
+#[test]
+fn the_entities_of_a_chunk_follow_its_loading_level_across_full() {
+    let _serial = support::serial();
+    let world = world();
+    let chunk = Vector2::new(300, -300);
+    let uuid = save_pig(&world, chunk);
+
+    // At view distance 10 the chunks within 12 are FULL and the chunk at 14 is FULL + 2.
+    let player = player("BorderRing", 10);
+    teleport(&player, chunk.add_raw(-14, 0));
+    assert_eq!(level_at(&world, chunk), ChunkLoading::FULL_CHUNK_LEVEL + 2);
+    wait_until("the border chunk was not published", |world| {
+        world.level.is_chunk_loaded(&chunk)
+    });
+    settle();
+    assert!(
+        world.get_entity_by_uuid(uuid).is_none(),
+        "the pig of a chunk above FULL is live"
+    );
+
+    teleport(&player, chunk.add_raw(-12, 0));
+    assert_eq!(level_at(&world, chunk), ChunkLoading::FULL_CHUNK_LEVEL);
+    wait_until("the pig did not load at FULL", |world| {
+        world.get_entity_by_uuid(uuid).is_some()
+    });
+
+    teleport(&player, chunk.add_raw(-14, 0));
+    wait_until("the pig did not unload below FULL", |world| {
+        world.get_entity_by_uuid(uuid).is_none() && !world.level.is_chunk_watched(&chunk)
+    });
+    remove(&player);
+}
+
+/// Vanilla `NaturalSpawner.createState` counts the mobs of full chunks only
+/// (`ServerChunkCache.getFullChunk`).
+#[test]
+fn the_spawn_state_counts_only_the_mobs_of_full_chunks() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("Counter", 10);
+    let center = Vector2::new(400, 400);
+    teleport(&player, center);
+    let border = center.add_raw(14, 0);
+    let full = center.add_raw(3, 0);
+    wait_until_loaded(&[full]);
+    assert_eq!(level_at(&world, border), ChunkLoading::FULL_CHUNK_LEVEL + 2);
+    let monsters = |world: &World| {
+        world
+            .spawn_state
+            .load()
+            .mob_category_counts
+            .get(&pumpkin_data::entity::MobCategory::MONSTER)
+    };
+    let zombie = |chunk: Vector2<i32>| {
+        from_type(
+            &EntityType::ZOMBIE,
+            Vector3::new(
+                f64::from(chunk.x * 16 + 8),
+                200.0,
+                f64::from(chunk.y * 16 + 8),
+            ),
+            &world,
+            uuid::Uuid::new_v4(),
+        )
+    };
+    world.update_active_chunks();
+    let before = monsters(&world);
+
+    assert!(world.spawn_entity(zombie(border)));
+    world.update_active_chunks();
+    assert_eq!(monsters(&world), before, "a zombie above FULL counts");
+
+    assert!(world.spawn_entity(zombie(full)));
+    world.update_active_chunks();
+    assert_eq!(monsters(&world), before + 1, "the control zombie does not count");
+    remove(&player);
+}

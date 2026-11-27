@@ -11,6 +11,9 @@ pub struct ChunkLoading {
     pub is_priority_dirty: bool,
     pub pos_level: ChunkLevel,
     change: HashMapType<ChunkPos, (StagedChunkEnum, StagedChunkEnum)>,
+    /// The level of each chunk before its first change since the last
+    /// [`Self::take_level_changes`].
+    level_changes: HashMapType<ChunkPos, i8>,
     pub ticket: HashMapType<ChunkPos, Vec<i8>>, // TODO lifetime & id
     pub high_priority: Vec<ChunkPos>,
     pub sender: Arc<LevelChannel>,
@@ -122,6 +125,7 @@ impl ChunkLoading {
             is_priority_dirty: true,
             pos_level: ChunkLevel::default(),
             change: HashMapType::default(),
+            level_changes: HashMapType::default(),
             ticket: HashMapType::default(),
             high_priority: Vec::new(),
             sender,
@@ -156,6 +160,18 @@ impl ChunkLoading {
                 entry.insert((old_stage, new_stage));
             }
         }
+    }
+
+    /// The chunks whose level changed since the last call, with the old and the current level.
+    pub fn take_level_changes(&mut self) -> Vec<(ChunkPos, i8, i8)> {
+        let changes = std::mem::take(&mut self.level_changes);
+        changes
+            .into_iter()
+            .filter_map(|(pos, old)| {
+                let new = *self.pos_level.get(&pos).unwrap_or(&Self::MAX_LEVEL);
+                (old != new).then_some((pos, old, new))
+            })
+            .collect()
     }
 
     pub fn send_change(&mut self) {
@@ -236,11 +252,13 @@ impl ChunkLoading {
                         let cur = *entry.get();
                         if cur > ring_level {
                             *entry.get_mut() = ring_level;
+                            self.level_changes.entry(p).or_insert(cur);
                             Self::record_change(&mut self.change, p, cur, ring_level);
                         }
                     }
                     Entry::Vacant(entry) => {
                         entry.insert(ring_level);
+                        self.level_changes.entry(p).or_insert(Self::MAX_LEVEL);
                         Self::record_change(&mut self.change, p, Self::MAX_LEVEL, ring_level);
                     }
                 }
@@ -301,6 +319,7 @@ impl ChunkLoading {
                         }
                     }
                     if new_level != cur {
+                        self.level_changes.entry(p).or_insert(cur);
                         if new_level == Self::MAX_LEVEL {
                             self.pos_level.remove(&p);
                         } else {
@@ -371,4 +390,26 @@ fn test() {
 
         println!("\nloading level:\n{header}\n{grid}");
     }
+}
+
+#[test]
+fn the_level_changes_are_net_per_chunk() {
+    let mut loading = ChunkLoading::new(Arc::new(LevelChannel::new()));
+    let full = ChunkLoading::FULL_CHUNK_LEVEL;
+
+    loading.add_ticket((0, 0).into(), full);
+    let mut changes = loading.take_level_changes();
+    changes.sort_unstable_by_key(|(pos, _, _)| (pos.x, pos.y));
+    assert_eq!(changes.len(), 11 * 11);
+    assert!(changes.contains(&((0, 0).into(), ChunkLoading::MAX_LEVEL, full)));
+    assert!(changes.contains(&((5, -5).into(), ChunkLoading::MAX_LEVEL, full + 5)));
+
+    loading.add_ticket((0, 0).into(), full - 1);
+    loading.remove_ticket((0, 0).into(), full - 1);
+    assert!(loading.take_level_changes().is_empty());
+
+    loading.remove_ticket((0, 0).into(), full);
+    let changes = loading.take_level_changes();
+    assert_eq!(changes.len(), 11 * 11);
+    assert!(changes.contains(&((0, 0).into(), full, ChunkLoading::MAX_LEVEL)));
 }

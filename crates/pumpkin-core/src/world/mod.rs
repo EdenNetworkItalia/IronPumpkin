@@ -629,6 +629,30 @@ impl World {
         drop(block_ticking_chunks);
         drop(active_chunks);
         drop(tracker);
+        let full_changes = {
+            let mut loading = self
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (pos, old, new) in loading.take_level_changes() {
+                if (old <= ChunkLoading::FULL_CHUNK_LEVEL) != (new <= ChunkLoading::FULL_CHUNK_LEVEL)
+                {
+                    full_changed.insert(pos);
+                }
+            }
+            full_changed
+                .into_iter()
+                .map(|pos| {
+                    let full = loading
+                        .pos_level
+                        .get(&pos)
+                        .is_some_and(|&level| level <= ChunkLoading::FULL_CHUNK_LEVEL)
+                        && self.level.is_chunk_loaded(&pos);
+                    (pos, full)
+                })
+                .collect::<Vec<_>>()
+        };
         let spawnable_chunks = self.count_natural_spawn_chunks(
             players
                 .iter()
@@ -641,13 +665,17 @@ impl World {
         if !changes.is_empty() {
             crate::plugin::level_events::chunk_changes(self, &changes);
         }
-        self.update_full_chunk_entities(full_changed);
+        self.update_full_chunk_entities(full_changes);
 
-        self.spawn_state.store(Arc::new(SpawnState::new(
-            spawnable_chunks,
-            &self.entities,
-            self,
-        )));
+        let full_entity_chunks = self
+            .full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let spawn_state = SpawnState::new(spawnable_chunks, &self.entities, self, |pos| {
+            full_entity_chunks.contains(&pos)
+        });
+        drop(full_entity_chunks);
+        self.spawn_state.store(Arc::new(spawn_state));
     }
 
     fn process_poi_chunks(&self) {
@@ -5158,10 +5186,12 @@ impl World {
     /// Vanilla loads the entities of every full chunk (`ChunkMap.onFullChunkStatusChange`
     /// -> `PersistentEntitySectionManager.updateChunkStatus`), also where no player watches.
     /// A full chunk counts as one watcher of its entity chunk, so the entities stay until the
-    /// chunk unloads. `changed` holds the chunks of a batch of load and unload events. A chunk
-    /// can load and unload in one batch, so the watcher follows the state of the chunk after the
-    /// batch, not the events.
-    fn update_full_chunk_entities(self: &Arc<Self>, changed: FxHashSet<Vector2<i32>>) {
+    /// chunk drops below full. A chunk is full when it is loaded and its loading level is FULL or
+    /// lower (`Visibility.fromFullChunkStatus`): the scheduler also publishes a chunk read from
+    /// disk at a border level. `changes` gives each chunk whose state may have changed in a batch
+    /// with its state after the batch: a chunk can load and unload in one batch, so the watcher
+    /// follows the state, not the events.
+    fn update_full_chunk_entities(self: &Arc<Self>, changes: Vec<(Vector2<i32>, bool)>) {
         let mut loaded = Vec::new();
         let mut unloaded = Vec::new();
         {
@@ -5169,8 +5199,8 @@ impl World {
                 .full_entity_chunks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for pos in changed {
-                if self.level.is_chunk_loaded(&pos) {
+            for (pos, full) in changes {
+                if full {
                     if watched.insert(pos) {
                         loaded.push(pos);
                     }
