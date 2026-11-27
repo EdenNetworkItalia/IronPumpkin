@@ -128,8 +128,13 @@ fn reconcile_action(
     }
 }
 
+/// Vanilla schedules the tick as the block at the position (`LiquidBlock` or
+/// `BubbleColumnBlock`), and a tick runs only while that block is there.
 fn schedule_reconcile(world: &Arc<World>, position: BlockPos, delay: u8) {
-    world.schedule_block_tick(&Block::BUBBLE_COLUMN, position, delay, TickPriority::Normal);
+    let block = world.get_block(&position);
+    if block == &Block::WATER || block == &Block::BUBBLE_COLUMN {
+        world.schedule_block_tick(block, position, delay, TickPriority::Normal);
+    }
 }
 
 fn bubble_column_vertical_velocity(

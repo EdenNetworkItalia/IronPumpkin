@@ -2438,6 +2438,11 @@ impl World {
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
                     let block = world.get_block(&pos);
+                    // Vanilla `ServerLevel.tickBlock` runs the tick only if the block is the type
+                    // of the tick.
+                    if block.id != scheduled_tick.value.id {
+                        continue;
+                    }
                     if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
                         pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
                             world: &world,
@@ -2458,6 +2463,11 @@ impl World {
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
                     let fluid = world.get_fluid(&pos);
+                    // Vanilla `ServerLevel.tickFluid` compares the exact fluid. Pumpkin schedules
+                    // the source or the flowing fluid at either kind, so this compares the kind.
+                    if !fluid.matches_type(scheduled_tick.value) {
+                        continue;
+                    }
                     if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
                         pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
                     }
@@ -9555,6 +9565,112 @@ mod tests {
         world.level.shutdown().await;
 
         assert!(revived.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_tick_runs_only_on_its_own_block_or_fluid()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::RedstoneOreLikeProperties;
+        use pumpkin_world::{tick::TickPriority, world::BlockFlags};
+
+        // Vanilla `ServerLevel.tickBlock` and `tickFluid` run a tick only if the block or fluid at
+        // the position is the type of the tick.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.level.loaded_chunks.insert(
+                    Vector2::new(x, z),
+                    pumpkin_world::chunk::ChunkData::empty_sync(x, z),
+                );
+            }
+        }
+        world
+            .forced_chunks
+            .lock()
+            .unwrap()
+            .insert(Vector2::new(0, 0));
+        world.update_active_chunks();
+
+        let lit_lamp = RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP);
+        let foreign_lamp = BlockPos::new(2, 64, 2);
+        let own_lamp = BlockPos::new(12, 64, 2);
+        for pos in [foreign_lamp, own_lamp] {
+            world.set_block_state(&pos, lit_lamp, BlockFlags::empty());
+        }
+        world.schedule_block_tick(&Block::STONE, foreign_lamp, 1, TickPriority::Normal);
+        world.schedule_block_tick(&Block::REDSTONE_LAMP, own_lamp, 1, TickPriority::Normal);
+
+        let foreign_water = BlockPos::new(2, 64, 12);
+        let own_water = BlockPos::new(12, 64, 12);
+        for pos in [foreign_water, own_water] {
+            world.set_block_state(&pos, Block::WATER.default_state.id, BlockFlags::empty());
+        }
+        // The placement queued a flowing water tick with the flow delay at both positions, so
+        // these ticks have their own keys. The source water tick at the flowing fluid of the
+        // position checks that the kind is compared.
+        world.schedule_fluid_tick(&Fluid::LAVA, foreign_water, 1, TickPriority::Normal);
+        world.schedule_fluid_tick(&Fluid::WATER, own_water, 1, TickPriority::Normal);
+
+        // The placement ticks run on step 5.
+        for _ in 0..3 {
+            world.tick_chunks();
+        }
+        let flowed = |pos: BlockPos| world.get_block(&pos.down()).id == Block::WATER.id;
+        let foreign_lamp_state = world.get_block_state_id(&foreign_lamp);
+        let own_lamp_state = world.get_block_state_id(&own_lamp);
+        let (foreign_flowed, own_flowed) = (flowed(foreign_water), flowed(own_water));
+        world.level.shutdown().await;
+
+        assert_eq!(foreign_lamp_state, lit_lamp, "a stone tick ran the lamp");
+        assert_eq!(own_lamp_state, Block::REDSTONE_LAMP.default_state.id);
+        assert!(!foreign_flowed, "a lava tick ran the water");
+        assert!(own_flowed, "the water tick did not run");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_water_source_on_soul_sand_becomes_a_bubble_column()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::world::BlockFlags;
+
+        // Vanilla `LiquidBlock.onPlace` schedules a tick of the water block, and its tick makes
+        // the column. The tick runs only while the block is water.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.level.loaded_chunks.insert(
+                    Vector2::new(x, z),
+                    pumpkin_world::chunk::ChunkData::empty_sync(x, z),
+                );
+            }
+        }
+        world
+            .forced_chunks
+            .lock()
+            .unwrap()
+            .insert(Vector2::new(0, 0));
+        world.update_active_chunks();
+        let water = BlockPos::new(4, 64, 4);
+        world.set_block_state(
+            &water.down(),
+            Block::SOUL_SAND.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &water,
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for _ in 0..25 {
+            world.tick_chunks();
+        }
+        let block = world.get_block(&water);
+        world.level.shutdown().await;
+
+        assert_eq!(block.id, Block::BUBBLE_COLUMN.id);
         Ok(())
     }
 }
