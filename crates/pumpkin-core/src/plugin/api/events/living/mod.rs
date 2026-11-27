@@ -8,7 +8,10 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{BlockState, damage::DamageType, item_stack::ItemStack, potion::Effect};
+use pumpkin_data::{
+    BlockState, damage::DamageType, data_component_impl::EquipmentSlot, item_stack::ItemStack,
+    potion::Effect,
+};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::{
     Hand,
@@ -582,6 +585,43 @@ impl MobEffectEventApplicable {
             MobEffectEventApplicableResult::Apply => true,
             MobEffectEventApplicableResult::Default => vanilla,
             MobEffectEventApplicableResult::DoNotApply => false,
+        }
+    }
+}
+
+/// Fires when the equipment of a living entity changes, once for each changed slot.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.living.LivingEquipmentChangeEvent`, fired by
+/// `LivingEntity.collectEquipmentChanges` (the equipment diff of `LivingEntity.tick`) for each slot
+/// whose stack no longer matches the stack of the last diff, in the order of `EquipmentSlot.VALUES`,
+/// before the attribute modifiers of the new stacks apply and before the client packet goes out.
+/// It has no cancel and no result. It fires for an entity that joins the world, as the first diff
+/// compares with empty slots.
+///
+/// `from` and `to` are copies: `NeoForge` hands out the live stacks, but the event has no setter.
+#[derive(Event, Clone)]
+pub struct LivingEquipmentChangeEvent {
+    pub entity: Arc<dyn EntityBase>,
+    pub slot: EquipmentSlot,
+    /// The stack of the slot at the last diff.
+    pub from: ItemStack,
+    /// The stack that the slot holds now.
+    pub to: ItemStack,
+}
+
+impl LivingEquipmentChangeEvent {
+    #[must_use]
+    pub const fn new(
+        entity: Arc<dyn EntityBase>,
+        slot: EquipmentSlot,
+        from: ItemStack,
+        to: ItemStack,
+    ) -> Self {
+        Self {
+            entity,
+            slot,
+            from,
+            to,
         }
     }
 }

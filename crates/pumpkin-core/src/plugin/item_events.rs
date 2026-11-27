@@ -102,12 +102,6 @@ pub fn armor_change_answer(stack: &ItemStack) -> Option<bool> {
     })
 }
 
-/// Whether a handler of `ItemAttributeModifierEvent` listens now.
-#[must_use]
-pub fn listens_to_attribute_modifiers() -> bool {
-    any_listening::<ItemAttributeModifierEvent>()
-}
-
 /// Whether the event named `event_name` fires from the reads of an item stack.
 #[must_use]
 pub fn is_hooked_event(event_name: &str) -> bool {

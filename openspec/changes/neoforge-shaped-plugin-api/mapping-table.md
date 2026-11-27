@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 508 | 508 | 0 | 0 | 0 | 416 | 97 |
-| Inventory, planned | 439 | 434 | 3 | 2 | 0 | 287 | 15 |
+| Inventory, supported | 509 | 509 | 0 | 0 | 0 | 417 | 97 |
+| Inventory, planned | 438 | 433 | 3 | 2 | 0 | 286 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -119,7 +119,7 @@ How to read it:
 | `PlayerEvent.ItemCraftedEvent` | 11 | event class | `event-bus.event::player-event-item-crafted-event` | supported |
 | `ChunkWatchEvent` | 11 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `EntityEvent` | 10 | event class | no case (abstract); fields in each subclass record of `event-bus` | planned |
-| `LivingEquipmentChangeEvent` | 10 | event class | `event-bus.event::living-equipment-change-event` | planned |
+| `LivingEquipmentChangeEvent` | 10 | event class | `event-bus.event::living-equipment-change-event` | supported |
 | `PlayerContainerEvent` | 10 | event class | `pumpkin_core::plugin::player::PlayerContainerEvent` (concrete parent of `InventoryOpenEvent` and `InventoryCloseEvent`) | supported |
 | `ChunkEvent.Load` | 10 | event class | `pumpkin_core::plugin::world::ChunkLoad` | supported |
 | `ExplosionEvent.Detonate` | 10 | event class | `pumpkin_core::plugin::level::ExplosionEventDetonate` | supported |

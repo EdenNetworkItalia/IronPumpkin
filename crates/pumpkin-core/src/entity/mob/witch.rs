@@ -233,10 +233,6 @@ impl Mob for WitchEntity {
                     let stack = equipment.get(&EquipmentSlot::MAIN_HAND);
                     equipment.put(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
                     drop(equipment);
-                    living.send_equipment_changes(&[(
-                        EquipmentSlot::MAIN_HAND,
-                        ItemStack::EMPTY.clone(),
-                    )]);
 
                     let effects = crate::item::potion::PotionContents::read_potion_effects(&stack);
                     crate::item::potion::PotionContents::apply_effects_to(
@@ -284,9 +280,7 @@ impl Mob for WitchEntity {
                         .entity_equipment
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    equipment.put(&EquipmentSlot::MAIN_HAND, stack.clone());
-                    drop(equipment);
-                    living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
+                    equipment.put(&EquipmentSlot::MAIN_HAND, stack);
                 }
 
                 self.using_time.store(32, Ordering::Relaxed);

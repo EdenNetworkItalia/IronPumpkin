@@ -9,7 +9,7 @@ interface neoforge-events {
     use enchantments.{enchantment};
     use player.{player};
     use text.{text-component};
-    use %world.{%world, entity, block-direction};
+    use %world.{%world, entity, block-direction, equipment-slot};
     use game-rules.{game-rule, game-rule-value};
     use damage-types.{damage-type};
     use permission.{permission-level};
@@ -1026,5 +1026,16 @@ interface neoforge-events {
     record player-brewed-potion-event-data {
         player: player,
         stack: item-stack,
+    }
+
+    /// NeoForge `LivingEquipmentChangeEvent`: a slot of the equipment of a living entity changed
+    /// at the equipment diff of its tick. It has no settable field: `%from` and `to` are copies.
+    record living-equipment-change-event-data {
+        entity: entity,
+        slot: equipment-slot,
+        /// The stack of the slot at the last diff.
+        %from: item-stack,
+        /// The stack that the slot holds now.
+        to: item-stack,
     }
 }

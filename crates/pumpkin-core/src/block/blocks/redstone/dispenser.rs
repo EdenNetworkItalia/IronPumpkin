@@ -1363,10 +1363,9 @@ impl DispenserBlock {
             }
 
             let stack = item.split(1);
-            equipment.put(slot, stack.clone());
+            equipment.put(slot, stack);
             drop(equipment);
 
-            living.send_equipment_changes(&[(slot.clone(), stack)]);
             let pos = entity.get_entity().pos.load();
             ctx.world
                 .emit_game_event_by(GameEvent::Equip.name(), pos, entity.get_entity());

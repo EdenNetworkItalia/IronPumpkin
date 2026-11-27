@@ -79,6 +79,7 @@ interface event {
         item-attribute-modifier-event-data, item-stacked-on-other-event-data,
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
+        living-equipment-change-event-data,
     };
 
     variant serverbound-packet {
@@ -2486,6 +2487,7 @@ interface event {
         enchanted-block-loot-event,
         enchanted-entity-loot-event,
         player-brewed-potion-event,
+        living-equipment-change-event,
     }
 
     variant event {
@@ -2854,5 +2856,6 @@ interface event {
         enchanted-block-loot-event(enchanted-block-loot-event-data),
         enchanted-entity-loot-event(enchanted-entity-loot-event-data),
         player-brewed-potion-event(player-brewed-potion-event-data),
+        living-equipment-change-event(living-equipment-change-event-data),
     }
 }

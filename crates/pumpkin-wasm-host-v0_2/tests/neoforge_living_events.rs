@@ -24,14 +24,14 @@ use pumpkin_core::{
         DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
         LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable, MobEffectEventApplicableResult,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
     },
 };
 use pumpkin_data::{
-    Block, damage::DamageType, effect::StatusEffect, entity::EntityType, item::Item,
-    item_stack::ItemStack, potion::Effect,
+    Block, damage::DamageType, data_component_impl::EquipmentSlot, effect::StatusEffect,
+    entity::EntityType, item::Item, item_stack::ItemStack, potion::Effect,
 };
 use pumpkin_util::{
     Hand,
@@ -41,6 +41,7 @@ use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::Hand as WitHand, damage_types::DamageType as WitDamageType, event::Event,
     item_stack::ItemStack as WitItemStack,
     neoforge_events::MobEffectEventApplicableResult as WitResult,
+    world::EquipmentSlot as WitEquipmentSlot,
 };
 use wasmtime::component::Resource;
 
@@ -522,5 +523,37 @@ fn a_plugin_that_writes_back_a_nan_knockback_keeps_the_vanilla_knockback() {
     assert!(
         (velocity.x.hypot(velocity.z) - 0.4).abs() < 1e-6,
         "the vanilla knockback"
+    );
+}
+
+#[test]
+fn a_plugin_reads_the_slot_and_the_stacks_of_an_equipment_change() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let zombie_id = id(&zombie);
+    let change = plugin::<LivingEquipmentChangeEvent, _>(move |event, state| {
+        let Event::LivingEquipmentChangeEvent(data) = event else {
+            panic!("expected equipment change");
+        };
+        assert_eq!(
+            resource(state, &data.entity).get_entity().entity_id,
+            zombie_id
+        );
+        assert!(matches!(data.slot, WitEquipmentSlot::Chest));
+        let from = resource(state, &data.from);
+        let to = resource(state, &data.to);
+        assert!(from.try_lock().expect("an unlocked stack").is_empty());
+        assert_eq!(
+            to.try_lock().expect("an unlocked stack").item,
+            &Item::IRON_CHESTPLATE
+        );
+    });
+    fire(
+        &change,
+        LivingEquipmentChangeEvent::new(
+            zombie,
+            EquipmentSlot::CHEST,
+            ItemStack::EMPTY.clone(),
+            ItemStack::new(1, &Item::IRON_CHESTPLATE),
+        ),
     );
 }

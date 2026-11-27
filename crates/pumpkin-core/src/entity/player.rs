@@ -1982,47 +1982,22 @@ impl Player {
         }
     }
 
-    /// Broadcasts the equipment behind a changed player screen slot (armor, offhand, held hotbar slot)
+    /// Plays the equip sound of the armor or off-hand stack behind a changed player screen slot.
+    /// The equipment itself reaches the clients with the equipment diff of the next living tick.
     pub fn sync_screen_slot_equipment(&self, screen_slot: usize, stack: &ItemStack) {
         if let Some(slot) =
             pumpkin_inventory::screen_handler::player_screen_equipment_slot(screen_slot)
         {
             self.enqueue_equipment_change(&slot, stack);
-        } else if (36..45).contains(&screen_slot)
-            && self.inventory().get_selected_slot() as usize == screen_slot - 36
-        {
-            self.send_equipment_changes_after_click([(EquipmentSlot::MAIN_HAND, stack.clone())]);
-        }
-    }
-
-    /// Sends the equipment changes of a screen click. The change reads the attribute modifiers of
-    /// the stack, which fires `ItemAttributeModifierEvent`. A click calls this under the lock of
-    /// its screen handler, so it waits for the end of the click when a handler listens.
-    fn send_equipment_changes_after_click(&self, changes: [(EquipmentSlot, ItemStack); 1]) {
-        match self.world().get_player_by_uuid(self.gameprofile.id) {
-            Some(player) if crate::plugin::item_events::listens_to_attribute_modifiers() => {
-                crate::plugin::player_events::defer(move || {
-                    player.living_entity.send_equipment_changes(&changes);
-                });
-            }
-            _ => self.living_entity.send_equipment_changes(&changes),
         }
     }
 
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
             (slot_index as i32).into(),
-            &ItemStackSerializer::from(stack.clone()),
+            &ItemStackSerializer::from(stack),
         ));
         self.sync_inventory_to_client();
-
-        if slot_index == self.inventory.get_selected_slot() as usize {
-            self.living_entity
-                .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
-        } else if slot_index == PlayerInventory::OFF_HAND_SLOT {
-            self.living_entity
-                .send_equipment_changes(&[(EquipmentSlot::OFF_HAND, stack)]);
-        }
     }
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
@@ -2170,12 +2145,9 @@ impl Player {
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack.clone()),
+                &ItemStackSerializer::from(updated_stack),
             ));
             self.sync_inventory_to_client();
-
-            self.living_entity
-                .send_equipment_changes(&[(slot.clone(), updated_stack)]);
 
             return true;
         }
@@ -6318,12 +6290,7 @@ impl Player {
                 return;
             }
         }
-        let (main_hand_item, off_hand_item) = self.inventory.swap_item();
-        let equipment = &[
-            (EquipmentSlot::MAIN_HAND, main_hand_item),
-            (EquipmentSlot::OFF_HAND, off_hand_item),
-        ];
-        self.living_entity.send_equipment_changes(equipment);
+        self.inventory.swap_item();
         // todo this.player.stopUsingItem();
     }
 
@@ -6816,23 +6783,20 @@ impl Player {
             return xp;
         }
 
-        let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
+        let mut candidates: Vec<(usize, ItemStack)> = Vec::new();
 
         let selected_slot = self.inventory.get_selected_slot() as usize;
-        let mut slot_pairs: Vec<(usize, EquipmentSlot)> = vec![
-            (selected_slot, EquipmentSlot::MAIN_HAND),
-            (PlayerInventory::OFF_HAND_SLOT, EquipmentSlot::OFF_HAND),
-        ];
+        let mut slot_indexes: Vec<usize> = vec![selected_slot, PlayerInventory::OFF_HAND_SLOT];
         for (slot_index, slot) in self.inventory.equipment_slots.iter() {
             if slot.is_armor_slot() {
-                slot_pairs.push((*slot_index, slot.clone()));
+                slot_indexes.push(*slot_index);
             }
         }
 
-        for (slot_index, equipment_slot) in slot_pairs {
+        for slot_index in slot_indexes {
             let stack = self.inventory.get_slot(slot_index);
             if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0 {
-                candidates.push((slot_index, equipment_slot, stack));
+                candidates.push((slot_index, stack));
             }
         }
 
@@ -6841,7 +6805,7 @@ impl Player {
         }
 
         let idx = rand::random::<u32>() as usize % candidates.len();
-        let (slot_index, equipment_slot, mut stack) = candidates.swap_remove(idx);
+        let (slot_index, mut stack) = candidates.swap_remove(idx);
 
         let repaired = stack.repair_item(xp.saturating_mul(2));
         if repaired <= 0 {
@@ -6874,12 +6838,9 @@ impl Player {
 
         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
             (slot_index as i32).into(),
-            &ItemStackSerializer::from(updated_stack.clone()),
+            &ItemStackSerializer::from(updated_stack),
         ));
         self.sync_inventory_to_client();
-
-        self.living_entity
-            .send_equipment_changes(&[(equipment_slot, updated_stack)]);
 
         xp
     }
@@ -9608,9 +9569,7 @@ impl InventoryPlayer for Player {
             .unwrap_or_else(|| stack.has_prevent_armor_change())
     }
 
-    fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack) {
-        self.send_equipment_changes_after_click([(slot.clone(), stack.clone())]);
-
+    fn enqueue_equipment_change(&self, _slot: &EquipmentSlot, stack: &ItemStack) {
         if let Some(equippable) = stack.get_data_component::<EquippableImpl>() {
             // A caller that holds the screen handler lock has a `Deferral` active: the sound
             // event runs mod handlers, so it plays after the lock.

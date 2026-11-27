@@ -12,9 +12,9 @@ use pumpkin_core::plugin::{
         DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
         LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable, MobEffectEventApplicableResult,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
     },
 };
 use pumpkin_data::{item_stack::ItemStack, potion::Effect};
@@ -24,7 +24,7 @@ use wasmtime::component::Resource;
 
 use crate::{
     events::{ToFromWasmEvent, WasmPluginEventHandler, to_wasm_block_position, to_wasm_hand},
-    living_entity::to_wit_damage_type,
+    living_entity::{to_wit_damage_type, to_wit_equipment_slot},
     pumpkin::plugin::{
         event::{Event, EventType},
         neoforge_events::{
@@ -33,10 +33,10 @@ use crate::{
             LivingDamageEventPostData, LivingDamageEventPreData, LivingDestroyBlockEventData,
             LivingDrownEventData, LivingEntityUseItemEventStartData,
             LivingEntityUseItemEventStopData, LivingEntityUseItemEventTickData,
-            LivingEventLivingJumpEventData, LivingEventLivingVisibilityEventData,
-            LivingExperienceDropEventData, LivingFallEventData, LivingGetProjectileEventData,
-            LivingKnockBackEventData, LivingShieldBlockEventData, MobEffectData,
-            MobEffectEventApplicableData,
+            LivingEquipmentChangeEventData, LivingEventLivingJumpEventData,
+            LivingEventLivingVisibilityEventData, LivingExperienceDropEventData,
+            LivingFallEventData, LivingGetProjectileEventData, LivingKnockBackEventData,
+            LivingShieldBlockEventData, MobEffectData, MobEffectEventApplicableData,
             MobEffectEventApplicableResult as WitMobEffectEventApplicableResult,
         },
     },
@@ -379,6 +379,18 @@ living_event!(
 );
 
 living_event!(
+    LivingEquipmentChangeEvent,
+    LivingEquipmentChangeEvent,
+    |this, state| LivingEquipmentChangeEventData {
+        entity: add(state, this.entity.clone()),
+        slot: to_wit_equipment_slot(&this.slot),
+        from: add_item_stack(state, &this.from),
+        to: add_item_stack(state, &this.to),
+    },
+    |target, data| {}
+);
+
+living_event!(
     EffectParticleModificationEvent,
     EffectParticleModificationEvent,
     |this, state| EffectParticleModificationEventData {
@@ -455,6 +467,11 @@ pub(super) fn cleanup_neoforge_living_event(event: &Event, state: &mut PluginHos
         Event::LivingConversionEventPost(data) => {
             discard(state, &data.entity);
             discard(state, &data.outcome);
+        }
+        Event::LivingEquipmentChangeEvent(data) => {
+            discard(state, &data.entity);
+            discard(state, &data.from);
+            discard(state, &data.to);
         }
         Event::MobEffectEventApplicable(data) => {
             discard(state, &data.entity);
@@ -539,6 +556,9 @@ pub fn register_neoforge_living_event(
         }
         EventType::MobEffectEventApplicable => {
             on::<MobEffectEventApplicable>(ctx, handler, priority, blocking);
+        }
+        EventType::LivingEquipmentChangeEvent => {
+            on::<LivingEquipmentChangeEvent>(ctx, handler, priority, blocking);
         }
         _ => tracing::error!(
             "non-living NeoForge event should not be routed to register_neoforge_living_event"

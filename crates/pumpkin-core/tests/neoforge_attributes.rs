@@ -280,16 +280,25 @@ fn an_equipped_glider_gives_gliding_flight_to_a_neoforge_client() {
     let gliding_flight = || living.get_attribute_value(&Attributes::NEOFORGE_GLIDING_FLIGHT);
     let elytra = ItemStack::new(1, &Item::ELYTRA);
 
+    let wear = |slot: EquipmentSlot, stack: ItemStack| {
+        if slot == EquipmentSlot::MAIN_HAND {
+            player.inventory.set_held_item(stack);
+        } else {
+            living.entity_equipment.lock().unwrap().put(&slot, stack);
+        }
+        living.detect_equipment_updates(&*player);
+    };
+
     // The modifier applies in the slot of the `equippable` component only.
-    living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, elytra.clone())]);
+    wear(EquipmentSlot::MAIN_HAND, elytra.clone());
     assert_eq!(gliding_flight(), 0.0);
-    living.send_equipment_changes(&[(EquipmentSlot::CHEST, elytra.clone())]);
+    wear(EquipmentSlot::CHEST, elytra.clone());
     assert_eq!(gliding_flight(), 1.0);
-    living.send_equipment_changes(&[(EquipmentSlot::CHEST, ItemStack::EMPTY.clone())]);
+    wear(EquipmentSlot::CHEST, ItemStack::EMPTY.clone());
     assert_eq!(gliding_flight(), 0.0);
     let mut worn = elytra;
     worn.set_damage(worn.get_max_damage().unwrap() - 1);
-    living.send_equipment_changes(&[(EquipmentSlot::CHEST, worn)]);
+    wear(EquipmentSlot::CHEST, worn);
     assert_eq!(gliding_flight(), 0.0);
 
     let properties = gliding_flight_properties(peer, living.entity_id(), 2);

@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{BlockState, damage::DamageType, item_stack::ItemStack, potion::Effect};
+use pumpkin_data::{
+    BlockState, damage::DamageType, data_component_impl::EquipmentSlot, item_stack::ItemStack,
+    potion::Effect,
+};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
@@ -20,9 +23,9 @@ use crate::plugin::api::events::{
         DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
         LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable,
     },
 };
 use crate::server::Server;
@@ -465,4 +468,16 @@ pub fn effect_applicable(
         MobEffectEventApplicable::new(entity, effect.clone(), source)
     })
     .map_or(vanilla, |event| event.application_result(vanilla))
+}
+
+/// Fires `LivingEquipmentChangeEvent` for a slot of `living` that changed from `from` to `to`.
+pub fn equipment_change(
+    living: &LivingEntity,
+    slot: &EquipmentSlot,
+    from: &ItemStack,
+    to: &ItemStack,
+) {
+    let _ = fire(&living.entity, |entity| {
+        LivingEquipmentChangeEvent::new(entity, slot.clone(), from.clone(), to.clone())
+    });
 }

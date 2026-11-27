@@ -734,18 +734,10 @@ pub fn equip_mob_on_spawn(mob: &dyn EntityBase, world: &Arc<crate::world::World>
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let changes_with_drops = equip_mob_from_def(def, &difficulty);
 
-    let mut equipment_changes: Vec<(EquipmentSlot, ItemStack)> = Vec::new();
-
     for (slot, stack, drop_chance) in changes_with_drops {
-        equipment.put(&slot, stack.clone());
-        drop_chances.insert(slot.clone(), drop_chance);
-        equipment_changes.push((slot, stack));
+        equipment.put(&slot, stack);
+        drop_chances.insert(slot, drop_chance);
     }
-
-    drop(equipment);
-    drop(drop_chances);
-
-    living.send_equipment_changes(&equipment_changes);
 }
 
 #[must_use]

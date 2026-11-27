@@ -130,8 +130,7 @@ impl AllayEntity {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::MAIN_HAND, stack.clone());
-        living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
+            .put(&EquipmentSlot::MAIN_HAND, stack);
     }
 
     fn considers_item_equal(first: &ItemStack, second: &ItemStack) -> bool {

@@ -28,9 +28,9 @@ use pumpkin_core::plugin::{
         EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
         LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable,
     },
     player::{
         AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
@@ -310,7 +310,7 @@ fn each_player_event_type_registers_its_own_event() {
 
 #[test]
 fn each_living_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 17] = [
+    let cases: [(EventType, Listens); 18] = [
         (
             EventType::LivingDamageEventPre,
             listens::<LivingDamageEventPre>,
@@ -372,6 +372,10 @@ fn each_living_event_type_registers_its_own_event() {
         (
             EventType::MobEffectEventApplicable,
             listens::<MobEffectEventApplicable>,
+        ),
+        (
+            EventType::LivingEquipmentChangeEvent,
+            listens::<LivingEquipmentChangeEvent>,
         ),
     ];
     assert_each_registers_its_own_event(

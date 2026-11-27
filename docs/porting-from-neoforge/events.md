@@ -429,10 +429,9 @@ The package `event.entity.living` maps to Pumpkin events. Where Pumpkin already 
 | `LivingConversionEvent.Post` | `living::LivingConversionEventPost` | Fires for a hoglin, a piglin and a piglin brute that convert. Pumpkin has no other conversion. |
 | `EffectParticleModificationEvent` | `living::EffectParticleModificationEvent` | `visible` and `particle_color` are settable. The particle is always `minecraft:entity_effect`, so its options are the ARGB colour. |
 | `MobEffectEvent.Applicable` | `living::MobEffectEventApplicable` | `result` is settable: `Apply`, `Default` or `DoNotApply`. `effect_source` is always `None`. |
+| `LivingEquipmentChangeEvent` | `living::LivingEquipmentChangeEvent` | Fires from the equipment diff of the living tick, once for each slot whose stack changed since the last diff, in the order main hand, off hand, feet, legs, chest, head, body, saddle, before the attribute modifiers of the new stack apply. `from` and `to` are copies. The diff also sends the equipment to the clients: a mod that writes an equipment slot calls no send function, and the change reaches the clients and the event at the next tick. An entity that joins the world fires it for each worn stack. |
 
 v0.2 Wasm plugins get these events through the same dispatch as native mods. The WIT records are in `neoforge-events.wit`, and a v0.2 handler writes back only the fields that NeoForge can set.
-
-`LivingEquipmentChangeEvent` stays planned: Pumpkin has no equipment diff in the living tick, so the server knows no previous stack of a slot. The mapping table gives the reason.
 
 ## The entity, mob and spawn events
 

@@ -770,7 +770,8 @@ pub fn cleanup_event(event: &Event, state: &mut PluginHostState) {
         | Event::LivingDestroyBlockEvent(_)
         | Event::LivingConversionEventPost(_)
         | Event::EffectParticleModificationEvent(_)
-        | Event::MobEffectEventApplicable(_)) => {
+        | Event::MobEffectEventApplicable(_)
+        | Event::LivingEquipmentChangeEvent(_)) => {
             super::neoforge_living::cleanup_neoforge_living_event(event, state);
         }
         event @ (Event::AnvilCraftEventPre(_)

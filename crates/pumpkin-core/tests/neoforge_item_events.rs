@@ -907,8 +907,9 @@ fn screen_state(player: &Player) -> &'static str {
 /// The armor slot of the feet in the player inventory screen.
 const FEET: usize = 8;
 
-/// A click that equips armor fires `ItemAttributeModifierEvent` for the equipment change after
-/// the click released the lock of the screen handler: a handler can read the menu.
+/// A click that equips armor fires `ItemAttributeModifierEvent` for the equipment change from the
+/// equipment diff of the next living tick, with no lock of the screen handler held: a handler
+/// can read the menu.
 #[test]
 fn an_armor_click_fires_the_attribute_event_with_the_screen_lock_free() {
     let _serial = support::serial();
@@ -928,6 +929,9 @@ fn an_armor_click_fires_the_attribute_event_with_the_screen_lock_free() {
     };
 
     click(&player, FEET as i16);
+    player
+        .living_entity
+        .tick(player.as_ref(), support::server());
 
     let seen = entries(&seen);
     assert!(!seen.is_empty(), "the event did not fire");
