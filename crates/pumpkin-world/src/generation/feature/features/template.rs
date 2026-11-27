@@ -1,8 +1,14 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
-    BlockDirection, BlockState, BlockStateId, Rotation, fluid::Fluid,
+    Block, BlockDirection, BlockId, BlockState, BlockStateId, Rotation,
+    block_properties::{
+        PointedDripstoneLikeProperties, PotentSulfurLikeProperties, PotentSulfurState,
+        SpeleothemThickness, VerticalDirection,
+    },
+    fluid::Fluid,
     processor_list::StaticProcessor,
+    tag,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
@@ -128,6 +134,7 @@ fn place<T: GenerationCache>(
         processors,
         random,
     );
+    update_shapes(placer.chunk, &placer.placed);
     mark_shape_updates(placer.chunk, &placer.placed);
 
     // Vanilla `addEntitiesToWorld`: `WorldGenRegion.addFreshEntity` stores each entity in the
@@ -206,14 +213,273 @@ impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
     }
 }
 
+/// Vanilla `WaterFluid.getTickDelay`.
+const WATER_TICK_DELAY: u8 = 5;
+
+const UPDATE_SHAPE_ORDER: [BlockDirection; 6] = [
+    BlockDirection::West,
+    BlockDirection::East,
+    BlockDirection::North,
+    BlockDirection::South,
+    BlockDirection::Down,
+    BlockDirection::Up,
+];
+
+/// The shape update pass at the end of vanilla `StructureTemplate.placeInWorld`:
+/// `updateShapeAtEdge` on every face of the placed volume, then `Block.updateFromNeighbourShapes`
+/// on each placed block in placement order.
+///
+/// Only the blocks of [`update_shape`] change. They are the blocks of the vanilla feature
+/// templates whose `updateShape` changes the state.
+fn update_shapes<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]) {
+    let Some(min) = placed
+        .iter()
+        .copied()
+        .reduce(|a, b| Vector3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)))
+    else {
+        return;
+    };
+    let max = placed.iter().copied().fold(min, |a, b| {
+        Vector3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z))
+    });
+    let size = max.sub(&min).add(&Vector3::new(1, 1, 1));
+    let index = |p: Vector3<i32>| ((p.x * size.y + p.y) * size.z + p.z) as usize;
+    let mut filled = vec![false; (size.x * size.y * size.z) as usize];
+    for pos in placed {
+        filled[index(pos.sub(&min))] = true;
+    }
+    let is_full = |x: i32, y: i32, z: i32| filled[index(Vector3::new(x, y, z))];
+
+    // Vanilla `DiscreteVoxelShape.forAllFaces`: one sweep along Z, then Y, then X.
+    let mut faces = Vec::new();
+    for (sweep_size, outer, inner, negative, positive) in [
+        (
+            size.z,
+            (size.x, size.y),
+            0,
+            BlockDirection::North,
+            BlockDirection::South,
+        ),
+        (
+            size.y,
+            (size.z, size.x),
+            1,
+            BlockDirection::Down,
+            BlockDirection::Up,
+        ),
+        (
+            size.x,
+            (size.y, size.z),
+            2,
+            BlockDirection::West,
+            BlockDirection::East,
+        ),
+    ] {
+        let local = |a: i32, b: i32, c: i32| match inner {
+            0 => Vector3::new(a, b, c),
+            1 => Vector3::new(b, c, a),
+            _ => Vector3::new(c, a, b),
+        };
+        for a in 0..outer.0 {
+            for b in 0..outer.1 {
+                let mut last_full = false;
+                for c in 0..=sweep_size {
+                    let full = c != sweep_size && {
+                        let p = local(a, b, c);
+                        is_full(p.x, p.y, p.z)
+                    };
+                    if !last_full && full {
+                        faces.push((negative, local(a, b, c)));
+                    }
+                    if last_full && !full {
+                        faces.push((positive, local(a, b, c - 1)));
+                    }
+                    last_full = full;
+                }
+            }
+        }
+    }
+
+    for (direction, local) in faces {
+        let pos = min.add(&local);
+        let neighbor_pos = pos.add(&direction.to_offset());
+        let state = GenerationCache::get_block_state(chunk, &pos);
+        if let Some(new_state) = update_shape(chunk, state, pos, direction) {
+            chunk.set_block_state(&pos, new_state);
+        }
+        let neighbor = GenerationCache::get_block_state(chunk, &neighbor_pos);
+        if let Some(new_neighbor) =
+            update_shape(chunk, neighbor, neighbor_pos, direction.opposite())
+        {
+            chunk.set_block_state(&neighbor_pos, new_neighbor);
+        }
+    }
+
+    for &pos in placed {
+        let old_state = GenerationCache::get_block_state(chunk, &pos);
+        let new_state = UPDATE_SHAPE_ORDER
+            .iter()
+            .fold(old_state, |state, &direction| {
+                update_shape(chunk, state, pos, direction).map_or(state, |new| new.id)
+            });
+        if new_state != old_state {
+            chunk.set_block_state(&pos, new_state.to_state());
+        }
+    }
+}
+
+/// Vanilla `BlockState.updateShape` for the blocks of the vanilla feature templates that change
+/// state: speleothems (`SpeleothemBlock`) and potent sulfur (`PotentSulfurBlock`). Returns `None`
+/// when the state does not change. The block entity changes are not ported.
+///
+/// Session decision on #208: these blocks update here, at placement, as in vanilla, so a later
+/// feature of the same chunk does not change them. The other blocks wait for the post-processing
+/// of the full chunk, because their shape code needs the `World`.
+fn update_shape<T: GenerationCache>(
+    chunk: &mut T,
+    state: BlockStateId,
+    pos: Vector3<i32>,
+    direction: BlockDirection,
+) -> Option<&'static BlockState> {
+    let block = Block::from_state_id(state);
+    let new_state = if block.id.has_tag(tag::Block::MINECRAFT_SPELEOTHEMS) {
+        update_speleothem_shape(chunk, block, state, pos, direction)?
+    } else if block.id == BlockId::POTENT_SULFUR {
+        potent_sulfur_state(chunk, state, pos)
+    } else {
+        return None;
+    };
+    (new_state != state).then(|| new_state.to_state())
+}
+
+fn speleothem_tip(state: BlockStateId) -> BlockDirection {
+    match PointedDripstoneLikeProperties::from_state_id(state).vertical_direction {
+        VerticalDirection::Up => BlockDirection::Up,
+        VerticalDirection::Down => BlockDirection::Down,
+    }
+}
+
+/// Vanilla `SpeleothemBlock.isSpeleothemWithDirection`.
+fn is_speleothem_with_direction(state: BlockStateId, tip: BlockDirection) -> bool {
+    state
+        .to_block_id()
+        .has_tag(tag::Block::MINECRAFT_SPELEOTHEMS)
+        && speleothem_tip(state) == tip
+}
+
+/// Vanilla `SpeleothemBlock.updateShape`.
+fn update_speleothem_shape<T: GenerationCache>(
+    chunk: &mut T,
+    block: &'static Block,
+    state: BlockStateId,
+    pos: Vector3<i32>,
+    direction: BlockDirection,
+) -> Option<BlockStateId> {
+    if state.to_state().is_waterlogged() {
+        chunk.schedule_fluid_tick(&pos, &Fluid::WATER, WATER_TICK_DELAY);
+    }
+    if direction != BlockDirection::Up && direction != BlockDirection::Down {
+        return None;
+    }
+    let tip = speleothem_tip(state);
+    if tip == BlockDirection::Down && chunk.has_scheduled_block_tick(&pos, block) {
+        return None;
+    }
+    let base = tip.opposite();
+    if direction == base {
+        // Vanilla `isValidSpeleothemPlacement`. A speleothem that cannot survive only schedules a
+        // tick.
+        let behind_state = GenerationCache::get_block_state(chunk, &pos.add(&base.to_offset()));
+        let survives = behind_state.to_state().is_side_solid(tip)
+            || (is_speleothem_with_direction(behind_state, tip)
+                && Block::from_state_id(behind_state) == block);
+        if !survives {
+            let delay = if tip == BlockDirection::Down { 2 } else { 1 };
+            chunk.schedule_block_tick(&pos, block, delay);
+            return None;
+        }
+    }
+    let get = |p: Vector3<i32>| GenerationCache::get_block_state(chunk, &p);
+
+    // Vanilla `calculateSpeleothemThickness`.
+    let mut properties = PointedDripstoneLikeProperties::from_state_id(state);
+    let merge_opposing_tips = properties.thickness == SpeleothemThickness::TipMerge;
+    let in_front = get(pos.add(&tip.to_offset()));
+    properties.thickness = if is_speleothem_with_direction(in_front, base)
+        && Block::from_state_id(in_front) == block
+    {
+        if !merge_opposing_tips
+            && PointedDripstoneLikeProperties::from_state_id(in_front).thickness
+                != SpeleothemThickness::TipMerge
+        {
+            SpeleothemThickness::Tip
+        } else {
+            SpeleothemThickness::TipMerge
+        }
+    } else if !is_speleothem_with_direction(in_front, tip) {
+        SpeleothemThickness::Tip
+    } else {
+        let in_front_thickness = PointedDripstoneLikeProperties::from_state_id(in_front).thickness;
+        if in_front_thickness == SpeleothemThickness::Tip
+            || in_front_thickness == SpeleothemThickness::TipMerge
+        {
+            SpeleothemThickness::Frustum
+        } else if is_speleothem_with_direction(get(pos.add(&base.to_offset())), tip) {
+            SpeleothemThickness::Middle
+        } else {
+            SpeleothemThickness::Base
+        }
+    };
+    Some(properties.to_state_id(block))
+}
+
+/// Vanilla `PotentSulfurBlock.validBlockState`, without the countdown reset of the block entity.
+fn potent_sulfur_state<T: GenerationCache>(
+    chunk: &T,
+    state: BlockStateId,
+    pos: Vector3<i32>,
+) -> BlockStateId {
+    let mut properties = PotentSulfurLikeProperties::from_state_id(state);
+    let (above_fluid, above_fluid_state) =
+        GenerationCache::get_fluid_and_fluid_state(chunk, &pos.add(&Vector3::new(0, 1, 0)));
+    let below = pos.add(&Vector3::new(0, -1, 0));
+    let below_block = Block::from_state_id(GenerationCache::get_block_state(chunk, &below));
+    let (below_fluid, below_fluid_state) =
+        GenerationCache::get_fluid_and_fluid_state(chunk, &below);
+    let below_is_source_if_fluid = below_fluid == Fluid::EMPTY || below_fluid_state.is_source;
+    properties.potent_sulfur_state =
+        if !(above_fluid == Fluid::WATER && above_fluid_state.is_source) {
+            PotentSulfurState::Dry
+        } else if below_block
+            .id
+            .has_tag(tag::Block::MINECRAFT_CAUSES_CONTINUOUS_GEYSER_ERUPTIONS)
+            && below_is_source_if_fluid
+        {
+            PotentSulfurState::Continuous
+        } else if below_block
+            .id
+            .has_tag(tag::Block::MINECRAFT_CAUSES_PERIODIC_GEYSER_ERUPTIONS)
+            && below_is_source_if_fluid
+        {
+            if properties.potent_sulfur_state == PotentSulfurState::Erupting {
+                PotentSulfurState::Erupting
+            } else {
+                PotentSulfurState::Dormant
+            }
+        } else {
+            PotentSulfurState::Wet
+        };
+    properties.to_state_id(&Block::POTENT_SULFUR)
+}
+
 /// Marks the blocks of the shape update pass at the end of vanilla
-/// `StructureTemplate.placeInWorld` for post-processing.
+/// `StructureTemplate.placeInWorld` for post-processing, except the blocks of [`update_shape`].
 ///
 /// Vanilla runs `updateShapeAtEdge` on every face of the placed volume, then
 /// `Block.updateFromNeighbourShapes` on each placed block, inside the `WorldGenRegion`. Here the
 /// placed blocks and the outside neighbours of the faces get a mark, and the full chunk runs
-/// `updateFromNeighbourShapes` and the fluid tick on them. So the update also sees the blocks
-/// that later features of the same chunks place.
+/// `updateFromNeighbourShapes` and the fluid tick on them. So the update of these blocks also
+/// sees the blocks that later features of the same chunks place.
 fn mark_shape_updates<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]) {
     let Some(min) = placed
         .iter()
@@ -242,9 +508,14 @@ fn mark_shape_updates<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]
             && filled[index(local)]
     };
 
+    // [`update_shapes`] updated these blocks already.
+    let updated_at_placement = |chunk: &T, pos: &Vector3<i32>| {
+        let block = GenerationCache::get_block_state(chunk, pos).to_block_id();
+        block.has_tag(tag::Block::MINECRAFT_SPELEOTHEMS) || block == BlockId::POTENT_SULFUR
+    };
     let mut marked = rustc_hash::FxHashSet::default();
     for &pos in placed {
-        if marked.insert(pos) {
+        if marked.insert(pos) && !updated_at_placement(chunk, &pos) {
             chunk.mark_pos_for_post_processing(&pos);
         }
     }
@@ -253,7 +524,10 @@ fn mark_shape_updates<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]
     for &pos in placed {
         for direction in BlockDirection::all() {
             let neighbor = pos.add(&direction.to_offset());
-            if !is_filled(neighbor) && marked.insert(neighbor) {
+            if !is_filled(neighbor)
+                && marked.insert(neighbor)
+                && !updated_at_placement(chunk, &neighbor)
+            {
                 chunk.mark_pos_for_post_processing(&neighbor);
             }
         }
@@ -844,6 +1118,46 @@ mod tests {
         // The fence keeps the template state until the full chunk updates it.
         let fence = GenerationCache::get_block_state(&chunk, &corner);
         assert_eq!(fence, Block::OAK_FENCE.default_state.id);
+    }
+
+    #[test]
+    fn speleothems_and_potent_sulfur_update_at_placement() {
+        // Session decision on #208: the template updates speleothems and potent sulfur at
+        // placement, as vanilla `placeInWorld` does, so a later feature does not change them.
+        // Two spikes on stone: vanilla `calculateSpeleothemThickness` makes the lower one a
+        // frustum. Potent sulfur under a water source is wet.
+        use pumpkin_data::block_properties::{
+            PointedDripstoneLikeProperties, PotentSulfurLikeProperties, PotentSulfurState,
+            SpeleothemThickness,
+        };
+        let template = mixed_template(
+            [2, 3, 1],
+            &[
+                ("minecraft:stone", [0, 0, 0]),
+                ("minecraft:sulfur_spike", [0, 1, 0]),
+                ("minecraft:sulfur_spike", [0, 2, 0]),
+                ("minecraft:potent_sulfur", [1, 0, 0]),
+                ("minecraft:water", [1, 1, 0]),
+            ],
+        );
+        let corner = template_corner(template.size, ORIGIN.0, Rotation::None);
+        let mut chunk = empty_chunk();
+        place_at_origin(&mut chunk, &template, &[]);
+        let at =
+            |x, y| GenerationCache::get_block_state(&chunk, &corner.add(&Vector3::new(x, y, 0)));
+        let thickness = |y| PointedDripstoneLikeProperties::from_state_id(at(0, y)).thickness;
+        assert_eq!(thickness(1), SpeleothemThickness::Frustum);
+        assert_eq!(thickness(2), SpeleothemThickness::Tip);
+        assert_eq!(
+            PotentSulfurLikeProperties::from_state_id(at(1, 0)).potent_sulfur_state,
+            PotentSulfurState::Wet
+        );
+        let marks = marked(&chunk);
+        for (x, y) in [(0, 1), (0, 2), (1, 0)] {
+            let pos = corner.add(&Vector3::new(x, y, 0));
+            assert!(!marks.contains(&pos), "{pos:?} is marked");
+        }
+        assert!(marks.contains(&corner), "the stone is not marked");
     }
 
     /// Places one entity at the template origin with `rotation` and returns its placed NBT.

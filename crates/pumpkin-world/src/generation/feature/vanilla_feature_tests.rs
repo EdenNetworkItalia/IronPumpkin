@@ -9,8 +9,9 @@
 //! the result of `place` and the next `nextInt()` of the random. Each other line is a block that
 //! differs from the start world, sorted by x, y and z, with its vanilla block state id.
 //!
-//! Vanilla updates the shapes of a template at placement. Pumpkin marks the blocks, and the
-//! full chunk updates them, so a marked block is compared by its block alone.
+//! Vanilla updates the shapes of a template at placement. Pumpkin updates speleothems and potent
+//! sulfur at placement too, and marks the other blocks for the full chunk, so a marked block is
+//! compared by its block alone.
 
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
