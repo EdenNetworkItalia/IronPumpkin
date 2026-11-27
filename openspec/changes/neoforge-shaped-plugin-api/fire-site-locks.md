@@ -4,7 +4,7 @@ Every fire site of `PlayLevelSoundEvent` (a `World::play_*` call or `World::play
 
 Method: a script lists every fire call, finds the enclosing function, and flags a call when a guard of `lock`, `read`, `write`, `lock_record_transition` or a helper that returns a guard is bound in an enclosing block before the call, or when the call sits in a statement or closure that holds a lock. The flags were read by hand against the code (most flags were a copied value, not a guard). The guards that a caller holds were searched for the helpers that return a guard and for the screen handler lock.
 
-A site that held a lock now fires after the lock: it reads or takes the state under the lock, drops the guard, fires, and takes the state again when it needs it. A scope that runs many fire sites under one lock starts a `Deferral` (the screen handler click) or a `FireDeferral` (the brain tick of a mob), and the sounds and the game events of the scope fire when it ends. A sound or a game event that a `FireDeferral` queues has no cause that the world no longer lists, and `World::play_seeded_sound` returns 0 for it. Known difference: the take-result and equip sounds of a screen click go out after its content sync packets, because they wait for the `Deferral` of the click, where vanilla plays them inside `clicked()`. Known difference: the game event and the sound of a villager that plants a seed fire after the brain tick, so a handler sees the seed already used, where vanilla fires them before it shrinks the stack. Tests: `crates/pumpkin-core/tests/fire_site_locks.rs`.
+A site that held a lock now fires after the lock: it reads or takes the state under the lock, drops the guard, fires, and takes the state again when it needs it. A scope that runs many fire sites under one lock starts a `Deferral` (the screen handler click) or a `FireDeferral` (the brain tick of a mob), and the sounds and the game events of the scope fire when it ends. A sound or a game event that a `FireDeferral` queues has no cause that the world no longer lists, and `World::play_seeded_sound` returns 0 for it. Known difference: the take-result and equip sounds of a screen click go out after its content sync packets, because they wait for the `Deferral` of the click, where vanilla plays them inside `clicked()`. Known difference: the game event and the sound of a villager that plants a seed fire after the brain tick, so a handler sees the seed already used, where vanilla fires them before it shrinks the stack. `Player::on_handled_screen_closed` starts a `FireDeferral` before it takes the screen handler lock, because the close of a chest minecart or a chest boat emits `container_close` from `Inventory::on_close_by`. Tests: `crates/pumpkin-core/tests/fire_site_locks.rs`.
 
 | File | Fire sites | Lock held at the fire |
 |---|---|---|
@@ -44,7 +44,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/block/blocks/redstone/dispenser.rs` | 13 | none |
 | `pumpkin-core/src/block/blocks/redstone/lever.rs` | 2 | none |
 | `pumpkin-core/src/block/blocks/redstone/pressure_plate/mod.rs` | 4 | none |
-| `pumpkin-core/src/block/blocks/redstone/sculk_sensor.rs` | 6 | none |
+| `pumpkin-core/src/block/blocks/redstone/sculk_sensor.rs` | 8 | none |
 | `pumpkin-core/src/block/blocks/redstone/tripwire.rs` | 1 | none |
 | `pumpkin-core/src/block/blocks/redstone/tripwire_hook.rs` | 10 | none |
 | `pumpkin-core/src/block/blocks/respawn_anchor.rs` | 3 | none |
@@ -72,6 +72,8 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/block/entities/shelf.rs` | 1 | none |
 | `pumpkin-core/src/block/entities/shulker_box.rs` | 4 | none |
 | `pumpkin-core/src/block/entities/trial_spawner.rs` | 6 | none |
+| `pumpkin-core/src/block/mod.rs` | 1 | none |
+| `pumpkin-core/src/block/viewer.rs` | 1 | none: the tick of the block entity fires the close, after the viewer count is read |
 | `pumpkin-core/src/command/commands/playsound.rs` | 7 | none |
 | `pumpkin-core/src/command/commands/raid.rs` | 1 | none |
 | `pumpkin-core/src/enchantment/effects/play_sound.rs` | 1 | none |
@@ -96,8 +98,8 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/decoration/painting.rs` | 1 | none |
 | `pumpkin-core/src/entity/effect/infested.rs` | 1 | none |
 | `pumpkin-core/src/entity/item.rs` | 1 | none |
-| `pumpkin-core/src/entity/lightning.rs` | 2 | none |
-| `pumpkin-core/src/entity/living.rs` | 11 | the equipment of the entity, at the shield break sound (fixed) |
+| `pumpkin-core/src/entity/lightning.rs` | 3 | none |
+| `pumpkin-core/src/entity/living.rs` | 14 | the equipment of the entity, at the shield break sound (fixed) |
 | `pumpkin-core/src/entity/mob/creaking.rs` | 8 | none |
 | `pumpkin-core/src/entity/mob/creeper.rs` | 2 | none |
 | `pumpkin-core/src/entity/mob/cube_mob.rs` | 2 | none |
@@ -110,13 +112,13 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/mob/piglin.rs` | 2 | none |
 | `pumpkin-core/src/entity/mob/piglin_brute.rs` | 1 | none |
 | `pumpkin-core/src/entity/mob/raider.rs` | 1 | none |
-| `pumpkin-core/src/entity/mob/shulker.rs` | 4 | none |
+| `pumpkin-core/src/entity/mob/shulker.rs` | 5 | none |
 | `pumpkin-core/src/entity/mob/skeleton/bogged.rs` | 1 | none |
 | `pumpkin-core/src/entity/mob/sulfur_cube.rs` | 10 | none |
 | `pumpkin-core/src/entity/mob/warden.rs` | 1 | none |
-| `pumpkin-core/src/entity/mob/witch.rs` | 2 | none |
+| `pumpkin-core/src/entity/mob/witch.rs` | 3 | none |
 | `pumpkin-core/src/entity/mob/zombie/drowned.rs` | 1 | none |
-| `pumpkin-core/src/entity/mod.rs` | 7 | none |
+| `pumpkin-core/src/entity/mod.rs` | 10 | none |
 | `pumpkin-core/src/entity/ominous_item_spawner.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/abstract_horse.rs` | 3 | none |
 | `pumpkin-core/src/entity/passive/allay.rs` | 2 | none |
@@ -150,6 +152,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/projectile/shulker_bullet.rs` | 3 | none |
 | `pumpkin-core/src/entity/shearable.rs` | 1 | none |
 | `pumpkin-core/src/entity/vehicle/boat.rs` | 1 | none |
+| `pumpkin-core/src/entity/vehicle/minecart/container.rs` | 1 | the screen handler lock of the closing player, through `FireDeferral`: `on_handled_screen_closed` queues the close and fires it after the lock |
 | `pumpkin-core/src/entity/vehicle/minecart/tnt.rs` | 1 | none |
 | `pumpkin-core/src/item/items/armor_stand.rs` | 2 | none |
 | `pumpkin-core/src/item/items/axe.rs` | 2 | none |
