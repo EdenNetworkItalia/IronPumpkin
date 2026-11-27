@@ -1962,7 +1962,7 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
     }
 
-    fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
+    pub(crate) fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
         let final_gravity = if self.entity.has_no_gravity() {
             0.0
         } else {
@@ -2687,10 +2687,23 @@ impl LivingEntity {
                 return;
             }
             let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_pos_with_y_offset(0.2).0);
+            let below = self.entity.get_pos_with_y_offset(0.2).0;
+            let block = world.get_block(&below);
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
+            // `Entity.checkFallDamage`: the affected state is the supporting block, else the
+            // block below.
+            let on_state =
+                world.get_block_state_id(&self.entity.supporting_block_pos.load().unwrap_or(below));
+            world.emit_game_event_with_context(
+                pumpkin_data::game_event::GameEvent::HitGround.name(),
+                self.entity.pos.load(),
+                &crate::world::game_event::GameEventContext::of_entity_state(
+                    Some(caller),
+                    on_state,
+                ),
+            );
         } else if height_difference < 0.0 {
             let new_fall_distance = if !self.should_prevent_fall_damage()
                 && !self.should_prevent_fall_damage_in_area()

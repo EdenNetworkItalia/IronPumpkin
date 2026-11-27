@@ -21,9 +21,11 @@ pub mod viewer;
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::server::Server;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
 use pumpkin_protocol::java::server::play::SUseItemOn;
@@ -60,12 +62,32 @@ pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplie
     if base_entity.is_sneaking() {
         velocity.y = 0.0;
     } else if velocity.y < 0.0 {
+        // `Entity.restituteMovementAfterCollisions` bounces only a fall faster than gravity, and
+        // `bounced` is what emits the game event.
+        let gravity = entity.get_living_entity().map_or_else(
+            || {
+                if base_entity.has_no_gravity() {
+                    0.0
+                } else {
+                    entity.get_gravity()
+                }
+            },
+            |living| living.get_effective_gravity(entity),
+        );
+        let bounced = -velocity.y > gravity;
         let entity_factor = if entity.get_living_entity().is_some() {
             1.0
         } else {
             0.8
         };
         velocity.y = -velocity.y * bounce_multiplier * entity_factor;
+        if bounced {
+            base_entity.world.load().emit_game_event_with_context(
+                GameEvent::Bounce.name(),
+                base_entity.pos.load(),
+                &GameEventContext::of_entity(Some(entity)),
+            );
+        }
     }
 
     base_entity.velocity.store(velocity);

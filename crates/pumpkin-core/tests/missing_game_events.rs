@@ -138,3 +138,66 @@ fn a_lightning_bolt_emits_lightning_strike() {
         [("lightning_strike".to_owned(), Some(id), None)]
     );
 }
+
+/// A living entity that lands emits `hit_ground` with itself as the cause and the state of the
+/// block under it, as `Entity.checkFallDamage`.
+#[test]
+fn a_landing_entity_emits_hit_ground_with_the_state_below() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_100.0;
+    place(&world, BlockPos::new(32_100, 99, 0), &Block::STONE);
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let id = pig.get_entity().entity_id;
+    let living = pig.get_living_entity().unwrap();
+    let seen = watch(x);
+
+    living.fall(pig.as_ref(), -2.0, false);
+    assert!(
+        taken(&seen).is_empty(),
+        "a fall in the air is not a landing"
+    );
+    living.fall(pig.as_ref(), 0.0, true);
+
+    assert_eq!(
+        taken(&seen),
+        [(
+            "hit_ground".to_owned(),
+            Some(id),
+            Some(Block::STONE.default_state.id)
+        )]
+    );
+}
+
+/// An entity that a bouncing block throws back emits `bounce` with itself as the cause, and a
+/// fall slower than gravity does not.
+#[test]
+fn a_bouncing_entity_emits_bounce() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_200.0;
+    place(&world, BlockPos::new(32_200, 99, 0), &Block::SLIME_BLOCK);
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let id = pig.get_entity().entity_id;
+    let seen = watch(x);
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -1.0, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SLIME_BLOCK, pig.as_ref());
+    assert!(pig.get_entity().velocity.load().y > 0.0);
+    assert_eq!(taken(&seen), [("bounce".to_owned(), Some(id), None)]);
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -0.05, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SLIME_BLOCK, pig.as_ref());
+    assert!(
+        taken(&seen).is_empty(),
+        "a fall slower than gravity does not bounce"
+    );
+}
