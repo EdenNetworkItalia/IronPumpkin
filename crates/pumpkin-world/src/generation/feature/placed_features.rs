@@ -729,7 +729,7 @@ pub const fn all_placed_feature_names() -> &'static [&'static str] {
 include!("../../../../pumpkin-data/src/generated/placed_features_generated.rs");
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_util::math::int_provider::{NormalIntProvider, UniformIntProvider};
     use pumpkin_util::random::xoroshiro128::Xoroshiro;
@@ -756,7 +756,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::generation::feature) struct TestPortal;
+    pub struct TestPortal;
 
     impl WorldPortalExt for TestPortal {
         fn can_place_at(

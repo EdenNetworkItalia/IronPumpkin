@@ -198,7 +198,7 @@ impl StructurePiece {
             if self.rotation != Rotation::None {
                 block_state = block_registry.rotate(block, block_state.id, self.rotation);
             }
-            chunk.set_block_state(pos.x, pos.y, pos.z, block_state);
+            Self::set_placed_block(chunk, pos, block_state);
         }
     }
 
@@ -448,6 +448,12 @@ impl StructurePiece {
             block = block.rotate(self.rotation);
         }
 
+        Self::set_placed_block(world, block_pos, block);
+    }
+
+    /// The end of vanilla `StructurePiece.placeBlock`, after the mirror and the rotation: the
+    /// block, the tick of its fluid and the mark of a block of `SHAPE_CHECK_BLOCKS`.
+    fn set_placed_block(world: &mut ProtoChunk, block_pos: Vector3<i32>, block: &BlockState) {
         world.set_block_state(block_pos.x, block_pos.y, block_pos.z, block);
 
         let (fluid, _) = crate::generation::proto_chunk::fluid_and_fluid_state(block.id);
@@ -972,6 +978,39 @@ mod structure_random_tests {
         );
         piece.add_block(&mut chunk, Block::STONE.default_state, 3, 64, 3, &chunk_box);
         piece.add_block(&mut chunk, Block::WATER.default_state, 4, 64, 3, &chunk_box);
+        let marks: Vec<_> = chunk
+            .post_processing
+            .positions(0, 0, -4)
+            .map(|pos| pos.0)
+            .collect();
+        assert_eq!(marks, [Vector3::new(2, 64, 3)]);
+        assert_eq!(chunk.fluid_ticks.len(), 1);
+        assert_eq!(chunk.fluid_ticks[0].position, BlockPos::new(4, 64, 3));
+    }
+
+    #[test]
+    fn place_block_marks_shape_check_blocks_and_ticks_fluids() {
+        // `place_block` is vanilla `StructurePiece.placeBlock` with the block rotation of the
+        // registry, so it marks and ticks as `add_block`.
+        let piece = StructurePiece::new(
+            StructurePieceType::Jigsaw,
+            BlockBox::new(0, 60, 0, 15, 70, 15),
+            0,
+        );
+        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            pumpkin_util::world_seed::Seed(42),
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        )));
+        let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+        let chunk_box = BlockBox::new(0, -64, 0, 15, 319, 15);
+        let portal = crate::generation::feature::placed_features::tests::TestPortal;
+        for (state, x) in [
+            (Block::OAK_FENCE.default_state, 2),
+            (Block::STONE.default_state, 3),
+            (Block::WATER.default_state, 4),
+        ] {
+            piece.place_block(&mut chunk, &portal, state, x, 64, 3, &chunk_box);
+        }
         let marks: Vec<_> = chunk
             .post_processing
             .positions(0, 0, -4)
