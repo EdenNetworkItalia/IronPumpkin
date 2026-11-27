@@ -5,6 +5,7 @@ use std::sync::{
 };
 
 use pumpkin_data::BlockId;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_util::Difficulty;
@@ -221,6 +222,7 @@ impl EntityBase for LightningBoltEntity {
 
             self.power_lightning_rod(&world);
             self.clear_copper_on_lightning_strike(&world);
+            world.emit_game_event_by(GameEvent::LightningStrike.name(), pos, entity);
         }
 
         let new_life = life - 1;
