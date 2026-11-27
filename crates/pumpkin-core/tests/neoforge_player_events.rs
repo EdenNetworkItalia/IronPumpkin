@@ -34,6 +34,7 @@ use pumpkin_core::{
             wandering_trader::WanderingTraderEntity,
         },
         player::Player,
+        player::advancement::PlayerAdvancement,
     },
     item::{ItemBehaviour, items::bow::BowItem},
     net::{ClientPlatform, java::neoforge::NegotiatedState},
@@ -42,10 +43,10 @@ use pumpkin_core::{
         block::block_damage::BlockDamageEvent,
         inventory::inventory_open::InventoryOpenEvent,
         player::{
-            AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-            ClientInformationUpdatedEvent, CriticalHitEvent, InventoryCloseEvent,
-            ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerContainerEvent,
-            PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
+            AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
+            ArrowLooseEvent, ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
+            InventoryCloseEvent, ItemEntityPickupEventPost, ItemEntityPickupEventPre,
+            PlayerContainerEvent, PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
             PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
             PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
             PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerSwitchHotbarSlotEventPost,
@@ -1823,4 +1824,50 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
     pumpkin_core::plugin::player_cloned(&player, false);
 
     assert_eq!(entries(&seen), ["clone death false"]);
+}
+
+/// `AdvancementEvent.AdvancementProgressEvent` fires for each criterion that is granted and
+/// revoked, with the progress after the change, and a handler finds the advancement lock of the
+/// player free.
+#[test]
+fn advancement_progress_event_fires_for_a_grant_and_a_revoke_after_the_lock() {
+    let _serial = support::serial();
+    let player = support::player("AdvancementProgress");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let advancement = pumpkin_data::advancement::Advancement::STORY_MINE_STONE;
+    let seen = log();
+    let (sink, probe) = (seen.clone(), player.clone());
+    on::<AdvancementEventAdvancementProgressEvent, _>(move |event| {
+        if named(&event.player, "AdvancementProgress") {
+            push(
+                &sink,
+                format!(
+                    "{:?} {} {} done {} remaining {} lock free {}",
+                    event.progress_type,
+                    event.advancement_id,
+                    event.criterion_name,
+                    event.advancement_progress.done,
+                    event.advancement_progress.remaining_criteria.len(),
+                    probe.advancements.try_lock().is_ok()
+                ),
+            );
+        }
+    });
+
+    player.trigger_advancement_criterion(advancement, "get_stone");
+    let revoked = player
+        .advancements
+        .lock()
+        .unwrap()
+        .revoke(advancement, "get_stone");
+    assert!(revoked);
+    PlayerAdvancement::finish_progress(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [
+            "Grant minecraft:story/mine_stone get_stone done true remaining 0 lock free true",
+            "Revoke minecraft:story/mine_stone get_stone done false remaining 1 lock free true",
+        ]
+    );
 }

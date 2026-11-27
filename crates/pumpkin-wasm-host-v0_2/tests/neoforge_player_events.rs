@@ -31,13 +31,15 @@ use pumpkin_core::{
             grindstone_take::GrindstoneEventOnTakeItem, potion_brew_post::PotionBrewEventPost,
         },
         player::{
-            AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-            ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventClone,
-            PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
-            PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
-            PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
-            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent,
+            AdvancementEventAdvancementProgressEvent, AdvancementProgressSnapshot,
+            AdvancementProgressType, AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent,
+            ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
+            ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerEventBreakSpeed,
+            PlayerEventClone, PlayerEventHarvestCheck, PlayerEventLoadFromFile,
+            PlayerEventNameFormat, PlayerEventSaveToFile, PlayerEventStartTracking,
+            PlayerEventStopTracking, PlayerEventTabListNameFormat, PlayerFlyableFallEvent,
+            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
+            TradeWithVillagerEvent,
         },
         world::{LevelTickEventPost, LevelTickEventPre},
     },
@@ -57,8 +59,9 @@ use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     event::Event,
     item_stack::ItemStack as WitItemStack,
     neoforge_events::{
-        ChatMode as WitChatMode, InteractionResult as WitInteractionResult,
-        ParticleStatus as WitParticleStatus, TriState as WitTriState,
+        AdvancementProgressType as WitAdvancementProgressType, ChatMode as WitChatMode,
+        InteractionResult as WitInteractionResult, ParticleStatus as WitParticleStatus,
+        TriState as WitTriState,
     },
 };
 use wasmtime::component::Resource;
@@ -680,4 +683,41 @@ fn a_plugin_reads_the_clone_of_a_player() {
         assert!(data.was_death);
     });
     fire(&clone, PlayerEventClone::new(player.clone(), player, true));
+}
+
+#[test]
+fn a_plugin_reads_an_advancement_progress() {
+    let player = support::player("AdvancementReader");
+    let player_id = player.entity_id();
+    let progress = plugin::<AdvancementEventAdvancementProgressEvent, _>(move |event, state| {
+        let Event::AdvancementEventAdvancementProgressEvent(data) = event else {
+            panic!("expected advancement progress");
+        };
+        assert_eq!(
+            resource(state, &data.player).get_entity().entity_id,
+            player_id
+        );
+        assert_eq!(data.advancement_id, "minecraft:story/mine_stone");
+        assert_eq!(data.criterion_name, "get_stone");
+        assert!(matches!(
+            data.progress_type,
+            WitAdvancementProgressType::Revoke
+        ));
+        assert!(!data.advancement_progress.done);
+        assert_eq!(data.advancement_progress.remaining_criteria, ["get_stone"]);
+    });
+    fire(
+        &progress,
+        AdvancementEventAdvancementProgressEvent::new(
+            player,
+            "minecraft:story/mine_stone".to_owned(),
+            AdvancementProgressSnapshot {
+                done: false,
+                completed_criteria: Vec::new(),
+                remaining_criteria: vec!["get_stone".to_owned()],
+            },
+            "get_stone".to_owned(),
+            AdvancementProgressType::Revoke,
+        ),
+    );
 }

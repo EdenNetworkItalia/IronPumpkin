@@ -1775,6 +1775,7 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
             | EventType::PlayerEventTabListNameFormat
             | EventType::PlayerEventStartTracking
             | EventType::PlayerEventStopTracking
+            | EventType::AdvancementEventAdvancementProgressEvent
             | EventType::PlayerEventClone
             | EventType::PlayerEventLoadFromFile
             | EventType::PlayerEventSaveToFile

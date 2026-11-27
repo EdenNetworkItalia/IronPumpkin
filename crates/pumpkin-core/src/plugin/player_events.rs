@@ -23,6 +23,10 @@ use crate::plugin::api::events::{
     Payload,
     inventory::PlayerBrewedPotionEvent,
     player::{
+        advancement_progress::{
+            AdvancementEventAdvancementProgressEvent, AdvancementProgressSnapshot,
+            AdvancementProgressType,
+        },
         anvil_craft::{AnvilCraftEventPost, AnvilCraftEventPre},
         arrow::{ArrowLooseEvent, ArrowNockEvent},
         attack::{CriticalHitEvent, SweepAttackEvent},
@@ -667,5 +671,31 @@ pub fn cloned(player: &Arc<Player>, was_death: bool) {
     player.living_entity.reset_equipment_diff();
     let _ = fire_shared(player, |player| {
         PlayerEventClone::new(player.clone(), player, was_death)
+    });
+}
+
+/// Whether a handler of [`AdvancementEventAdvancementProgressEvent`] listens for `player`.
+#[must_use]
+pub fn listens_to_advancement_progress(player: &Player) -> bool {
+    listening::<AdvancementEventAdvancementProgressEvent>(player).is_some()
+}
+
+/// Fires [`AdvancementEventAdvancementProgressEvent`] for a criterion of `player` that changed.
+/// The caller holds no advancement lock.
+pub fn advancement_progress(
+    player: &Arc<Player>,
+    advancement_id: String,
+    progress: AdvancementProgressSnapshot,
+    criterion_name: String,
+    progress_type: AdvancementProgressType,
+) {
+    let _ = fire_shared(player, |player| {
+        AdvancementEventAdvancementProgressEvent::new(
+            player,
+            advancement_id,
+            progress,
+            criterion_name,
+            progress_type,
+        )
     });
 }

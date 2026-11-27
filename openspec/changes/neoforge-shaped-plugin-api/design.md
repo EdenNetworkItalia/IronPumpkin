@@ -338,7 +338,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 
 | Family | Rows | Supported | Planned | Client-only | Not supported |
 |:--|:--|:--|:--|:--|:--|
-| Events, server and common | 283 | 230 | 32 | 1 | 20 |
+| Events, server and common | 283 | 231 | 31 | 1 | 20 |
 | Events, client | 189 | 0 | 0 | 189 | 0 |
 | Registries | 150 | 37 | 99 | 0 | 14 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
@@ -351,7 +351,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 | Extension interfaces | 373 | 12 | 253 | 27 | 81 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
 | Other server-side packages | 87 | 18 | 28 | 0 | 41 |
-| Total | 1408 | 512 | 435 | 237 | 224 |
+| Total | 1408 | 513 | 434 | 237 | 224 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -507,13 +507,13 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | MobSplitEvent | game | both | yes | - | supported | `MobSplitEvent` | fired in `entity/mob/slime.rs` for a dead slime or magma cube before the children spawn; `children` is settable, and the server spawns only new entities of the list; a cancel spawns no child; Pumpkin's `SlimeSplitEvent` still fires nowhere; tests `change_a_settable_field_mob_split_event`, `cancel_mob_split_event`; WIT v0.2, where a handler keeps a subset of the children |
 | SpawnClusterSizeEvent | game | both | no | - | supported | `SpawnClusterSizeEvent` | fired in `spawn_category_for_position` after each natural spawn, with the mob and the limit per chunk of its type (vanilla `getMaxSpawnClusterSize`); `size` is settable; gap: the mob is not in the world yet, because the natural spawner of Pumpkin adds the pack after the loop, where vanilla fires after `addFreshEntityWithPassengers`; test `change_a_settable_field_spawn_cluster_size_event`; WIT v0.2 |
 
-#### `event.entity.player` (68: 58 supported, 5 planned, 5 not supported)
+#### `event.entity.player` (68: 59 supported, 4 planned, 5 not supported)
 
 | Event | Bus | Side | Cancel | Result | Status | Pumpkin event or concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|:--|
 | AdvancementEvent (abstract) | game | both | no | - | planned | shared fields of 2 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 1 supported, 1 planned |
 | AdvancementEvent.AdvancementEarnEvent | game | both | no | - | supported | `PlayerAdvancementDoneEvent` | fired in `entity/player/advancement.rs`; WIT v0.2 |
-| AdvancementEvent.AdvancementProgressEvent | game | both | no | - | planned | advancement criteria tracking | `PlayerAdvancements::award` and `revoke` run under the advancement lock, and `finish_award` (outside it) gets no criterion name and runs only for a completed advancement; the event needs a post-lock step for each grant and revoke |
+| AdvancementEvent.AdvancementProgressEvent | game | both | no | - | supported | `AdvancementEventAdvancementProgressEvent` (`pumpkin_core::plugin::player`) | fired for each criterion that `PlayerAdvancement::award` grants and `revoke` revokes, as `PlayerAdvancements.award` and `revoke` fire it right after the progress changed; the progress changes under the advancement lock, so both functions note the change (only while a handler listens) and the caller fires after it released the lock: `finish_award` calls `finish_progress` before the completion event and the rewards, and a revoke caller calls `finish_progress` (the `advancement` command, the v0.1 host and, deferred until the guest call ends because its import is synchronous, the v0.2 host); the event carries the advancement id, the criterion name, the progress type and a copy of the progress after the change (`done`, the completed and the remaining criteria), where NeoForge hands out the live `AdvancementProgress`; a trigger that awards a criterion fires it; tests `advancement_progress_event_fires_for_a_grant_and_a_revoke_after_the_lock`; WIT v0.2, test `a_plugin_reads_an_advancement_progress` (`crates/pumpkin-wasm-host-v0_2/tests`) |
 | AnvilCraftEvent (abstract) | game | both | no | - | supported | shared fields of 2 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 2 supported |
 | AnvilCraftEvent.Post | game | both | no | - | supported | `AnvilCraftEventPost` | fired by `player_events::fire_anvil_take` after the slot click released the screen-handler lock, after the levels are paid, the inputs are used and the anvil update event fired; not fired after a cancelled Pre, a closed anvil or a changed input; WIT v0.2, test `a_plugin_cancels_an_anvil_take_and_reads_the_post` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `cancel_anvil_craft_event_pre`, `anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs` |
 | AnvilCraftEvent.Pre | game | both | yes | - | supported | `AnvilCraftEventPre` | the anvil result slot records the take when a handler listens (`InventoryPlayer::listens_to_anvil_craft`), and `player_events::fire_anvil_take` fires the event after the slot click released the screen-handler lock, before the cost is paid; a cancel skips the end of the take (levels, inputs, anvil damage) as `AnvilMenu#onTake` returns, and the handler does that work through `current_screen_handler`; a handler that closes the anvil or changes an input gets the same result; WIT v0.2, test `a_plugin_cancels_an_anvil_take_and_reads_the_post` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `cancel_anvil_craft_event_pre`, `anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs` |

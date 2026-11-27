@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 512 | 512 | 0 | 0 | 0 | 419 | 97 |
-| Inventory, planned | 435 | 430 | 3 | 2 | 0 | 284 | 15 |
+| Inventory, supported | 513 | 513 | 0 | 0 | 0 | 420 | 97 |
+| Inventory, planned | 434 | 429 | 3 | 2 | 0 | 283 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -239,7 +239,7 @@ How to read it:
 | `ItemEvent` | 1 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `LivingUseTotemEvent` | 1 | event class | `event-bus.event::living-use-totem-event` | supported |
 | `MobSplitEvent` | 1 | event class | `pumpkin_core::plugin::level::MobSplitEvent` | supported |
-| `AdvancementEvent.AdvancementProgressEvent` | 1 | event class | `event-bus.event::advancement-event-advancement-progress-event` | planned |
+| `AdvancementEvent.AdvancementProgressEvent` | 1 | event class | `event-bus.event::advancement-event-advancement-progress-event` | supported |
 | `ArrowNockEvent` | 1 | event class | `pumpkin_core::plugin::player::ArrowNockEvent` (a set `action` stops the draw) | supported |
 | `CanContinueSleepingEvent` | 1 | event class | `event-bus.event::can-continue-sleeping-event` | supported |
 | `CanPlayerSleepEvent` | 1 | event class | `event-bus.event::can-player-sleep-event` | supported |

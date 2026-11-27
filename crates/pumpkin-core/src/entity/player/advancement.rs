@@ -5,6 +5,9 @@ mod visibility_evaluator;
 use crate::data::advancement_data::AdvancementManager;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use crate::plugin::api::events::player::advancement_progress::{
+    AdvancementProgressSnapshot, AdvancementProgressType,
+};
 use indexmap::IndexMap;
 use pumpkin_data::advancement_data::{
     AdvancementNode, AdvancementProgressData, AdvancementRequirement, AdvancementReward, Criteria,
@@ -246,6 +249,18 @@ pub struct PlayerAdvancement {
     pub player: Weak<Player>,
     /// Active criteria listeners keyed by trigger identifier (e.g. `minecraft:inventory_changed`).
     pub active_listeners: HashMap<&'static str, Vec<ActiveCriterionListener>>,
+    /// The criterion changes that wait for `AdvancementEventAdvancementProgressEvent`, which
+    /// fires after the caller released the lock of this state. Only filled while a handler
+    /// listens.
+    pending_progress: Vec<ProgressNotice>,
+}
+
+/// A criterion change that `AdvancementEventAdvancementProgressEvent` reports after the lock.
+struct ProgressNotice {
+    advancement: &'static Advancement,
+    criterion: String,
+    progress_type: AdvancementProgressType,
+    progress: AdvancementProgressSnapshot,
 }
 
 /// The state changes produced by awarding an advancement criterion.
@@ -297,6 +312,7 @@ impl PlayerAdvancement {
             progress_changed: HashSet::default(),
             last_selected_tab: None,
             active_listeners: HashMap::default(),
+            pending_progress: Vec::new(),
         };
         pa.register_all_listeners();
         pa
@@ -562,6 +578,61 @@ impl PlayerAdvancement {
         player.add_experience_points(reward.experience);
     }
 
+    /// Keeps a criterion change for `AdvancementEventAdvancementProgressEvent` when a handler
+    /// listens, with the progress after the change.
+    fn note_progress(
+        &mut self,
+        advancement: &'static Advancement,
+        criterion: &str,
+        progress_type: AdvancementProgressType,
+    ) {
+        if !self.player.upgrade().is_some_and(|player| {
+            crate::plugin::player_events::listens_to_advancement_progress(&player)
+        }) {
+            return;
+        }
+        let progress = self.progress.get_mut_or_start_progress(advancement);
+        let progress = AdvancementProgressSnapshot {
+            done: progress.is_done(),
+            completed_criteria: progress
+                .get_completed_criteria()
+                .map(|name| name.to_string())
+                .collect(),
+            remaining_criteria: progress
+                .get_remaining_criteria()
+                .map(|name| name.to_string())
+                .collect(),
+        };
+        self.pending_progress.push(ProgressNotice {
+            advancement,
+            criterion: criterion.to_owned(),
+            progress_type,
+            progress,
+        });
+    }
+
+    /// Fires `AdvancementEventAdvancementProgressEvent` for the criterion changes that
+    /// [`Self::award`] and [`Self::revoke`] noted. Call it after releasing the player's
+    /// advancement lock, as [`Self::finish_award`] does.
+    pub fn finish_progress(player: &Arc<Player>) {
+        let pending = std::mem::take(
+            &mut player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_progress,
+        );
+        for notice in pending {
+            crate::plugin::player_events::advancement_progress(
+                player,
+                notice.advancement.id.to_string(),
+                notice.progress,
+                notice.criterion,
+                notice.progress_type,
+            );
+        }
+    }
+
     /// Records a criterion award while the player's advancement state is locked.
     ///
     /// Call [`Self::finish_award`] after releasing the lock so completion events and rewards can
@@ -584,6 +655,7 @@ impl PlayerAdvancement {
         };
 
         if granted {
+            self.note_progress(advancement, criterion, AdvancementProgressType::Grant);
             self.unregister_criterion_listener(advancement, criterion);
             result.awarded = true;
             self.progress_changed.insert(advancement);
@@ -606,6 +678,7 @@ impl PlayerAdvancement {
         advancement: &'static Advancement,
         result: AdvancementAward,
     ) {
+        Self::finish_progress(player);
         if !result.completed {
             return;
         }
@@ -659,6 +732,7 @@ impl PlayerAdvancement {
         };
 
         if revoked {
+            self.note_progress(advancement, criterion, AdvancementProgressType::Revoke);
             self.register_listeners(advancement);
             self.progress_changed.insert(advancement);
             result = true;

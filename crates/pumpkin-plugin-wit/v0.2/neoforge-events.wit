@@ -1083,4 +1083,29 @@ interface neoforge-events {
         original: player,
         was-death: bool,
     }
+
+    /// NeoForge `AdvancementEvent.AdvancementProgressEvent.ProgressType`.
+    enum advancement-progress-type {
+        grant,
+        revoke,
+    }
+
+    /// The progress of an advancement right after a criterion changed: a copy of the NeoForge
+    /// `AdvancementProgress`.
+    record advancement-progress-snapshot {
+        done: bool,
+        completed-criteria: list<string>,
+        remaining-criteria: list<string>,
+    }
+
+    /// NeoForge `AdvancementEvent.AdvancementProgressEvent`: the progress of a player on an
+    /// advancement criterion was granted or revoked. It fires after the advancement lock of the
+    /// player dropped, with the progress after the change. It has no settable field.
+    record advancement-event-advancement-progress-event-data {
+        player: player,
+        advancement-id: string,
+        advancement-progress: advancement-progress-snapshot,
+        criterion-name: string,
+        progress-type: advancement-progress-type,
+    }
 }

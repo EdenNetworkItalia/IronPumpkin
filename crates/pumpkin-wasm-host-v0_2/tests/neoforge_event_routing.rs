@@ -33,14 +33,14 @@ use pumpkin_core::plugin::{
         LivingShieldBlockEvent, MobEffectEventApplicable,
     },
     player::{
-        AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-        ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-        ItemEntityPickupEventPre, PermissionsChangedEvent, PlayerEventBreakSpeed, PlayerEventClone,
-        PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
-        PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
-        PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
-        PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent,
-        use_item_on_block::UseItemOnBlockEvent,
+        AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
+        ArrowLooseEvent, ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
+        ItemEntityPickupEventPost, ItemEntityPickupEventPre, PermissionsChangedEvent,
+        PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck, PlayerEventLoadFromFile,
+        PlayerEventNameFormat, PlayerEventSaveToFile, PlayerEventStartTracking,
+        PlayerEventStopTracking, PlayerEventTabListNameFormat, PlayerFlyableFallEvent,
+        PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
+        TradeWithVillagerEvent, use_item_on_block::UseItemOnBlockEvent,
     },
     server::{
         CommandEvent, GameShuttingDownEvent, LootTableLoadEvent, OnDatapackSyncEvent,
@@ -222,7 +222,7 @@ fn each_event_type_registers_its_own_event() {
 /// `register_neoforge_player_event` the same way.
 #[test]
 fn each_player_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 24] = [
+    let cases: [(EventType, Listens); 25] = [
         (EventType::AnvilCraftEventPre, listens::<AnvilCraftEventPre>),
         (
             EventType::AnvilCraftEventPost,
@@ -255,6 +255,10 @@ fn each_player_event_type_registers_its_own_event() {
         (
             EventType::PlayerEventStopTracking,
             listens::<PlayerEventStopTracking>,
+        ),
+        (
+            EventType::AdvancementEventAdvancementProgressEvent,
+            listens::<AdvancementEventAdvancementProgressEvent>,
         ),
         (EventType::PlayerEventClone, listens::<PlayerEventClone>),
         (

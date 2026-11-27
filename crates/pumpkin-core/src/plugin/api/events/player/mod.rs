@@ -76,6 +76,7 @@ pub mod player_unregister_channel;
 pub mod player_velocity;
 
 // IronPumpkin: the NeoForge player events without a Pumpkin event at the fire site.
+pub mod advancement_progress;
 pub mod anvil_craft;
 pub mod arrow;
 pub mod attack;
@@ -93,6 +94,7 @@ pub mod tracking;
 pub mod trade_with_villager;
 pub mod use_item_on_block;
 
+pub use advancement_progress::*;
 pub use anvil_craft::*;
 pub use arrow::*;
 pub use attack::*;

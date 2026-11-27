@@ -15,13 +15,14 @@ use pumpkin_core::{
         enchantment::PlayerEnchantItemEvent,
         inventory::grindstone_take::GrindstoneEventOnTakeItem,
         player::{
-            AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-            ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventClone,
-            PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
-            PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
-            PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
-            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent,
+            AdvancementEventAdvancementProgressEvent, AdvancementProgressType, AnvilCraftEventPost,
+            AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent, ClientInformationUpdatedEvent,
+            CriticalHitEvent, ItemEntityPickupEventPost, ItemEntityPickupEventPre,
+            PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
+            PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
+            PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
+            PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp,
+            SweepAttackEvent, TradeWithVillagerEvent,
         },
     },
 };
@@ -43,14 +44,17 @@ use crate::{
         event::{Event, EventType},
         item_stack::EnchantmentValue,
         neoforge_events::{
-            AnvilCraftEventPostData, AnvilCraftEventPreData, ArrowLooseEventData,
-            ArrowNockEventData, ChatMode as WitChatMode, ClientInformation,
-            ClientInformationUpdatedEventData, CriticalHitEventData, GrindstoneEventOnTakeItemData,
-            ItemEntityPickupEventPostData, ItemEntityPickupEventPreData,
-            MerchantOffer as WitMerchantOffer, ParticleStatus as WitParticleStatus,
-            PlayerEnchantItemEventData, PlayerEventBreakSpeedData, PlayerEventCloneData,
-            PlayerEventHarvestCheckData, PlayerEventLoadFromFileData, PlayerEventNameFormatData,
-            PlayerEventSaveToFileData, PlayerEventStartTrackingData, PlayerEventStopTrackingData,
+            AdvancementEventAdvancementProgressEventData,
+            AdvancementProgressSnapshot as WitAdvancementProgressSnapshot,
+            AdvancementProgressType as WitAdvancementProgressType, AnvilCraftEventPostData,
+            AnvilCraftEventPreData, ArrowLooseEventData, ArrowNockEventData,
+            ChatMode as WitChatMode, ClientInformation, ClientInformationUpdatedEventData,
+            CriticalHitEventData, GrindstoneEventOnTakeItemData, ItemEntityPickupEventPostData,
+            ItemEntityPickupEventPreData, MerchantOffer as WitMerchantOffer,
+            ParticleStatus as WitParticleStatus, PlayerEnchantItemEventData,
+            PlayerEventBreakSpeedData, PlayerEventCloneData, PlayerEventHarvestCheckData,
+            PlayerEventLoadFromFileData, PlayerEventNameFormatData, PlayerEventSaveToFileData,
+            PlayerEventStartTrackingData, PlayerEventStopTrackingData,
             PlayerEventTabListNameFormatData, PlayerFlyableFallEventData,
             PlayerSwitchHotbarSlotEventPostData, PlayerXpEventPickupXpData, SweepAttackEventData,
             TradeWithVillagerEventData,
@@ -320,6 +324,26 @@ player_event!(
 );
 
 player_event!(
+    AdvancementEventAdvancementProgressEvent,
+    AdvancementEventAdvancementProgressEvent,
+    |this, state| AdvancementEventAdvancementProgressEventData {
+        player: add(state, this.player.clone()),
+        advancement_id: this.advancement_id.clone(),
+        advancement_progress: WitAdvancementProgressSnapshot {
+            done: this.advancement_progress.done,
+            completed_criteria: this.advancement_progress.completed_criteria.clone(),
+            remaining_criteria: this.advancement_progress.remaining_criteria.clone(),
+        },
+        criterion_name: this.criterion_name.clone(),
+        progress_type: match this.progress_type {
+            AdvancementProgressType::Grant => WitAdvancementProgressType::Grant,
+            AdvancementProgressType::Revoke => WitAdvancementProgressType::Revoke,
+        },
+    },
+    |target, data| {}
+);
+
+player_event!(
     PlayerEventClone,
     PlayerEventClone,
     |this, state| PlayerEventCloneData {
@@ -575,6 +599,7 @@ pub(super) fn cleanup_neoforge_player_event(event: &Event, state: &mut PluginHos
         | Event::ClientInformationUpdatedEvent(ClientInformationUpdatedEventData {
             player, ..
         }) => discard(state, player),
+        Event::AdvancementEventAdvancementProgressEvent(data) => discard(state, &data.player),
         Event::PlayerEventClone(data) => {
             discard(state, &data.player);
             discard(state, &data.original);
@@ -663,6 +688,9 @@ pub fn register_neoforge_player_event(
         }
         EventType::PlayerEventStopTracking => {
             on::<PlayerEventStopTracking>(ctx, handler, priority, blocking);
+        }
+        EventType::AdvancementEventAdvancementProgressEvent => {
+            on::<AdvancementEventAdvancementProgressEvent>(ctx, handler, priority, blocking);
         }
         EventType::PlayerEventClone => {
             on::<PlayerEventClone>(ctx, handler, priority, blocking);
