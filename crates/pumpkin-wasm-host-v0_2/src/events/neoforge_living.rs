@@ -137,10 +137,10 @@ living_event!(
         entity: add(state, this.entity.clone()),
         source: to_wasm_damage_source(state, &this.source),
         original_damage: this.original_damage,
-        new_damage: this.new_damage,
+        new_damage: this.new_damage(),
     },
     |target, data| {
-        target.new_damage = data.new_damage;
+        target.set_new_damage(data.new_damage);
     }
 );
 

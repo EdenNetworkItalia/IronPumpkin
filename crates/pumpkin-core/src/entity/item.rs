@@ -758,7 +758,7 @@ impl EntityBase for ItemEntity {
             )
         }) {
             Some(event) if event.cancelled => return false,
-            Some(event) => event.damage,
+            Some(event) => event.damage(),
             None => amount,
         };
 

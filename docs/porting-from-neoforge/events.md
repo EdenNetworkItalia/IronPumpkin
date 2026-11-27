@@ -440,7 +440,7 @@ The package `event.entity.living` maps to Pumpkin events. Where Pumpkin already 
 | `IReductionFunction.modify(container, reductionIn)` | a closure `Fn(&DamageContainer, f32) -> f32`. A result that is not finite is skipped. |
 | `DamageContainer.Reduction` | `Reduction`: `Invulnerability`, `Armor`, `Enchantments`, `MobEffects`, `Absorption` and `InnateResistance` |
 | `container.getReduction(type)` | `container.reduction(type)`. It is 0 until the server computes the reduction. |
-| `getOriginalDamage`, `getNewDamage`, `setNewDamage` | `original_damage()`, `new_damage()`, `set_new_damage(damage)`. A negative damage becomes 0. |
+| `getOriginalDamage`, `getNewDamage`, `setNewDamage` | `original_damage()`, `new_damage()`, `set_new_damage(damage)`. A negative damage becomes 0, and an infinite damage becomes the largest float. |
 | `getBlockedDamage`, `getShieldDamage` | `blocked_damage()`, `shield_damage()` |
 | `setPostAttackInvulnerabilityTicks`, `setShouldCauseSideEffects` | `set_post_attack_invulnerability_ticks`, `set_should_cause_side_effects` |
 | `getInflictedDamage` | `inflicted_damage()`: the damage after `LivingDamageEventPre`. |
@@ -448,7 +448,7 @@ The package `event.entity.living` maps to Pumpkin events. Where Pumpkin already 
 
 The server runs the functions of a reduction on the vanilla value of that reduction, in the order of insertion, and takes the result from the damage. Only a handler of the incoming event adds a function early enough: the reductions of the armor, the enchantments and the mob effects are computed before `LivingDamageEventPre`, and the absorption after it. A reduction that does not happen runs no function: a hit with no resistance effect runs no `MobEffects` function. The `Armor` functions run for every hit, also for a damage that bypasses the armor, with a reduction of 0, as in NeoForge. `Enchantments` and `MobEffects` are two reductions, and `DamageReductions.magic` of the Post event is their sum. `InnateResistance` is the resistance of a witch to the damage of its resistant types.
 
-A handler that changes both `event.damage` (or `new_damage` of the Pre event) and `container.set_new_damage` gets the value of the event field. Custom `DamageScaling` and `DeathMessageType` values, and with them `IScalingFunction` and `IDeathMessageProvider`, have no counterpart: the damage types are generated enums.
+The container holds the only damage value. `event.damage()` and `event.set_damage(damage)` of the incoming event, and `new_damage()` and `set_new_damage(damage)` of the Pre event, read and write the damage of the container. A native handler and a Wasm handler at different priorities see the change of each other, as in NeoForge. An infinite damage becomes the largest float, as in vanilla `hurtServer`. Custom `DamageScaling` and `DeathMessageType` values, and with them `IScalingFunction` and `IDeathMessageProvider`, have no counterpart: the damage types are generated enums.
 
 v0.2 Wasm plugins get these events through the same dispatch as native mods. The WIT records are in `neoforge-events.wit`, and a v0.2 handler writes back only the fields that NeoForge can set.
 

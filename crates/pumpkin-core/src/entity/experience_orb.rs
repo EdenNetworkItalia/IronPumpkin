@@ -351,14 +351,14 @@ impl EntityBase for ExperienceOrbEntity {
         if event.cancelled {
             return false;
         }
-        if !event.damage.is_finite() || event.damage <= 0.0 {
+        if !event.damage().is_finite() || event.damage() <= 0.0 {
             return false;
         }
 
         self.entity.velocity_dirty.store(true, Ordering::Relaxed);
         let mut health = self.health.load(Ordering::Relaxed);
         loop {
-            let remaining = (health as f32 - event.damage) as i32;
+            let remaining = (health as f32 - event.damage()) as i32;
             match self.health.compare_exchange_weak(
                 health,
                 remaining,

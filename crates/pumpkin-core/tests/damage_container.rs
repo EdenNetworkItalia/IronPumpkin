@@ -52,9 +52,17 @@ where
     E: Payload + Send + Sync + 'static,
     F: Fn(&mut E) + Send + Sync + 'static,
 {
+    on_at(EventPriority::Normal, handler);
+}
+
+fn on_at<E, F>(priority: EventPriority, handler: F)
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync + 'static,
+{
     support::server().plugin_manager.register_with::<E, _>(
         Arc::new(Blocking(handler, PhantomData)),
-        EventPriority::Normal,
+        priority,
         true,
         false,
     );
@@ -425,4 +433,100 @@ fn an_infinite_damage_that_a_handler_sets_kills_with_the_largest_float() {
     hit(&zombie, 1.0, DamageType::MAGIC);
 
     assert_eq!(living(&zombie).health.load(), 0.0);
+}
+
+/// Two handlers of one event at different priorities: the first changes the damage in the way
+/// `first` says, the second reads it and halves it. Returns what the second read and the health
+/// damage of the hit.
+fn chain_incoming(
+    x: f64,
+    first: impl Fn(&mut EntityDamageEvent) + Send + Sync + 'static,
+    second: impl Fn(&mut EntityDamageEvent, &mut f32) + Send + Sync + 'static,
+) -> (f32, f32) {
+    let zombie = spawn(&EntityType::ZOMBIE, x);
+    let entity_id = id(&zombie);
+    let last = watch(&zombie);
+    let seen = Arc::new(Mutex::new(0.0));
+    let record = seen.clone();
+    on_at::<EntityDamageEvent, _>(EventPriority::High, move |event| {
+        if event.entity_id == entity_id {
+            first(event);
+        }
+    });
+    on_at::<EntityDamageEvent, _>(EventPriority::Low, move |event| {
+        if event.entity_id == entity_id {
+            second(event, &mut record.lock().unwrap());
+        }
+    });
+    hit(&zombie, 10.0, DamageType::MAGIC);
+    let seen = *seen.lock().unwrap();
+    (seen, post(&last).health_damage)
+}
+
+#[test]
+fn the_incoming_event_has_one_damage_for_every_priority() {
+    let _serial = support::serial();
+    // NeoForge: the container holds the amount. A change through the container reaches the
+    // handler after it, and the handler halves it.
+    let (seen, health_damage) = chain_incoming(
+        440.5,
+        |event| event.container.set_new_damage(4.0),
+        |event, seen| {
+            *seen = event.container.new_damage();
+            event.container.set_new_damage(*seen / 2.0);
+        },
+    );
+    assert_eq!((seen, health_damage), (4.0, 2.0));
+    // A change through the `damage` field reaches the container of the handler after it.
+    let (seen, health_damage) = chain_incoming(
+        442.5,
+        |event| event.set_damage(4.0),
+        |event, seen| {
+            *seen = event.container.new_damage();
+            event.container.set_new_damage(*seen / 2.0);
+        },
+    );
+    assert_eq!((seen, health_damage), (4.0, 2.0));
+    // A change through the container reaches the `damage` field of the handler after it.
+    let (seen, health_damage) = chain_incoming(
+        444.5,
+        |event| event.container.set_new_damage(4.0),
+        |event, seen| {
+            *seen = event.damage();
+            event.set_damage(*seen / 2.0);
+        },
+    );
+    assert_eq!((seen, health_damage), (4.0, 2.0));
+}
+
+#[test]
+fn the_pre_event_has_one_damage_for_every_priority() {
+    let _serial = support::serial();
+    let run = |x: f64, through_container: bool| {
+        let zombie = spawn(&EntityType::ZOMBIE, x);
+        let entity_id = id(&zombie);
+        let last = watch(&zombie);
+        let seen = Arc::new(Mutex::new(0.0));
+        let record = seen.clone();
+        on_at::<LivingDamageEventPre, _>(EventPriority::High, move |event| {
+            if id(&event.entity) == entity_id {
+                if through_container {
+                    event.container.set_new_damage(4.0);
+                } else {
+                    event.set_new_damage(4.0);
+                }
+            }
+        });
+        on_at::<LivingDamageEventPre, _>(EventPriority::Low, move |event| {
+            if id(&event.entity) == entity_id {
+                *record.lock().unwrap() = event.container.new_damage();
+                event.set_new_damage(event.container.new_damage() / 2.0);
+            }
+        });
+        hit(&zombie, 10.0, DamageType::MAGIC);
+        let seen = *seen.lock().unwrap();
+        (seen, post(&last).health_damage)
+    };
+    assert_eq!(run(446.5, true), (4.0, 2.0));
+    assert_eq!(run(448.5, false), (4.0, 2.0));
 }

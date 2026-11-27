@@ -77,14 +77,12 @@ fn listens<E: Payload + 'static>(living: &LivingEntity) -> bool {
 
 /// Fires `LivingDamageEventPre` for the damage container of the hit. The container keeps the
 /// changes of the handlers: the damage for the absorption and the health, the post attack
-/// invulnerability ticks and the side effects. A damage that is not finite keeps the damage
-/// before the event: the health would turn NaN.
+/// invulnerability ticks and the side effects.
 pub fn damage_pre(
     living: &LivingEntity,
     source: impl FnOnce() -> DamageSource,
     container: &mut DamageContainer,
 ) {
-    let at_fire = container.new_damage();
     let original_damage = container.original_damage();
     let Some(event) = fire(&living.entity, |entity| {
         LivingDamageEventPre::new(entity, source(), original_damage, std::mem::take(container))
@@ -92,7 +90,6 @@ pub fn damage_pre(
         return;
     };
     *container = event.container;
-    container.settle_new_damage(event.new_damage, at_fire);
 }
 
 /// Fires `LivingDamageEventPost` built by `make` after a damage changed the health.

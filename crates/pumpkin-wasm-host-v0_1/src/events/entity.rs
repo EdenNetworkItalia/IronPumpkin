@@ -104,7 +104,7 @@ impl ToFromWasmEvent for EntityDamageEvent {
     fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
         Event::EntityDamageEvent(EntityDamageEventData {
             entity_id: self.entity_id,
-            damage: self.damage,
+            damage: self.damage(),
             damage_type: to_wit_damage_type(&self.damage_type),
             cancelled: self.cancelled,
         })
@@ -129,7 +129,8 @@ impl ToFromWasmEvent for EntityDamageEvent {
     fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
         match event {
             Event::EntityDamageEvent(data) => {
-                self.damage = data.damage;
+                // The container holds the damage: a native handler at another priority sees it.
+                self.set_damage(data.damage);
                 self.damage_type = from_wit_damage_type(data.damage_type);
                 self.cancelled = data.cancelled;
             }

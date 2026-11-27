@@ -235,11 +235,11 @@ fn change_a_settable_field_living_damage_event_pre() {
                 format!(
                     "pre {} {} {}",
                     event.original_damage,
-                    event.new_damage,
+                    event.new_damage(),
                     event.source.damage_type == DamageType::GENERIC
                 ),
             );
-            event.new_damage = 1.0;
+            event.set_new_damage(1.0);
         }
     });
     on::<LivingDamageEventPost, _>(move |event| {

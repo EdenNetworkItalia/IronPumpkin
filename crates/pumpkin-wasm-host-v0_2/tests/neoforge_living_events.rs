@@ -20,6 +20,7 @@ use guest::{Guest, drop_resource, fire, plugin, resource};
 use pumpkin_core::{
     entity::{EntityBase, r#type::from_type},
     plugin::EventPriority,
+    plugin::entity::entity_damage::EntityDamageEvent,
     plugin::living::{
         DamageContainer, DamageReductions, DamageSource, EffectParticleModificationEvent,
         LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
@@ -89,6 +90,42 @@ fn item_id(
         .expect("unlocked stack")
 }
 
+/// The container holds the damage, as in `NeoForge`: a plugin reads the change of a native handler
+/// before it, and a native handler after it reads the change of the plugin.
+#[test]
+fn a_plugin_reads_and_writes_the_damage_through_the_container() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let skeleton = mob(&EntityType::SKELETON);
+    let incoming = plugin::<EntityDamageEvent, _>(|event, _state| {
+        let Event::EntityDamageEvent(data) = event else {
+            panic!("expected entity damage");
+        };
+        assert_eq!(data.damage, 3.0, "the plugin reads the container");
+        data.damage = 1.5;
+    });
+    let mut event = EntityDamageEvent::new(id(&zombie), DamageType::GENERIC, 6.0);
+    event.container.set_new_damage(3.0);
+    let event = fire(&incoming, event);
+    assert_eq!(event.container.new_damage(), 1.5);
+
+    let pre = plugin::<LivingDamageEventPre, _>(|event, _state| {
+        let Event::LivingDamageEventPre(data) = event else {
+            panic!("expected living damage pre");
+        };
+        assert_eq!(data.new_damage, 3.0, "the plugin reads the container");
+        data.new_damage = 1.5;
+    });
+    let mut event = LivingDamageEventPre::new(
+        zombie.clone(),
+        source(&skeleton),
+        6.0,
+        DamageContainer::new(6.0),
+    );
+    event.container.set_new_damage(3.0);
+    let event = fire(&pre, event);
+    assert_eq!(event.container.new_damage(), 1.5);
+}
+
 #[test]
 fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
     let zombie = mob(&EntityType::ZOMBIE);
@@ -119,7 +156,7 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
         LivingDamageEventPre::new(zombie.clone(), source(&skeleton), 6.0, container),
     );
 
-    assert_eq!(event.new_damage, 2.0);
+    assert_eq!(event.new_damage(), 2.0);
     assert_eq!(
         event.original_damage, 6.0,
         "the original damage is not settable"

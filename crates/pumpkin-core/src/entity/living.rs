@@ -4253,7 +4253,6 @@ impl LivingEntity {
                 crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::with_container(
                     self.entity.entity_id,
                     damage_type,
-                    amount,
                     std::mem::take(&mut container),
                 )
             })
@@ -4261,9 +4260,8 @@ impl LivingEntity {
             if damage_event.cancelled {
                 return false;
             }
-            let at_fire = amount;
             container = damage_event.container;
-            amount = container.settle_new_damage(damage_event.damage, at_fire);
+            amount = container.new_damage();
         }
 
         if let Some(damager) = source.or(cause) {

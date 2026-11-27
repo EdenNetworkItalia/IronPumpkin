@@ -230,16 +230,6 @@ impl DamageContainer {
     pub(crate) const fn capture_inflicted_damage(&mut self) {
         self.inflicted_damage = self.new_damage;
     }
-
-    /// The damage of the container after an event with its own damage field. The event field wins
-    /// when a handler changed it from `at_fire`, the value that the event got. Otherwise the
-    /// container value, which a handler can change through the container, stays.
-    pub(crate) const fn settle_new_damage(&mut self, event_damage: f32, at_fire: f32) -> f32 {
-        if event_damage.to_bits() != at_fire.to_bits() {
-            self.set_new_damage(event_damage);
-        }
-        self.new_damage
-    }
 }
 
 #[cfg(test)]
@@ -397,15 +387,6 @@ mod tests {
         container.set_reduction(Reduction::Absorption, 4.0);
         assert_eq!(container.inflicted_damage(), 9.0);
         assert_eq!(container.new_damage(), 5.0);
-    }
-
-    #[test]
-    fn the_event_damage_wins_only_when_a_handler_changed_it() {
-        let mut container = container();
-        container.set_new_damage(5.0);
-        assert_eq!(container.settle_new_damage(20.0, 20.0), 5.0);
-        assert_eq!(container.settle_new_damage(3.0, 20.0), 3.0);
-        assert_eq!(container.settle_new_damage(f32::INFINITY, 3.0), f32::MAX);
     }
 
     #[test]

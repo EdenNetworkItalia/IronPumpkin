@@ -53,8 +53,9 @@ pub struct DamageReductions {
 /// absorption and the health take it. `container` is the damage container of `getContainer()`:
 /// a handler reads the reductions of the armor, the enchantments and the mob effects from it, and
 /// sets its post attack invulnerability ticks and its side effects. A function that a handler adds
-/// to it here runs for no reduction, because the reductions came before the event. A handler that
-/// changes both `new_damage` and the damage of the container gets the value of `new_damage`.
+/// to it here runs for no reduction, because the reductions came before the event. The container
+/// is the only holder of the damage: [`new_damage`](Self::new_damage) and
+/// [`set_new_damage`](Self::set_new_damage) read and write the damage of the container.
 #[derive(Event, Clone)]
 pub struct LivingDamageEventPre {
     pub entity: Arc<dyn EntityBase>,
@@ -62,7 +63,6 @@ pub struct LivingDamageEventPre {
     /// The damage when the hurt began, before `EntityDamageEvent` (`LivingIncomingDamageEvent`),
     /// as `DamageContainer.originalDamage`.
     pub original_damage: f32,
-    pub new_damage: f32,
     pub container: DamageContainer,
 }
 
@@ -78,9 +78,20 @@ impl LivingDamageEventPre {
             entity,
             source,
             original_damage,
-            new_damage: container.new_damage(),
             container,
         }
+    }
+
+    /// The damage that the absorption and the health take.
+    #[must_use]
+    pub const fn new_damage(&self) -> f32 {
+        self.container.new_damage()
+    }
+
+    /// Sets the damage that the absorption and the health take, as
+    /// [`DamageContainer::set_new_damage`] does.
+    pub const fn set_new_damage(&mut self, damage: f32) {
+        self.container.set_new_damage(damage);
     }
 }
 

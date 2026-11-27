@@ -67,7 +67,7 @@ use pumpkin_core::{
             ExplosionEventDetonate, ExplosionKnockbackEvent,
         },
         living::{
-            LivingDamageEventPost, LivingDamageEventPre, LivingEntityUseItemEventStart,
+            DamageContainer, LivingDamageEventPost, LivingDamageEventPre, LivingEntityUseItemEventStart,
             LivingEntityUseItemEventStop, LivingExperienceDropEvent, LivingKnockBackEvent,
             LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
         },
@@ -141,6 +141,17 @@ impl Field for Vector3<f64> {
 
     fn assign(&mut self, value: &str) {
         *self = Self::new(0.0, value.parse().unwrap(), 0.0);
+    }
+}
+
+/// The damage of a hit: the container holds it, and a change goes through its setter.
+impl Field for DamageContainer {
+    fn show(&self) -> String {
+        self.new_damage().to_string()
+    }
+
+    fn assign(&mut self, value: &str) {
+        self.set_new_damage(value.parse().unwrap());
     }
 }
 
@@ -305,12 +316,12 @@ impl NativeMod for DispatchMod {
             ExplosionEventDetonate => |e| (Some(&mut e.affected_blocks), None),
             ExplosionKnockbackEvent => |e| (Some(&mut e.knockback), None),
             EntityInvulnerabilityCheckEvent => |e| (Some(&mut e.invulnerable), None),
-            EntityDamageEvent => |e| (Some(&mut e.damage), Some(&mut e.cancelled)),
+            EntityDamageEvent => |e| (Some(&mut e.container), Some(&mut e.cancelled)),
             EntityDamageByEntityEvent => |e| (Some(&mut e.damage), Some(&mut e.cancelled)),
             EntityDamageByBlockEvent => |e| (Some(&mut e.damage), Some(&mut e.cancelled)),
             LivingShieldBlockEvent => |e| (Some(&mut e.blocked_damage), None),
             LivingKnockBackEvent => |e| (Some(&mut e.strength), Some(&mut e.cancelled)),
-            LivingDamageEventPre => |e| (Some(&mut e.new_damage), None),
+            LivingDamageEventPre => |e| (Some(&mut e.container), None),
             LivingDamageEventPost => |_e| (None, None),
             EntityDeathEvent => |e| (Some(&mut e.dropped_exp), None),
             PlayerDeathEvent => |e| (Some(&mut e.dropped_exp), Some(&mut e.cancelled)),
