@@ -39,6 +39,11 @@ impl BlockBehaviour for SugarCaneBlock {
                     args.block.default_state.id,
                     BlockFlags::NOTIFY_ALL,
                 );
+                crate::plugin::level_events::crop_grow_post(
+                    args.world,
+                    &args.position.up(),
+                    args.block.default_state.id,
+                );
                 let props = CactusLikeProperties { age: 0 };
                 args.world.set_block_state(
                     args.position,

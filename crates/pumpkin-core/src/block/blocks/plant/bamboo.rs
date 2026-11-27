@@ -110,14 +110,15 @@ impl BlockBehaviour for BambooBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        let props =
-            BambooLikeProperties::from_state_id(args.world.get_block_state_id(args.position));
+        let state_id = args.world.get_block_state_id(args.position);
+        let props = BambooLikeProperties::from_state_id(state_id);
         if props.stage == 0
             && rand::rng().random_range(0..3) == 0
             && args.world.get_block_state(&args.position.up()).is_air()
             && args.world.get_raw_brightness(&args.position.up(), 0) >= 9
+            && update_leaves_and_grow(args.world, args.position)
         {
-            update_leaves_and_grow(args.world, args.position);
+            crate::plugin::level_events::crop_grow_post(args.world, args.position, state_id);
         }
     }
 
@@ -126,7 +127,8 @@ impl BlockBehaviour for BambooBlock {
     }
 }
 
-fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) {
+/// Grows the bamboo above `position`. Returns whether it grew.
+fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) -> bool {
     let above_pos = position.up();
     let below_pos = position.down();
     let two_below_pos = position.down_height(2);
@@ -135,17 +137,17 @@ fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) {
     let state_above = world.get_block_state(&above_pos);
 
     if !state_above.is_air() {
-        return;
+        return false;
     }
 
     let mut props = BambooLikeProperties::from_state_id(state_id);
     if props.stage != 0 {
-        return;
+        return false;
     }
 
     let height = count_bamboo_below(world, position) + 1;
     if height >= 16 {
-        return;
+        return false;
     }
     let (block_below, state_id_below) = world.get_block_and_state_id(&below_pos);
     let (block_two_below, state_id_two_below) = world.get_block_and_state_id(&two_below_pos);
@@ -186,6 +188,7 @@ fn update_leaves_and_grow(world: &Arc<World>, position: &BlockPos) {
     props.stage = u8::from(!((height < 11 || rand::rng().random::<f32>() >= 0.25) && height != 15));
 
     world.set_block_state(&above_pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+    true
 }
 
 fn count_bamboo_below(world: &World, pos: &BlockPos) -> usize {

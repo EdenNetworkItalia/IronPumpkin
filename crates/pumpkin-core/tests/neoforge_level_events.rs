@@ -60,8 +60,9 @@ use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Property,
     biome::Spawner,
     block_properties::{
-        CampfireLikeProperties, DispenserLikeProperties, Facing, KelpLikeProperties,
-        NoteBlockLikeProperties, StickyPistonLikeProperties, WheatLikeProperties,
+        CactusLikeProperties, CampfireLikeProperties, DispenserLikeProperties, Facing,
+        KelpLikeProperties, NoteBlockLikeProperties, StickyPistonLikeProperties,
+        WheatLikeProperties,
     },
     dimension::Dimension,
     entity::{EntityType, MobCategory},
@@ -867,6 +868,204 @@ fn one_event_per_fire_site_crop_grow_event_post() {
         }
     }
     assert_eq!(entries(&seen), ["0 1 true"]);
+}
+
+/// Logs `<original> <new>` of each `CropGrowEventPost` at `pos`.
+fn log_crop_grow_post(pos: BlockPos) -> Log {
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<CropGrowEventPost, _>(move |event| {
+        if event.pos == pos {
+            push(
+                &seen_by_handler,
+                format!(
+                    "{} {}",
+                    event.original_state.id.to_block().name,
+                    event.state.id.to_block().name
+                ),
+            );
+        }
+    });
+    seen
+}
+
+/// Random-ticks the block at `pos` until `seen` has an entry: the growth of most blocks has a
+/// chance of 1 in 3 to 1 in 26 or less per tick.
+fn tick_until_logged(pos: BlockPos, seen: &Log) {
+    let world = support::world();
+    let block = world.get_block(&pos);
+    let behaviour = support::server()
+        .block_registry
+        .get_pumpkin_block(block.id)
+        .unwrap();
+    for _ in 0..20_000 {
+        behaviour.random_tick(RandomTickArgs {
+            world: &world,
+            block,
+            position: &pos,
+        });
+        if !entries(seen).is_empty() {
+            return;
+        }
+    }
+}
+
+/// Air around `pos` and `floor` below it, for a plant that grows at `pos`.
+fn plant_at(pos: BlockPos, floor: &Block, plant: &Block) {
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            for dy in 0..=3 {
+                set(
+                    pos.offset(Vector3::new(dx, dy, dz)),
+                    Block::AIR.default_state.id,
+                );
+            }
+            set(pos.offset(Vector3::new(dx, -1, dz)), floor.default_state.id);
+        }
+    }
+    set(pos, plant.default_state.id);
+}
+
+/// `CropGrowEvent.Post` fires in the random tick of a stem, as `StemBlock.randomTick` posts it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_stem() {
+    let _serial = support::serial();
+    let pos = spot(52);
+    plant_at(pos, &Block::FARMLAND, &Block::PUMPKIN_STEM);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["pumpkin_stem pumpkin_stem"]);
+}
+
+/// A sweet berry bush grows with light above it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_sweet_berry_bush() {
+    let _serial = support::serial();
+    let pos = spot(53);
+    plant_at(pos, &Block::GRASS_BLOCK, &Block::SWEET_BERRY_BUSH);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["sweet_berry_bush sweet_berry_bush"]);
+}
+
+/// Sugar cane at its last age grows the block above it, and `NeoForge` posts the event for the
+/// new block with its default state.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_sugar_cane() {
+    let _serial = support::serial();
+    let pos = spot(54);
+    plant_at(pos, &Block::SAND, &Block::SUGAR_CANE);
+    set(
+        pos,
+        CactusLikeProperties { age: 15 }.to_state_id(&Block::SUGAR_CANE),
+    );
+    let seen = log_crop_grow_post(pos.up());
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["sugar_cane sugar_cane"]);
+    assert_eq!(support::world().get_block(&pos.up()), &Block::SUGAR_CANE);
+}
+
+/// A nether wart grows on soul sand.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_nether_wart() {
+    let _serial = support::serial();
+    let pos = spot(55);
+    plant_at(pos, &Block::SOUL_SAND, &Block::NETHER_WART);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["nether_wart nether_wart"]);
+}
+
+/// A growing plant head (kelp, weeping vines, twisting vines, cave vines) grows its next head,
+/// and `NeoForge` posts the event at the new head.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_growing_plant_head() {
+    let _serial = support::serial();
+    let cases: [(i32, &'static Block, BlockDirection); 4] = [
+        (56, &Block::KELP, BlockDirection::Up),
+        (57, &Block::WEEPING_VINES, BlockDirection::Down),
+        (58, &Block::TWISTING_VINES, BlockDirection::Up),
+        (59, &Block::CAVE_VINES, BlockDirection::Down),
+    ];
+    for (slot, head, growth) in cases {
+        let pos = spot(slot);
+        plant_at(pos, &Block::STONE, head);
+        let grown_into = pos.offset(growth.to_offset());
+        // Kelp grows into water, the others into air.
+        set(
+            grown_into,
+            if head == &Block::KELP {
+                Block::WATER.default_state.id
+            } else {
+                Block::AIR.default_state.id
+            },
+        );
+        let seen = log_crop_grow_post(grown_into);
+
+        tick_until_logged(pos, &seen);
+
+        assert_eq!(entries(&seen), [format!("{0} {0}", head.name)]);
+    }
+}
+
+/// A cactus grows its age with air above it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_cactus() {
+    let _serial = support::serial();
+    let pos = spot(60);
+    plant_at(pos, &Block::SAND, &Block::CACTUS);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["cactus cactus"]);
+}
+
+/// A bamboo grows with air and light above it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_bamboo() {
+    let _serial = support::serial();
+    let pos = spot(61);
+    plant_at(pos, &Block::DIRT, &Block::BAMBOO);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["bamboo bamboo"]);
+}
+
+/// A chorus flower with free air around grows upwards: its block becomes a chorus plant.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_chorus_flower() {
+    let _serial = support::serial();
+    let pos = spot(62);
+    plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["chorus_flower chorus_plant"]);
+}
+
+/// A cocoa pod grows its age.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_cocoa() {
+    let _serial = support::serial();
+    let pos = spot(63);
+    plant_at(pos, &Block::JUNGLE_LOG, &Block::COCOA);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["cocoa cocoa"]);
 }
 
 /// `PistonEvent.Post` (`PistonEventPost`) fires after a piston extended.

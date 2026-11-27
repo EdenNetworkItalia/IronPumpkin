@@ -70,6 +70,7 @@ impl BlockBehaviour for CactusBlock {
                     BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
                 );
             }
+            crate::plugin::level_events::crop_grow_post(args.world, args.position, state.id);
         }
     }
 

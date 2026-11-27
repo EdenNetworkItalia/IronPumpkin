@@ -81,6 +81,11 @@ impl BlockBehaviour for WeepingVinesBlock {
                         props.to_state_id(&Block::WEEPING_VINES),
                         BlockFlags::NOTIFY_ALL,
                     );
+                    crate::plugin::level_events::crop_grow_post(
+                        args.world,
+                        &growth_pos,
+                        args.world.get_block_state_id(&growth_pos),
+                    );
                 }
             }
         }

@@ -144,6 +144,7 @@ impl BlockBehaviour for StemBlock {
                     );
                 }
             }
+            crate::plugin::level_events::crop_grow_post(args.world, args.position, state);
         }
     }
 }

@@ -164,6 +164,7 @@ impl BlockBehaviour for ChorusFlowerBlock {
                 } else {
                     place_dead_flower(args.world, args.position);
                 }
+                crate::plugin::level_events::crop_grow_post(args.world, args.position, state_id);
             }
         }
     }

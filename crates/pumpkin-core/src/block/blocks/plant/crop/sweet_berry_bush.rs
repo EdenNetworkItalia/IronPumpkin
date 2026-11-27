@@ -215,6 +215,7 @@ impl CropBlockBase for SweetBerryBushBlock {
                 self.state_with_age(block, state, age + 1),
                 BlockFlags::NOTIFY_LISTENERS,
             );
+            crate::plugin::level_events::crop_grow_post(world, pos, state);
         }
     }
 }
