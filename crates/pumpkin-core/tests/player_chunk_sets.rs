@@ -808,3 +808,32 @@ fn a_record_of_a_live_entity_loads_no_copy() {
         world.remove_entity(entity.as_ref());
     }
 }
+
+/// A player that moved since the last update of the spawn candidates leaves no stale spawning
+/// chunk behind: the cached Chebyshev distance shortcut holds only for the cached player chunks.
+#[test]
+fn a_player_that_moved_since_the_last_update_leaves_no_spawning_chunk() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("Runner", 10);
+    let old = Vector2::new(-900, -900);
+    teleport(&player, old);
+    wait_until_loaded(&[old]);
+    assert!(is_spawning_chunk(&world, old));
+
+    // The move does not reach `update_active_chunks`: the candidates and the ticket stay.
+    let far = old.add_raw(40, 0);
+    let entity = player.get_entity();
+    entity.set_pos(Vector3::new(
+        f64::from(far.x * 16 + 8),
+        200.0,
+        f64::from(far.y * 16 + 8),
+    ));
+    entity.chunk_pos.store(far);
+
+    assert!(
+        !is_spawning_chunk(&world, old),
+        "the chunk the player left is a spawning chunk"
+    );
+    remove(&player);
+}

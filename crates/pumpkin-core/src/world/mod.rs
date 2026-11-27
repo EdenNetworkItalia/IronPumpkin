@@ -734,27 +734,45 @@ impl World {
     /// ticket that forces natural spawning. Natural spawning, inhabited time and thunder run in
     /// these chunks.
     pub fn collect_spawning_chunks(&self) -> Vec<(Vector2<i32>, Arc<ChunkData>)> {
-        let player_positions: Vec<_> = self
+        let players: Vec<_> = self
             .players
             .load()
             .iter()
             .filter(|player| !player.is_spectator())
-            .map(|player| player.get_entity().pos.load())
+            .map(|player| {
+                let entity = player.get_entity();
+                (entity.chunk_pos.load(), entity.pos.load())
+            })
             .collect();
+        let player_positions: Vec<_> = players.iter().map(|&(_, pos)| pos).collect();
+        let mut player_chunks: Vec<_> = players.iter().map(|&(chunk, _)| chunk).collect();
+        player_chunks.sort_unstable_by_key(|pos| (pos.x, pos.y));
+        player_chunks.dedup();
         let forced = self
             .forced_natural_spawning_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Vanilla `DistanceManager.hasPlayersNearby` gives the same answer as the scan of
-        // `anyPlayerCloseEnoughForSpawningInternal` outside the ring from 6 to 8 chunks.
-        let mut candidates: Vec<_> = self
+        let cache = self
             .natural_spawn_chunk_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Vanilla `DistanceManager.hasPlayersNearby` gives the same answer as the scan of
+        // `anyPlayerCloseEnoughForSpawningInternal` outside the ring from 6 to 8 chunks. The
+        // distances come from the player chunks of the last `update_active_chunks`: after a move
+        // since then, every candidate takes the scan.
+        let cached_chunks: Vec<_> = cache
+            .player_chunks
+            .iter()
+            .filter(|&&(_, is_spectator)| !is_spectator)
+            .map(|&(pos, _)| pos)
+            .collect();
+        let distances_hold = cached_chunks == player_chunks;
+        let mut candidates: Vec<_> = cache
             .chunks
             .iter()
             .filter(|&&(pos, distance)| {
-                distance <= natural_spawner::INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK
+                (distances_hold
+                    && distance <= natural_spawner::INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK)
                     || forced.contains(&pos)
                     || (distance <= natural_spawner::SPAWN_DISTANCE_CHUNK
                         && player_positions.iter().any(|player| {
@@ -763,6 +781,7 @@ impl World {
             })
             .map(|&(pos, _)| pos)
             .collect();
+        drop(cache);
         drop(forced);
         // Vanilla `ChunkHolder.getTickingChunk`: the loading level is block ticking, one below
         // FULL.
