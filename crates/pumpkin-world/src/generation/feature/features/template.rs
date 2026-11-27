@@ -1236,6 +1236,76 @@ mod tests {
         assert!((yaw(&floor_frame) - 270.0).abs() < 1e-4);
     }
 
+    fn pitch(nbt: &NbtCompound) -> f32 {
+        nbt.get_list("Rotation").unwrap()[1]
+            .extract_float()
+            .unwrap()
+    }
+
+    #[test]
+    fn hanging_entities_read_the_facing_as_vanilla() {
+        // Vanilla reads the facing with `Codec.BYTE`, which takes any number tag as a Java
+        // `byte`, then `Direction.from3DDataValue` or `from2DDataValue`, which index with
+        // `abs(value % length)`. `ItemFrame.setDirection` sets the pitch from the facing.
+        let frame = |facing: NbtTag, rotation| {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", "minecraft:item_frame".to_string());
+            nbt.put("Facing", facing);
+            nbt.put(
+                "Rotation",
+                NbtTag::List(vec![NbtTag::Float(0.0), NbtTag::Float(30.0)]),
+            );
+            placed_entity(nbt, rotation)
+        };
+        // Int 8 is north (`abs(8 % 6)` is 2); clockwise it faces east, yaw -180 as above.
+        let placed = frame(NbtTag::Int(8), Rotation::Clockwise90);
+        assert_eq!(placed.get_byte("Facing"), Some(5));
+        assert!((yaw(&placed) - -180.0).abs() < 1e-4, "yaw {}", yaw(&placed));
+        assert_eq!(pitch(&placed), 0.0);
+        // Byte -4 is west; clockwise it faces north: `2 * wrap(180) + 270 - 180`.
+        let placed = frame(NbtTag::Byte(-4), Rotation::Clockwise90);
+        assert_eq!(placed.get_byte("Facing"), Some(2));
+        assert!((yaw(&placed) - -270.0).abs() < 1e-4, "yaw {}", yaw(&placed));
+        // Byte 7 is up: the facing stays, yaw 0 before the turn and pitch -90.
+        let placed = frame(NbtTag::Byte(7), Rotation::None);
+        assert_eq!(yaw(&placed), 0.0);
+        assert_eq!(pitch(&placed), -90.0);
+        let placed = frame(NbtTag::Byte(0), Rotation::None);
+        assert_eq!(pitch(&placed), 90.0);
+
+        let painting = |facing: NbtTag, rotation| {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", "minecraft:painting".to_string());
+            nbt.put("facing", facing);
+            placed_entity(nbt, rotation)
+        };
+        // Int 6 is north (`abs(6 % 4)` is 2); clockwise it faces east.
+        assert_eq!(
+            painting(NbtTag::Int(6), Rotation::Clockwise90).get_byte("facing"),
+            Some(3)
+        );
+        // Byte -1 is west (`abs(-1 % 4)` is 1).
+        assert_eq!(
+            painting(NbtTag::Byte(-1), Rotation::None).get_byte("facing"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn entity_pitch_is_clamped_as_vanilla() {
+        // Vanilla `Entity.setXRot`: `clamp(xRot % 360, -90, 90)`.
+        for (stored, expected) in [(100.0, 90.0), (-450.0, -90.0), (400.0, 40.0), (5.0, 5.0)] {
+            let mut zombie = NbtCompound::new();
+            zombie.put_string("id", "minecraft:zombie".to_string());
+            zombie.put(
+                "Rotation",
+                NbtTag::List(vec![NbtTag::Float(0.0), NbtTag::Float(stored)]),
+            );
+            let placed = placed_entity(zombie, Rotation::None);
+            assert_eq!(pitch(&placed), expected, "pitch {stored}");
+        }
+    }
+
     #[test]
     fn entity_yaw_wraps_before_the_turn() {
         // Vanilla `Entity.rotate`: `wrapDegrees(200) + 90 = -70`, and `mirror(NONE) - getYRot`

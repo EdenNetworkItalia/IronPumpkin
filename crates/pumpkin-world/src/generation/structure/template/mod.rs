@@ -592,7 +592,7 @@ pub fn template_entities(
                     list[1].extract_float().unwrap_or_default(),
                 )
             });
-        let yaw = rotate_entity(&mut nbt, yaw, rotation);
+        let (yaw, pitch) = rotate_entity(&mut nbt, yaw, pitch, rotation);
         nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
 
         (world_block_pos, nbt)
@@ -611,22 +611,45 @@ fn wrap_degrees(degrees: f32) -> f32 {
     wrapped
 }
 
-/// The yaw of vanilla `addEntitiesToWorld` with `Mirror.NONE`:
-/// `entity.rotate(rotation) + entity.mirror(NONE) - entity.getYRot()`.
+/// Vanilla `Entity.setXRot`: a pitch that is not finite is dropped.
+fn clamp_pitch(pitch: f32) -> f32 {
+    if pitch.is_finite() {
+        (pitch % 360.0).clamp(-90.0, 90.0)
+    } else {
+        0.0
+    }
+}
+
+/// A number tag as vanilla `Codec.BYTE` reads it: Java `Number.byteValue`.
+const fn number_as_byte(tag: &NbtTag) -> Option<i8> {
+    Some(match tag {
+        NbtTag::Byte(value) => *value,
+        NbtTag::Short(value) => *value as i8,
+        NbtTag::Int(value) => *value as i8,
+        NbtTag::Long(value) => *value as i8,
+        NbtTag::Float(value) => *value as i32 as i8,
+        NbtTag::Double(value) => *value as i32 as i8,
+        _ => return None,
+    })
+}
+
+/// The yaw and pitch of vanilla `addEntitiesToWorld` with `Mirror.NONE`: the yaw is
+/// `entity.rotate(rotation) + entity.mirror(NONE) - entity.getYRot()`, and `snapTo` clamps the
+/// pitch.
 ///
 /// `HangingEntity.rotate` (item frames and paintings) also turns the saved facing, and its load
-/// sets the yaw from the facing first.
-fn rotate_entity(nbt: &mut NbtCompound, yaw: f32, rotation: Rotation) -> f32 {
+/// sets the yaw from the facing first. `ItemFrame.setDirection` sets the pitch too.
+fn rotate_entity(nbt: &mut NbtCompound, yaw: f32, pitch: f32, rotation: Rotation) -> (f32, f32) {
     let id = nbt.get_string("id").unwrap_or_default();
     let id = id.strip_prefix("minecraft:").unwrap_or(id);
     // The facing key, and whether it holds a 3D (`Direction.LEGACY_ID_CODEC`) or a 2D
-    // (`LEGACY_ID_CODEC_2D`) value, with the default of the vanilla load.
+    // (`LEGACY_ID_CODEC_2D`) value. The vanilla load defaults to down and to south, 0 in both.
     let facing = match id {
-        "item_frame" | "glow_item_frame" => Some(("Facing", true, 0)),
-        "painting" => Some(("facing", false, 0)),
+        "item_frame" | "glow_item_frame" => Some(("Facing", true)),
+        "painting" => Some(("facing", false)),
         _ => None,
     };
-    let Some((key, three_d, default)) = facing else {
+    let Some((key, three_d)) = facing else {
         let angle = wrap_degrees(yaw);
         let rotated = angle
             + match rotation {
@@ -635,32 +658,36 @@ fn rotate_entity(nbt: &mut NbtCompound, yaw: f32, rotation: Rotation) -> f32 {
                 Rotation::Rotate180 => 180.0,
                 Rotation::CounterClockwise90 => 270.0,
             };
-        return rotated + angle - yaw;
+        return (rotated + angle - yaw, clamp_pitch(pitch));
     };
 
-    // `Direction.get2DDataValue`: south 0, west 1, north 2, east 3.
-    let value = nbt.get_byte(key).unwrap_or(default);
-    let horizontal = if three_d {
-        match value {
-            2 => Some(2),
-            3 => Some(0),
-            4 => Some(1),
-            5 => Some(3),
-            _ => None,
-        }
-    } else {
-        Some(i8::rem_euclid(value, 4))
-    };
+    // `Direction.from3DDataValue` and `from2DDataValue` index with `abs(value % length)`.
+    let value = i32::from(nbt.get(key).and_then(number_as_byte).unwrap_or(0));
     let hanging_delta = match rotation {
         Rotation::None => 0.0,
         Rotation::Clockwise90 => 270.0,
         Rotation::Rotate180 => 180.0,
         Rotation::CounterClockwise90 => 90.0,
     };
-    let Some(horizontal) = horizontal else {
-        // `ItemFrame.setDirection` sets yaw 0 for a frame on a floor or a ceiling, and the
-        // rotation keeps the facing.
-        return hanging_delta;
+    // `Direction.get2DDataValue`: south 0, west 1, north 2, east 3.
+    let horizontal = if three_d {
+        // `Direction.BY_3D_DATA`: down, up, north, south, west, east.
+        let direction = (value % 6).abs();
+        match direction {
+            2 => 2,
+            3 => 0,
+            4 => 1,
+            5 => 3,
+            _ => {
+                // `ItemFrame.setDirection` sets yaw 0 for a frame on a floor or a ceiling, and
+                // the pitch `-90 * step`; the rotation keeps the facing.
+                nbt.put_byte(key, direction as i8);
+                let frame_pitch = if direction == 0 { 90.0 } else { -90.0 };
+                return (hanging_delta, frame_pitch);
+            }
+        }
+    } else {
+        (value % 4).abs()
     };
     let turned = match rotation {
         Rotation::None => horizontal,
@@ -671,12 +698,13 @@ fn rotate_entity(nbt: &mut NbtCompound, yaw: f32, rotation: Rotation) -> f32 {
     let stored = if three_d {
         [3, 4, 2, 5][turned as usize]
     } else {
-        turned
+        turned as i8
     };
     nbt.put_byte(key, stored);
-    let set_yaw = f32::from(turned) * 90.0;
+    let set_yaw = turned as f32 * 90.0;
     let angle = wrap_degrees(set_yaw);
-    angle + hanging_delta + angle - set_yaw
+    let pitch = if three_d { 0.0 } else { clamp_pitch(pitch) };
+    (angle + hanging_delta + angle - set_yaw, pitch)
 }
 
 /// Returns the block entity ID for blocks that require one, or None if not needed.
