@@ -16,7 +16,7 @@ use pumpkin_world::{
     tick::TickPriority,
     world::{BlockAccessor, BlockFlags},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::block::entities::block_entity_from_nbt;
 use crate::entity::r#type::load_static_entity_from_nbt;
@@ -32,6 +32,7 @@ pub struct WorldGenerationCache {
     block_ticks: Vec<(BlockPos, &'static Block, u8)>,
     fluid_ticks: Vec<(BlockPos, &'static Fluid, u8)>,
     post_processing: Vec<BlockPos>,
+    marked: FxHashSet<BlockPos>,
 }
 
 impl WorldGenerationCache {
@@ -49,6 +50,7 @@ impl WorldGenerationCache {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
             post_processing: Vec::new(),
+            marked: FxHashSet::default(),
         }
     }
 
@@ -184,7 +186,7 @@ impl GenerationCache for WorldGenerationCache {
 
     fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
         let pos = BlockPos(*pos);
-        if !self.post_processing.contains(&pos) {
+        if self.marked.insert(pos) {
             self.post_processing.push(pos);
         }
     }
@@ -236,5 +238,31 @@ impl GenerationCache for WorldGenerationCache {
 
     fn get_blending_data(&self, _chunk_x: i32, _chunk_z: i32) -> Option<&BlendingData> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+    use pumpkin_world::generation::proto_chunk::GenerationCache;
+
+    use super::WorldGenerationCache;
+
+    #[tokio::test]
+    async fn a_position_is_marked_once_in_mark_order() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let mut cache = WorldGenerationCache::new(world.clone(), &BlockPos::new(0, 64, 0));
+        for pos in [
+            Vector3::new(1, 64, 1),
+            Vector3::new(0, 64, 0),
+            Vector3::new(1, 64, 1),
+        ] {
+            cache.mark_pos_for_post_processing(&pos);
+        }
+        let marks = cache.post_processing.clone();
+        world.level.shutdown().await;
+        assert_eq!(marks, [BlockPos::new(1, 64, 1), BlockPos::new(0, 64, 0)]);
+        Ok(())
     }
 }
