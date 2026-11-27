@@ -96,8 +96,9 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8);
     /// Vanilla `WorldGenRegion.getBlockTicks().hasScheduledTick`.
     fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool;
-    /// Vanilla `ChunkAccess.markPosForPostProcessing` on the chunk that holds `pos`: the full
-    /// chunk runs the fluid tick and the shape update of the block.
+    /// Vanilla `WorldGenRegion.markPosForPostProcessing`: marks `pos` in the chunk that holds
+    /// it. The full chunk runs the fluid tick of the block, then the `LiquidBlock` tick or
+    /// `Block.updateFromNeighbourShapes` (`LevelChunk.postProcessGeneration`).
     fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>);
     /// Vanilla `Feature.markAboveForPostProcessing`: marks the blocks above `pos` up to the
     /// first block that is not air.
