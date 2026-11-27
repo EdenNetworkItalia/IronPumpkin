@@ -457,3 +457,24 @@ fn a_spectator_on_farmland_that_turns_to_dirt_is_not_pushed_up() {
         "the spectator moved from y = {feet} to y = {after}"
     );
 }
+
+/// Vanilla `Shapes.collide` moves an entity up only onto the top of the dirt: an entity whose
+/// feet are below the farmland block, with its box through the added part, does not move.
+#[test]
+fn an_entity_with_its_feet_below_the_farmland_is_not_pushed_up() {
+    let pos = spot(8);
+    farmland(pos);
+    let feet = f64::from(pos.0.y) - 1.0;
+    let zombie = spawn(&EntityType::ZOMBIE, center(pos).add_raw(0.0, -1.0, 0.0));
+    let top = zombie.get_entity().bounding_box.load().max.y;
+    assert!(top > f64::from(pos.0.y) + FARMLAND_HEIGHT, "box top {top}");
+
+    random_tick_farmland(pos);
+
+    assert_eq!(support::world().get_block(&pos), &Block::DIRT);
+    let after = zombie.get_entity().pos.load().y;
+    assert!(
+        (after - feet).abs() < 1.0E-9,
+        "the zombie moved from y = {feet} to y = {after}"
+    );
+}

@@ -231,7 +231,11 @@ fn push_entities_up(world: &Arc<World>, pos: &BlockPos, state: &BlockState) {
     {
         let base = entity.get_entity();
         let bottom = base.bounding_box.load().min.y;
-        // `Shapes.collide` with a maximum of -1: the move stops on the top of the block.
+        // `Shapes.collide` of the box raised by 1, down by at most 1, finds only the parts
+        // below the raised box: with its feet below the block, the entity does not move.
+        if bottom + 1.0 < top - 1.0E-7 {
+            continue;
+        }
         let up = (top - bottom).min(1.0);
         if up <= 0.0 {
             continue;
