@@ -46,7 +46,7 @@ use pumpkin_core::{
             ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost,
             EntityTickEventPre, ExplosionEventDetonate, ExplosionKnockbackEvent, FIRESTARTER_LIGHT,
             GameRuleChangedEvent, LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost,
-            PistonMoveType, PlayerTickEventPost, PlayerTickEventPre,
+            PistonMoveType, PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST,
         },
         world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
     },
@@ -1439,6 +1439,62 @@ fn dispensed_flint_and_steel_fires_the_tool_event_after_the_fire() {
     dispense(tnt);
     assert_eq!(entries(&seen), [format!("{} tnt", tnt.up())]);
     assert_eq!(state_at(tnt.up()), Block::GLOWSTONE.default_state.id);
+}
+
+/// A dispenser of shears at `pos` that faces up, with `target` above it.
+fn shears_dispenser_at(pos: BlockPos, target: BlockStateId) {
+    let mut dispenser = DispenserLikeProperties::default(&Block::DISPENSER);
+    dispenser.facing = Facing::Up;
+    set(pos, dispenser.to_state_id(&Block::DISPENSER));
+    set(pos.up(), target);
+    let entity = DispenserBlockEntity::new(pos);
+    entity.items.write().unwrap()[0] = ItemStack::new(1, &Item::SHEARS);
+    support::world().add_block_entity(Arc::new(entity));
+}
+
+/// `ShearsDispenseItemBehavior` runs `CommonHooks.tryDispenseShearsHarvestBlock` first, which
+/// posts `BlockToolModificationEvent` with `shears_harvest` for the block in front of the
+/// dispenser (the state of the event is the one of the dispenser, as `source.state()`); the
+/// final state of the last handler replaces the block, and a cancel changes nothing.
+#[test]
+fn dispensed_shears_fire_the_tool_event_with_shears_harvest() {
+    let _serial = support::serial();
+    let (set_to, cancelled) = (spot(42), spot(43));
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<BlockEventBlockToolModificationEvent, _>(move |event| {
+        if event.item_ability != SHEARS_HARVEST {
+            return;
+        }
+        if event.pos == set_to.up() {
+            push(
+                &seen_by_handler,
+                format!(
+                    "set {} {} {}",
+                    event.pos,
+                    event.state.id.to_block().name,
+                    event.held_item.item.registry_key
+                ),
+            );
+            event.final_state = Some(Block::GLOWSTONE.default_state);
+        } else if event.pos == cancelled.up() {
+            push(&seen_by_handler, "cancel");
+            event.set_cancelled(true);
+        }
+    });
+
+    shears_dispenser_at(set_to, Block::DIRT.default_state.id);
+    dispense(set_to);
+    assert_eq!(
+        entries(&seen),
+        [format!("set {} dispenser shears", set_to.up())]
+    );
+    assert_eq!(state_at(set_to.up()), Block::GLOWSTONE.default_state.id);
+
+    shears_dispenser_at(cancelled, Block::DIRT.default_state.id);
+    dispense(cancelled);
+    assert_eq!(entries(&seen).last().map(String::as_str), Some("cancel"));
+    assert_eq!(state_at(cancelled.up()), Block::DIRT.default_state.id);
 }
 
 /// A spawn entry of the test, as a mod adds one.

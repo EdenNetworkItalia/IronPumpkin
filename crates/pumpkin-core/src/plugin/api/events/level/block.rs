@@ -211,12 +211,16 @@ pub const FIRESTARTER_LIGHT: &str = "firestarter_light";
 /// The `ItemAbility` of `NeoForge` that stops the growth of a plant with shears (`shears_trim`).
 pub const SHEARS_TRIM: &str = "shears_trim";
 
+/// The `ItemAbility` of `NeoForge` that harvests with shears (`shears_harvest`): a dispenser of
+/// shears fires it for the block in front of it.
+pub const SHEARS_HARVEST: &str = "shears_harvest";
+
 /// A tool changes the state of a block.
 ///
 /// `NeoForge`: `BlockEvent.BlockToolModificationEvent`, fired by `EventHooks.onToolUse` in
 /// `IBlockStateExtension.getToolModifiedState` for each use of a fire starter on a block
 /// ([`FIRESTARTER_LIGHT`]: flint and steel, fire charge and a dispenser of flint and steel) and
-/// of shears ([`SHEARS_TRIM`]). `NeoForge` 26.3 fires it for no other tool: axes, hoes and
+/// of shears ([`SHEARS_TRIM`], and [`SHEARS_HARVEST`] for a dispenser). `NeoForge` 26.3 fires it for no other tool: axes, hoes and
 /// shovels use the data-driven block transformers. `final_state` starts at `state` and is
 /// settable; `None` means no change. When the last handler leaves `state`, the vanilla change
 /// applies. A cancel means no change: a fire starter places fire next to the block instead.

@@ -518,10 +518,31 @@ pub fn tool_modification(
     ability: &'static str,
     vanilla: impl FnOnce() -> Option<BlockStateId>,
 ) -> Option<BlockStateId> {
+    tool_modification_of(
+        world,
+        pos,
+        world.get_block_state(pos),
+        player,
+        item,
+        ability,
+        vanilla,
+    )
+}
+
+/// [`tool_modification`] with the `state` that the event carries as its own: a dispenser of
+/// shears gives its own state, as `source.state()` in `CommonHooks.tryDispenseShearsHarvestBlock`.
+pub fn tool_modification_of(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: &'static BlockState,
+    player: Option<&Player>,
+    item: &ItemStack,
+    ability: &'static str,
+    vanilla: impl FnOnce() -> Option<BlockStateId>,
+) -> Option<BlockStateId> {
     let Some(server) = world.server.upgrade() else {
         return vanilla();
     };
-    let state = world.get_block_state(pos);
     let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
         let player = player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id));
         BlockEventBlockToolModificationEvent::new(
