@@ -556,3 +556,76 @@ fn the_spawn_state_counts_only_the_mobs_of_full_chunks() {
     assert_eq!(monsters(&world), before + 1, "the control zombie does not count");
     remove(&player);
 }
+
+/// Runs `work` on another thread and fails when it does not end within `limit`: a deadlock
+/// fails the test instead of hanging it.
+fn within(limit: Duration, what: &str, work: impl FnOnce() + Send + 'static) {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        work();
+        let _ = done.send(());
+    });
+    assert!(finished.recv_timeout(limit).is_ok(), "{what}");
+}
+
+/// The cleanup of a ticket takes `Player::held_chunk_ticket` before `chunk_loading`, as the
+/// ticket update does: with `chunk_loading` held, the cleanup waits holding the ticket lock.
+#[test]
+fn the_ticket_cleanup_takes_the_held_ticket_before_chunk_loading() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("LockOrder", 10);
+    support::RUNTIME.block_on(world.remove_player(&player, false));
+    let loading = world.level.chunk_loading.lock().unwrap();
+    let cleanup = {
+        let player = player.clone();
+        let level = world.level.clone();
+        std::thread::spawn(move || player.clean_up_chunk_tickets(&level))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while player.held_chunk_ticket.try_lock().is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the cleanup waits for chunk_loading without the ticket lock"
+        );
+        sleep(Duration::from_millis(5));
+    }
+    drop(loading);
+    cleanup.join().unwrap();
+    world.update_active_chunks();
+}
+
+/// A change of `spectatorsGenerateChunks` updates the tickets of the spectators while
+/// spectators disconnect: one lock order on both paths, so no deadlock.
+#[test]
+fn spectators_that_disconnect_while_spectators_generate_chunks_changes_do_not_deadlock() {
+    let _serial = support::serial();
+    let world = world();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let toggler = {
+        let world = world.clone();
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut on = false;
+            while !stop.load(Relaxed) {
+                world.set_game_rule(&GameRule::SpectatorsGenerateChunks, GameRuleValue::Bool(on));
+                on = !on;
+            }
+        })
+    };
+    {
+        within(Duration::from_secs(120), "a ticket update deadlocked", move || {
+            for i in 0..200 {
+                let player = player(&format!("Leaver{i}"), 10);
+                assert!(player.set_gamemode(GameMode::Spectator));
+                remove(&player);
+            }
+        });
+    }
+    stop.store(true, Relaxed);
+    toggler.join().unwrap();
+    world.set_game_rule(
+        &GameRule::SpectatorsGenerateChunks,
+        GameRuleValue::Bool(true),
+    );
+}

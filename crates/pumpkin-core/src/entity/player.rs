@@ -709,6 +709,8 @@ pub struct Player {
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
+    /// The loading ticket of the player. Lock order: this lock, then `chunk_loading` of the
+    /// level: the ticket update and the cleanup run on different threads.
     pub held_chunk_ticket: Mutex<Option<HeldChunkTicket>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
@@ -1523,19 +1525,20 @@ impl Player {
     }
 
     pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
+        let mut held = self
+            .held_chunk_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut lock = level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = self
-            .held_chunk_ticket
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((center, level)) = held {
+        if let Some((center, level)) = held.take() {
             lock.remove_ticket(center, level);
         }
         lock.send_change();
+        drop(lock);
+        drop(held);
         level.should_unload.store(true, Ordering::Relaxed);
         level.level_channel.notify();
     }
