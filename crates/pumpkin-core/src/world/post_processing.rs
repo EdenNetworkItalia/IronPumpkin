@@ -265,4 +265,164 @@ mod tests {
         world.level.shutdown().await;
         Ok(())
     }
+
+    /// The world of the oracle captures: air from y 60 to 72, stone elsewhere.
+    fn cave_state(y: i32) -> BlockStateId {
+        if (60..=72).contains(&y) {
+            Block::AIR.default_state.id
+        } else {
+            Block::STONE.default_state.id
+        }
+    }
+
+    /// The blocks of an oracle capture of `pumpkin-world`: `(x, y, z, state)` per line after the
+    /// header.
+    fn oracle_blocks(data: &str) -> Vec<(i32, i32, i32, u16)> {
+        data.lines()
+            .skip(1)
+            .map(|line| {
+                let tuple = line.split("//").next().unwrap().trim();
+                let tuple = tuple
+                    .trim_end_matches(',')
+                    .trim_matches(|c| c == '(' || c == ')');
+                let values: Vec<i32> = tuple
+                    .split(',')
+                    .map(|value| value.trim().parse().unwrap())
+                    .collect();
+                (values[0], values[1], values[2], values[3] as u16)
+            })
+            .collect()
+    }
+
+    /// A chunk of the oracle world.
+    fn cave_chunk(x: i32, z: i32) -> ChunkData {
+        let chunk = ChunkData::empty(x, z);
+        for y in -64..320 {
+            let state = cave_state(y);
+            if state != Block::AIR.default_state.id {
+                for local_x in 0..16 {
+                    for local_z in 0..16 {
+                        chunk.set_block_absolute_y(local_x, y, local_z, state);
+                    }
+                }
+            }
+        }
+        chunk
+    }
+
+    /// Places the sulfur spring of `seed` in a proto chunk of the oracle world at chunk (0, 0),
+    /// and returns the full chunk.
+    fn sulfur_spring_chunk(
+        world: &std::sync::Arc<crate::world::World>,
+        seed: u64,
+    ) -> Result<std::sync::Arc<ChunkData>, Box<dyn std::error::Error>> {
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::{
+            configured_feature::ConfiguredFeature as Feature, dimension::Dimension,
+            placed_feature::PlacedFeature,
+        };
+        use pumpkin_util::random::{RandomGenerator, xoroshiro128::Xoroshiro};
+        use pumpkin_world::{
+            ProtoChunk, chunk_system::chunk_state::Chunk,
+            generation::feature::configured_features::CONFIGURED_FEATURES,
+        };
+
+        let portal = crate::world::WorldPortal(world.clone());
+        let mut proto = ProtoChunk::new(0, 0, &world.level.world_gen.load());
+        for y in -64..320 {
+            let state = cave_state(y).to_state();
+            if !state.is_air() {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        proto.set_block_state(x, y, z, state);
+                    }
+                }
+            }
+        }
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed));
+        assert!(CONFIGURED_FEATURES[&Feature::SulfurSpring].generate(
+            &mut proto,
+            &portal,
+            -64,
+            384,
+            PlacedFeature::DesertWell,
+            &mut random,
+            BlockPos::new(8, 60, 8),
+        ));
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::default());
+        match chunk {
+            Chunk::Level(chunk) => Ok(chunk),
+            Chunk::Proto(_) => Err("the upgrade gave a proto chunk".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sulfur_spring_matches_vanilla_after_the_post_processing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla updates the template blocks at placement. Here the feature places them in a
+        // proto chunk, the full chunk runs the marks, and the result is the vanilla capture of
+        // `pumpkin-world` (the `sulfur_spring_matches_vanilla` oracle), with the block states.
+        for (seed, data) in [
+            (
+                1,
+                include_str!(
+                    "../../../pumpkin-world/src/generation/feature/testdata/sulfur_spring_seed_1.txt"
+                ),
+            ),
+            (
+                5,
+                include_str!(
+                    "../../../pumpkin-world/src/generation/feature/testdata/sulfur_spring_seed_5.txt"
+                ),
+            ),
+        ] {
+            let folder = tempfile::tempdir()?;
+            let world = world(&folder);
+            let center = sulfur_spring_chunk(&world, seed)?;
+            world.level.loaded_chunks.insert(Vector2::new(0, 0), center);
+            for (x, z) in [
+                (-1, -1),
+                (-1, 0),
+                (-1, 1),
+                (0, -1),
+                (0, 1),
+                (1, -1),
+                (1, 0),
+                (1, 1),
+            ] {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), std::sync::Arc::new(cave_chunk(x, z)));
+            }
+            world
+                .forced_chunks
+                .lock()
+                .unwrap()
+                .insert(Vector2::new(0, 0));
+            world.update_active_chunks();
+
+            let mut blocks = Vec::new();
+            for x in 0..16 {
+                for y in -64..320 {
+                    for z in 0..16 {
+                        let state = world.get_block_state_id(&BlockPos::new(x, y, z));
+                        if state != cave_state(y) {
+                            blocks.push((x, y, z, state.as_u16()));
+                        }
+                    }
+                }
+            }
+            world.level.shutdown().await;
+            let expected = oracle_blocks(data);
+            let extra: Vec<_> = blocks.iter().filter(|b| !expected.contains(b)).collect();
+            let missing: Vec<_> = expected.iter().filter(|b| !blocks.contains(b)).collect();
+            assert!(
+                extra.is_empty() && missing.is_empty(),
+                "seed {seed}: extra {extra:?}, missing {missing:?}"
+            );
+        }
+        Ok(())
+    }
 }
