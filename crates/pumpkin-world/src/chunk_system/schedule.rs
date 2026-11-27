@@ -92,12 +92,14 @@ pub struct GenerationSchedule {
 
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
+        let has_ticks = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
+        let previous = self.public_chunk_map.insert(pos, chunk);
         // Vanilla `LevelChunk.registerTickContainerInLevel`: the saved ticks and the ticks of
-        // world generation run once the chunk is loaded.
-        if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
+        // world generation run once the chunk is loaded. The chunk joins the map first: the tick
+        // step drops a chunk of the set that it does not find in the map.
+        if has_ticks {
             self.chunks_with_scheduled_ticks.insert(pos);
         }
-        let previous = self.public_chunk_map.insert(pos, chunk);
         if previous.is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
