@@ -1327,7 +1327,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
         } else {
             // TODO this should be removed once all entities are implemented
-            self.get_entity().remove();
+            self.get_entity().kill_and_emit_die(None);
         }
     }
 
@@ -4043,6 +4043,21 @@ impl Entity {
     /// Removes the `Entity` from their current `World`
     pub fn remove(&self) {
         self.world.load().remove_entity(self);
+    }
+
+    /// Vanilla `Entity.kill` and `BlockAttachedEntity.kill`: removes the entity, then emits
+    /// `entity_die` at its position. The cause is `attributed_to`, else the entity itself, which
+    /// the world no longer lists after the removal.
+    pub fn kill_and_emit_die(&self, attributed_to: Option<&dyn EntityBase>) {
+        let world = self.world.load();
+        let owner = world.get_entity_by_id(self.entity_id);
+        self.remove();
+        let context = match (attributed_to, owner.as_ref()) {
+            (Some(cause), _) => crate::world::game_event::GameEventContext::of_entity(Some(cause)),
+            (None, Some(owner)) => crate::world::game_event::GameEventContext::of_owner(owner),
+            (None, None) => crate::world::game_event::GameEventContext::NONE,
+        };
+        world.emit_game_event_with_context(GameEvent::EntityDie.name(), self.pos.load(), &context);
     }
 
     /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.

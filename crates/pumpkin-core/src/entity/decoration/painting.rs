@@ -187,7 +187,11 @@ impl PaintingEntity {
         fitting_variants.choose(&mut rng).copied()
     }
 
-    fn drop_and_remove(&self, caused_by: Option<&dyn EntityBase>) {
+    fn drop_and_remove(
+        &self,
+        caused_by: Option<&dyn EntityBase>,
+        attributed_to: Option<&dyn EntityBase>,
+    ) {
         let entity = &self.entity;
         let world = entity.world.load();
         world.play_sound(
@@ -206,7 +210,7 @@ impl PaintingEntity {
             world.drop_stack(&entity.block_pos.load(), ItemStack::new(1, &Item::PAINTING));
         }
 
-        entity.remove();
+        entity.kill_and_emit_die(attributed_to);
     }
 }
 
@@ -286,14 +290,14 @@ impl EntityBase for PaintingEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         // Vanilla `BlockAttachedEntity.hurtServer`.
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
-        self.drop_and_remove(Some(caller));
+        self.drop_and_remove(Some(caller), cause.or(source));
         true
     }
 

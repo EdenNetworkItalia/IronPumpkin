@@ -201,3 +201,74 @@ fn a_bouncing_entity_emits_bounce() {
         "a fall slower than gravity does not bounce"
     );
 }
+
+/// The `entity_die` events of `seen`, with their cause.
+fn deaths(seen: &Mutex<Vec<Seen>>) -> Vec<Option<i32>> {
+    taken(seen)
+        .into_iter()
+        .filter(|(key, ..)| key == "entity_die")
+        .map(|(_, cause, _)| cause)
+        .collect()
+}
+
+/// A living entity that dies emits `entity_die` with itself as the cause (`LivingEntity.die`),
+/// and a player does too (`ServerPlayer.die`).
+#[test]
+fn a_dying_living_entity_emits_entity_die() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_300.0;
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let id = pig.get_entity().entity_id;
+    let seen = watch(x);
+
+    pig.damage(pig.as_ref(), f32::MAX, DamageType::GENERIC_KILL);
+    assert_eq!(deaths(&seen), [Some(id)]);
+
+    let x = 32_310.0;
+    let player = support::player("DieEmit");
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(x, 100.0, 0.5));
+    let id = player.living_entity.entity.entity_id;
+    let seen = watch(x);
+    player.kill();
+    assert_eq!(deaths(&seen), [Some(id)]);
+}
+
+/// `Entity.kill` of an entity that is not alive removes it, then emits `entity_die` with the
+/// removed entity as the cause. An armor stand killed by a player has the player as the cause
+/// (`ArmorStand.kill(level, attributedTo)`).
+#[test]
+fn a_killed_entity_that_is_not_alive_emits_entity_die() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_400.0;
+    let marker = spawn(&world, &EntityType::MARKER, Vector3::new(x, 100.0, 0.5));
+    let id = marker.get_entity().entity_id;
+    let seen = watch(x);
+    marker.kill(marker.as_ref());
+    assert!(world.get_entity_by_id(id).is_none());
+    assert_eq!(deaths(&seen), [Some(id)]);
+
+    let x = 32_410.0;
+    let stand = spawn(
+        &world,
+        &EntityType::ARMOR_STAND,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let player = support::player("StandBreaker");
+    let player_id = player.living_entity.entity.entity_id;
+    let seen = watch(x);
+    stand.damage_with_context(
+        stand.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        Some(player.as_ref()),
+        Some(player.as_ref()),
+    );
+    assert!(stand.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(player_id)]);
+}

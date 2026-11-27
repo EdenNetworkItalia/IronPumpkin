@@ -426,7 +426,7 @@ impl EntityBase for ItemFrameEntity {
                 return false;
             }
             self.drop_item(source, true);
-            self.entity.remove();
+            self.entity.kill_and_emit_die(cause.or(source));
             return true;
         }
 
@@ -444,7 +444,7 @@ impl EntityBase for ItemFrameEntity {
         } else {
             self.drop_item(source, true);
             self.entity.play_sound(self.get_break_sound());
-            self.entity.remove();
+            self.entity.kill_and_emit_die(cause.or(source));
         }
         true
     }

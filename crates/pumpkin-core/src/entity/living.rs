@@ -2940,6 +2940,18 @@ impl LivingEntity {
             .compare_exchange(false, true, Relaxed, Relaxed)
             .is_ok()
         {
+            let emit_die = || {
+                world.emit_game_event_with_context(
+                    pumpkin_data::game_event::GameEvent::EntityDie.name(),
+                    self.entity.pos.load(),
+                    &crate::world::game_event::GameEventContext::of_entity(Some(dyn_self.as_ref())),
+                );
+            };
+            // `ServerPlayer.die` emits first and unconditionally.
+            let is_player = dyn_self.get_player().is_some();
+            if is_player {
+                emit_die();
+            }
             if let Some(mob) = dyn_self.get_mob() {
                 mob.on_die(cause.or(source));
             }
@@ -2956,6 +2968,10 @@ impl LivingEntity {
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
+            // `LivingEntity.die`: the event follows `killedEntity` and precedes the loot.
+            if perished && !is_player {
+                emit_die();
+            }
             world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
