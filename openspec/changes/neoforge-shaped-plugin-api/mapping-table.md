@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 513 | 513 | 0 | 0 | 0 | 420 | 97 |
-| Inventory, planned | 434 | 429 | 3 | 2 | 0 | 283 | 15 |
+| Inventory, supported | 514 | 514 | 0 | 0 | 0 | 420 | 97 |
+| Inventory, planned | 433 | 428 | 3 | 2 | 0 | 283 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -292,7 +292,7 @@ How to read it:
 | `PlayerEvent.PlayerChangeGameModeEvent` | 0 | event class | `event-bus.event::player-event-player-change-game-mode-event` | supported |
 | `PlayerEvent.TabListNameFormat` | 0 | event class | `pumpkin_core::plugin::player::PlayerEventTabListNameFormat` | supported |
 | `PlayerFlyableFallEvent` | 0 | event class | `pumpkin_core::plugin::player::PlayerFlyableFallEvent` | supported |
-| `PlayerNegotiationEvent` | 0 | event class | `event-bus.event::player-negotiation-event` | planned |
+| `PlayerNegotiationEvent` | 0 | event class | `event-bus.event::player-negotiation-event` | supported |
 | `PlayerSetSpawnEvent` | 0 | event class | `event-bus.event::player-set-spawn-event` | supported |
 | `PlayerSwitchHotbarSlotEvent` | 0 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PlayerSwitchHotbarSlotEvent.Post` | 0 | event class | `pumpkin_core::plugin::player::PlayerSwitchHotbarSlotEventPost` | supported |

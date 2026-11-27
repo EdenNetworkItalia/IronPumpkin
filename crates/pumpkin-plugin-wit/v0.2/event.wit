@@ -82,6 +82,7 @@ interface event {
         living-equipment-change-event-data, can-continue-sleeping-event-data,
         xp-orb-targeting-event-data,
         player-event-clone-data, advancement-event-advancement-progress-event-data,
+        player-negotiation-event-data,
     };
 
     variant serverbound-packet {
@@ -2494,6 +2495,7 @@ interface event {
         xp-orb-targeting-event,
         player-event-clone,
         advancement-event-advancement-progress-event,
+        player-negotiation-event,
     }
 
     variant event {
@@ -2867,5 +2869,6 @@ interface event {
         xp-orb-targeting-event(xp-orb-targeting-event-data),
         player-event-clone(player-event-clone-data),
         advancement-event-advancement-progress-event(advancement-event-advancement-progress-event-data),
+        player-negotiation-event(player-negotiation-event-data),
     }
 }

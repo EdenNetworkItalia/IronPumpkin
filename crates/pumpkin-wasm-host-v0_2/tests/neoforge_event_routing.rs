@@ -53,6 +53,7 @@ use pumpkin_core::plugin::{
     },
 };
 
+use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
 use pumpkin_core::plugin::level::{
     EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
     EntityMobGriefingEvent, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
@@ -480,8 +481,12 @@ fn each_entity_event_type_registers_its_own_event() {
 /// same way.
 #[test]
 fn each_server_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 6] = [
+    let cases: [(EventType, Listens); 7] = [
         (EventType::CommandEvent, listens::<CommandEvent>),
+        (
+            EventType::PlayerNegotiationEvent,
+            listens::<PlayerNegotiationEvent>,
+        ),
         (
             EventType::PermissionsChangedEvent,
             listens::<PermissionsChangedEvent>,

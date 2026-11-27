@@ -1108,4 +1108,13 @@ interface neoforge-events {
         criterion-name: string,
         progress-type: advancement-progress-type,
     }
+
+    /// NeoForge `PlayerNegotiationEvent`: a Java connection started the configuration phase and
+    /// the login waits for the work that handlers enqueue. A Wasm handler cannot enqueue work, so
+    /// the record only tells that the connection negotiates. It has no settable field.
+    record player-negotiation-event-data {
+        player-name: string,
+        /// The UUID of the profile in its string form.
+        player-uuid: string,
+    }
 }

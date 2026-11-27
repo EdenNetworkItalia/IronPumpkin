@@ -1792,7 +1792,8 @@ impl pumpkin::plugin::context::HostContext for PluginHostState {
                     ctx, &handler, priority, blocking, event_type,
                 );
             }
-            event_type @ (EventType::CommandEvent
+            event_type @ (EventType::PlayerNegotiationEvent
+            | EventType::CommandEvent
             | EventType::PermissionsChangedEvent
             | EventType::TagsUpdatedEventServerDataLoad
             | EventType::OnDatapackSyncEvent

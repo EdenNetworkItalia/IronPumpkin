@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use pumpkin_core::plugin::{
     Context, EventPriority,
+    api::events::network::PlayerNegotiationEvent,
     player::PermissionsChangedEvent,
     server::{
         CommandEvent, GameShuttingDownEvent, LootTableLoadEvent, OnDatapackSyncEvent,
@@ -27,7 +28,7 @@ use crate::{
         event::{Event, EventType},
         neoforge_events::{
             CommandEventData, LootTableLoadEventData, OnDatapackSyncEventData,
-            PermissionsChangedEventData,
+            PermissionsChangedEventData, PlayerNegotiationEventData,
         },
     },
 };
@@ -37,6 +38,16 @@ macro_rules! server_event {
         neoforge_event!(cleanup_neoforge_server_event; $($event)*);
     };
 }
+
+server_event!(
+    PlayerNegotiationEvent,
+    PlayerNegotiationEvent,
+    |this, _state| PlayerNegotiationEventData {
+        player_name: this.player_name().to_owned(),
+        player_uuid: this.player_uuid().to_string(),
+    },
+    |target, data| {}
+);
 
 server_event!(
     CommandEvent,
@@ -152,6 +163,9 @@ pub fn register_neoforge_server_event(
     }
 
     match event_type {
+        EventType::PlayerNegotiationEvent => {
+            on::<PlayerNegotiationEvent>(ctx, handler, priority, blocking);
+        }
         EventType::CommandEvent => on::<CommandEvent>(ctx, handler, priority, blocking),
         EventType::PermissionsChangedEvent => {
             on::<PermissionsChangedEvent>(ctx, handler, priority, blocking);

@@ -1508,3 +1508,104 @@ fn the_channels_of_a_connection_follow_has_channel() {
     );
     assert_eq!(channels.connection_type(), ConnectionType::NeoForge);
 }
+
+/// `PlayerNegotiationEvent`: the configuration phase waits for the work that a handler enqueues
+/// before it reaches the last task, and a connection with no work goes on at once.
+#[test]
+fn the_configuration_waits_for_the_work_of_a_negotiation_handler() {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    let registered_server = registered();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let released = Arc::new(Mutex::new(Some(released)));
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (work_ended_tx, work_ended_rx) = std::sync::mpsc::channel::<()>();
+    let (handler_released, handler_started, handler_ended) = (
+        released,
+        Mutex::new(Some(started_tx)),
+        Mutex::new(Some(work_ended_tx)),
+    );
+    create_context(registered_server, metadata("nettest-negotiation"))
+        .register_event_with::<PlayerNegotiationEvent, _>(
+            Arc::new(NegotiationHandler(Box::new(
+                move |event: &PlayerNegotiationEvent| {
+                    // The test connection has no profile, so the name is empty.
+                    if !event.player_name().is_empty() {
+                        return;
+                    }
+                    let Some(released) = handler_released.lock().unwrap().take() else {
+                        return;
+                    };
+                    let (started, ended) = (
+                        handler_started.lock().unwrap().take().unwrap(),
+                        handler_ended.lock().unwrap().take().unwrap(),
+                    );
+                    event.enqueue_future(async move {
+                        started.send(()).unwrap();
+                        let _ = released.await;
+                        ended.send(()).unwrap();
+                    });
+                },
+            ))),
+            EventPriority::Normal,
+            false,
+            false,
+        );
+
+    let (mut connection, _client) = configuring_connection();
+    let connection_server = Arc::clone(registered_server);
+    let configuring = RUNTIME.spawn(async move {
+        // The known packs come first and wait for their reply; the work comes after them.
+        connection
+            .start_configuration_tasks(&connection_server)
+            .await;
+        connection
+            .finish_configuration_task(
+                pumpkin_core::net::java::configuration_tasks::TaskReply::KnownPacks,
+            )
+            .await;
+        connection.run_configuration_tasks(&connection_server).await;
+        connection
+    });
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    if configuring.is_finished() {
+        let connection = RUNTIME.block_on(configuring).unwrap();
+        panic!(
+            "the configuration went on before the work ended: closed {} current {:?}",
+            connection.is_closed(),
+            connection.configuration_tasks.current()
+        );
+    }
+    assert!(work_ended_rx.try_recv().is_err());
+
+    release.send(()).unwrap();
+    let connection = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await })
+        .unwrap()
+        .unwrap();
+    work_ended_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    // The wait task finished and the configuration reached its last task.
+    assert_eq!(
+        connection.configuration_tasks.current(),
+        Some(pumpkin_core::net::java::configuration_tasks::ConfigurationTask::Finish)
+    );
+}
+
+/// The handler of a `PlayerNegotiationEvent` test.
+struct NegotiationHandler(
+    Box<dyn Fn(&pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent) + Send + Sync>,
+);
+
+impl EventHandler<pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent>
+    for NegotiationHandler
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<pumpkin_core::server::Server>,
+        event: &'a pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}

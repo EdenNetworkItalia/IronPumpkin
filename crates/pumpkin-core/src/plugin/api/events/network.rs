@@ -639,6 +639,104 @@ pub trait CustomConfigurationTask: Send + Sync {
     ///
     /// `NeoForge`: `ICustomConfigurationTask#run`.
     fn run(&self, context: &mut TaskContext<'_>);
+
+    /// Server work that the task waits for: the connection awaits it after [`Self::run`], then
+    /// finishes the task. A task that finishes through its payload handler or through
+    /// [`TaskContext::finish`] returns `None`.
+    fn pending_work(&self) -> Option<NegotiationWork> {
+        None
+    }
+}
+
+/// Work that the login of a player waits for, `NeoForge` `Future<Void>` of
+/// `PlayerNegotiationEvent`.
+pub type NegotiationWork = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Fires once for each Java connection when the configuration phase starts, before
+/// [`RegisterConfigurationTasksEvent`].
+///
+/// A handler enqueues work; the server finishes the configuration, and so lets the player join,
+/// when all the work ended.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.player.PlayerNegotiationEvent`, whose class
+/// says that it fires when a connection has started the handshake and that the login waits for
+/// the enqueued work. `NeoForge` 26.3.0.64-beta has no code that posts it. Here the work is a
+/// `ConfigurationTask::Mod` task that comes before the tasks of
+/// [`RegisterConfigurationTasksEvent`]: the connection waits for it on its own task, without
+/// blocking the server, and a close of the connection stops the wait. The client sees no packet
+/// during the wait, so work that outlasts the client read timeout (30 s) disconnects the client.
+///
+/// `enqueue_work` and `enqueue_future` start the work at once, as `CompletableFuture.runAsync`
+/// does; the event is `Clone` and its clones share the queue. `connection` is the type of the
+/// client, as the `NeoForge` `Connection` has no other use here.
+#[derive(Event, Clone)]
+pub struct PlayerNegotiationEvent {
+    player_name: String,
+    player_uuid: Uuid,
+    connection_type: ConnectionType,
+    work: Arc<Mutex<Vec<NegotiationWork>>>,
+}
+
+impl PlayerNegotiationEvent {
+    #[must_use]
+    pub fn new(player_name: String, player_uuid: Uuid, connection_type: ConnectionType) -> Self {
+        Self {
+            player_name,
+            player_uuid,
+            connection_type,
+            work: Arc::default(),
+        }
+    }
+
+    /// Runs `runnable` on a blocking thread and holds the login until it returns.
+    ///
+    /// `NeoForge`: `PlayerNegotiationEvent#enqueueWork(Runnable)`.
+    pub fn enqueue_work(&self, runnable: impl FnOnce() + Send + 'static) {
+        let handle = tokio::task::spawn_blocking(runnable);
+        self.enqueue_future(async move {
+            let _ = handle.await;
+        });
+    }
+
+    /// Runs `future` as a task and holds the login until it ends.
+    ///
+    /// `NeoForge`: `PlayerNegotiationEvent#enqueueWork(Future)`.
+    pub fn enqueue_future(&self, future: impl Future<Output = ()> + Send + 'static) {
+        let handle = tokio::spawn(future);
+        self.work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Box::pin(async move {
+                let _ = handle.await;
+            }));
+    }
+
+    /// The name of the player who logs in.
+    ///
+    /// `NeoForge`: `getProfile().getName()`.
+    #[must_use]
+    pub fn player_name(&self) -> &str {
+        &self.player_name
+    }
+
+    /// The UUID of the player who logs in.
+    ///
+    /// `NeoForge`: `getProfile().getId()`.
+    #[must_use]
+    pub const fn player_uuid(&self) -> Uuid {
+        self.player_uuid
+    }
+
+    /// What is on the other side of the connection.
+    #[must_use]
+    pub const fn connection_type(&self) -> ConnectionType {
+        self.connection_type
+    }
+
+    /// The work that the handlers enqueued, in order.
+    pub(crate) fn take_work(&self) -> Vec<NegotiationWork> {
+        std::mem::take(&mut *self.work.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// What a configuration task can do when it starts. The server sends the payloads after

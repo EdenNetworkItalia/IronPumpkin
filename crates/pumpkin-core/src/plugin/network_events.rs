@@ -12,7 +12,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     fmt,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use pumpkin_data::translation;
@@ -41,9 +41,9 @@ use crate::{
     },
     plugin::api::events::network::{
         ConnectionProtocol, CustomConfigurationTask, HandlerThread, NegotiatedChannels,
-        NetworkError, PacketFlow, PayloadActions, PayloadContext, PayloadHandler,
-        PayloadRegistration, RegisterConfigurationTasksEvent, RegisterPayloadHandlersEvent,
-        TaskContext,
+        NegotiationWork, NetworkError, PacketFlow, PayloadActions, PayloadContext, PayloadHandler,
+        PayloadRegistration, PlayerNegotiationEvent, RegisterConfigurationTasksEvent,
+        RegisterPayloadHandlersEvent, TaskContext,
     },
     server::Server,
     world::{World, entity_tracker::TrackedEntity},
@@ -462,27 +462,64 @@ pub(crate) async fn register_configuration_tasks(connection: &mut PendingConnect
     let Some(server) = connection.server_arc() else {
         return;
     };
-    if !server
-        .plugin_manager
-        .has_handlers::<RegisterConfigurationTasksEvent>()
-    {
-        return;
-    }
+    let mut tasks: Vec<Arc<dyn CustomConfigurationTask>> = Vec::new();
     let (player_name, player_uuid) = connection
         .gameprofile
         .as_ref()
         .map(|profile| (profile.name.clone(), profile.id))
         .unwrap_or_default();
-    let mut event = RegisterConfigurationTasksEvent::new(
-        player_name,
-        player_uuid,
-        configuring_channels(connection),
-    );
-    server.plugin_manager.fire(&server, &mut event).await;
-    connection
-        .configuration_tasks
-        .add_mod_tasks(event.take_tasks());
+    // `PlayerNegotiationEvent` first: the login waits for the work of its handlers before the
+    // tasks of the mods start.
+    let connection_type = configuring_channels(connection).connection_type();
+    if let Some(event) = server
+        .plugin_manager
+        .fire_with(&server, || {
+            PlayerNegotiationEvent::new(player_name.clone(), player_uuid, connection_type)
+        })
+        .await
+    {
+        let work = event.take_work();
+        if !work.is_empty() {
+            tasks.push(Arc::new(NegotiationTask(Mutex::new(work))));
+        }
+    }
+    if server
+        .plugin_manager
+        .has_handlers::<RegisterConfigurationTasksEvent>()
+    {
+        let mut event = RegisterConfigurationTasksEvent::new(
+            player_name,
+            player_uuid,
+            configuring_channels(connection),
+        );
+        server.plugin_manager.fire(&server, &mut event).await;
+        tasks.extend(event.take_tasks());
+    }
+    connection.configuration_tasks.add_mod_tasks(tasks);
 }
+
+/// The configuration task that holds the login until the work of `PlayerNegotiationEvent` ends.
+struct NegotiationTask(Mutex<Vec<NegotiationWork>>);
+
+impl CustomConfigurationTask for NegotiationTask {
+    fn task_type(&self) -> &'static str {
+        NEGOTIATION_TASK
+    }
+
+    fn run(&self, _context: &mut TaskContext<'_>) {}
+
+    fn pending_work(&self) -> Option<NegotiationWork> {
+        let work = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        Some(Box::pin(async move {
+            for work in work {
+                work.await;
+            }
+        }))
+    }
+}
+
+/// The type of the task of [`NegotiationTask`].
+pub const NEGOTIATION_TASK: &str = "ironpumpkin:player_negotiation";
 
 /// Starts the mod task `index` of the connection: runs it, sends its payloads, and finishes it
 /// when it asked to.
@@ -492,12 +529,21 @@ pub(crate) async fn run_mod_task(connection: &mut PendingConnection, index: usiz
     };
     let mut context = TaskContext::new(configuring_channels(connection));
     task.run(&mut context);
-    let TaskContext { sent, finished, .. } = context;
+    let TaskContext {
+        sent, mut finished, ..
+    } = context;
     for (channel, data) in sent {
         if connection.is_closed() {
             return;
         }
         connection.send_custom_payload(&channel, &data).await;
+    }
+    if let Some(work) = task.pending_work() {
+        let close_token = connection.close_token.clone();
+        tokio::select! {
+            () = close_token.cancelled() => return,
+            () = work => finished = true,
+        }
     }
     if finished {
         connection

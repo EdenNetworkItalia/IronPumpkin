@@ -803,7 +803,8 @@ pub fn cleanup_event(event: &Event, state: &mut PluginHostState) {
         | Event::GrindstoneEventOnTakeItem(_)) => {
             super::neoforge_player::cleanup_neoforge_player_event(event, state);
         }
-        event @ (Event::CommandEvent(_)
+        event @ (Event::PlayerNegotiationEvent(_)
+        | Event::CommandEvent(_)
         | Event::PermissionsChangedEvent(_)
         | Event::TagsUpdatedEventServerDataLoad
         | Event::OnDatapackSyncEvent(_)

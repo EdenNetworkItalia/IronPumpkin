@@ -167,3 +167,23 @@ fn a_plugin_receives_the_tags_update_and_the_shutdown() {
     fire(&tags, TagsUpdatedEventServerDataLoad);
     fire(&shutdown, GameShuttingDownEvent);
 }
+
+#[test]
+fn a_plugin_sees_a_connection_that_negotiates() {
+    use pumpkin_core::{
+        net::java::neoforge::ConnectionType, plugin::api::events::network::PlayerNegotiationEvent,
+    };
+
+    let uuid = uuid::Uuid::new_v4();
+    let negotiation = plugin::<PlayerNegotiationEvent, _>(move |event, _state| {
+        let Event::PlayerNegotiationEvent(data) = event else {
+            panic!("expected player negotiation");
+        };
+        assert_eq!(data.player_name, "Negotiator");
+        assert_eq!(data.player_uuid, uuid.to_string());
+    });
+    fire(
+        &negotiation,
+        PlayerNegotiationEvent::new("Negotiator".to_owned(), uuid, ConnectionType::NeoForge),
+    );
+}
