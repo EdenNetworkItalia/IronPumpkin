@@ -223,7 +223,12 @@ fn push_entities_up(world: &Arc<World>, pos: &BlockPos, state: &BlockState) {
         ),
         Vector3::new(f64::from(pos.0.x) + 1.0, top, f64::from(pos.0.z) + 1.0),
     );
-    for entity in world.get_all_at_box(&added) {
+    // `getEntities(null, box)` reads `EntitySelector.NO_SPECTATORS`.
+    for entity in world
+        .get_all_at_box(&added)
+        .into_iter()
+        .filter(|entity| !entity.is_spectator())
+    {
         let base = entity.get_entity();
         let bottom = base.bounding_box.load().min.y;
         // `Shapes.collide` with a maximum of -1: the move stops on the top of the block.

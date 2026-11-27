@@ -32,6 +32,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{Block, BlockStateId, entity::EntityType};
 use pumpkin_util::{
+    GameMode,
     math::{position::BlockPos, vector3::Vector3},
     permission::PermissionLvl,
 };
@@ -409,6 +410,19 @@ fn dry_farmland_turns_to_dirt_and_pushes_the_entity_up() {
     );
     let world = support::world();
 
+    random_tick_farmland(pos);
+
+    assert_eq!(world.get_block(&pos), &Block::DIRT);
+    let feet = pig.get_entity().pos.load().y;
+    assert!(
+        (feet - f64::from(pos.0.y + 1)).abs() < 1.0E-9,
+        "the pig stands at y = {feet}"
+    );
+}
+
+/// Runs the random tick of the farmland at `pos`.
+fn random_tick_farmland(pos: BlockPos) {
+    let world = support::world();
     support::server()
         .block_registry
         .get_pumpkin_block(Block::FARMLAND.id)
@@ -418,11 +432,28 @@ fn dry_farmland_turns_to_dirt_and_pushes_the_entity_up() {
             block: &Block::FARMLAND,
             position: &pos,
         });
+}
 
-    assert_eq!(world.get_block(&pos), &Block::DIRT);
-    let feet = pig.get_entity().pos.load().y;
+/// Vanilla `Block.pushEntitiesUp` reads `getEntities(null, box)`, which skips spectators: a
+/// spectator on farmland that turns to dirt stays where it is.
+#[test]
+fn a_spectator_on_farmland_that_turns_to_dirt_is_not_pushed_up() {
+    let _serial = support::serial();
+    let pos = spot(7);
+    farmland(pos);
+    let player = support::player("Ghost");
+    player.gamemode.store(GameMode::Spectator);
+    let feet = f64::from(pos.0.y) + FARMLAND_HEIGHT;
+    player
+        .get_entity()
+        .set_pos(center(pos).add_raw(0.0, FARMLAND_HEIGHT, 0.0));
+
+    random_tick_farmland(pos);
+
+    assert_eq!(support::world().get_block(&pos), &Block::DIRT);
+    let after = player.get_entity().pos.load().y;
     assert!(
-        (feet - f64::from(pos.0.y + 1)).abs() < 1.0E-9,
-        "the pig stands at y = {feet}"
+        (after - feet).abs() < 1.0E-9,
+        "the spectator moved from y = {feet} to y = {after}"
     );
 }
