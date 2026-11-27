@@ -351,7 +351,7 @@ fn place_processed(
     apply_waterlogging: bool,
 ) {
     let mut to_fill = Vec::new();
-    let mut locked_fluids = Vec::new();
+    let mut locked_fluids = rustc_hash::FxHashSet::default();
     for block in processed {
         let (wx, wy, wz) = (block.pos.x, block.pos.y, block.pos.z);
         let previous_fluid =
@@ -360,7 +360,7 @@ fn place_processed(
 
         if let Some((previous_fluid, previous_fluid_state)) = previous_fluid {
             if fluid_and_fluid_state(block.state.id).1.is_source {
-                locked_fluids.push(block.pos);
+                locked_fluids.insert(block.pos);
             } else if is_liquid_block_container(block.state.id) {
                 place_liquid(
                     placer,
@@ -418,7 +418,7 @@ fn place_processed(
 fn fill_from_neighbor_sources(
     placer: &mut impl BlockPlacer,
     mut to_fill: Vec<Vector3<i32>>,
-    locked_fluids: &[Vector3<i32>],
+    locked_fluids: &rustc_hash::FxHashSet<Vector3<i32>>,
 ) {
     const DIRECTIONS: [BlockDirection; 5] = [
         BlockDirection::Up,
