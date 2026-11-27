@@ -484,6 +484,35 @@ fn an_entity_with_its_feet_below_the_farmland_is_not_pushed_up() {
     );
 }
 
+/// A player in the spawn protection does not trample farmland and fires nothing; an operator of
+/// level 4 is out of the protection and tramples it.
+#[test]
+fn a_player_in_the_spawn_protection_does_not_trample_farmland() {
+    let _serial = support::serial();
+    let spawn = support::world().get_spawn_location().0;
+    let pos = BlockPos::new(spawn.0.x, 120, spawn.0.z);
+    farmland(pos);
+    let player = support::player("Visitor");
+    player.permission_lvl.store(PermissionLvl::Zero);
+    let entity: Arc<dyn EntityBase> = player.clone();
+    let seen = log_trample(id(&entity), false);
+
+    land(&entity, pos);
+    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
+    assert!(is_farmland(pos));
+
+    player.permission_lvl.store(PermissionLvl::Four);
+    land(&entity, pos);
+    assert_eq!(
+        entries(&seen),
+        [
+            format!("trample {pos} true 10"),
+            format!("change {pos} minecraft:dirt")
+        ]
+    );
+    assert_eq!(support::world().get_block(&pos), &Block::DIRT);
+}
+
 /// Spawns `count` pigs far from the other tests, so the entity index of the world is large.
 fn crowd(count: usize, base: Vector3<f64>) -> Vec<Arc<dyn EntityBase>> {
     (0..count)
