@@ -530,3 +530,29 @@ fn the_pre_event_has_one_damage_for_every_priority() {
     assert_eq!(run(446.5, true), (4.0, 2.0));
     assert_eq!(run(448.5, false), (4.0, 2.0));
 }
+
+#[test]
+fn a_witch_resists_all_of_the_damage_that_it_causes_itself() {
+    let _serial = support::serial();
+    let witch = spawn(&EntityType::WITCH, 450.5);
+    let last = watch(&witch);
+
+    // Instant damage of a potion that the witch threw: the witch is the cause.
+    assert!(living(&witch).damage_with_context(
+        witch.as_ref(),
+        10.0,
+        DamageType::GENERIC,
+        None,
+        None,
+        Some(witch.as_ref()),
+    ));
+
+    let post = post(&last);
+    assert_eq!(
+        post.container.reduction(Reduction::InnateResistance),
+        10.0,
+        "vanilla `Witch.getDamageAfterMagicAbsorb` records the whole damage"
+    );
+    assert_eq!(post.health_damage, 0.0);
+    assert_eq!(living(&witch).health.load(), 26.0);
+}

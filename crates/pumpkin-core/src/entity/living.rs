@@ -4598,10 +4598,9 @@ impl LivingEntity {
             caller,
             cause.or(source),
         );
-        if let Some(resisted) = caller
-            .get_mob()
-            .and_then(|mob| mob.innate_damage_resistance(damage_type, container.new_damage()))
-        {
+        if let Some(resisted) = caller.get_mob().and_then(|mob| {
+            mob.innate_damage_resistance(damage_type, container.new_damage(), cause.or(source))
+        }) {
             container.set_reduction(Reduction::InnateResistance, resisted);
         }
         let effective_amount = container.new_damage();

@@ -2287,9 +2287,14 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// The damage that the mob resists by its own kind, after the armor, the effects and the
     /// enchantments reduced `damage`: the vanilla override of `getDamageAfterMagicAbsorb` of a
-    /// witch. `None` for a mob that resists nothing. `NeoForge` takes it as the
-    /// `InnateResistance` reduction of the damage container.
-    fn innate_damage_resistance(&self, _damage_type: DamageType, _damage: f32) -> Option<f32> {
+    /// witch. `attacker` is the entity that causes the damage. `None` for a mob that resists
+    /// nothing. `NeoForge` takes it as the `InnateResistance` reduction of the damage container.
+    fn innate_damage_resistance(
+        &self,
+        _damage_type: DamageType,
+        _damage: f32,
+        _attacker: Option<&dyn EntityBase>,
+    ) -> Option<f32> {
         None
     }
 
