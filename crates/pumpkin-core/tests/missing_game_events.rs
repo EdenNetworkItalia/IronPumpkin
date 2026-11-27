@@ -427,3 +427,63 @@ fn a_rider_emits_entity_mount_and_entity_dismount() {
         [("entity_dismount".to_owned(), Some(pig_id), None)]
     );
 }
+
+/// A sculk sensor that activates with an amethyst block next to it emits `resonate_<frequency>`
+/// at the amethyst block, with the source entity and the state of the block, and plays the
+/// resonate sound with the pitch of the frequency (`SculkSensorBlock.tryResonateVibration`).
+#[test]
+fn an_activated_sculk_sensor_resonates_with_a_neighbouring_amethyst_block() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("Resonator");
+    let player_id = player.living_entity.entity.entity_id;
+    let x = 33_000;
+    let sensor = BlockPos::new(x, 100, 0);
+    let amethyst = BlockPos::new(x + 1, 100, 0);
+    place(&world, sensor, &Block::SCULK_SENSOR);
+    place(&world, amethyst, &Block::AMETHYST_BLOCK);
+    let seen = watch(f64::from(x) + 1.5);
+    let sounds = Arc::new(Mutex::new(Vec::new()));
+    let record = sounds.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<PlayLevelSoundEventAtPosition, _>(
+            Arc::new(Blocking(
+                move |event: &mut PlayLevelSoundEventAtPosition| {
+                    if event.position.x == f64::from(x) + 1.5 {
+                        record.lock().unwrap().push((
+                            sound_holder_name(event.sound.as_ref().unwrap()),
+                            event.original_pitch,
+                        ));
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+
+    SculkSensorBlock::trigger(
+        &world,
+        &sensor,
+        &Block::SCULK_SENSOR,
+        9,
+        7,
+        Some(&player.living_entity.entity),
+    );
+
+    assert_eq!(
+        taken(&seen),
+        [(
+            "resonate_7".to_owned(),
+            Some(player_id),
+            Some(Block::AMETHYST_BLOCK.default_state.id)
+        )]
+    );
+    // `RESONANCE_PITCH_BEND[7]`: note 10 of the tone map, 2^((10 - 12) / 12).
+    assert_eq!(
+        *sounds.lock().unwrap(),
+        [("block.amethyst_block.resonate".to_owned(), 0.890_898_7)]
+    );
+}
