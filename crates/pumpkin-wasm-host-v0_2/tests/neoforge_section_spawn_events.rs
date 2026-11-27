@@ -2,10 +2,7 @@
 //! `EntityEvent.EntityConstructing` and `LevelEvent.CreateSpawnPosition` of `NeoForge` 26.3 reach
 //! v0.2 plugins: a v0.2 handler receives each event with its `NeoForge` fields and cancels the
 //! cancellable ones, and the host keeps the fields that `NeoForge` cannot set.
-#![expect(
-    clippy::panic,
-    reason = "a test fails on the first unexpected record"
-)]
+#![expect(clippy::panic, reason = "a test fails on the first unexpected record")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
