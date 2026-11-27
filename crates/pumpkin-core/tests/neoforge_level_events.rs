@@ -33,7 +33,10 @@ use pumpkin_core::{
         mob::enderman::EndermanEntity,
         player::Player,
     },
-    item::{ItemBehaviour, items::ignite::flint_and_steel::FlintAndSteelItem},
+    item::{
+        ItemBehaviour,
+        items::{ignite::flint_and_steel::FlintAndSteelItem, shears::ShearsItem},
+    },
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, Payload,
         block::{
@@ -46,7 +49,7 @@ use pumpkin_core::{
             ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost,
             EntityTickEventPre, ExplosionEventDetonate, ExplosionKnockbackEvent, FIRESTARTER_LIGHT,
             GameRuleChangedEvent, LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost,
-            PistonMoveType, PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST,
+            PistonMoveType, PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST, SHEARS_TRIM,
         },
         world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
     },
@@ -57,9 +60,10 @@ use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Property,
     biome::Spawner,
     block_properties::{
-        CampfireLikeProperties, DispenserLikeProperties, Facing, NoteBlockLikeProperties,
-        StickyPistonLikeProperties, WheatLikeProperties,
+        CampfireLikeProperties, DispenserLikeProperties, Facing, KelpLikeProperties,
+        NoteBlockLikeProperties, StickyPistonLikeProperties, WheatLikeProperties,
     },
+    dimension::Dimension,
     entity::{EntityType, MobCategory},
     fluid::Fluid,
     game_rules::{GameRule, GameRuleValue},
@@ -404,6 +408,68 @@ fn cancel_entity_multi_place_event() {
     assert_eq!(entries(&seen), ["place", "multi true oak_door true"]);
     assert!(Block::from_state_id(state_at(lower)).is_air());
     assert!(Block::from_state_id(state_at(upper)).is_air());
+}
+
+/// `BlockMultiPlaceEvent` carries the second block of a bed (the head), of a tall plant and of a
+/// small dripleaf (the upper half), as their `setPlacedBy` sets it, and a cancel places neither.
+#[test]
+fn entity_multi_place_event_carries_the_second_block_of_each_kind() {
+    let _serial = support::serial();
+    let player = builder("KindPlacer");
+    let kinds: [(i32, &'static Block, &'static Block); 3] = [
+        (48, &Block::WHITE_BED, &Block::STONE),
+        (49, &Block::TALL_GRASS, &Block::GRASS_BLOCK),
+        (50, &Block::SMALL_DRIPLEAF, &Block::CLAY),
+    ];
+    let seen = log();
+    for (slot, block, floor_block) in kinds {
+        let floor = spot(slot);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let at = floor.offset(Vector3::new(dx, 0, dz));
+                set(at, floor_block.default_state.id);
+                set(at.up(), Block::AIR.default_state.id);
+                set(at.up().up(), Block::AIR.default_state.id);
+            }
+        }
+        let pos = floor.up();
+        stand_near(&player, pos);
+        let multi = seen.clone();
+        on::<BlockMultiPlaceEvent, _>(move |event| {
+            if event.placed_blocks.first().map(|(first, _)| *first) != Some(pos) {
+                return;
+            }
+            let (second_pos, second_state) = event.placed_blocks[1];
+            let relation = if second_pos == pos.up() {
+                "above"
+            } else {
+                "beside"
+            };
+            push(
+                &multi,
+                format!(
+                    "{} {} {} {}",
+                    event.placed_blocks.len(),
+                    Block::from_state_id(second_state).name,
+                    relation,
+                    event.replaced_blocks.len(),
+                ),
+            );
+            event.set_cancelled(true);
+        });
+
+        assert!(!place_on_top(&player, block, floor));
+        assert!(Block::from_state_id(state_at(pos)).is_air());
+    }
+
+    assert_eq!(
+        entries(&seen),
+        [
+            "2 white_bed beside 2",
+            "2 tall_grass above 2",
+            "2 small_dripleaf above 2"
+        ]
+    );
 }
 
 /// An enderman that places its carried block on a stone floor around `center`, as
@@ -847,6 +913,51 @@ fn one_event_per_fire_site_piston_event_post() {
     );
 }
 
+/// `PistonEvent.Post` (`PistonEventPost`) fires after a piston retracted, with the retract
+/// type and the state of the base after the move.
+#[test]
+fn one_event_per_fire_site_piston_event_post_of_a_retract() {
+    let _serial = support::serial();
+    let pos = spot(44);
+    let mut piston = StickyPistonLikeProperties::default(&Block::PISTON);
+    piston.facing = BlockDirection::Up.to_facing();
+    piston.extended = true;
+    set(pos, piston.to_state_id(&Block::PISTON));
+    set(pos.up(), Block::AIR.default_state.id);
+    set(pos.down(), Block::AIR.default_state.id);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<PistonEventPost, _>(move |event| {
+        if event.pos == pos {
+            push(
+                &seen_by_handler,
+                format!(
+                    "{:?} {:?} {}",
+                    event.move_type,
+                    event.direction,
+                    event.state.id.to_block().name,
+                ),
+            );
+        }
+    });
+
+    assert!(support::server().block_registry.on_synced_block_event(
+        &Block::PISTON,
+        &support::world(),
+        &pos,
+        1,
+        BlockDirection::Up as u8,
+    ));
+    assert_eq!(
+        entries(&seen),
+        [format!(
+            "{:?} {:?} moving_piston",
+            PistonMoveType::Retract,
+            BlockDirection::Up
+        )]
+    );
+}
+
 fn rule_value(value: &GameRuleValue<i64, bool>) -> String {
     value.to_string()
 }
@@ -1109,6 +1220,55 @@ fn one_event_per_fire_site_chunk_watch_event_unwatch() {
     let second = player.watched_section.load().all_chunks_within().len();
     support::RUNTIME.block_on(player.remove(true));
     assert_eq!(entries(&dropped).len(), second);
+}
+
+/// A player that moves to another world no longer watches the chunks of the old one: each of
+/// them fires `ChunkWatchEventUnWatch` with the old world, as `ChunkMap.dropChunk` does.
+#[test]
+fn chunk_watch_event_unwatch_fires_when_the_player_changes_world() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("WorldChanger");
+    // The view change spawns the chunk watcher updates on the runtime of the server.
+    let _runtime = support::RUNTIME.enter();
+    let old_world = support::world();
+    let dropped = log();
+    let dropped_by_handler = dropped.clone();
+    on::<ChunkWatchEventUnWatch, _>(move |event| {
+        if event.player.gameprofile.name == "WorldChanger" {
+            push(
+                &dropped_by_handler,
+                format!(
+                    "{} {} {}",
+                    event.world.dimension.minecraft_name, event.pos.x, event.pos.y
+                ),
+            );
+        }
+    });
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(8.0, 100.0, 8.0));
+    chunker::update_position(&player);
+    let mut expected: Vec<String> = player
+        .watched_section
+        .load()
+        .all_chunks_within()
+        .map(|pos| format!("{} {} {}", old_world.dimension.minecraft_name, pos.x, pos.y))
+        .collect();
+    assert!(entries(&dropped).is_empty());
+
+    let nether = support::server().create_world("unwatch_nether".to_owned(), Dimension::THE_NETHER);
+    support::RUNTIME.block_on(player.teleport_world(
+        nether,
+        Vector3::new(8.0, 100.0, 8.0),
+        None,
+        None,
+    ));
+
+    let mut unwatched = entries(&dropped);
+    unwatched.sort();
+    expected.sort();
+    assert_eq!(unwatched, expected);
 }
 
 /// Logs `load` and `unload` for the chunk events of `chunk`.
@@ -1495,6 +1655,83 @@ fn dispensed_shears_fire_the_tool_event_with_shears_harvest() {
     dispense(cancelled);
     assert_eq!(entries(&seen).last().map(String::as_str), Some("cancel"));
     assert_eq!(state_at(cancelled.up()), Block::DIRT.default_state.id);
+}
+
+/// A break with no player as the cause (a piston, a lost support, a machine) fires
+/// `BreakBlockEvent` with `player == None`, and the block breaks.
+#[test]
+fn break_block_event_of_a_break_without_a_player() {
+    let _serial = support::serial();
+    let pos = spot(45);
+    set(pos, Block::STONE.default_state.id);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<BlockBreakEvent, _>(move |event| {
+        if event.block_position == pos {
+            push(
+                &seen_by_handler,
+                format!("{} {}", event.player.is_none(), event.block.name),
+            );
+        }
+    });
+
+    assert!(
+        support::world()
+            .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
+            .is_some()
+    );
+
+    assert_eq!(entries(&seen), ["true stone"]);
+    assert!(Block::from_state_id(state_at(pos)).is_air());
+}
+
+/// Shears on a growing plant fire `BlockToolModificationEvent` with `shears_trim` and the state
+/// of the plant, the plant takes the final state (age 25 as vanilla), and a cancel keeps it.
+#[test]
+fn shears_on_a_growing_plant_fire_the_tool_event_with_shears_trim() {
+    let _serial = support::serial();
+    let player = builder("Trimmer");
+    let (trimmed, kept) = (spot(46), spot(47));
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<BlockEventBlockToolModificationEvent, _>(move |event| {
+        if event.item_ability != SHEARS_TRIM {
+            return;
+        }
+        if event.pos == trimmed {
+            push(
+                &seen_by_handler,
+                format!(
+                    "trim {} {}",
+                    event.state.id.to_block().name,
+                    event.held_item.item.registry_key
+                ),
+            );
+        } else if event.pos == kept {
+            event.set_cancelled(true);
+        }
+    });
+    let trim = |pos: BlockPos| {
+        set(pos, Block::KELP.default_state.id);
+        let mut item = ItemStack::new(1, &Item::SHEARS);
+        ShearsItem.use_on_block(
+            &mut item,
+            &player,
+            pos,
+            BlockDirection::Up,
+            Vector3::new(0.5, 1.0, 0.5),
+            &Block::KELP,
+            support::server(),
+        );
+        (
+            KelpLikeProperties::from_state_id(state_at(pos)).age,
+            item.get_damage(),
+        )
+    };
+
+    assert_eq!(trim(trimmed), (25, 1));
+    assert_eq!(entries(&seen), ["trim kelp shears"]);
+    assert_eq!(trim(kept), (0, 0), "a cancel keeps the plant and the tool");
 }
 
 /// A spawn entry of the test, as a mod adds one.
