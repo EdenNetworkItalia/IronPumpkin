@@ -622,21 +622,19 @@ fn spectators_that_disconnect_while_spectators_generate_chunks_changes_do_not_de
         })
     };
     let center = Arc::new(std::sync::Mutex::new(None));
-    {
-        let center = center.clone();
-        within(
-            Duration::from_secs(120),
-            "a ticket update deadlocked",
-            move || {
-                for i in 0..200 {
-                    let player = player(&format!("Leaver{i}"), 10);
-                    *center.lock().unwrap() = Some(player.get_entity().chunk_pos.load());
-                    assert!(player.set_gamemode(GameMode::Spectator));
-                    remove(&player);
-                }
-            },
-        );
-    }
+    let leaver_center = center.clone();
+    within(
+        Duration::from_secs(120),
+        "a ticket update deadlocked",
+        move || {
+            for i in 0..200 {
+                let player = player(&format!("Leaver{i}"), 10);
+                *leaver_center.lock().unwrap() = Some(player.get_entity().chunk_pos.load());
+                assert!(player.set_gamemode(GameMode::Spectator));
+                remove(&player);
+            }
+        },
+    );
     stop.store(true, Relaxed);
     toggler.join().unwrap();
     world.set_game_rule(

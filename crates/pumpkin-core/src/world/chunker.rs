@@ -147,11 +147,12 @@ pub fn update_spectator_tickets(server: &crate::server::Server) {
 }
 
 /// Vanilla `DistanceManager.updatePlayerTickets`: a player that loads chunks holds one
-/// `PLAYER_LOADING` ticket. Vanilla puts it at level 31 on every chunk within the server view
-/// distance, so the chunks are entity ticking to the view distance, block ticking one chunk
-/// further and full two chunks further. One ticket at the player chunk gives the same levels.
-/// The simulation ticket of vanilla has no loading flag, so the simulation distance is only in
-/// `ActiveChunkTracker`.
+/// `PLAYER_LOADING` ticket.
+///
+/// Vanilla puts it at level 31 on every chunk within the server view distance, so the chunks
+/// are entity ticking to the view distance, block ticking one chunk further and full two chunks
+/// further. One ticket at the player chunk gives the same levels. The simulation ticket of
+/// vanilla has no loading flag, so the simulation distance is only in `ActiveChunkTracker`.
 pub fn update_load_ticket(player: &Arc<Player>) {
     let world = player.world();
     let center = player.get_entity().chunk_pos.load();
