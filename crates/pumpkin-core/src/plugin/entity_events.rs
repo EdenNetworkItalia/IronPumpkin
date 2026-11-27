@@ -36,15 +36,23 @@ fn listening<E: Payload + 'static>(world: &World) -> Option<Arc<Server>> {
         .filter(|server| server.plugin_manager.has_handlers::<E>())
 }
 
-/// The live entity of `entity` in `world`. The tracker holds every entity of the world, so the
-/// linear scan of `World::get_entity_by_id` is only the fallback.
+/// The live entity of `entity` in `world`, or `None` when `entity` is not in `world`. The tracker
+/// holds every entity of the world whose type has a tracking range, so a miss of any other entity
+/// ends the lookup without a search of the entity list. A player also looks in the player list,
+/// and a type with no tracking range (`marker`) in the entity list.
 pub fn live(world: &World, entity: &Entity) -> Option<Arc<dyn EntityBase>> {
-    world
-        .entity_tracker
-        .entity_map
-        .get(&entity.entity_id)
-        .map(|tracked| tracked.entity.clone())
-        .or_else(|| world.get_entity_by_id(entity.entity_id))
+    if let Some(tracked) = world.entity_tracker.entity_map.get(&entity.entity_id) {
+        return Some(tracked.entity.clone());
+    }
+    if entity.entity_type == &EntityType::PLAYER {
+        return world
+            .get_player_by_id(entity.entity_id)
+            .map(|player| player as Arc<dyn EntityBase>);
+    }
+    if entity.entity_type.client_tracking_range == 0 {
+        return world.get_entity_by_id(entity.entity_id);
+    }
+    None
 }
 
 /// The live entity of `entity` when a handler of `EntityLeaveLevelEvent` is registered. Call it

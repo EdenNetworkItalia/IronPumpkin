@@ -478,3 +478,49 @@ fn an_entity_with_its_feet_below_the_farmland_is_not_pushed_up() {
         "the zombie moved from y = {feet} to y = {after}"
     );
 }
+
+/// Spawns `count` pigs far from the other tests, so the entity index of the world is large.
+fn crowd(count: usize, base: Vector3<f64>) -> Vec<Arc<dyn EntityBase>> {
+    (0..count)
+        .map(|i| {
+            let (x, z) = ((i % 64) as f64 * 3.0, (i / 64) as f64 * 3.0);
+            spawn(&EntityType::PIG, base.add_raw(x, 0.0, z))
+        })
+        .collect()
+}
+
+/// Moves `count` new pigs that are not in the world into another section, and spawns each one
+/// after its move, as the chunk entity load does. Returns the time of the loop.
+fn move_then_spawn(count: usize, base: Vector3<f64>) -> Duration {
+    let start = Instant::now();
+    for i in 0..count {
+        let pig = from_type(
+            &EntityType::PIG,
+            Vector3::default(),
+            &support::world(),
+            Uuid::new_v4(),
+        );
+        pig.get_entity()
+            .set_pos(base.add_raw(-64.0 - (i % 32) as f64, 0.0, -64.0));
+        assert!(support::world().spawn_entity(pig));
+    }
+    start.elapsed()
+}
+
+/// `EnteringSection` fires only for an entity in a world, as the `EntityInLevelCallback` of
+/// vanilla: the move of an entity that is not in a world yet does not search the entities of
+/// the world. The time of the loop with a handler stays close to the time without one.
+#[test]
+fn a_section_change_of_an_entity_outside_the_world_does_not_search_the_world() {
+    const LOADS: usize = 400;
+    let base = Vector3::new(100_000.5, 70.0, 100_000.5);
+    let _crowd = crowd(4000, base);
+    move_then_spawn(LOADS, base);
+    let without = move_then_spawn(LOADS, base);
+    on::<EntityEventEnteringSection, _>(|_event| {});
+    let with = move_then_spawn(LOADS, base);
+    assert!(
+        with < without * 4 + Duration::from_millis(100),
+        "{LOADS} moves and spawns take {with:?} with a handler and {without:?} without one"
+    );
+}
