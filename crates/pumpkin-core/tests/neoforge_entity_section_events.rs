@@ -13,13 +13,17 @@ mod support;
 
 use std::{
     marker::PhantomData,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use pumpkin_core::{
     block::RandomTickArgs,
     entity::{EntityBase, r#type::from_type},
+    net::ClientPlatform,
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         entity::entity_change_block::EntityChangeBlockEvent,
@@ -31,6 +35,7 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_data::{Block, BlockStateId, entity::EntityType};
+use pumpkin_protocol::{VarInt, java::server::play::SConfirmTeleport};
 use pumpkin_util::{
     GameMode,
     math::{position::BlockPos, vector3::Vector3},
@@ -523,4 +528,58 @@ fn a_section_change_of_an_entity_outside_the_world_does_not_search_the_world() {
         with < without * 4 + Duration::from_millis(100),
         "{LOADS} moves and spawns take {with:?} with a handler and {without:?} without one"
     );
+}
+
+/// The confirm of a teleport sets the position of the player without the lock of the awaited
+/// teleport: an `EnteringSection` handler of that move can teleport the player again.
+#[test]
+fn an_entering_section_handler_teleports_the_player_of_a_teleport_confirm() {
+    let _serial = support::serial();
+    let pos = spot(9);
+    load(pos);
+    let player = support::player("Jumper");
+    let start = center(pos);
+    player.get_entity().set_pos(start);
+    let confirmed = start.add_raw(0.0, 32.0, 0.0);
+    let again = start.add_raw(0.0, 64.0, 0.0);
+    *player.awaiting_teleport.lock().unwrap() = Some((VarInt(7), confirmed));
+
+    let player_id = player.get_entity().entity_id;
+    let teleported = Arc::new(AtomicBool::new(false));
+    let once = teleported.clone();
+    on::<EntityEventEnteringSection, _>(move |event| {
+        if event.entity.get_entity().entity_id == player_id && !once.swap(true, Ordering::SeqCst) {
+            event
+                .entity
+                .get_player()
+                .unwrap()
+                .request_teleport(again, 0.0, 0.0);
+        }
+    });
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let confirming = player.clone();
+    std::thread::spawn(move || {
+        let ClientPlatform::Java(client) = confirming.client.as_ref() else {
+            panic!("the test player is a Java player");
+        };
+        client.handle_confirm_teleport(
+            &confirming,
+            &SConfirmTeleport {
+                teleport_id: VarInt(7),
+                position: confirmed,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        done.send(()).unwrap();
+    });
+
+    finished
+        .recv_timeout(support::SLOW_RUNNER)
+        .expect("the teleport confirm did not return");
+    assert!(teleported.load(Ordering::SeqCst));
+    assert_eq!(player.get_entity().pos.load(), again);
+    let awaited = player.awaiting_teleport.lock().unwrap().map(|(_, to)| to);
+    assert_eq!(awaited, Some(again));
 }
