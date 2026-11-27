@@ -2406,6 +2406,35 @@ impl World {
         }
     }
 
+    /// The ticking chunks that [`Self::update_active_chunks`] activated. Vanilla starts to tick a
+    /// chunk after `LevelChunk.postProcessGeneration`, so a chunk that loads after the last
+    /// activation waits for the next one. The entity ticking chunks are block ticking too.
+    fn activated_ticking_chunks(
+        &self,
+        active_chunks: ChunkSet,
+        block_ticking_chunks: ChunkSet,
+    ) -> (ChunkSet, ChunkSet) {
+        let tracker = self
+            .active_chunk_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let activated = &tracker.loaded_block_ticking_chunks;
+        // The activated chunks are a subset of the block ticking chunks.
+        if activated.len() == block_ticking_chunks.len() {
+            return (active_chunks, block_ticking_chunks);
+        }
+        let keep = |chunks: &FxHashSet<Vector2<i32>>| {
+            Arc::new(
+                chunks
+                    .iter()
+                    .filter(|pos| activated.contains(pos))
+                    .copied()
+                    .collect::<FxHashSet<_>>(),
+            )
+        };
+        (keep(&active_chunks), keep(&block_ticking_chunks))
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) {
         const BATCH_SIZE: usize = 32;
@@ -2422,6 +2451,8 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let (active_chunks, block_ticking_chunks) =
+            self.activated_ticking_chunks(active_chunks, block_ticking_chunks);
         // Vanilla runs random ticks in entity ticking chunks (`forEachBlockTickingChunk` walks
         // `forEachEntityTickingChunk`) and scheduled ticks in block ticking chunks.
         let tick_data =
@@ -8741,6 +8772,8 @@ fn spawn_list_for_tick(
     )
 }
 
+type ChunkSet = Arc<FxHashSet<Vector2<i32>>>;
+
 pub struct WorldPortal(pub Arc<World>);
 
 // Pure Beauty :cap:
@@ -9671,6 +9704,61 @@ mod tests {
         world.level.shutdown().await;
 
         assert_eq!(block.id, Block::BUBBLE_COLUMN.id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_chunk_ticks_after_its_activation() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::RedstoneOreLikeProperties;
+        use pumpkin_world::{tick::TickPriority, world::BlockFlags};
+
+        // Vanilla starts to tick a chunk after `LevelChunk.postProcessGeneration`. A chunk that
+        // loads after `update_active_chunks` waits for the next activation.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) != (0, 0) {
+                    world.level.loaded_chunks.insert(
+                        Vector2::new(x, z),
+                        pumpkin_world::chunk::ChunkData::empty_sync(x, z),
+                    );
+                }
+            }
+        }
+        let center = Vector2::new(0, 0);
+        world.forced_chunks.lock().unwrap().insert(center);
+        world.update_active_chunks();
+
+        world
+            .level
+            .loaded_chunks
+            .insert(center, pumpkin_world::chunk::ChunkData::empty_sync(0, 0));
+        let lit_lamp = RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP);
+        let lamp = BlockPos::new(2, 64, 2);
+        world.set_block_state(&lamp, lit_lamp, BlockFlags::empty());
+        world.schedule_block_tick(&Block::REDSTONE_LAMP, lamp, 1, TickPriority::Normal);
+        for _ in 0..3 {
+            world.tick_chunks();
+        }
+        let before_activation = world.get_block_state_id(&lamp);
+
+        // A chunk that stops and starts to block tick again is activated again.
+        world.forced_chunks.lock().unwrap().remove(&center);
+        world.update_active_chunks();
+        world.forced_chunks.lock().unwrap().insert(center);
+        world.update_active_chunks();
+        for _ in 0..3 {
+            world.tick_chunks();
+        }
+        let after_activation = world.get_block_state_id(&lamp);
+        world.level.shutdown().await;
+
+        assert_eq!(
+            before_activation, lit_lamp,
+            "the lamp ticked before the activation"
+        );
+        assert_eq!(after_activation, Block::REDSTONE_LAMP.default_state.id);
         Ok(())
     }
 }
