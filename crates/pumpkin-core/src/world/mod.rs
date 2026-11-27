@@ -296,6 +296,8 @@ pub struct World {
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
+    /// The full chunks that hold one watcher of their entity chunk.
+    full_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -481,6 +483,7 @@ impl World {
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
+            full_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
@@ -591,15 +594,14 @@ impl World {
         }
         let collect_changes = crate::plugin::level_events::listens_to_chunk_changes(self);
         let mut changes = Vec::new();
-        let mut full_loaded = Vec::new();
-        let mut full_unloaded = Vec::new();
+        let mut full_changed = FxHashSet::default();
         for change in self.level.loaded_chunk_changes() {
             if collect_changes {
                 changes.push(change);
             }
             match change {
                 pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
-                    full_loaded.push(pos);
+                    full_changed.insert(pos);
                     if block_ticking_chunks.contains(&pos)
                         && self.level.is_chunk_loaded(&pos)
                         && tracker.loaded_block_ticking_chunks.insert(pos)
@@ -608,7 +610,7 @@ impl World {
                     }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
-                    full_unloaded.push(pos);
+                    full_changed.insert(pos);
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_block_ticking_chunks.remove(&pos);
                     }
@@ -639,7 +641,7 @@ impl World {
         if !changes.is_empty() {
             crate::plugin::level_events::chunk_changes(self, &changes);
         }
-        self.update_full_chunk_entities(full_loaded, &full_unloaded);
+        self.update_full_chunk_entities(full_changed);
 
         self.spawn_state.store(Arc::new(SpawnState::new(
             spawnable_chunks,
@@ -5156,14 +5158,29 @@ impl World {
     /// Vanilla loads the entities of every full chunk (`ChunkMap.onFullChunkStatusChange`
     /// -> `PersistentEntitySectionManager.updateChunkStatus`), also where no player watches.
     /// A full chunk counts as one watcher of its entity chunk, so the entities stay until the
-    /// chunk unloads.
-    fn update_full_chunk_entities(
-        self: &Arc<Self>,
-        loaded: Vec<Vector2<i32>>,
-        unloaded: &[Vector2<i32>],
-    ) {
+    /// chunk unloads. `changed` holds the chunks of a batch of load and unload events. A chunk
+    /// can load and unload in one batch, so the watcher follows the state of the chunk after the
+    /// batch, not the events.
+    fn update_full_chunk_entities(self: &Arc<Self>, changed: FxHashSet<Vector2<i32>>) {
+        let mut loaded = Vec::new();
+        let mut unloaded = Vec::new();
+        {
+            let mut watched = self
+                .full_entity_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for pos in changed {
+                if self.level.is_chunk_loaded(&pos) {
+                    if watched.insert(pos) {
+                        loaded.push(pos);
+                    }
+                } else if watched.remove(&pos) {
+                    unloaded.push(pos);
+                }
+            }
+        }
         if !unloaded.is_empty() {
-            let chunks_to_clean = self.level.mark_chunks_as_not_watched(unloaded);
+            let chunks_to_clean = self.level.mark_chunks_as_not_watched(&unloaded);
             if !chunks_to_clean.is_empty()
                 && let Some(server) = self.server.upgrade()
             {

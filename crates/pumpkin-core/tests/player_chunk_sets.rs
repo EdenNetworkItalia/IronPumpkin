@@ -388,3 +388,39 @@ fn the_spawning_chunks_are_the_candidates_near_a_player_or_with_forced_natural_s
     remove(&player);
     assert!(!is_spawning_chunk(&world, center));
 }
+
+/// Waits until `done` holds without letting the world see the loaded chunk changes.
+fn wait_without_update(what: &str, mut done: impl FnMut(&World) -> bool) {
+    let world = world();
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !done(&world) {
+        assert!(Instant::now() < deadline, "{what}");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// A chunk that loads and unloads between two updates sends both events in one batch. Vanilla
+/// handles each full status change in order (`ChunkMap.onFullChunkStatusChange`), so the chunk
+/// ends with no watcher of its entity chunk.
+#[test]
+fn a_chunk_that_loads_and_unloads_between_two_updates_keeps_no_entity_watcher() {
+    let _serial = support::serial();
+    let world = world();
+    let chunk = Vector2::new(-200, -200);
+    world.update_active_chunks();
+    world.set_chunk_forced(chunk, true);
+    wait_without_update("the forced chunk did not load", |world| {
+        world.level.is_chunk_loaded(&chunk)
+    });
+    world.set_chunk_forced(chunk, false);
+    wait_without_update("the chunk did not unload", |world| {
+        !world.level.is_chunk_loaded(&chunk)
+    });
+
+    world.update_active_chunks();
+
+    assert!(
+        !world.level.is_chunk_watched(&chunk),
+        "an unloaded chunk keeps a watcher, so its entity chunk never unloads"
+    );
+}
