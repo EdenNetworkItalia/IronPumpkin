@@ -1074,4 +1074,13 @@ interface neoforge-events {
         scan-distance: f64,
         target: xp-orb-target,
     }
+
+    /// NeoForge `PlayerEvent.Clone`: the server made a player from the player that died or left the
+    /// End. Pumpkin keeps the one player across a respawn, so `original` is the same player as
+    /// `player`. It has no settable field.
+    record player-event-clone-data {
+        player: player,
+        original: player,
+        was-death: bool,
+    }
 }

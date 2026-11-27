@@ -338,7 +338,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 
 | Family | Rows | Supported | Planned | Client-only | Not supported |
 |:--|:--|:--|:--|:--|:--|
-| Events, server and common | 283 | 229 | 33 | 1 | 20 |
+| Events, server and common | 283 | 230 | 32 | 1 | 20 |
 | Events, client | 189 | 0 | 0 | 189 | 0 |
 | Registries | 150 | 37 | 99 | 0 | 14 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
@@ -351,7 +351,7 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 | Extension interfaces | 373 | 12 | 253 | 27 | 81 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
 | Other server-side packages | 87 | 18 | 28 | 0 | 41 |
-| Total | 1408 | 511 | 436 | 237 | 224 |
+| Total | 1408 | 512 | 435 | 237 | 224 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
@@ -507,7 +507,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | MobSplitEvent | game | both | yes | - | supported | `MobSplitEvent` | fired in `entity/mob/slime.rs` for a dead slime or magma cube before the children spawn; `children` is settable, and the server spawns only new entities of the list; a cancel spawns no child; Pumpkin's `SlimeSplitEvent` still fires nowhere; tests `change_a_settable_field_mob_split_event`, `cancel_mob_split_event`; WIT v0.2, where a handler keeps a subset of the children |
 | SpawnClusterSizeEvent | game | both | no | - | supported | `SpawnClusterSizeEvent` | fired in `spawn_category_for_position` after each natural spawn, with the mob and the limit per chunk of its type (vanilla `getMaxSpawnClusterSize`); `size` is settable; gap: the mob is not in the world yet, because the natural spawner of Pumpkin adds the pack after the loop, where vanilla fires after `addFreshEntityWithPassengers`; test `change_a_settable_field_spawn_cluster_size_event`; WIT v0.2 |
 
-#### `event.entity.player` (68: 57 supported, 6 planned, 5 not supported)
+#### `event.entity.player` (68: 58 supported, 5 planned, 5 not supported)
 
 | Event | Bus | Side | Cancel | Result | Status | Pumpkin event or concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|:--|
@@ -540,7 +540,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | PlayerEnchantItemEvent | game | both | no | - | supported | `PlayerEnchantItemEvent` | fired by `container_events::on_button_click` after the enchantments apply and before the lapis is consumed, after the screen-handler lock is released; the table writes `enchanted_item` back to slot 0 when slot 0 still holds the enchanted item, and consumes the lapis cost from slot 1 while it holds lapis (up to what it holds), so a handler that changes the lapis count still pays and a handler that closes the table keeps the lapis; WIT v0.2, test `a_plugin_changes_the_stacks_of_a_brew_and_reads_an_enchant` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `one_event_per_fire_site_enchantment_events`, `enchanting_events_handler_closes_the_screen`, `player_enchant_item_event_lapis_change_still_pays` |
 | PlayerEvent (abstract) | game | both | no | - | planned | shared fields of 60 subclasses | abstract: the bus rejects listeners on abstract events (EventBus 8.0.5 `addToListeners`); subclasses: 48 supported, 5 planned, 5 not supported, 2 client-only |
 | PlayerEvent.BreakSpeed | game | both | yes | - | supported | `PlayerEventBreakSpeed` | fired in `block::calc_block_breaking` on every mining step; `new_speed` written back, a cancel gives -1; the client also predicts break speed; WIT v0.2, test `a_plugin_slows_the_mining_and_refuses_the_harvest_of_a_block` (`crates/pumpkin-wasm-host-v0_2/tests`); test `one_event_per_fire_site_break_speed_and_harvest_check` |
-| PlayerEvent.Clone | game | both | no | - | planned | player respawn | `World::respawn_player` and the End exit portal keep the same `Arc<Player>`, so there is no old player to pair with a new one; the attachment copy rules of the event run on that player after the respawn position event and in the respawn world, and on the End exit (`ironpumpkin_mods::attachments`) |
+| PlayerEvent.Clone | game | both | no | - | supported | `PlayerEventClone` (`pumpkin_core::plugin::player`) | fired by `plugin::player_events::cloned` from `World::respawn_player` (`was_death` is `!alive`) after the respawn position event and the change of world and before `PlayerRespawnEvent`, and from the End exit portal in `world/portal/mod.rs` (`was_death` false), as `ServerPlayer.restoreFrom` fires it inside `PlayerList.respawn`; `World::respawn_player` and the End exit keep the same `Arc<Player>`, so `original` is `player`, one object that already holds the new state; `cloned` copies the attachments first (`AttachmentInternals.onPlayerClone`, a Normal-priority handler of the event on NeoForge, so a handler of any priority sees the copied attachments, where NeoForge shows a Highest or High handler the old attachments on `original`), then starts the equipment diff of the player from empty slots (as a new `ServerPlayer`, so the next tick fires `LivingEquipmentChangeEvent` for each worn stack), then fires the event; tests `player_event_clone_fires_on_a_death_respawn_before_the_respawn_event`, `player_event_clone_fires_on_the_end_exit_without_a_death`; WIT v0.2, test `a_plugin_reads_the_clone_of_a_player` (`crates/pumpkin-wasm-host-v0_2/tests`) |
 | PlayerEvent.HarvestCheck | game | both | no | - | supported | `PlayerEventHarvestCheck` | fired in `Player::can_harvest` (mining speed and drops); `can_harvest` written back; inside a v0.2 guest call of `player.can-harvest-block` the fire reaches the native handlers only: a Wasm handler would wait for the root permit that the guest call holds, test `a_plugin_checks_a_harvest_while_a_wasm_handler_listens_to_the_harvest_check` (`crates/ironpumpkin-mods/tests/wasm_dispatch.rs`); WIT v0.2, test `a_plugin_slows_the_mining_and_refuses_the_harvest_of_a_block` (`crates/pumpkin-wasm-host-v0_2/tests`); test `one_event_per_fire_site_break_speed_and_harvest_check` |
 | PlayerEvent.ItemCraftedEvent | game | both | no | - | supported | `CraftItemEvent` | fired in `entity/player.rs`; WIT v0.2 |
 | PlayerEvent.ItemSmeltedEvent | game | both | no | - | supported | `FurnaceExtractEvent` | fired in `entity/player.rs`; WIT v0.2 |

@@ -34,6 +34,7 @@ use crate::plugin::api::events::{
             ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerXpEventPickupXp,
         },
         name_format::{PlayerEventNameFormat, PlayerEventTabListNameFormat},
+        player_clone::PlayerEventClone,
         player_file::{PlayerEventLoadFromFile, PlayerEventSaveToFile},
         player_spawn_location::PlayerSpawnLocationEvent,
         tracking::{PlayerEventStartTracking, PlayerEventStopTracking},
@@ -655,4 +656,16 @@ pub fn flyable_fall(caller: &dyn EntityBase, distance: f32, multiplier: f32) {
             PlayerFlyableFallEvent::new(player, distance, multiplier)
         });
     }
+}
+
+/// The clone of a player, `ServerPlayer.restoreFrom` of `PlayerList.respawn`.
+///
+/// It copies the attachments, starts the equipment diff from empty slots and fires
+/// [`PlayerEventClone`]. `was_death` is `false` for the exit of the End.
+pub fn cloned(player: &Arc<Player>, was_death: bool) {
+    crate::plugin::attachments::clone_player(player, was_death);
+    player.living_entity.reset_equipment_diff();
+    let _ = fire_shared(player, |player| {
+        PlayerEventClone::new(player.clone(), player, was_death)
+    });
 }

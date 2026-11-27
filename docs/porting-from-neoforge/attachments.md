@@ -137,7 +137,7 @@ A key of an unknown type, a type without a serializer and a value that fails to 
 
 ## Copy on death
 
-Pumpkin keeps the same `Player` when it respawns, where NeoForge creates a new `ServerPlayer` and fires `PlayerEvent.Clone`. IronPumpkin applies the copy rules of that event to the player:
+Pumpkin keeps the same `Player` when it respawns, where NeoForge creates a new `ServerPlayer` and fires `PlayerEvent.Clone`. IronPumpkin applies the copy rules of that event to the player, and then fires `PlayerEventClone` (`original` is the same player). The copy runs before the handlers of the event, so a handler of any priority sees the player after the copy:
 
 - After death, only the types with copy on death keep their value.
 - When a player leaves the End through the exit portal, every type with a serializer keeps its value, as `PlayerList.respawn(player, true)` does after the credits.

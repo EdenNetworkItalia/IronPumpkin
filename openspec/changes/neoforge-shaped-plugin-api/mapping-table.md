@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 511 | 511 | 0 | 0 | 0 | 418 | 97 |
-| Inventory, planned | 436 | 431 | 3 | 2 | 0 | 285 | 15 |
+| Inventory, supported | 512 | 512 | 0 | 0 | 0 | 419 | 97 |
+| Inventory, planned | 435 | 430 | 3 | 2 | 0 | 284 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -80,7 +80,7 @@ How to read it:
 | `ServerStoppingEvent` | 24 | event class | `pumpkin_core::plugin::server::ServerStoppingEvent` (fires after the ticker thread exits, with a 30 s bound) | supported |
 | `PlayerTickEvent.Post` | 24 | event class | `pumpkin_core::plugin::level::PlayerTickEventPost` | supported |
 | `FMLLoadCompleteEvent` | 24 | event class | `NativeMod::load_complete` (the Synced configs load right after it) | supported |
-| `PlayerEvent.Clone` | 23 | event class | `event-bus.event::player-event-clone` | planned |
+| `PlayerEvent.Clone` | 23 | event class | `event-bus.event::player-event-clone` | supported |
 | `PlayerInteractEvent.RightClickItem` | 23 | event class | `pumpkin_core::plugin::player::PlayerInteractEvent` (action `RightClickAir`, built with `right_click_item`) | supported |
 | `BlockEvent.EntityPlaceEvent` | 23 | event class | `pumpkin_core::plugin::block::BlockPlaceEvent` (a player), `pumpkin_core::plugin::level::BlockEventEntityPlaceEvent` (another entity) | supported |
 | `EntityTeleportEvent` | 22 | event class | `event-bus.event::entity-teleport-event` | supported |

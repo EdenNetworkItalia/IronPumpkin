@@ -33,11 +33,11 @@ use pumpkin_core::{
         player::{
             AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
             ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventHarvestCheck,
-            PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
-            PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
-            PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp,
-            SweepAttackEvent, TradeWithVillagerEvent,
+            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventClone,
+            PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
+            PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
+            PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
+            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent,
         },
         world::{LevelTickEventPost, LevelTickEventPre},
     },
@@ -659,4 +659,25 @@ fn a_plugin_receives_the_level_tick_events() {
         assert!(is_shared_world(state, &data.target_world));
     });
     fire(&post, LevelTickEventPost::new(support::world()));
+}
+
+#[test]
+fn a_plugin_reads_the_clone_of_a_player() {
+    let player = support::player("CloneReader");
+    let player_id = player.entity_id();
+    let clone = plugin::<PlayerEventClone, _>(move |event, state| {
+        let Event::PlayerEventClone(data) = event else {
+            panic!("expected player clone");
+        };
+        assert_eq!(
+            resource(state, &data.player).get_entity().entity_id,
+            player_id
+        );
+        assert_eq!(
+            resource(state, &data.original).get_entity().entity_id,
+            player_id
+        );
+        assert!(data.was_death);
+    });
+    fire(&clone, PlayerEventClone::new(player.clone(), player, true));
 }

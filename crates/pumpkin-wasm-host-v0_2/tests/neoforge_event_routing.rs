@@ -35,7 +35,7 @@ use pumpkin_core::plugin::{
     player::{
         AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
         ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-        ItemEntityPickupEventPre, PermissionsChangedEvent, PlayerEventBreakSpeed,
+        ItemEntityPickupEventPre, PermissionsChangedEvent, PlayerEventBreakSpeed, PlayerEventClone,
         PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
         PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
         PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
@@ -222,7 +222,7 @@ fn each_event_type_registers_its_own_event() {
 /// `register_neoforge_player_event` the same way.
 #[test]
 fn each_player_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 23] = [
+    let cases: [(EventType, Listens); 24] = [
         (EventType::AnvilCraftEventPre, listens::<AnvilCraftEventPre>),
         (
             EventType::AnvilCraftEventPost,
@@ -256,6 +256,7 @@ fn each_player_event_type_registers_its_own_event() {
             EventType::PlayerEventStopTracking,
             listens::<PlayerEventStopTracking>,
         ),
+        (EventType::PlayerEventClone, listens::<PlayerEventClone>),
         (
             EventType::PlayerEventLoadFromFile,
             listens::<PlayerEventLoadFromFile>,

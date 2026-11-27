@@ -788,6 +788,7 @@ pub fn cleanup_event(event: &Event, state: &mut PluginHostState) {
         | Event::PlayerEventTabListNameFormat(_)
         | Event::PlayerEventStartTracking(_)
         | Event::PlayerEventStopTracking(_)
+        | Event::PlayerEventClone(_)
         | Event::PlayerEventLoadFromFile(_)
         | Event::PlayerEventSaveToFile(_)
         | Event::PlayerFlyableFallEvent(_)

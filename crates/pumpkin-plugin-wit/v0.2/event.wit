@@ -81,6 +81,7 @@ interface event {
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
         living-equipment-change-event-data, can-continue-sleeping-event-data,
         xp-orb-targeting-event-data,
+        player-event-clone-data,
     };
 
     variant serverbound-packet {
@@ -2491,6 +2492,7 @@ interface event {
         living-equipment-change-event,
         can-continue-sleeping-event,
         xp-orb-targeting-event,
+        player-event-clone,
     }
 
     variant event {
@@ -2862,5 +2864,6 @@ interface event {
         living-equipment-change-event(living-equipment-change-event-data),
         can-continue-sleeping-event(can-continue-sleeping-event-data),
         xp-orb-targeting-event(xp-orb-targeting-event-data),
+        player-event-clone(player-event-clone-data),
     }
 }

@@ -45,11 +45,11 @@ use pumpkin_core::{
             AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
             ClientInformationUpdatedEvent, CriticalHitEvent, InventoryCloseEvent,
             ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerContainerEvent,
-            PlayerEventBreakSpeed, PlayerEventHarvestCheck, PlayerEventLoadFromFile,
-            PlayerEventNameFormat, PlayerEventSaveToFile, PlayerEventStartTracking,
-            PlayerEventStopTracking, PlayerEventTabListNameFormat, PlayerFlyableFallEvent,
-            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
-            TradeWithVillagerEvent, UseItemOnBlockEvent,
+            PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
+            PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
+            PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
+            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerSwitchHotbarSlotEventPost,
+            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent, UseItemOnBlockEvent,
             item_held::PlayerItemHeldEvent,
             player_interact_event::{InteractAction, PlayerInteractEvent},
             player_spawn_location::PlayerSpawnLocationEvent,
@@ -1767,4 +1767,60 @@ fn handler_on_a_parent_player_container_event() {
         entries(&seen),
         ["InventoryOpenEvent", "InventoryCloseEvent"]
     );
+}
+
+/// `PlayerEvent.Clone` fires on a respawn after a death, with `was_death` true, before the
+/// `PlayerRespawnEvent` (`PlayerEvent.PlayerRespawnEvent`), and `original` is the player itself:
+/// Pumpkin keeps the one `Arc<Player>`.
+#[test]
+fn player_event_clone_fires_on_a_death_respawn_before_the_respawn_event() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneOnDeath");
+    let seen = log();
+    let (clone_log, respawn_log) = (seen.clone(), seen.clone());
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneOnDeath") {
+            push(
+                &clone_log,
+                format!(
+                    "clone death {} same {}",
+                    event.was_death,
+                    Arc::ptr_eq(&event.player, &event.original)
+                ),
+            );
+        }
+    });
+    on::<PlayerRespawnEvent, _>(move |event| {
+        if named(&event.player, "CloneOnDeath") {
+            push(&respawn_log, "respawn");
+        }
+    });
+
+    let world = support::world();
+    let respawned = player;
+    support::RUNTIME.spawn(async move { world.respawn_player(&respawned, false).await });
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while entries(&seen).len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert_eq!(entries(&seen), ["clone death true same true", "respawn"]);
+}
+
+/// The exit of the End fires it with `was_death` false: `PlayerList.respawn(player, true)`.
+#[test]
+fn player_event_clone_fires_on_the_end_exit_without_a_death() {
+    let _serial = support::serial();
+    let player = support::player("CloneOnEndExit");
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneOnEndExit") {
+            push(&sink, format!("clone death {}", event.was_death));
+        }
+    });
+
+    pumpkin_core::plugin::player_cloned(&player, false);
+
+    assert_eq!(entries(&seen), ["clone death false"]);
 }

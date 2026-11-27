@@ -4884,7 +4884,7 @@ impl World {
         );
         // `PlayerEvent.Clone`, after the respawn position and in the respawn world: Pumpkin
         // keeps the player, so the copy runs on it.
-        crate::plugin::attachments::clone_player(player, !alive);
+        crate::plugin::player_events::cloned(player, !alive);
 
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {

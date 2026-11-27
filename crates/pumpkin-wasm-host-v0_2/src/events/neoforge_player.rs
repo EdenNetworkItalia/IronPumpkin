@@ -17,11 +17,11 @@ use pumpkin_core::{
         player::{
             AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
             ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventHarvestCheck,
-            PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
-            PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
-            PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp,
-            SweepAttackEvent, TradeWithVillagerEvent,
+            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventClone,
+            PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
+            PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
+            PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
+            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent,
         },
     },
 };
@@ -48,9 +48,9 @@ use crate::{
             ClientInformationUpdatedEventData, CriticalHitEventData, GrindstoneEventOnTakeItemData,
             ItemEntityPickupEventPostData, ItemEntityPickupEventPreData,
             MerchantOffer as WitMerchantOffer, ParticleStatus as WitParticleStatus,
-            PlayerEnchantItemEventData, PlayerEventBreakSpeedData, PlayerEventHarvestCheckData,
-            PlayerEventLoadFromFileData, PlayerEventNameFormatData, PlayerEventSaveToFileData,
-            PlayerEventStartTrackingData, PlayerEventStopTrackingData,
+            PlayerEnchantItemEventData, PlayerEventBreakSpeedData, PlayerEventCloneData,
+            PlayerEventHarvestCheckData, PlayerEventLoadFromFileData, PlayerEventNameFormatData,
+            PlayerEventSaveToFileData, PlayerEventStartTrackingData, PlayerEventStopTrackingData,
             PlayerEventTabListNameFormatData, PlayerFlyableFallEventData,
             PlayerSwitchHotbarSlotEventPostData, PlayerXpEventPickupXpData, SweepAttackEventData,
             TradeWithVillagerEventData,
@@ -320,6 +320,17 @@ player_event!(
 );
 
 player_event!(
+    PlayerEventClone,
+    PlayerEventClone,
+    |this, state| PlayerEventCloneData {
+        player: add(state, this.player.clone()),
+        original: add(state, this.original.clone()),
+        was_death: this.was_death,
+    },
+    |target, data| {}
+);
+
+player_event!(
     PlayerEventLoadFromFile,
     PlayerEventLoadFromFile,
     |this, state| PlayerEventLoadFromFileData {
@@ -564,6 +575,10 @@ pub(super) fn cleanup_neoforge_player_event(event: &Event, state: &mut PluginHos
         | Event::ClientInformationUpdatedEvent(ClientInformationUpdatedEventData {
             player, ..
         }) => discard(state, player),
+        Event::PlayerEventClone(data) => {
+            discard(state, &data.player);
+            discard(state, &data.original);
+        }
         Event::PlayerEventNameFormat(data) => {
             discard(state, &data.player);
             discard(state, &data.username);
@@ -648,6 +663,9 @@ pub fn register_neoforge_player_event(
         }
         EventType::PlayerEventStopTracking => {
             on::<PlayerEventStopTracking>(ctx, handler, priority, blocking);
+        }
+        EventType::PlayerEventClone => {
+            on::<PlayerEventClone>(ctx, handler, priority, blocking);
         }
         EventType::PlayerEventLoadFromFile => {
             on::<PlayerEventLoadFromFile>(ctx, handler, priority, blocking);

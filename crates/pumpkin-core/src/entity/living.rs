@@ -656,6 +656,16 @@ impl LivingEntity {
         }
     }
 
+    /// Forgets the stacks of the last equipment diff, as a new vanilla entity has empty
+    /// `lastEquipmentItems`: the next diff fires the events and sends each worn stack again.
+    pub fn reset_equipment_diff(&self) {
+        *self
+            .last_equipment_items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            std::array::from_fn(|_| ItemStack::EMPTY.clone());
+    }
+
     /// Vanilla `LivingEntity.detectEquipmentUpdates`, run by the living tick: compares what each
     /// equipment slot holds with the stack that the last diff stored, fires
     /// `LivingEquipmentChangeEvent` for each changed slot, applies the attribute modifiers of the
