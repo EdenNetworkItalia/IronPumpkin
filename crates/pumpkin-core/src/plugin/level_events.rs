@@ -38,8 +38,8 @@ use crate::plugin::api::events::{
 };
 use crate::plugin::player_events;
 use crate::server::Server;
-use crate::world::World;
 use crate::world::explosion::Blocks;
+use crate::world::{BlockSnapshot, World};
 
 /// Fires `BlockBreakEvent` before the break of `state` at `pos`. Returns `None` when a handler
 /// cancelled it, else whether the block drops items and the experience to drop. The experience
@@ -139,6 +139,55 @@ pub fn player_place_one(
                 true,
                 BlockState::from_id(state),
                 world.get_block_state(&pos),
+            )
+        })
+        .is_some_and(|event| event.cancelled)
+}
+
+/// Fires the placement event of `CommonHooks.onPlaceItemIntoWorld` for the blocks that the use
+/// of an item by `player` changed: `BlockPlaceEvent` for one block, `BlockMultiPlaceEvent` for
+/// more. `face` is the clicked face. Returns `false` when a handler cancelled it.
+pub fn item_use_place(
+    world: &Arc<World>,
+    player: &Arc<Player>,
+    face: BlockDirection,
+    snapshots: &[BlockSnapshot],
+) -> bool {
+    let (Some(server), Some(first)) = (world.server.upgrade(), snapshots.first()) else {
+        return true;
+    };
+    let placed_against = || world.get_block(&first.pos.offset(face.opposite().to_offset()));
+    if let [snapshot] = snapshots {
+        return !server
+            .plugin_manager
+            .fire_blocking_with(&server, || {
+                let state = world.get_block_state(&snapshot.pos);
+                BlockPlaceEvent::new(
+                    player.clone(),
+                    Block::from_state_id(state.id),
+                    placed_against(),
+                    snapshot.pos,
+                    true,
+                    state,
+                    BlockState::from_id(snapshot.state),
+                )
+            })
+            .is_some_and(|event| event.cancelled);
+    }
+    !server
+        .plugin_manager
+        .fire_blocking_with(&server, || {
+            BlockMultiPlaceEvent::new(
+                player.clone(),
+                world.clone(),
+                snapshots
+                    .iter()
+                    .map(|snapshot| (snapshot.pos, world.get_block_state_id(&snapshot.pos)))
+                    .collect(),
+                snapshots
+                    .iter()
+                    .map(|snapshot| (snapshot.pos, BlockState::from_id(snapshot.state)))
+                    .collect(),
             )
         })
         .is_some_and(|event| event.cancelled)

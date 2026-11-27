@@ -34,6 +34,7 @@ pub mod collision_context;
 mod entity_index;
 mod ironpumpkin;
 pub(crate) use entity_index::EntityIndex;
+pub use ironpumpkin::{BlockCapture, BlockSnapshot};
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -6105,6 +6106,7 @@ impl World {
         if !flags.contains(BlockFlags::FORCE_STATE) && replaced_block_state_id == block_state_id {
             return block_state_id;
         }
+        BlockSnapshot::capture(position, replaced_block_state_id, flags);
 
         let old_block = Block::from_state_id(replaced_block_state_id);
         let new_block = Block::from_state_id(block_state_id);

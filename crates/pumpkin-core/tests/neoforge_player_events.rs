@@ -39,7 +39,10 @@ use pumpkin_core::{
     net::{ClientPlatform, java::neoforge::NegotiatedState},
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
-        block::{block_damage::BlockDamageEvent, block_place::BlockPlaceEvent},
+        block::{
+            block_damage::BlockDamageEvent, block_multi_place::BlockMultiPlaceEvent,
+            block_place::BlockPlaceEvent,
+        },
         inventory::inventory_open::InventoryOpenEvent,
         player::{
             AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
@@ -931,6 +934,239 @@ fn a_cancelled_placement_resyncs_the_slot_of_the_hand() {
         [0],
         "the cancel re-sends the slot of the hand"
     );
+}
+
+/// A position of the item use test `slot`, in the air above y = 120 away from the other tests.
+const fn use_spot(slot: i32) -> BlockPos {
+    BlockPos::new(8 + 16 * slot, 120, 8)
+}
+
+/// A player named `name` that holds `stack` in the main hand, next to `target`.
+fn item_user(name: &str, stack: ItemStack, target: BlockPos) -> Arc<Player> {
+    let player = support::player(name);
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let inventory = player.inventory();
+    inventory.set_selected_slot(0);
+    inventory.set_stack(0, stack);
+    player.living_entity.entity.set_pos(Vector3::new(
+        f64::from(target.0.x) - 2.5,
+        f64::from(target.0.y),
+        f64::from(target.0.z) + 0.5,
+    ));
+    player
+}
+
+/// Logs the place events of the player `name`: `place <placed> <replaced> <against> <pos>` for
+/// `BlockPlaceEvent` and `multi <count>` for `BlockMultiPlaceEvent`. A handler cancels when
+/// `cancel` is set.
+fn log_place_events(name: &'static str, cancel: bool) -> Log {
+    let seen = log();
+    let single = seen.clone();
+    on::<BlockPlaceEvent, _>(move |event| {
+        if named(&event.player, name) {
+            push(
+                &single,
+                format!(
+                    "place {} {} {} {}",
+                    event.block_placed.name,
+                    Block::from_state_id(event.replaced_state.id).name,
+                    event.block_placed_against.name,
+                    event.block_position
+                ),
+            );
+            event.set_cancelled(cancel);
+        }
+    });
+    let multi = seen.clone();
+    on::<BlockMultiPlaceEvent, _>(move |event| {
+        if named(&event.player, name) {
+            push(&multi, format!("multi {}", event.placed_blocks.len()));
+            event.set_cancelled(cancel);
+        }
+    });
+    seen
+}
+
+/// Flint and steel on the top of stone sets fire above it: `NeoForge` posts `EntityPlaceEvent`
+/// for it, as `ItemStack.useOn` runs through `CommonHooks.onPlaceItemIntoWorld`.
+#[test]
+fn flint_and_steel_posts_the_place_event_for_the_fire() {
+    let _serial = support::serial();
+    let target = use_spot(1);
+    block_at(target, &Block::STONE);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user(
+        "FlintUser",
+        ItemStack::new(1, &Item::FLINT_AND_STEEL),
+        target,
+    );
+    let seen = log_place_events("FlintUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place fire air stone {}", target.up())]
+    );
+    assert_eq!(support::world().get_block(&target.up()), &Block::FIRE);
+}
+
+/// A fire charge sets fire as a flint and steel does.
+#[test]
+fn fire_charge_posts_the_place_event_for_the_fire() {
+    let _serial = support::serial();
+    let target = use_spot(2);
+    block_at(target, &Block::STONE);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user("ChargeUser", ItemStack::new(1, &Item::FIRE_CHARGE), target);
+    let seen = log_place_events("ChargeUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place fire air stone {}", target.up())]
+    );
+}
+
+/// An axe strips a log: the stripped log is the placed block.
+#[test]
+fn axe_posts_the_place_event_for_the_stripped_block() {
+    let _serial = support::serial();
+    let target = use_spot(3);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let player = item_user("AxeUser", ItemStack::new(1, &Item::IRON_AXE), target);
+    let seen = log_place_events("AxeUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place stripped_oak_log oak_log dirt {target}")]
+    );
+    assert_eq!(
+        support::world().get_block(&target),
+        &Block::STRIPPED_OAK_LOG
+    );
+}
+
+/// A hoe tills dirt into farmland.
+#[test]
+fn hoe_posts_the_place_event_for_the_farmland() {
+    let _serial = support::serial();
+    let target = use_spot(4);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::DIRT);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user("HoeUser", ItemStack::new(1, &Item::IRON_HOE), target);
+    let seen = log_place_events("HoeUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place farmland dirt stone {target}")]
+    );
+}
+
+/// A shovel flattens grass into a dirt path.
+#[test]
+fn shovel_posts_the_place_event_for_the_path() {
+    let _serial = support::serial();
+    let target = use_spot(5);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::GRASS_BLOCK);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user("ShovelUser", ItemStack::new(1, &Item::IRON_SHOVEL), target);
+    let seen = log_place_events("ShovelUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place dirt_path grass_block dirt {target}")]
+    );
+}
+
+/// Bone meal on a crop sets the grown crop.
+#[test]
+fn bone_meal_posts_the_place_event_for_a_crop() {
+    let _serial = support::serial();
+    let target = use_spot(6);
+    block_at(target.down(), &Block::FARMLAND);
+    block_at(target, &Block::WHEAT);
+    let player = item_user("CropMealUser", ItemStack::new(8, &Item::BONE_MEAL), target);
+    let seen = log_place_events("CropMealUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place wheat wheat farmland {target}")]
+    );
+}
+
+/// Bone meal on grass sets many blocks around it: `BlockMultiPlaceEvent` fires once and no
+/// `BlockPlaceEvent`, as `onPlaceItemIntoWorld` does for more than one snapshot.
+#[test]
+fn bone_meal_posts_the_multi_place_event_for_grass() {
+    let _serial = support::serial();
+    let target = use_spot(7);
+    for dx in -4..=4 {
+        for dz in -4..=4 {
+            let at = target.offset(Vector3::new(dx, 0, dz));
+            block_at(at.down(), &Block::DIRT);
+            block_at(at, &Block::GRASS_BLOCK);
+            block_at(at.up(), &Block::AIR);
+        }
+    }
+    let player = item_user("GrassMealUser", ItemStack::new(8, &Item::BONE_MEAL), target);
+    let seen = log_place_events("GrassMealUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    let logged = entries(&seen);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let count: usize = logged[0].strip_prefix("multi ").unwrap().parse().unwrap();
+    assert!(count >= 2, "{logged:?}");
+}
+
+/// Shears on a growing plant trim it: the trimmed plant is the placed block.
+#[test]
+fn shears_post_the_place_event_for_the_trimmed_plant() {
+    let _serial = support::serial();
+    let target = use_spot(8);
+    block_at(target.down(), &Block::SAND);
+    block_at(target, &Block::KELP);
+    let player = item_user("ShearsUser", ItemStack::new(1, &Item::SHEARS), target);
+    let seen = log_place_events("ShearsUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(entries(&seen), [format!("place kelp kelp sand {target}")]);
+}
+
+/// A cancelled place event restores the blocks and the stack of the use, as
+/// `onPlaceItemIntoWorld` does: the log stays a log and the axe takes no damage.
+#[test]
+fn a_cancelled_item_use_restores_the_blocks_and_the_stack() {
+    let _serial = support::serial();
+    let target = use_spot(9);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let player = item_user("CancelAxeUser", ItemStack::new(1, &Item::IRON_AXE), target);
+    let seen = log_place_events("CancelAxeUser", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place stripped_oak_log oak_log dirt {target}")]
+    );
+    assert_eq!(support::world().get_block(&target), &Block::OAK_LOG);
+    assert_eq!(player.inventory().held_item().get_damage(), 0);
 }
 
 /// `PlayerInteractEvent.RightClickBlock` fires first with the hand, the face, the item and the

@@ -5,6 +5,8 @@ use super::{
     self_and_passengers,
 };
 
+use std::cell::{Cell, RefCell};
+
 use super::sound::is_closer_than;
 
 impl World {
@@ -293,5 +295,61 @@ impl World {
                 )
             })
             .is_some_and(|event| event.cancelled)
+    }
+}
+
+thread_local! {
+    static CAPTURING: Cell<bool> = const { Cell::new(false) };
+    static SNAPSHOTS: RefCell<Vec<BlockSnapshot>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A block that a capture saw changing: the state it had, and the flags of the change.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockSnapshot {
+    pub pos: BlockPos,
+    /// The state before the change.
+    pub state: BlockStateId,
+    pub flags: BlockFlags,
+}
+
+/// Records the blocks that this thread sets while it lives, as `Level.captureBlockSnapshots`
+/// does for `CommonHooks.onPlaceItemIntoWorld`.
+pub struct BlockCapture;
+
+impl BlockCapture {
+    /// Starts to record on this thread.
+    #[must_use]
+    pub fn start() -> Self {
+        SNAPSHOTS.with_borrow_mut(Vec::clear);
+        CAPTURING.set(true);
+        Self
+    }
+
+    /// Stops the capture and returns the changes in the order they happened.
+    #[must_use]
+    pub fn finish(self) -> Vec<BlockSnapshot> {
+        CAPTURING.set(false);
+        SNAPSHOTS.with_borrow_mut(std::mem::take)
+    }
+}
+
+impl Drop for BlockCapture {
+    fn drop(&mut self) {
+        CAPTURING.set(false);
+    }
+}
+
+impl BlockSnapshot {
+    /// Records the change of `pos` from `state`, if this thread captures.
+    pub(super) fn capture(pos: &BlockPos, state: BlockStateId, flags: BlockFlags) {
+        if CAPTURING.get() {
+            SNAPSHOTS.with_borrow_mut(|snapshots| {
+                snapshots.push(Self {
+                    pos: *pos,
+                    state,
+                    flags,
+                });
+            });
+        }
     }
 }
