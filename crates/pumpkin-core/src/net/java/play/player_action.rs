@@ -301,8 +301,12 @@ impl JavaClient {
                     let stack = player.inventory().held_item();
                     server.item_registry.on_spear_jab(&stack, player);
                 }
-                // The block being mined does not change, so there is nothing to update
-                Status::ChangeDestroyDirection => {}
+                // `handleBlockBreakAction` also takes this action: `NeoForge` posts `LeftClickBlock`
+                // as `START` for it, and nothing else happens since the mined block stays.
+                Status::ChangeDestroyDirection => {
+                    Self::fire_left_click_block(player, player_action, LeftClickBlockAction::Start);
+                    self.update_sequence(player_action.sequence.0);
+                }
             },
             Err(_) => self.try_kick(&TextComponent::text("Invalid status")),
         }

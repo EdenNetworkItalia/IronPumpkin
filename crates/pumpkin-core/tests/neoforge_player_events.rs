@@ -779,6 +779,55 @@ fn finished_digging_breaks_only_the_started_dig() {
     );
 }
 
+/// `ServerGamePacketListenerImpl.handlePlayerAction` sends `CHANGE_DESTROY_DIRECTION` through
+/// `handleBlockBreakAction` as well, and `NeoForge` maps it to the `START` action of
+/// `PlayerInteractEvent.LeftClickBlock`: the event fires, and a cancel re-syncs the block.
+#[test]
+fn left_click_block_fires_for_the_change_of_the_destroy_direction() {
+    let _serial = support::serial();
+    let (player, peer) = support::player_with_peer("Redirector", NegotiatedState::default());
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let pos = player
+        .get_entity()
+        .block_pos
+        .load()
+        .offset(Vector3::new(1, -1, 1));
+    stone_at(pos);
+    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let seen = log();
+    let clicks = seen.clone();
+    on::<PlayerInteractEvent, _>(move |event| {
+        if named(&event.player, "Redirector") && event.action == InteractAction::LeftClickBlock {
+            push(
+                &clicks,
+                format!(
+                    "{:?} {:?} {}",
+                    event.left_click_action.unwrap(),
+                    event.face.unwrap(),
+                    event.clicked_pos.unwrap()
+                ),
+            );
+            event.set_cancelled(true);
+        }
+    });
+
+    let client = java_client(&player);
+    client.handle_player_action(
+        &player,
+        &dig(Status::ChangeDestroyDirection, pos, 1),
+        support::server(),
+    );
+
+    assert_eq!(entries(&seen), [format!("Start Up {pos}")]);
+    let stone = Block::STONE.default_state.id.as_u16();
+    assert_eq!(
+        block_updates_until_ack(&player, &mut peer, pos),
+        (vec![stone], 1),
+        "the cancel re-syncs the block and acks"
+    );
+}
+
 /// A right click of the main hand on the top face of `pos`, at the middle of the face.
 const fn use_on_top(pos: BlockPos, sequence: i32) -> SUseItemOn {
     SUseItemOn {
