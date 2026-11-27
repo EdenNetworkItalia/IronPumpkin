@@ -3055,7 +3055,8 @@ impl World {
     }
 
     /// Vanilla `ServerChunkCache.tickSpawningChunk`. `in_entity_ticking_range` is vanilla
-    /// `DistanceManager.inEntityTickingRange`: thunder runs only there.
+    /// `DistanceManager.inEntityTickingRange`, the simulation distance: thunder runs only there.
+    /// Natural spawning checks the loading level instead, see [`Self::can_position_tick`].
     pub fn tick_spawning_chunk(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
@@ -3071,9 +3072,8 @@ impl World {
         if spawn_list.is_empty() {
             return;
         }
-        // Vanilla `ServerLevel.canSpawnEntitiesInChunk`: the entities of the chunk tick
-        // (`PersistentEntitySectionManager.canPositionTick`) and the chunk is inside the border.
-        if !in_entity_ticking_range || !self.is_chunk_within_border(chunk_pos) {
+        // Vanilla `ServerLevel.canSpawnEntitiesInChunk`.
+        if !self.can_position_tick(chunk_pos) || !self.is_chunk_within_border(chunk_pos) {
             return;
         }
         spawn_for_chunk(
@@ -3084,6 +3084,19 @@ impl World {
             spawn_list,
             self.is_thundering(),
         );
+    }
+
+    /// Vanilla `PersistentEntitySectionManager.canPositionTick(ChunkPos)`: the entity section
+    /// visibility of the chunk is ticking, that is its loading level is entity ticking, two
+    /// below FULL. The simulation distance plays no part.
+    pub fn can_position_tick(&self, chunk_pos: Vector2<i32>) -> bool {
+        self.level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pos_level
+            .get(&chunk_pos)
+            .is_some_and(|&level| level <= ChunkLoading::FULL_CHUNK_LEVEL - 2)
     }
 
     fn tick_chunk_weather(self: &Arc<Self>, chunk_pos: Vector2<i32>, random_tick_speed: i64) {
