@@ -39,7 +39,7 @@ use pumpkin_core::{
     net::{ClientPlatform, java::neoforge::NegotiatedState},
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
-        block::block_damage::BlockDamageEvent,
+        block::{block_damage::BlockDamageEvent, block_place::BlockPlaceEvent},
         inventory::inventory_open::InventoryOpenEvent,
         player::{
             AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
@@ -81,7 +81,9 @@ use pumpkin_protocol::{
         var_int::VarInt,
     },
     java::{
-        client::play::{CAcknowledgeBlockChange, CBlockUpdate, CSwingArm, MerchantOffer},
+        client::play::{
+            CAcknowledgeBlockChange, CBlockUpdate, CSetPlayerInventory, CSwingArm, MerchantOffer,
+        },
         packet_decoder::TCPNetworkDecoder,
         server::play::{
             SClickSlot, SClientInformationPlay, SPlayerAction, SSetHeldItem, SUseItem, SUseItemOn,
@@ -863,6 +865,71 @@ fn use_item_on(player: &Arc<Player>, packet: &SUseItemOn) {
         java_client(player)
             .handle_use_item_on(player, packet, support::server())
             .is_ok()
+    );
+}
+
+/// Sends the block change ack of `player` and reads its packets until the ack. Returns the
+/// slots of the `CSetPlayerInventory` packets before the ack.
+fn slot_updates_until_ack(player: &Player, peer: &mut Peer) -> Vec<i32> {
+    player.process_inbound_packets();
+    support::RUNTIME.block_on(async {
+        let mut slots = Vec::new();
+        loop {
+            let packet = tokio::time::timeout(Duration::from_secs(10), peer.get_raw_packet())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut body = &packet.payload[..];
+            if packet.id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION) {
+                slots.push(body.get_var_int().unwrap().0);
+            } else if packet.id == CAcknowledgeBlockChange::to_id(CURRENT_MC_VERSION) {
+                return slots;
+            }
+        }
+    })
+}
+
+/// A cancelled `BlockPlaceEvent` re-sends the slot of the hand to the client, as
+/// `CommonHooks.onPlaceItemIntoWorld` does: the client predicted that the stack shrinks.
+#[test]
+fn a_cancelled_placement_resyncs_the_slot_of_the_hand() {
+    let _serial = support::serial();
+    let (player, peer) = support::player_with_peer("Resyncer", NegotiatedState::default());
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let inventory = player.inventory();
+    inventory.set_selected_slot(0);
+    inventory.set_stack(0, ItemStack::new(64, &Item::STONE));
+    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let target = near_feet(&player, Vector3::new(1, -2, 1));
+    let (placed, cancelled) = (
+        near_feet(&player, Vector3::new(1, -1, 1)),
+        near_feet(&player, Vector3::new(2, -1, 1)),
+    );
+    stone_at(target);
+    stone_at(target.offset(Vector3::new(1, 0, 0)));
+    block_at(placed, &Block::AIR);
+    block_at(cancelled, &Block::AIR);
+    on::<BlockPlaceEvent, _>(move |event| {
+        if event.block_position == cancelled {
+            event.set_cancelled(true);
+        }
+    });
+
+    // A placement that goes through sends the slot with its new count, which clears the pipe.
+    use_item_on(&player, &use_on_top(target, 1));
+    assert!(is_stone(placed));
+    assert_eq!(slot_updates_until_ack(&player, &mut peer), [0]);
+
+    use_item_on(
+        &player,
+        &use_on_top(target.offset(Vector3::new(1, 0, 0)), 2),
+    );
+    assert!(!is_stone(cancelled), "the cancel placed the stone");
+    assert_eq!(
+        slot_updates_until_ack(&player, &mut peer),
+        [0],
+        "the cancel re-sends the slot of the hand"
     );
 }
 

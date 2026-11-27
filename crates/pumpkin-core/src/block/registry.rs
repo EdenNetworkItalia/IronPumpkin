@@ -859,6 +859,9 @@ impl BlockRegistry {
             final_block_pos,
             new_state,
         ) {
+            if let Ok(hand) = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0) {
+                player.resync_hand_slot(hand);
+            }
             return Ok(None);
         }
 
