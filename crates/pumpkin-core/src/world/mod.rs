@@ -5013,7 +5013,7 @@ impl World {
                             self,
                             watched.all_chunks_within(),
                         );
-                        player.change_world_chunks(&self.level, &destination);
+                        player.change_world_chunks(&destination);
                         player.living_entity.entity.set_world(destination.clone());
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();

@@ -590,8 +590,22 @@ pub enum SpamType {
     Command,
 }
 
-/// Center chunk and level of the loading ticket a player holds.
-pub type HeldChunkTicket = (Vector2<i32>, i8);
+/// The loading ticket a player holds: the level that holds it, its center chunk and its level.
+/// The ticket names its level, so the cleanup removes it from the right world after a world
+/// change.
+#[derive(Clone)]
+pub struct HeldChunkTicket {
+    pub level: Weak<pumpkin_world::level::Level>,
+    pub center: Vector2<i32>,
+    pub ticket_level: i8,
+}
+
+impl HeldChunkTicket {
+    #[must_use]
+    pub fn is_in(&self, level: &Arc<pumpkin_world::level::Level>) -> bool {
+        std::ptr::eq(self.level.as_ptr(), Arc::as_ptr(level))
+    }
+}
 
 #[repr(C)]
 pub struct Player {
@@ -1466,7 +1480,7 @@ impl Player {
         world.remove_player(self, fire_event).await;
 
         let cylindrical = self.watched_section.load();
-        self.clean_up_chunk_tickets(&world.level);
+        self.clean_up_chunk_tickets();
         if let Ok(mut sender) = self.chunk_sender.lock() {
             sender.reset();
         }
@@ -1524,18 +1538,23 @@ impl Player {
             .add_passenger(vehicle.clone(), self.clone());
     }
 
-    pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
+    /// Removes the loading ticket of the player from the level that holds it.
+    pub fn clean_up_chunk_tickets(&self) {
         let mut held = self
             .held_chunk_ticket
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(ticket) = held.take() else {
+            return;
+        };
+        let Some(level) = ticket.level.upgrade() else {
+            return;
+        };
         let mut lock = level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((center, level)) = held.take() {
-            lock.remove_ticket(center, level);
-        }
+        lock.remove_ticket(ticket.center, ticket.ticket_level);
         lock.send_change();
         drop(lock);
         drop(held);
@@ -1543,16 +1562,14 @@ impl Player {
         level.level_channel.notify();
     }
 
+    /// A gamemode change only changes whether the player loads chunks: vanilla `ChunkMap.move`
+    /// updates the tickets when `skipPlayer` changes. The sent chunks stay as they are.
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
-        crate::world::chunker::update_position(self);
+        crate::world::chunker::update_load_ticket(self);
     }
 
-    pub fn change_world_chunks(
-        &self,
-        old_level: &Arc<pumpkin_world::level::Level>,
-        new_world: &Arc<crate::world::World>,
-    ) {
-        self.clean_up_chunk_tickets(old_level);
+    pub fn change_world_chunks(&self, new_world: &Arc<crate::world::World>) {
+        self.clean_up_chunk_tickets();
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
@@ -4951,7 +4968,7 @@ impl Player {
                     watched.all_chunks_within(),
                 );
 
-                self.change_world_chunks(&current_world.level, &new_world);
+                self.change_world_chunks(&new_world);
                 self.living_entity.entity.set_world(new_world.clone());
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {

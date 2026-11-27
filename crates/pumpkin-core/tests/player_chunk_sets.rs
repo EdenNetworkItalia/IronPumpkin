@@ -58,7 +58,7 @@ fn player(name: &str, view_distance: u8) -> Arc<Player> {
 fn remove(player: &Arc<Player>) {
     let world = world();
     support::RUNTIME.block_on(world.remove_player(player, false));
-    player.clean_up_chunk_tickets(&world.level);
+    player.clean_up_chunk_tickets();
     world.update_active_chunks();
 }
 
@@ -579,8 +579,7 @@ fn the_ticket_cleanup_takes_the_held_ticket_before_chunk_loading() {
     let loading = world.level.chunk_loading.lock().unwrap();
     let cleanup = {
         let player = player.clone();
-        let level = world.level.clone();
-        std::thread::spawn(move || player.clean_up_chunk_tickets(&level))
+        std::thread::spawn(move || player.clean_up_chunk_tickets())
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while player.held_chunk_ticket.try_lock().is_ok() {
@@ -613,10 +612,13 @@ fn spectators_that_disconnect_while_spectators_generate_chunks_changes_do_not_de
             }
         })
     };
+    let center = Arc::new(std::sync::Mutex::new(None));
     {
+        let center = center.clone();
         within(Duration::from_secs(120), "a ticket update deadlocked", move || {
             for i in 0..200 {
                 let player = player(&format!("Leaver{i}"), 10);
+                *center.lock().unwrap() = Some(player.get_entity().chunk_pos.load());
                 assert!(player.set_gamemode(GameMode::Spectator));
                 remove(&player);
             }
@@ -628,4 +630,27 @@ fn spectators_that_disconnect_while_spectators_generate_chunks_changes_do_not_de
         &GameRule::SpectatorsGenerateChunks,
         GameRuleValue::Bool(true),
     );
+    let center = center.lock().unwrap().unwrap();
+    assert!(
+        tickets(&world, center).is_empty(),
+        "a spectator that left keeps a ticket"
+    );
 }
+
+/// A gamemode change that reaches a player after it left its world adds no ticket: nobody
+/// would remove it.
+#[test]
+fn a_gamemode_change_after_the_player_left_adds_no_ticket() {
+    let _serial = support::serial();
+    let world = world();
+    let player = player("LateGamemode", 10);
+    let center = player.get_entity().chunk_pos.load();
+    assert!(player.set_gamemode(GameMode::Spectator));
+    remove(&player);
+    assert!(tickets(&world, center).is_empty());
+
+    assert!(player.set_gamemode(GameMode::Creative));
+
+    assert!(tickets(&world, center).is_empty(), "the late update added a ticket");
+}
+

@@ -362,7 +362,7 @@ fn the_ring_past_the_simulation_distance_of_a_player_is_block_ticking_only() {
     assert!(!entity.contains(&chunk) && !block.contains(&chunk));
 
     support::RUNTIME.block_on(world.remove_player(&player, false));
-    player.clean_up_chunk_tickets(&world.level);
+    player.clean_up_chunk_tickets();
     world.update_active_chunks();
     assert!(
         !world
