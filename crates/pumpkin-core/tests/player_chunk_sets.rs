@@ -837,3 +837,152 @@ fn a_player_that_moved_since_the_last_update_leaves_no_spawning_chunk() {
     );
     remove(&player);
 }
+
+/// The mobs of every natural spawning category in `chunk` (vanilla `MobCategory.MISC` holds
+/// no natural spawn).
+fn mobs_in(world: &World, chunk: Vector2<i32>) -> usize {
+    world
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| {
+            let base = entity.get_entity();
+            base.chunk_pos.load() == chunk
+                && base.entity_type.category != &pumpkin_data::entity::MobCategory::MISC
+        })
+        .count()
+}
+
+/// Runs `attempts` spawning chunk ticks on `chunk` and returns the mobs that appeared in it.
+fn spawn_attempts(world: &Arc<World>, chunk: Vector2<i32>, attempts: usize) -> usize {
+    use pumpkin_data::entity::MobCategory;
+    world.update_active_chunks();
+    let data = world.level.loaded_chunks.get(&chunk).unwrap().clone();
+    let state = world.spawn_state.load_full();
+    let categories = vec![
+        &MobCategory::MONSTER,
+        &MobCategory::CREATURE,
+        &MobCategory::AMBIENT,
+        &MobCategory::AXOLOTLS,
+        &MobCategory::UNDERGROUND_WATER_CREATURE,
+        &MobCategory::WATER_CREATURE,
+        &MobCategory::WATER_AMBIENT,
+    ];
+    let before = mobs_in(world, chunk);
+    for _ in 0..attempts {
+        world.tick_spawning_chunk(chunk, &data, &categories, &state, true);
+    }
+    mobs_in(world, chunk) - before
+}
+
+/// Vanilla `ServerLevel.canSpawnEntitiesInChunk` needs `WorldBorder.isWithinBounds(ChunkPos)`:
+/// both corners of the chunk inside the border. No mob spawns in a chunk outside the border or
+/// across it, and mobs spawn in the same chunk inside it.
+#[test]
+fn no_mob_spawns_in_a_chunk_outside_or_across_the_border() {
+    let _serial = support::serial();
+    let world = world();
+    world.set_time_of_day(18000);
+    let player = player("BorderSpawn", 10);
+    let center = Vector2::new(1000, 1000);
+    teleport(&player, center);
+    // A mob spawns only within 128 blocks of a player, also in height.
+    let entity = player.get_entity();
+    entity.set_pos(Vector3::new(
+        f64::from(center.x * 16 + 8),
+        70.0,
+        f64::from(center.y * 16 + 8),
+    ));
+    let target = center.add_raw(4, 0);
+    wait_until_loaded(&[target]);
+    let set_border = |diameter: f64| {
+        let mut border = world.worldborder.lock().unwrap();
+        border.center_x = f64::from(center.x * 16 + 8);
+        border.center_z = f64::from(center.y * 16 + 8);
+        border.old_diameter = diameter;
+        border.new_diameter = diameter;
+    };
+    // The target spans x from 64 to 80 past the border center.
+    set_border(100.0);
+    let outside = spawn_attempts(&world, target, 30_000);
+    set_border(130.0);
+    let across = spawn_attempts(&world, target, 30_000);
+    set_border(59_999_968.0);
+    let inside = spawn_attempts(&world, target, 30_000);
+
+    assert_eq!(outside, 0, "a mob spawned outside the border");
+    assert_eq!(across, 0, "a mob spawned in a chunk across the border");
+    assert!(inside > 0, "the control spawned nothing");
+    remove(&player);
+}
+
+/// The Chebyshev shortcut of `World::collect_spawning_chunks` gives the set of the vanilla scan
+/// (`ChunkMap.anyPlayerCloseEnoughForSpawningInternal`: a non-spectator player less than 128
+/// blocks from the chunk center), for players at the corners of their chunks, a spectator and
+/// two players.
+#[test]
+fn the_spawning_chunks_match_the_vanilla_128_block_scan() {
+    let _serial = support::serial();
+    let world = world();
+    let centers = [
+        Vector2::new(1300, 0),
+        Vector2::new(1313, 3),
+        Vector2::new(1288, 0),
+    ];
+    let first = player("CornerA", 10);
+    let second = player("CornerB", 10);
+    let spectator = player("CornerSpectator", 10);
+    let players = [&first, &second, &spectator];
+    for (player, center) in players.iter().zip(centers) {
+        teleport(player, center);
+    }
+    assert!(spectator.set_gamemode(GameMode::Spectator));
+    let candidates: Vec<_> = centers[..2]
+        .iter()
+        .flat_map(|center| {
+            (-8..=8).flat_map(move |dx| (-8..=8).map(move |dz| center.add_raw(dx, dz)))
+        })
+        .collect();
+    wait_until_loaded(&candidates);
+
+    for (offset_x, offset_z) in [
+        (0.001, 0.001),
+        (15.999, 15.999),
+        (0.001, 15.999),
+        (15.999, 0.001),
+        (8.0, 8.0),
+    ] {
+        for (player, center) in players.iter().zip(centers) {
+            player.get_entity().set_pos(Vector3::new(
+                f64::from(center.x * 16) + offset_x,
+                200.0,
+                f64::from(center.y * 16) + offset_z,
+            ));
+        }
+        world.update_active_chunks();
+        let mut spawning: Vec<_> = world
+            .collect_spawning_chunks()
+            .into_iter()
+            .map(|(pos, _)| pos)
+            .collect();
+        spawning.sort_unstable_by_key(|pos| (pos.x, pos.y));
+        let positions = [first.get_entity().pos.load(), second.get_entity().pos.load()];
+        let mut scan: Vec<_> = candidates
+            .iter()
+            .copied()
+            .filter(|pos| {
+                positions.iter().any(|player| {
+                    let dx = f64::from(pos.x * 16 + 8) - player.x;
+                    let dz = f64::from(pos.y * 16 + 8) - player.z;
+                    dx * dx + dz * dz < 16384.0
+                })
+            })
+            .collect();
+        scan.sort_unstable_by_key(|pos| (pos.x, pos.y));
+        scan.dedup();
+        assert_eq!(spawning, scan, "offset {offset_x} {offset_z}");
+    }
+    for player in players {
+        remove(player);
+    }
+}
