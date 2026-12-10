@@ -262,13 +262,16 @@ pub struct BasicConfiguration {
     #[toml(default = Self::default().favicon_path)]
     pub favicon_path: Option<String>,
     /// Whether the server status sends `isModded`, so `NeoForge` clients mark the server as modded.
+    #[toml(default = Self::default().advertise_modded)]
     pub advertise_modded: bool,
     /// Whether the configuration phase starts with the `NeoForge` channel probe, which detects
     /// `NeoForge` clients and negotiates their channels. Vanilla clients see five extra packets
     /// before the brand. A loaded client-required native mod turns it on.
+    #[toml(default = Self::default().detect_neoforge_clients)]
     pub detect_neoforge_clients: bool,
     /// How often, in ticks, the server checks the config files of native mods in `config/` and
     /// reloads the files that changed. 0 turns the check off.
+    #[toml(default = Self::default().mod_config_reload_ticks)]
     pub mod_config_reload_ticks: u32,
     /// The default level name
     #[toml(default = Self::default().default_level_name)]

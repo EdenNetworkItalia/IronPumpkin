@@ -95,7 +95,10 @@ interval_secs = 600
         anvil.compression.algorithm,
         pumpkin_config::chunk::Compression::ZLib
     ));
-    assert!(config.telemetry.enabled);
+    assert_eq!(
+        config.telemetry.enabled,
+        pumpkin_config::telemetry::TelemetryConfig::default().enabled
+    );
     assert_eq!(config.telemetry.interval_secs, 600);
     assert_eq!(unchanged, source);
     Ok(())
