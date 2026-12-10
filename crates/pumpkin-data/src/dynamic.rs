@@ -956,7 +956,8 @@ impl ContentBuilder {
                     ),
                 };
                 states.push(BlockState {
-                    id: BlockStateId::new_unchecked(id),
+                    // SAFETY: `id` is the custom state this loop builds.
+                    id: unsafe { BlockStateId::new_unchecked(id) },
                     state_flags: (flags.state_flags & !crate::block_state::IS_WATERLOGGED)
                         | if waterlogged {
                             crate::block_state::IS_WATERLOGGED

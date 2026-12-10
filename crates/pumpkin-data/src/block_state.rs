@@ -307,7 +307,7 @@ impl BlockStateId {
     }
 
     /// # Safety
-    /// `inner < STATE_COUNT`.
+    /// `inner < STATE_COUNT`, or `inner` is a custom state that the registry builds or installed.
     #[inline]
     #[must_use]
     pub(crate) const unsafe fn new_unchecked(inner: u16) -> Self {
@@ -328,11 +328,6 @@ impl BlockStateId {
             return Some(Self(inner));
         }
         None
-    }
-
-    /// The registry calls this while it builds the custom tables, before they are installed.
-    pub(crate) const fn new_unchecked(inner: u16) -> Self {
-        Self(inner)
     }
 
     #[inline(always)]
