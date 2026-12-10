@@ -72,7 +72,7 @@ impl ClientPacket for CGameTestRelativePos {
     fn write_packet_data(
         &self,
         mut write: impl std::io::Write,
-        version: &JavaMinecraftVersion,
+        version: &crate::EncodingKey,
     ) -> Result<(), WritingError> {
         write.write_block_pos(&self.absolute_pos, version)?;
         write.write_block_pos(&self.relative_pos, version)?;
@@ -98,7 +98,7 @@ mod tests {
         let version = JavaMinecraftVersion::V_26_3;
         let packet = CGameTestRelativePos::new(BlockPos::new(1, 2, 3), BlockPos::new(4, 5, 6));
         let mut bytes = Vec::new();
-        packet.write_packet_data(&mut bytes, &version)?;
+        packet.write_packet_data(&mut bytes, &version.into())?;
         assert_eq!(bytes, [0, 0, 0, 64, 0, 0, 48, 2, 0, 0, 1, 0, 0, 0, 96, 5]);
         let decoded = CGameTestRelativePos::read(&mut bytes.as_slice(), &version)?;
         assert_eq!(decoded.absolute_pos, packet.absolute_pos);

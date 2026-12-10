@@ -4,7 +4,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     events::{
-        ToFromWasmEvent, cleanup_event, consume_world, from_wasm_block_name,
+        ToFromWasmEvent, cleanup_event, consume_player, consume_world, from_wasm_block_name,
         from_wasm_block_position, to_wasm_block_name, to_wasm_block_position,
     },
     pumpkin::plugin::event::{

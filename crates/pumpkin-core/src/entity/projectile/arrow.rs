@@ -366,6 +366,7 @@ impl ArrowEntity {
             ambient: false,
             show_particles: true,
             show_icon: true,
+            hidden_effect: None,
         });
         item_stack.set_data_component(contents);
     }

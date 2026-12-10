@@ -250,7 +250,7 @@ impl ClientPlatform {
     pub fn negotiated_state(&self) -> &NegotiatedState {
         match self {
             Self::Java(java) => java.negotiated_state(),
-            Self::Bedrock(_) => &NOT_NEGOTIATED,
+            Self::Bedrock(_) | Self::SimulatedPlayer(_) => &NOT_NEGOTIATED,
         }
     }
 

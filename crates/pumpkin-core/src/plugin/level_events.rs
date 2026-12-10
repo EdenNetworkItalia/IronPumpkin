@@ -64,7 +64,7 @@ pub fn block_break(
         } else {
             0
         };
-        BlockBreakEvent::new(cause.cloned(), block, state, *pos, exp, drop)
+        BlockBreakEvent::new(world.clone(), cause.cloned(), block, state, *pos, exp, drop)
     }) else {
         return Some((drop, None));
     };

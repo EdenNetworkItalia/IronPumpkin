@@ -332,10 +332,10 @@ fn observe_harvest(
         Arc::new(Listener({
             let observations = observations.clone();
             move |event: &mut GenericGameEvent| {
-                if event.position != pos.to_centered_f64() {
+                if event.position() != pos.to_centered_f64() {
                     return;
                 }
-                let kind = GameEvent::from_name(&event.event_key);
+                let kind = GameEvent::from_name(event.event_key());
                 if matches!(kind, Some(GameEvent::BlockPlace | GameEvent::BlockDestroy)) {
                     lock(&observations.stages).push(kind);
                 }

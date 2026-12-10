@@ -1393,6 +1393,7 @@ static TEST_SPAWNER: Spawner = Spawner {
     r#type: "minecraft:enderman",
     min_count: 1,
     max_count: 1,
+    weight: 1,
 };
 
 /// `LevelEvent.PotentialSpawns` (`LevelEventPotentialSpawns`) fires when the natural spawner picks

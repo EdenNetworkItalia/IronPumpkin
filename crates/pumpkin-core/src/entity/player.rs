@@ -3283,12 +3283,13 @@ impl Player {
         let world = self.world();
         for pos in resync {
             if let Some(block_entity) = world.get_block_entity(&pos)
+                && let Some(type_id) = block_entity.get_id()
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                 client.try_send_packet(&CBlockEntityData::new(
                     pos,
-                    VarInt(block_entity.get_id() as i32),
+                    VarInt(i32::from(type_id)),
                     bytes.as_ref().into(),
                 ));
             }
@@ -9550,7 +9551,9 @@ impl InventoryPlayer for Player {
     fn content_ids(&self) -> pumpkin_data::dynamic::ContentIds {
         match self.client.as_ref() {
             ClientPlatform::Java(java) => java.encoding_key().content_ids(),
-            ClientPlatform::Bedrock(_) => pumpkin_data::dynamic::ContentIds::Real,
+            ClientPlatform::Bedrock(_) | ClientPlatform::SimulatedPlayer(_) => {
+                pumpkin_data::dynamic::ContentIds::Real
+            }
         }
     }
 

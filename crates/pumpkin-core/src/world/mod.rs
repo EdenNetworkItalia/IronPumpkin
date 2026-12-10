@@ -10402,7 +10402,7 @@ mod tests {
         nbt
     }
 
-    fn saved_block_entity(world: &World, pos: BlockPos) -> Option<NbtCompound> {
+    fn saved_block_entity(world: &super::World, pos: BlockPos) -> Option<NbtCompound> {
         world
             .level
             .read_chunk_sync(&pos.chunk_position(), |chunk| {

@@ -135,7 +135,7 @@ mod tests {
         crate::ClientPacket::write_packet_data(
             &packet,
             &mut encoded,
-            &JavaMinecraftVersion::V_26_3,
+            &JavaMinecraftVersion::V_26_3.into(),
         )?;
 
         let mut payload = encoded.as_slice();

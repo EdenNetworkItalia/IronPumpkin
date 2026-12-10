@@ -72,6 +72,7 @@ pub trait SpawnRuleLevel: BlockAccessor {
                 &bounding_box,
                 pos,
                 self.get_block_state(&pos),
+                None,
                 false,
                 |_| (),
             )

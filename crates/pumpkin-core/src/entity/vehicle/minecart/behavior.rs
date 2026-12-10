@@ -279,9 +279,7 @@ impl AbstractMinecart {
         world.emit_game_event_with_context(
             GameEvent::EntityMount.name(),
             entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(passenger.as_ref()),
-            },
+            &GameEventContext::of_entity(Some(passenger.as_ref())),
         );
         if passenger.get_mob().is_some() {
             rider.drop_leash();

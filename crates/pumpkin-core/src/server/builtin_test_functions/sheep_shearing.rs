@@ -22,7 +22,7 @@ use crate::{
         },
     },
     server::{Server, server_test_manager::server_world},
-    world::loot::{DynamicLootTable, LootTableHandle},
+    world::loot::{DynamicLootTable, LootTableHandle, LootTableRef},
 };
 
 const SHEARING_LOOT_TABLE: &str = "minecraft:shearing/sheep/red";
@@ -114,7 +114,10 @@ pub(super) async fn test_shearing_tool_loot_and_item_events(
     )
     .ok_or_else(|| GameTestError::World("Invalid shearing loot fixture".to_string()))?;
     let previous = match server.datapack_manager.get_loot_table(SHEARING_LOOT_TABLE) {
-        Some(LootTableHandle::Dynamic(table)) => Some(table),
+        Some(LootTableHandle {
+            table: LootTableRef::Dynamic(table),
+            ..
+        }) => Some(table),
         _ => None,
     };
     server

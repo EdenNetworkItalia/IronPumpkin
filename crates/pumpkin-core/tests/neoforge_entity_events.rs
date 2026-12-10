@@ -630,10 +630,10 @@ fn change_a_settable_field_mob_spawn_event_spawn_placement_check() {
 
     let passes = check_spawn_rules(
         &EntityType::ZOMBIE,
-        &support::world(),
-        EntitySpawnReason::Natural,
+        support::world().as_ref(),
         &pos,
         false,
+        EntitySpawnReason::Natural,
     );
 
     // The handler turns the result of the spawn rules around.
@@ -723,6 +723,7 @@ static PIG_PACK: Spawner = Spawner {
     r#type: "minecraft:pig",
     min_count: 4,
     max_count: 4,
+    weight: 1,
 };
 
 /// `SpawnClusterSizeEvent` fires after each natural spawn of a pack with the limit of the

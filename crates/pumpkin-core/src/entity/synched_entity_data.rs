@@ -301,13 +301,13 @@ mod test {
 
         assert!(!data.set(PLAYER_MODE_CUSTOMISATION, 3u8));
         assert!(
-            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3)
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3.into())
                 .is_none()
         );
 
         data.set_forced(PLAYER_MODE_CUSTOMISATION, 3u8);
         assert!(
-            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3)
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3.into())
                 .is_some()
         );
     }

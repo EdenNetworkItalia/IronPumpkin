@@ -32,7 +32,7 @@ use pumpkin_world::world_info::{
     feature_flags,
 };
 use std::sync::{Arc, RwLock};
-use tracing::info;
+use tracing::{info, warn};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::registry::RegistryEntryData;

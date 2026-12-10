@@ -557,7 +557,7 @@ impl Mob for FoxEntity {
                     consumable
                         .effects
                         .iter()
-                        .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly(_)))
+                        .any(|effect| matches!(effect, ConsumeEffect::TeleportRandomly { .. }))
                 })
     }
 
@@ -1014,7 +1014,7 @@ mod tests {
         let baseline = fox
             .get_entity()
             .synched_data
-            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3);
+            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into());
         assert_eq!(
             baseline.as_deref(),
             Some(&[15u8, 0, 8, 255][..]),
@@ -1040,7 +1040,7 @@ mod tests {
         let packed = fox
             .get_entity()
             .synched_data
-            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3);
+            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into());
         assert_ne!(packed, baseline, "trusted UUIDs must sync to tracked data");
 
         fox.set_variant(FoxVariant::Snow);
@@ -1062,7 +1062,7 @@ mod tests {
             restored
                 .get_entity()
                 .synched_data
-                .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3)
+                .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into())
                 .is_some()
         );
 

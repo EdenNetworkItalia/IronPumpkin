@@ -1180,17 +1180,12 @@ impl FoxEatBerriesGoal {
             world.drop_stack(&pos, ItemStack::new(count as u8, &Item::SWEET_BERRIES));
         }
         mob.play_entity_sound(Sound::BlockSweetBerryBushPickBerries, 1.0, 1.0);
-        world.set_block_state(
-            &pos,
-            props.to_state_id(&Block::SWEET_BERRY_BUSH),
-            BlockFlags::NOTIFY_LISTENERS,
-        );
+        let new_state = props.to_state_id(&Block::SWEET_BERRY_BUSH);
+        world.set_block_state(&pos, new_state, BlockFlags::NOTIFY_LISTENERS);
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             pos.to_centered_f64(),
-            &GameEventContext {
-                source_entity: Some(mob.get_entity()),
-            },
+            &GameEventContext::of_entity_state(Some(mob.get_entity()), new_state),
         );
     }
 

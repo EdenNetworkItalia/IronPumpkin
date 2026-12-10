@@ -1141,7 +1141,7 @@ impl Level {
             else {
                 return Box::new([]);
             };
-            let references = crate::ProtoChunk::structure_references_in_chunk(
+            let (references, _) = crate::ProtoChunk::structure_references_in_chunk(
                 noise_gen,
                 chunk.x,
                 chunk.z,

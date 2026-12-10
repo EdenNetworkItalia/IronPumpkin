@@ -387,7 +387,7 @@ impl SimulatedPlayer {
         if let Some(server) = self.server.upgrade() {
             server.disconnect_simulated_player(&self.player).await
         } else {
-            self.player.remove().await;
+            self.player.remove(true).await;
             Ok(())
         }
     }

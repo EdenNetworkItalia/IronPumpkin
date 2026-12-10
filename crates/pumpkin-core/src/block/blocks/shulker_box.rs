@@ -137,7 +137,7 @@ impl ShulkerBoxBlock {
             .to_block_direction();
         let lid_open_bounding_box = Self::lid_open_bounding_box(position, facing);
 
-        world.no_block_collision(lid_open_bounding_box)
+        world.no_block_collision(None, lid_open_bounding_box)
             && world.no_entity_collision(None, lid_open_bounding_box)
     }
 
