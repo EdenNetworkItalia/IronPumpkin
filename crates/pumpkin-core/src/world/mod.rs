@@ -230,11 +230,7 @@ fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Opti
     crate::block::entities::chest_like_block_entity::build_chest_actor(position, state_id, None)
 }
 
-fn tick_entity(
-    entity: &Arc<dyn EntityBase>,
-    server: &Arc<Server>,
-    tick_events: TickEventHandlers,
-) {
+fn tick_entity(entity: &Arc<dyn EntityBase>, server: &Arc<Server>, tick_events: TickEventHandlers) {
     let base = entity.get_entity();
     // `NeoForge` fires `EntityTickEvent.Pre` before `commonTick` (the age) in
     // `ServerLevel.tickNonPassenger`, but a rider runs `commonTick` and the motion
@@ -5706,7 +5702,8 @@ impl World {
         let listens = self.server.upgrade().is_some_and(|server| {
             server
                 .plugin_manager
-                .has_handlers::<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>()
+                .has_handlers::<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>(
+                )
         });
         loop {
             let fired = if listens {

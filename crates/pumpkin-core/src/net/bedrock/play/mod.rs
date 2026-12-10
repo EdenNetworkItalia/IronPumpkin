@@ -66,8 +66,7 @@ use crate::{
     },
     net::{DisconnectReason, bedrock::BedrockClient},
     plugin::player::{
-        item_held::PlayerItemHeldEvent,
-        player_chat::PlayerChatEvent,
+        item_held::PlayerItemHeldEvent, player_chat::PlayerChatEvent,
         player_command_preprocess::PlayerCommandPreprocessEvent,
         player_interact_entity_event::PlayerInteractEntityEvent,
         player_interact_event::PlayerInteractEvent,

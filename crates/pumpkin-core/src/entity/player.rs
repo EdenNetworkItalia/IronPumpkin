@@ -8008,8 +8008,8 @@ impl Player {
             == pumpkin_inventory::lectern_screen_handler::LecternScreenHandler::TAKE_BOOK_BUTTON_ID
             && let Some(lectern) = screen_handler
                 .as_any()
-                .downcast_ref::<pumpkin_inventory::lectern_screen_handler::LecternScreenHandler>()
-        {
+                .downcast_ref::<pumpkin_inventory::lectern_screen_handler::LecternScreenHandler>(
+            ) {
             let book = lectern.current_book();
             if book.is_empty() {
                 return;

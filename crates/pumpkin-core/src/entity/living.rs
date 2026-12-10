@@ -4926,7 +4926,8 @@ impl LivingEntity {
         }
         // NeoForge fires `LivingKnockBackEvent` in `LivingEntity.knockback`, which a mob override
         // replaces.
-        let Some((strength, x, z)) = crate::plugin::living_events::knockback(caller, strength, x, z)
+        let Some((strength, x, z)) =
+            crate::plugin::living_events::knockback(caller, strength, x, z)
         else {
             return;
         };

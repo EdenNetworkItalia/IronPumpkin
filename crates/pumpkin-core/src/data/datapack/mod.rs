@@ -3754,7 +3754,11 @@ mod tests {
             )
             .expect("write");
             std::fs::write(
-                world.path().join("datapacks").join(pack).join("pack.mcmeta"),
+                world
+                    .path()
+                    .join("datapacks")
+                    .join(pack)
+                    .join("pack.mcmeta"),
                 r#"{"pack":{"description":""}}"#,
             )
             .expect("write");

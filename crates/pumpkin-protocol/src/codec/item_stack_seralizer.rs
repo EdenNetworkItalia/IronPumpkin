@@ -1784,7 +1784,8 @@ mod tests {
             assert_eq!(back.0.patch.len(), 10, "{version}");
             assert_eq!(back.0.item_count, 7, "{version}");
             let mut rewritten = Vec::new();
-            back.write_with_version(&mut rewritten, &version.into()).unwrap();
+            back.write_with_version(&mut rewritten, &version.into())
+                .unwrap();
             assert_eq!(rewritten, written, "{version}");
 
             let mut written = Vec::new();
@@ -1968,7 +1969,9 @@ mod tests {
         for version in COMPONENT_VERSIONS {
             let mut bytes = Vec::new();
             assert!(
-                serializer.write_with_version(&mut bytes, &version.into()).is_err(),
+                serializer
+                    .write_with_version(&mut bytes, &version.into())
+                    .is_err(),
                 "{version}"
             );
 

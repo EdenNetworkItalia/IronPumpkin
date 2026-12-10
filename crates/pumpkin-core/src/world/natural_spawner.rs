@@ -715,7 +715,10 @@ pub fn spawn_mobs_for_chunk_generation(
                             world,
                             EntitySpawnReason::ChunkGeneration,
                             None,
-                            || mob.check_spawn_rules(&region) && mob.check_spawn_obstruction(&region),
+                            || {
+                                mob.check_spawn_rules(&region)
+                                    && mob.check_spawn_obstruction(&region)
+                            },
                         )
                     }) {
                         group_data = finalize_spawn(

@@ -116,9 +116,7 @@ impl QueuedEvent {
     pub fn write<E: Payload + 'static>(&mut self) -> Option<&mut E> {
         match &mut self.0 {
             QueuedEventInner::ReadOnly(_) => None,
-            QueuedEventInner::ReadWrite(guard) => {
-                <dyn Payload>::downcast_mut(guard.payload_mut()?)
-            }
+            QueuedEventInner::ReadWrite(guard) => <dyn Payload>::downcast_mut(guard.payload_mut()?),
         }
     }
 
@@ -2479,8 +2477,11 @@ impl PluginManager {
     /// Returns the event after blocking handlers and notifications have finished.
     pub async fn fire<E: Payload + 'static>(&self, server: &Arc<Server>, event: E) -> E {
         let snapshot = self.handlers.load();
-        if !dispatch::has_handlers_in(&snapshot, E::get_name_static(), E::get_parent_names_static())
-        {
+        if !dispatch::has_handlers_in(
+            &snapshot,
+            E::get_name_static(),
+            E::get_parent_names_static(),
+        ) {
             return event;
         }
         Self::dispatch_event(server, event, &snapshot, false).await
