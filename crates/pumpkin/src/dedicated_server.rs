@@ -4,7 +4,7 @@ use std::{
     time::Instant,
 };
 
-use pumpkin::DedicatedServerOptions;
+use crate::DedicatedServerOptions;
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,

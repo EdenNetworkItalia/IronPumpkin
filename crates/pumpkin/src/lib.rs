@@ -1,3 +1,17 @@
+#![deny(clippy::unwrap_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+// Don't warn on event sending macros
+#![recursion_limit = "512"]
+
+#[cfg(target_os = "wasi")]
+compile_error!("Compiling for WASI targets is not supported!");
+
+mod dedicated_server;
+mod entry;
+mod game_test_server;
+
+pub use entry::run;
+
 use std::path::PathBuf;
 
 use clap::Parser;
