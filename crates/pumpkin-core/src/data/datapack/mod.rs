@@ -315,26 +315,6 @@ impl DatapackManager {
         );
     }
 
-    /// [`Self::load_all`] that also collects the dimension definitions of the data packs, for the
-    /// start of the server. Without the hooks of [`Self::load_all_hooked`].
-    pub(crate) fn load_all_with_dimensions(
-        &self,
-        world_path: &Path,
-        enabled_packs: &[String],
-        recipe_manager: &RecipeManager,
-        dimension_definitions: Option<&mut HashMap<String, serde_json::Value>>,
-    ) {
-        self.load_all_hooked_with_dimensions(
-            world_path,
-            enabled_packs,
-            recipe_manager,
-            mod_packs::mod_data_packs(),
-            Path::new(mod_packs::MOD_DATA_DIR),
-            |_| {},
-            dimension_definitions,
-        );
-    }
-
     /// [`Self::load_all_hooked`] that also collects the dimension definitions of the data packs
     /// into `dimension_definitions`.
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]

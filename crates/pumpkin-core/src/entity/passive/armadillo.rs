@@ -237,7 +237,6 @@ impl ArmadilloEntity {
         }
         let entity = self.get_entity();
         let world = entity.world.load();
-        let pos = entity.pos.load();
         if let Some(table) = world.get_loot_table(ARMADILLO_BRUSH_LOOT_TABLE) {
             let params = crate::world::loot::LootContextParameters::entity_interact(
                 &world,
