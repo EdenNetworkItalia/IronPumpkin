@@ -36,7 +36,10 @@ use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 #[cfg(feature = "item")]
 use pumpkin_util::text::hover::HoverEvent;
 
-use crate::block_properties::{BlockProperties, BlockProperty, COLLISION_SHAPES, Property};
+use crate::block_properties::{
+    BlockProperties, BlockProperty, COLLISION_SHAPES, Property, PropertyKey,
+};
+use crate::blocks::PropertySlot;
 #[cfg(feature = "entity_type")]
 use crate::entity_type::EntityType;
 #[cfg(feature = "item")]
@@ -997,6 +1000,7 @@ impl ContentBuilder {
                     item_id,
                     default_state: &block_states[block.default_index],
                     states: block_states,
+                    property_slots: typed_property_slots(&block.properties),
                     ..block.display.to_block().clone()
                 }
             })
@@ -1224,6 +1228,36 @@ fn state_has_value(
         rest /= len;
     }
     false
+}
+
+/// The typed slots of a custom block, laid out like its own states. A property without a
+/// [`Property`] variant for each value gets no slot, so the typed paths leave it alone.
+fn typed_property_slots(properties: &[BlockPropertyDefinition]) -> &'static [PropertySlot] {
+    let mut slots = Vec::new();
+    let mut stride: usize = 1;
+    for property in properties.iter().rev() {
+        let typed = PropertyKey::from_str(&property.name).and_then(|key| {
+            let values: Option<Vec<Property>> = property
+                .values
+                .iter()
+                .map(|value| Property::from_key_value_str(key, value))
+                .collect();
+            let values = values?;
+            let distinct = (1..values.len())
+                .all(|i| !values[..i].iter().any(|v| v.matches_property(values[i])));
+            Some((key, values)).filter(|_| distinct)
+        });
+        if let (Some((key, values)), Ok(stride)) = (typed, u16::try_from(stride)) {
+            slots.push(PropertySlot {
+                key,
+                stride,
+                values: Box::leak(values.into_boxed_slice()),
+            });
+        }
+        stride = stride.saturating_mul(property.values.len());
+    }
+    slots.reverse();
+    Box::leak(slots.into_boxed_slice())
 }
 
 fn leak_properties(properties: Vec<BlockPropertyDefinition>) -> &'static [BlockProperty] {
