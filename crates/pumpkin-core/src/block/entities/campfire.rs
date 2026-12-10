@@ -145,7 +145,7 @@ impl BlockEntity for CampfireBlockEntity {
                     stack.clone(),
                     result.clone(),
                 );
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     continue;
                 }
@@ -283,7 +283,7 @@ impl CampfireBlockEntity {
                     slot as u8,
                     total,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return None;
             }

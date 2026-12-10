@@ -276,6 +276,11 @@ fn replace_entity_slots(
                     .put(&eq, item_stack.clone());
                 living.send_equipment_changes(&[(eq, item_stack.clone())]);
                 used_items.push(item_stack);
+            } else if entity
+                .get_mob()
+                .is_some_and(|mob| mob.set_inventory_slot(mojang_slot, item_stack.clone()))
+            {
+                used_items.push(item_stack);
             }
         }
     }
@@ -440,13 +445,7 @@ impl CommandExecutor for LootExecutor {
                             this_entity: Some(entity.as_ref()),
                             killer_entity: killer.as_deref(),
                             direct_killer_entity: killer.as_deref(),
-                            is_on_fire: Some(
-                                entity
-                                    .get_entity()
-                                    .fire_ticks
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                    > 0,
-                            ),
+                            is_on_fire: Some(entity.is_on_fire()),
                             ..params.clone()
                         };
                         drops.extend(crate::world::loot::roll_loot(&loot_table, 0, &params));

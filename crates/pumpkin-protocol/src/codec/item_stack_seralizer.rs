@@ -21,6 +21,10 @@ use std::io::Cursor;
 #[derive(Clone)]
 pub struct ItemStackSerializer<'a>(pub Cow<'a, ItemStack>);
 
+/// Upper bound on the number of entries in a component patch. The readers reject
+/// a longer patch, and the item stack writers refuse to emit one.
+const MAX_COMPONENTS: i32 = 256;
+
 /// The added and removed entry counts of a `DataComponentPatch`.
 pub(crate) fn item_component_counts(
     stack: &ItemStack,
@@ -33,11 +37,18 @@ pub(crate) fn item_component_counts(
         .count();
     let added = stack.patch.len() - removed + custom_components(stack, ids).len();
     let count = |count: usize| {
-        i32::try_from(count)
-            .map(VarInt)
-            .map_err(|_| WritingError::Message("Too many item components".into()))
+        i32::try_from(count).map_err(|_| WritingError::Message("Item stack patch is too large".into()))
     };
-    Ok((count(added)?, count(removed)?))
+    let (to_add, to_remove) = (count(added)?, count(removed)?);
+
+    let total = to_add.saturating_add(to_remove);
+    if total > MAX_COMPONENTS {
+        return Err(WritingError::Message(format!(
+            "Item stack patch names {total} components, more than the {MAX_COMPONENTS} a reader accepts"
+        )));
+    }
+
+    Ok((VarInt(to_add), VarInt(to_remove)))
 }
 
 /// The entries of a decoded `DataComponentPatch`. Vanilla decodes a patch into a map, so a
@@ -421,8 +432,6 @@ impl ItemStackSerializer<'_> {
     pub fn read(
         read: &mut impl NetworkReadExt,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
-        const MAX_COMPONENTS: i32 = 256;
-
         let item_count = read.get_var_int()?;
         if item_count.0 <= 0 {
             return Ok(ItemStackSerializer(Cow::Borrowed(ItemStack::EMPTY)));
@@ -578,8 +587,6 @@ impl ItemStackSerializer<'_> {
         read: &mut impl NetworkReadExt,
         _version: &JavaMinecraftVersion,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
-        const MAX_COMPONENTS: i32 = 256;
-
         let _nesting = enter_item_nesting()?;
         let raw_item_id = read.get_var_int()?;
         let item_count = read.get_var_int()?;
@@ -656,8 +663,6 @@ impl ItemStackSerializer<'_> {
     pub fn read_length_prefixed_optional(
         read: &mut impl NetworkReadExt,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
-        const MAX_COMPONENTS: i32 = 256;
-
         let item_count = read.get_var_int()?;
         if item_count.0 <= 0 {
             return Ok(ItemStackSerializer(Cow::Borrowed(ItemStack::EMPTY)));
@@ -863,8 +868,6 @@ pub struct ItemComponentHash {
 
 impl ItemComponentHash {
     pub fn read(read: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        const MAX_COMPONENTS: i32 = 256;
-
         let added_length = read.get_var_int()?;
         if added_length.0 < 0 || added_length.0 > MAX_COMPONENTS {
             return Err(ReadingError::Message("added_length out of bounds".into()));
@@ -1048,7 +1051,10 @@ impl From<Option<ItemStack>> for ItemStackOptionalTemplateSerializer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pumpkin_data::data_component_impl::PotDecorationsImpl;
+    use pumpkin_data::data_component_impl::{
+        DamageImpl, ItemModelImpl, MaxDamageImpl, MaxStackSizeImpl, PotDecorationsImpl,
+        RepairCostImpl, UnbreakableImpl,
+    };
 
     /// `HashOps.createString`: the tag, the UTF-16 length and the UTF-16 code units.
     fn string_hash(value: &str) -> u32 {
@@ -1655,5 +1661,453 @@ mod tests {
         let decoded = deserialize(DataComponent::Consumable, &mut bytes.as_slice()).unwrap();
         let decoded = decoded.as_any().downcast_ref::<ConsumableImpl>().unwrap();
         assert_eq!(decoded.effects, consumable.effects);
+    }
+
+    /// The versions whose item stack encoding carries a component patch.
+    const COMPONENT_VERSIONS: [JavaMinecraftVersion; 5] = [
+        JavaMinecraftVersion::V_1_20_5,
+        JavaMinecraftVersion::V_1_21_4,
+        JavaMinecraftVersion::V_1_21_5,
+        JavaMinecraftVersion::V_26_1,
+        JavaMinecraftVersion::V_26_3,
+    ];
+
+    fn component_body(id: DataComponent, value: &dyn DataComponentImpl) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        serialize(id, value, &mut bytes, ContentIds::Display).unwrap();
+        bytes
+    }
+
+    fn write_patch(bytes: &mut Vec<u8>, added: &[(i32, Vec<u8>)], removed: &[i32], prefixed: bool) {
+        bytes.put_var_int(&VarInt(added.len() as i32)).unwrap();
+        bytes.put_var_int(&VarInt(removed.len() as i32)).unwrap();
+        for (id, body) in added {
+            bytes.put_var_int(&VarInt(*id)).unwrap();
+            if prefixed {
+                bytes.put_var_int(&VarInt(body.len() as i32)).unwrap();
+            }
+            bytes.write_slice(body).unwrap();
+        }
+        for id in removed {
+            bytes.put_var_int(&VarInt(*id)).unwrap();
+        }
+    }
+
+    /// Builds the 1.20.5+ encoding from raw wire values, so a test can use counts
+    /// and ids the writer would never produce.
+    fn stack_bytes(count: i32, item_id: u16, added: &[(i32, Vec<u8>)], removed: &[i32]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.put_var_int(&VarInt(count)).unwrap();
+        bytes.put_var_int(&VarInt::from(item_id)).unwrap();
+        write_patch(&mut bytes, added, removed, false);
+        bytes
+    }
+
+    /// The 1.21.5+ shape, where every added component carries its own length.
+    fn length_prefixed_stack_bytes(
+        count: i32,
+        item_id: u16,
+        added: &[(i32, Vec<u8>)],
+        removed: &[i32],
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.put_var_int(&VarInt(count)).unwrap();
+        bytes.put_var_int(&VarInt::from(item_id)).unwrap();
+        write_patch(&mut bytes, added, removed, true);
+        bytes
+    }
+
+    /// The 26.1+ template shape, which leads with the item id instead of the count.
+    fn template_bytes(
+        item_id: u16,
+        count: i32,
+        added: &[(i32, Vec<u8>)],
+        removed: &[i32],
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.put_var_int(&VarInt::from(item_id)).unwrap();
+        bytes.put_var_int(&VarInt(count)).unwrap();
+        write_patch(&mut bytes, added, removed, false);
+        bytes
+    }
+
+    fn sword_with_ten_components() -> ItemStack {
+        ItemStack::new_with_component(
+            7,
+            &Item::DIAMOND_SWORD,
+            vec![
+                (
+                    DataComponent::MaxStackSize,
+                    Some(MaxStackSizeImpl { size: 1 }.to_dyn()),
+                ),
+                (
+                    DataComponent::Damage,
+                    Some(DamageImpl { damage: 42 }.to_dyn()),
+                ),
+                (
+                    DataComponent::RepairCost,
+                    Some(RepairCostImpl { cost: 3 }.to_dyn()),
+                ),
+                (DataComponent::Unbreakable, Some(UnbreakableImpl.to_dyn())),
+                (
+                    DataComponent::ItemModel,
+                    Some(
+                        ItemModelImpl {
+                            id: Cow::Borrowed("minecraft:diamond_sword"),
+                        }
+                        .to_dyn(),
+                    ),
+                ),
+                (DataComponent::Lore, None),
+                (DataComponent::Rarity, None),
+                (DataComponent::Enchantments, None),
+                (DataComponent::CustomName, None),
+                (DataComponent::MaxDamage, None),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_patch_round_trips_through_every_item_stack_encoding() {
+        let serializer = ItemStackSerializer::from(sword_with_ten_components());
+
+        for version in COMPONENT_VERSIONS {
+            let mut written = Vec::new();
+            serializer
+                .write_with_version(&mut written, &version.into())
+                .unwrap();
+            let mut rest = written.as_slice();
+            let back = ItemStackSerializer::read_with_version(&mut rest, &version).unwrap();
+            assert!(rest.is_empty(), "{version}");
+            assert_eq!(back.0.patch.len(), 10, "{version}");
+            assert_eq!(back.0.item_count, 7, "{version}");
+            let mut rewritten = Vec::new();
+            back.write_with_version(&mut rewritten, &version.into()).unwrap();
+            assert_eq!(rewritten, written, "{version}");
+
+            let mut written = Vec::new();
+            serializer
+                .write_untrusted_with_version(&mut written, &version.into())
+                .unwrap();
+            let mut rest = written.as_slice();
+            let back =
+                ItemStackSerializer::read_untrusted_with_version(&mut rest, &version).unwrap();
+            assert!(rest.is_empty(), "{version}");
+            assert_eq!(back.0.patch.len(), 10, "{version}");
+            let mut rewritten = Vec::new();
+            back.write_untrusted_with_version(&mut rewritten, &version.into())
+                .unwrap();
+            assert_eq!(rewritten, written, "{version}");
+
+            let mut written = Vec::new();
+            serializer
+                .write_template_with_version(&mut written, &version.into())
+                .unwrap();
+            let mut rest = written.as_slice();
+            let back =
+                ItemStackSerializer::read_template_with_version(&mut rest, &version).unwrap();
+            assert!(rest.is_empty(), "{version}");
+            assert_eq!(back.0.patch.len(), 10, "{version}");
+            let mut rewritten = Vec::new();
+            back.write_template_with_version(&mut rewritten, &version.into())
+                .unwrap();
+            assert_eq!(rewritten, written, "{version}");
+        }
+    }
+
+    /// The lowest byte value the component enum does not use. It moves as the
+    /// generated enum grows, so no test may spell it out.
+    fn unknown_component_id() -> i32 {
+        let id = (0..=255u8)
+            .find(|id| DataComponent::try_from_id(*id).is_none())
+            .expect("the component enum cannot cover every byte");
+        i32::from(id)
+    }
+
+    fn assert_component_id_is_rejected(wire_id: i32) {
+        let body = component_body(
+            DataComponent::MaxStackSize,
+            MaxStackSizeImpl { size: 64 }.to_dyn().as_ref(),
+        );
+
+        let bytes = stack_bytes(1, Item::DIAMOND_SWORD.id, &[(wire_id, body.clone())], &[]);
+        assert!(
+            ItemStackSerializer::read(&mut bytes.as_slice()).is_err(),
+            "component id {wire_id} must not decode"
+        );
+
+        let bytes = template_bytes(Item::DIAMOND_SWORD.id, 1, &[(wire_id, body)], &[]);
+        assert!(
+            ItemStackSerializer::read_template0(
+                &mut bytes.as_slice(),
+                &JavaMinecraftVersion::V_26_3
+            )
+            .is_err(),
+            "component id {wire_id} must not decode as a template"
+        );
+    }
+
+    #[test]
+    fn a_component_id_outside_a_byte_is_rejected() {
+        let body = component_body(
+            DataComponent::MaxStackSize,
+            MaxStackSizeImpl { size: 64 }.to_dyn().as_ref(),
+        );
+
+        // 1 is MaxStackSize, which is what 257 becomes once truncated to a byte
+        let sane = stack_bytes(1, Item::DIAMOND_SWORD.id, &[(1, body)], &[]);
+        let stack = ItemStackSerializer::read(&mut sane.as_slice())
+            .unwrap()
+            .to_stack();
+        assert_eq!(stack.patch.len(), 1);
+        assert_eq!(stack.patch[0].0, DataComponent::MaxStackSize);
+
+        for wire_id in [-1, 256, 257, 100_000] {
+            assert_component_id_is_rejected(wire_id);
+        }
+    }
+
+    #[test]
+    fn a_component_id_that_no_component_uses_is_rejected() {
+        assert_component_id_is_rejected(unknown_component_id());
+    }
+
+    #[test]
+    fn an_item_count_that_does_not_fit_a_byte_is_rejected() {
+        for count in [-1, 256, 257, 100_000] {
+            let bytes = stack_bytes(count, Item::DIAMOND_SWORD.id, &[], &[]);
+            assert!(
+                ItemStackSerializer::read(&mut bytes.as_slice()).is_err(),
+                "item count {count} must not decode"
+            );
+        }
+
+        let bytes = stack_bytes(255, Item::DIAMOND_SWORD.id, &[], &[]);
+        let stack = ItemStackSerializer::read(&mut bytes.as_slice())
+            .unwrap()
+            .to_stack();
+        assert_eq!(stack.item_count, 255);
+    }
+
+    #[test]
+    fn a_patch_naming_a_component_twice_keeps_the_last_entry() {
+        let damage = i32::from(DataComponent::Damage.to_id());
+        let first = component_body(
+            DataComponent::Damage,
+            DamageImpl { damage: 42 }.to_dyn().as_ref(),
+        );
+        let last = component_body(
+            DataComponent::Damage,
+            DamageImpl { damage: 7 }.to_dyn().as_ref(),
+        );
+        let sword = Item::DIAMOND_SWORD.id;
+        let added = [(damage, first), (damage, last.clone())];
+
+        let assert_last_wins = |stack: &ItemStack| {
+            assert_eq!(stack.patch.len(), 1);
+            assert_eq!(
+                stack
+                    .get_data_component::<DamageImpl>()
+                    .map(|damage| damage.damage),
+                Some(7)
+            );
+        };
+
+        let bytes = stack_bytes(1, sword, &added, &[]);
+        assert_last_wins(
+            &ItemStackSerializer::read(&mut bytes.as_slice())
+                .unwrap()
+                .to_stack(),
+        );
+
+        let bytes = template_bytes(sword, 1, &added, &[]);
+        assert_last_wins(
+            &ItemStackSerializer::read_template0(
+                &mut bytes.as_slice(),
+                &JavaMinecraftVersion::V_26_3,
+            )
+            .unwrap()
+            .to_stack(),
+        );
+
+        // the creative slot packet decodes through the length prefixed reader
+        let bytes = length_prefixed_stack_bytes(1, sword, &added, &[]);
+        assert_last_wins(
+            &ItemStackSerializer::read_length_prefixed_optional(&mut bytes.as_slice())
+                .unwrap()
+                .to_stack(),
+        );
+
+        // an id named in both lists ends up as the removal, which comes last
+        let bytes = stack_bytes(1, sword, &[(damage, last)], &[damage]);
+        let stack = ItemStackSerializer::read(&mut bytes.as_slice())
+            .unwrap()
+            .to_stack();
+        assert_eq!(stack.patch.len(), 1);
+        assert!(stack.patch[0].1.is_none());
+    }
+
+    #[test]
+    fn a_patch_above_the_component_count_limit_is_refused_instead_of_wrapping() {
+        let oversized: Vec<_> = (0..300)
+            .map(|_| {
+                (
+                    DataComponent::Damage,
+                    Some(DamageImpl { damage: 1 }.to_dyn()),
+                )
+            })
+            .collect();
+        let serializer = ItemStackSerializer::from(ItemStack::new_with_component(
+            1,
+            &Item::DIAMOND_SWORD,
+            oversized,
+        ));
+
+        for version in COMPONENT_VERSIONS {
+            let mut bytes = Vec::new();
+            assert!(
+                serializer.write_with_version(&mut bytes, &version.into()).is_err(),
+                "{version}"
+            );
+
+            let mut bytes = Vec::new();
+            assert!(
+                serializer
+                    .write_untrusted_with_version(&mut bytes, &version.into())
+                    .is_err(),
+                "{version}"
+            );
+
+            let mut bytes = Vec::new();
+            assert!(
+                serializer
+                    .write_template_with_version(&mut bytes, &version.into())
+                    .is_err(),
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hash_entry_stands_in_for_at_most_one_patch_entry() {
+        let damage = DamageImpl { damage: 1 };
+        let damage_id = VarInt::from(DataComponent::Damage.to_id());
+        let max_damage_id = VarInt::from(DataComponent::MaxDamage.to_id());
+
+        let hash_of = |added: Vec<(VarInt, i32)>, removed: Vec<VarInt>| {
+            OptionalItemStackHash(Some(ItemStackHash {
+                item_id: VarInt::from(Item::DIAMOND_SWORD.id),
+                count: VarInt(1),
+                components: ItemComponentHash { added, removed },
+            }))
+        };
+        let stack_of = |patch| ItemStack::new_with_component(1, &Item::DIAMOND_SWORD, patch);
+
+        let added_twice = stack_of(vec![
+            (DataComponent::Damage, Some(damage.clone().to_dyn())),
+            (DataComponent::Damage, Some(damage.clone().to_dyn())),
+        ]);
+        assert!(
+            !hash_of(
+                vec![
+                    (damage_id, damage.get_hash()),
+                    (max_damage_id, MaxDamageImpl { max_damage: 9 }.get_hash()),
+                ],
+                Vec::new(),
+            )
+            .hash_equals(&added_twice)
+        );
+        assert!(
+            hash_of(
+                vec![
+                    (damage_id, damage.get_hash()),
+                    (damage_id, damage.get_hash())
+                ],
+                Vec::new(),
+            )
+            .hash_equals(&added_twice)
+        );
+
+        let removed_twice = stack_of(vec![
+            (DataComponent::Damage, None),
+            (DataComponent::Damage, None),
+        ]);
+        assert!(!hash_of(Vec::new(), vec![damage_id, max_damage_id]).hash_equals(&removed_twice));
+        assert!(hash_of(Vec::new(), vec![damage_id, damage_id]).hash_equals(&removed_twice));
+    }
+
+    #[test]
+    fn a_hash_naming_another_component_does_not_match() {
+        let component = DamageImpl { damage: 1 };
+        let stack = ItemStack::new_with_component(
+            1,
+            &Item::DIAMOND_SWORD,
+            vec![(DataComponent::Damage, Some(component.clone().to_dyn()))],
+        );
+
+        let hash = OptionalItemStackHash(Some(ItemStackHash {
+            item_id: VarInt::from(Item::DIAMOND_SWORD.id),
+            count: VarInt(1),
+            components: ItemComponentHash {
+                added: vec![(
+                    VarInt::from(DataComponent::MaxDamage.to_id()),
+                    component.get_hash(),
+                )],
+                removed: Vec::new(),
+            },
+        }));
+
+        assert!(!hash.hash_equals(&stack));
+    }
+
+    #[test]
+    fn a_patch_longer_than_a_byte_does_not_match_a_shorter_hash() {
+        let component = DamageImpl { damage: 1 };
+        let patch: Vec<_> = (0..257)
+            .map(|_| (DataComponent::Damage, Some(component.clone().to_dyn())))
+            .collect();
+        let stack = ItemStack::new_with_component(1, &Item::DIAMOND_SWORD, patch);
+
+        let hash = OptionalItemStackHash(Some(ItemStackHash {
+            item_id: VarInt::from(Item::DIAMOND_SWORD.id),
+            count: VarInt(1),
+            components: ItemComponentHash {
+                added: vec![(
+                    VarInt::from(DataComponent::Damage.to_id()),
+                    component.get_hash(),
+                )],
+                removed: Vec::new(),
+            },
+        }));
+
+        assert!(!hash.hash_equals(&stack));
+    }
+
+    // The writer bounds the number of entries, not their distinctness.
+    #[test]
+    fn a_patch_at_the_component_count_limit_still_writes() {
+        let at_limit: Vec<_> = (0..MAX_COMPONENTS)
+            .map(|_| {
+                (
+                    DataComponent::Damage,
+                    Some(DamageImpl { damage: 1 }.to_dyn()),
+                )
+            })
+            .collect();
+        let serializer = ItemStackSerializer::from(ItemStack::new_with_component(
+            1,
+            &Item::DIAMOND_SWORD,
+            at_limit,
+        ));
+
+        let mut bytes = Vec::new();
+        serializer
+            .write_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
+            .unwrap();
+
+        let stack = ItemStackSerializer::read(&mut bytes.as_slice())
+            .unwrap()
+            .to_stack();
+        assert_eq!(stack.patch.len(), 1);
     }
 }
