@@ -970,14 +970,13 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        pumpkin_world::world_info::chunk_tickets::write_forced_chunks(
+        pumpkin_world::world_info::data_files::write_forced_chunks(
             &self.level.level_folder.dim_folder,
-            &forced,
+            forced,
         )
     }
 
     pub async fn shutdown(&self) {
-        self.save_forced_chunks().await;
         self.save_raids().await;
         let entities = self.entities.load_full();
         self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
@@ -9176,24 +9175,6 @@ impl World {
         }
     }
 
-    async fn save_forced_chunks(&self) {
-        let forced_chunks = self
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let folder = self.level.level_folder.dim_folder.clone();
-        match tokio::task::spawn_blocking(move || {
-            pumpkin_world::world_info::data_files::write_forced_chunks(&folder, forced_chunks)
-        })
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => warn!("Failed to save forced chunks: {error}"),
-            Err(error) => warn!("Failed to save forced chunks: {error}"),
-        }
-    }
-
     async fn save_raids(&self) {
         let _save_guard = self.raids_save_lock.lock().await;
         let raids_data = {
@@ -9219,7 +9200,6 @@ impl World {
     }
 
     pub async fn save(&self) {
-        self.save_forced_chunks().await;
         self.save_raids().await;
         let entities = self.entities.load_full();
         self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
