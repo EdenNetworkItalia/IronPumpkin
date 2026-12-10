@@ -296,7 +296,7 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
-    use pumpkin_data::packet::clientbound::play::SOUND;
+    use pumpkin_data::packet::clientbound::play::SOUND_ENTITY;
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
@@ -326,7 +326,8 @@ mod tests {
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id == SOUND.0 {
+                // Vanilla `ShootTongue` plays its sounds from the frog: `ClientboundSoundEntityPacket`.
+                if event.packet_id == SOUND_ENTITY.0 {
                     let mut observations = self
                         .observations
                         .lock()

@@ -353,6 +353,12 @@ mod tests {
         let mut enabled = Vec::new();
         if !world_files.is_empty() {
             let pack_dir = world.path().join("datapacks/world_pack");
+            fs::create_dir_all(&pack_dir).unwrap();
+            fs::write(
+                pack_dir.join("pack.mcmeta"),
+                r#"{"pack":{"description":""}}"#,
+            )
+            .unwrap();
             for (path, contents) in world_files {
                 let target = pack_dir.join(path);
                 fs::create_dir_all(target.parent().unwrap()).unwrap();
@@ -512,6 +518,12 @@ mod override_tests {
         let world = tempfile::tempdir().unwrap();
         let mod_root = tempfile::tempdir().unwrap();
         let pack_dir = world.path().join("datapacks/world_pack");
+        fs::create_dir_all(&pack_dir).unwrap();
+        fs::write(
+            pack_dir.join("pack.mcmeta"),
+            r#"{"pack":{"description":""}}"#,
+        )
+        .unwrap();
         for (path, contents) in world_files {
             let target = pack_dir.join(path);
             fs::create_dir_all(target.parent().unwrap()).unwrap();

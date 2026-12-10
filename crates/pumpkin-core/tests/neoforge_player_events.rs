@@ -1703,21 +1703,27 @@ fn one_event_per_fire_site_player_flyable_fall_event() {
     assert!((health(&player) - before).abs() < f32::EPSILON);
 }
 
-/// A screen that opens nothing: `Player::open_handled_screen` fires the open event first.
-struct NoScreen;
+/// A single chest screen. `PlayerContainerEvent.Open` fires only for a menu that opens.
+struct ChestScreen;
 
-impl ScreenHandlerFactory for NoScreen {
+impl ScreenHandlerFactory for ChestScreen {
     fn create_screen_handler(
         &self,
-        _sync_id: u8,
-        _player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
-        _player: &dyn InventoryPlayer,
+        sync_id: u8,
+        player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
+        player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        None
+        let handler = pumpkin_inventory::generic_container_screen_handler::create_generic_9x3(
+            sync_id,
+            player_inventory,
+            Arc::new(SimpleInventory::new(27)),
+            player,
+        );
+        Some(Arc::new(std::sync::Mutex::new(handler)))
     }
 
     fn get_display_name(&self) -> TextComponent {
-        TextComponent::text("none")
+        TextComponent::text("chest")
     }
 }
 
@@ -1760,7 +1766,7 @@ fn handler_on_a_parent_player_container_event() {
     assert!(manager.has_handlers::<InventoryOpenEvent>());
     assert!(manager.has_handlers::<InventoryCloseEvent>());
 
-    let _ = player.open_handled_screen(&NoScreen, None);
+    let _ = player.open_handled_screen(&ChestScreen, None);
     player.close_handled_screen();
 
     assert_eq!(

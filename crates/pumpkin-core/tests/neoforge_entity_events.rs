@@ -193,6 +193,14 @@ fn one_event_per_fire_site_entity_leave_level_event() {
     let world = support::world();
 
     removed.get_entity().remove();
+    // A chunk with a ticket keeps its entities. No `send_change`: the chunk scheduler must not
+    // unload the chunk and fire the event on its own thread.
+    world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap()
+        .remove_force_ticket(unloaded_pos.chunk_position());
     support::RUNTIME.block_on(async {
         world
             .remove_entities_in_chunks([unloaded_pos.chunk_position()])
@@ -354,6 +362,16 @@ fn cancel_entity_struck_by_lightning_event() {
 
 /// Runs `/spreadplayers` around `pos` for `pig`. The top block of each column of the area turns
 /// to stone, so no pile lands on a liquid.
+/// Waits until `done` holds. `/spreadplayers` moves the entities in a task after the command
+/// returns, because it reads its chunks asynchronously.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn spread(pig: &Arc<dyn EntityBase>, pos: BlockPos) {
     let world = support::world();
     for x in -2..=2 {
@@ -399,7 +417,7 @@ fn change_a_settable_field_entity_teleport_event_spread_players_command() {
 
     spread(&pig, pos);
 
-    assert_eq!(pig.get_entity().pos.load(), target);
+    wait_until("the spread", || pig.get_entity().pos.load() == target);
 }
 
 /// A cancelled `EntityTeleportEventSpreadPlayersCommand` leaves the entity where it is.
@@ -421,6 +439,7 @@ fn cancel_entity_teleport_event_spread_players_command() {
 
     spread(&pig, pos);
 
+    wait_until("the spread event", || !entries(&seen).is_empty());
     assert_eq!(entries(&seen), ["spread"]);
     assert_eq!(pig.get_entity().pos.load(), start);
 }

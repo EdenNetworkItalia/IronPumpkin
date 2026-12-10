@@ -3809,6 +3809,11 @@ mod tests {
         let world = tempfile::tempdir().expect("tempdir");
         let data = world.path().join("datapacks/gems/data/test");
         std::fs::create_dir_all(data.join("tags/item")).expect("create dir");
+        std::fs::write(
+            world.path().join("datapacks/gems/pack.mcmeta"),
+            r#"{"pack":{"description":""}}"#,
+        )
+        .expect("write");
         std::fs::create_dir_all(data.join("recipe")).expect("create dir");
         std::fs::write(
             data.join("tags/item/gems.json"),
@@ -3875,6 +3880,11 @@ mod tests {
                 .join("datapacks/planks/data/minecraft/tags/item");
             std::fs::create_dir_all(&tags).expect("create dir");
             std::fs::write(tags.join("planks.json"), planks).expect("write");
+            std::fs::write(
+                world.path().join("datapacks/planks/pack.mcmeta"),
+                r#"{"pack":{"description":""}}"#,
+            )
+            .expect("write");
             DatapackManager::new().load_all(
                 world.path(),
                 &["vanilla".to_owned(), "file/planks".to_owned()],
@@ -3923,6 +3933,11 @@ mod tests {
             let tags = world.path().join("datapacks/logs/data/minecraft/tags/item");
             std::fs::create_dir_all(&tags).expect("create dir");
             std::fs::write(tags.join("oak_logs.json"), oak_logs).expect("write");
+            std::fs::write(
+                world.path().join("datapacks/logs/pack.mcmeta"),
+                r#"{"pack":{"description":""}}"#,
+            )
+            .expect("write");
             DatapackManager::new().load_all(
                 world.path(),
                 &["vanilla".to_owned(), "file/logs".to_owned()],

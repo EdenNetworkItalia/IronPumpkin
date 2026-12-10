@@ -10568,10 +10568,12 @@ mod tests {
         let entity = Arc::new(PausedSnapshot {
             value: AtomicI32::new(1),
             captured: captured_tx,
-            resume: Mutex::new(Some(resume_rx)),
+            resume: Mutex::new(None),
         });
         let entities: [Arc<dyn BlockEntity>; 1] = [entity.clone()];
+        // `add_block_entity` saves the entity too, so the pause is armed after it.
         world.add_block_entity(entity.clone());
+        *entity.resume.lock().unwrap() = Some(resume_rx);
         std::thread::scope(|scope| {
             scope.spawn(|| world.write_block_entities_to_chunk(&chunk, &entities));
             captured_rx.recv_timeout(Duration::from_secs(5)).unwrap();

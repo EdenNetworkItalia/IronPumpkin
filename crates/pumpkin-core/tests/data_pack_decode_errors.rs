@@ -39,7 +39,10 @@ fn world(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 fn write(world: &Path, files: &[(&str, &str)]) {
-    let data = world.join("datapacks/mypack/data");
+    let pack = world.join("datapacks/mypack");
+    fs::create_dir_all(&pack).unwrap();
+    fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+    let data = pack.join("data");
     for (path, text) in files {
         let file = data.join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
