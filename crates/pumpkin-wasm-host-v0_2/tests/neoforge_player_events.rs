@@ -4,7 +4,6 @@
 //! fields and cancels it, and the host keeps the fields that `NeoForge` cannot set. The guest
 //! helper checks that each round trip releases its resources.
 #![expect(
-    clippy::panic,
     clippy::expect_used,
     reason = "a test fails on the first unexpected record"
 )]

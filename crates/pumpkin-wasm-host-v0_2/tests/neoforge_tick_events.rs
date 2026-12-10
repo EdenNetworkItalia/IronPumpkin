@@ -2,7 +2,6 @@
 //! `neoforge-event-bus`, requirement "Wasm plugins see the same events", #131), one event per
 //! entity or player and tick, behind the handler check of the fire site. The cost per event is in
 //! `benches/tick_events.rs`.
-#![expect(clippy::panic, reason = "a test fails on the first unexpected record")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;

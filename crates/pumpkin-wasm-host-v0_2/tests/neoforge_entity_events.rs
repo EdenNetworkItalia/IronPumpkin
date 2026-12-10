@@ -3,7 +3,6 @@
 //! receives each event with its `NeoForge` fields, writes back the settable fields and cancels
 //! it, and the host keeps the fields that `NeoForge` cannot set.
 #![expect(
-    clippy::panic,
     clippy::expect_used,
     reason = "a test fails on the first unexpected record"
 )]

@@ -2,7 +2,6 @@
 //! `neoforge-event-bus`, requirement "Wasm plugins see the same events", #178): a v0.2 handler
 //! gets each event with its fields, writes back the settable fields and cancels it, and the
 //! host keeps the fields that `NeoForge` cannot set.
-#![expect(clippy::panic, reason = "a test fails on the first unexpected record")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;

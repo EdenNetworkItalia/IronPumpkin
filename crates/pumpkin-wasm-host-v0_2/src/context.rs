@@ -22,6 +22,7 @@ impl pumpkin::plugin::context::Host for PluginHostState {}
 
 /// The name of the core event that `event_type` stands for.
 #[expect(clippy::too_many_lines)]
+#[must_use]
 pub fn event_type_to_name(event_type: EventType) -> &'static str {
     use pumpkin_core::plugin::api::events::{
         block::{
