@@ -10,6 +10,9 @@ use pumpkin_core::{
     PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_util::branding::{
+    DISCORD_URL, ISSUES_URL, NAME as BRAND_NAME, UPSTREAM_URL, WEBSITE_URL,
+};
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
@@ -76,7 +79,7 @@ pub async fn run(options: DedicatedServerOptions) {
         "{}",
         TextComponent::text(format!(
             "Starting {} {} Java Minecraft (Protocol {}) | {} Bedrock (Protocol {})",
-            TextComponent::text("Pumpkin")
+            TextComponent::text(BRAND_NAME)
                 .color_named(NamedColor::Gold)
                 .to_pretty_console(),
             TextComponent::text(CARGO_PKG_VERSION.to_string())
@@ -108,7 +111,7 @@ pub async fn run(options: DedicatedServerOptions) {
     );
     if cfg!(debug_assertions) {
         warn!(
-            "Pumpkin is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
+            "{BRAND_NAME} is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
     print_support_links_and_warning();
@@ -196,13 +199,15 @@ pub async fn run(options: DedicatedServerOptions) {
 fn print_support_links_and_warning() {
     warn!(
         "{}",
-        TextComponent::text("Pumpkin is currently under heavy development!")
-            .color_named(NamedColor::DarkRed)
-            .to_pretty_console(),
+        TextComponent::text(format!(
+            "{BRAND_NAME} is currently under heavy development!"
+        ))
+        .color_named(NamedColor::DarkRed)
+        .to_pretty_console(),
     );
     info!(
         "Report issues on {}",
-        TextComponent::text("https://github.com/Pumpkin-MC/Pumpkin/issues")
+        TextComponent::text(ISSUES_URL)
             .color_named(NamedColor::DarkAqua)
             .to_pretty_console()
     );
@@ -211,17 +216,26 @@ fn print_support_links_and_warning() {
         TextComponent::text("Discord")
             .color_named(NamedColor::DarkBlue)
             .to_pretty_console(),
-        TextComponent::text("https://discord.gg/wT8XjrjKkf")
+        TextComponent::text(DISCORD_URL)
             .color_named(NamedColor::Aqua)
             .to_pretty_console()
     );
     info!(
-        "Consider {} to {}",
-        TextComponent::text("Donating")
+        "Visit our {}: {}",
+        TextComponent::text("website")
             .color_named(NamedColor::DarkPurple)
             .to_pretty_console(),
-        TextComponent::text("https://pumpkinmc.org/donate/")
+        TextComponent::text(WEBSITE_URL)
             .color_named(NamedColor::Gold)
+            .to_pretty_console()
+    );
+    info!(
+        "{BRAND_NAME} is based on {}: {}",
+        TextComponent::text("Pumpkin")
+            .color_named(NamedColor::Gold)
+            .to_pretty_console(),
+        TextComponent::text(UPSTREAM_URL)
+            .color_named(NamedColor::Aqua)
             .to_pretty_console()
     );
 }
