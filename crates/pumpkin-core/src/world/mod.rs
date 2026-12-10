@@ -2409,7 +2409,7 @@ impl World {
                                 tickable[index].0.get_entity().entity_id,
                             );
                             set_turn_order(index);
-                            tick_entity(&tickable[index].0, server, tick_events);
+                            tick_entity(tickable[index].0, server, tick_events);
                         }
                     }
                     order::set_entity_order(None);
@@ -4437,7 +4437,7 @@ impl World {
         )
         .color_named(NamedColor::Yellow);
 
-        crate::plugin::attachments::sync_player(&player);
+        crate::plugin::attachments::sync_player(player);
         let mut event = PlayerJoinEvent::new(player.clone(), msg_comp);
         event = server.plugin_manager.fire(server, event).await;
 

@@ -629,7 +629,7 @@ impl JavaClient {
             return (Some(packet_data), Vec::new());
         };
         let payload = packet_data.slice(packet_data.len() - reader.len()..);
-        let mut event = PacketSentEvent::new_raw(player.clone(), packet_id.0, payload);
+        let mut event = PacketSentEvent::new_raw(player, packet_id.0, payload);
         event = server.plugin_manager.fire_blocking(&server, event);
 
         let extras = event

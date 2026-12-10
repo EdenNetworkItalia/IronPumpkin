@@ -898,7 +898,6 @@ impl Server {
         Some((self.get_world_from_dimension(dimension), Some(data)))
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn add_player(
         self: &Arc<Self>,
         client: Arc<ClientPlatform>,

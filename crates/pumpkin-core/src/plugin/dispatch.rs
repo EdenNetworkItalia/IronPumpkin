@@ -203,7 +203,7 @@ async fn is_cancelled(slot: &Arc<RwLock<dyn EventSlot>>) -> bool {
     slot.read()
         .await
         .payload()
-        .is_some_and(|event| event.is_cancelled())
+        .is_some_and(super::api::events::Payload::is_cancelled)
 }
 
 impl PluginManager {

@@ -988,9 +988,11 @@ impl ItemComponentHash {
         let removed = patch.values().filter(|hash| hash.is_none()).count();
         removed == self.removed.len()
             && patch.len() - removed == self.added.len()
-            && patch.iter().all(|(id, hash)| match hash {
-                Some(hash) => self.added.get(id) == Some(hash),
-                None => self.removed.contains(id),
+            && patch.iter().all(|(id, hash)| {
+                hash.as_ref().map_or_else(
+                    || self.removed.contains(id),
+                    |hash| self.added.get(id) == Some(hash),
+                )
             })
     }
 }
