@@ -649,10 +649,10 @@ pub fn client_information_updated(
 }
 
 /// Fires [`PlayerFlyableFallEvent`] when `caller` is a player.
-pub fn flyable_fall(caller: &dyn EntityBase, distance: f32, multiplier: f32) {
+pub fn flyable_fall(caller: &dyn EntityBase, distance: f64, multiplier: f32) {
     if let Some(player) = caller.get_player() {
         let _ = fire(player, |player| {
-            PlayerFlyableFallEvent::new(player, distance, multiplier)
+            PlayerFlyableFallEvent::new(player, distance as f32, multiplier)
         });
     }
 }

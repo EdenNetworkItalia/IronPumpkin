@@ -292,12 +292,12 @@ fn forced_critical_hit_keeps_the_sprint_knockback_and_the_mace_smash() {
         .entity
         .on_ground
         .store(false, Ordering::Relaxed);
-    macer.living_entity.fall_distance.store(8.0);
+    macer.living_entity.entity.fall_distance.store(8.0);
     let before = health(&smashed);
     attack(&macer, &smashed);
     let dealt = before - health(&smashed);
     assert!(dealt >= 12.0, "{before} -> {}", health(&smashed));
-    assert!(macer.living_entity.fall_distance.load().abs() < 1e-6);
+    assert!(macer.living_entity.entity.fall_distance.load().abs() < 1e-6);
 }
 
 #[test]
@@ -685,7 +685,7 @@ fn left_click_block_fires_at_the_dig_start() {
                 format!(
                     "{:?} {:?} {:?} {}",
                     event.left_click_action.unwrap(),
-                    event.face.unwrap(),
+                    event.clicked_face.unwrap(),
                     event.hand,
                     event.clicked_pos.unwrap()
                 ),
@@ -839,7 +839,7 @@ fn right_click_block_and_use_item_on_block_fire_each_phase() {
                 format!(
                     "click {:?} {:?} {} {} {} {} {}",
                     event.hand,
-                    event.face.unwrap(),
+                    event.clicked_face.unwrap(),
                     event.item_stack().item.registry_key,
                     event.clicked_pos.unwrap(),
                     hit.x,

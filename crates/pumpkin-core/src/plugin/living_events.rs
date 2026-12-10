@@ -273,13 +273,13 @@ pub fn knockback(
 
 /// Fires `LivingFallEvent`. Returns the fall distance and the damage multiplier, or `None` when
 /// a handler cancelled it.
-pub fn fall(living: &LivingEntity, distance: f32, damage_multiplier: f32) -> Option<(f32, f32)> {
+pub fn fall(living: &LivingEntity, distance: f64, damage_multiplier: f32) -> Option<(f64, f32)> {
     let Some(event) = fire(&living.entity, |entity| {
-        LivingFallEvent::new(entity, f64::from(distance), damage_multiplier)
+        LivingFallEvent::new(entity, distance, damage_multiplier)
     }) else {
         return Some((distance, damage_multiplier));
     };
-    (!event.cancelled).then_some((event.distance as f32, event.damage_multiplier))
+    (!event.cancelled).then_some((event.distance, event.damage_multiplier))
 }
 
 /// Fires `LivingDrownEvent` for a player out of air. Returns the drowning damage to deal, or
