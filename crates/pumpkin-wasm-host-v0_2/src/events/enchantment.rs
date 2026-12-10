@@ -88,7 +88,6 @@ impl ToFromWasmEvent for PrepareItemEnchantEvent {
         );
         event.cancelled = data.cancelled;
         event
-        }
     }
 }
 

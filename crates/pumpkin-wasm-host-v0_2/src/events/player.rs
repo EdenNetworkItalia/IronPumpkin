@@ -887,7 +887,6 @@ impl ToFromWasmEvent for PlayerInteractEvent {
             super::neoforge::from_wasm_interaction_result(data.cancellation_result);
         event.cancelled = data.cancelled;
         event
-        }
     }
 }
 
@@ -2531,7 +2530,6 @@ impl ToFromWasmEvent for PlayerSpawnLocationEvent {
         let mut event = Self::new(player, spawn_pos, yaw, pitch, dimension, false, true);
         event.cancelled = data.cancelled;
         event
-        }
     }
 }
 
