@@ -4108,8 +4108,12 @@ mod tests {
         let mut arrow =
             pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::ARROW);
         arrow.set_data_component(IntangibleProjectileImpl);
+        // Vanilla keeps the projectiles as `ItemStackTemplate`s, which leave out a count of 1.
+        let NbtTag::Compound(arrow) = arrow.write_item_stack_template() else {
+            panic!("an arrow saves as a compound");
+        };
         roundtrip(&ChargedProjectilesImpl {
-            projectiles: vec![arrow.to_nbt().unwrap()],
+            projectiles: vec![arrow],
         });
 
         roundtrip(&TooltipDisplayImpl {

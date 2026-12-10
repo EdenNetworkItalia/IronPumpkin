@@ -1879,7 +1879,16 @@ mod tests {
 
     #[test]
     fn an_item_count_that_does_not_fit_a_byte_is_rejected() {
-        for count in [-1, 256, 257, 100_000] {
+        // Vanilla `ItemStack.OPTIONAL_STREAM_CODEC` reads any count <= 0 as the empty stack.
+        let bytes = stack_bytes(-1, Item::DIAMOND_SWORD.id, &[], &[]);
+        assert!(
+            ItemStackSerializer::read(&mut bytes.as_slice())
+                .unwrap()
+                .to_stack()
+                .is_empty()
+        );
+
+        for count in [256, 257, 100_000] {
             let bytes = stack_bytes(count, Item::DIAMOND_SWORD.id, &[], &[]);
             assert!(
                 ItemStackSerializer::read(&mut bytes.as_slice()).is_err(),
