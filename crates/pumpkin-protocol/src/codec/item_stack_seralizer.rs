@@ -37,7 +37,8 @@ pub(crate) fn item_component_counts(
         .count();
     let added = stack.patch.len() - removed + custom_components(stack, ids).len();
     let count = |count: usize| {
-        i32::try_from(count).map_err(|_| WritingError::Message("Item stack patch is too large".into()))
+        i32::try_from(count)
+            .map_err(|_| WritingError::Message("Item stack patch is too large".into()))
     };
     let (to_add, to_remove) = (count(added)?, count(removed)?);
 
@@ -969,27 +970,28 @@ impl OptionalItemStackHash {
 
 impl ItemComponentHash {
     fn matches(&self, stack: &ItemStack, ids: ContentIds) -> bool {
-        let mut removed = Vec::new();
-        let mut added = Vec::new();
+        // The client holds the patch as a map, so a repeated component counts once and its
+        // last entry wins.
+        let mut patch = BTreeMap::new();
         for (id, data) in &stack.patch {
-            let id = VarInt::from(id.to_id());
-            match data {
-                Some(data) => added.push((id, data.get_hash())),
-                None => removed.push(id),
-            }
+            patch.insert(
+                i32::from(id.to_id()),
+                data.as_ref().map(|data| data.get_hash()),
+            );
         }
         for (id, value) in custom_components(stack, ids) {
-            added.push((
-                VarInt(i32::from(*id)),
-                pumpkin_data::data_component_impl::hash_ops::mod_component(value) as i32,
-            ));
+            patch.insert(
+                i32::from(*id),
+                Some(pumpkin_data::data_component_impl::hash_ops::mod_component(value) as i32),
+            );
         }
-        removed.len() == self.removed.len()
-            && removed.iter().all(|id| self.removed.contains(&id.0))
-            && added.len() == self.added.len()
-            && added
-                .iter()
-                .all(|(id, hash)| self.added.get(&id.0) == Some(hash))
+        let removed = patch.values().filter(|hash| hash.is_none()).count();
+        removed == self.removed.len()
+            && patch.len() - removed == self.added.len()
+            && patch.iter().all(|(id, hash)| match hash {
+                Some(hash) => self.added.get(id) == Some(hash),
+                None => self.removed.contains(id),
+            })
     }
 }
 
@@ -1998,7 +2000,10 @@ mod tests {
             OptionalItemStackHash(Some(ItemStackHash {
                 item_id: VarInt::from(Item::DIAMOND_SWORD.id),
                 count: VarInt(1),
-                components: ItemComponentHash { added, removed },
+                components: ItemComponentHash {
+                    added: added.into_iter().map(|(id, hash)| (id.0, hash)).collect(),
+                    removed: removed.into_iter().map(|id| id.0).collect(),
+                },
             }))
         };
         let stack_of = |patch| ItemStack::new_with_component(1, &Item::DIAMOND_SWORD, patch);
@@ -2049,11 +2054,11 @@ mod tests {
             item_id: VarInt::from(Item::DIAMOND_SWORD.id),
             count: VarInt(1),
             components: ItemComponentHash {
-                added: vec![(
-                    VarInt::from(DataComponent::MaxDamage.to_id()),
+                added: BTreeMap::from([(
+                    i32::from(DataComponent::MaxDamage.to_id()),
                     component.get_hash(),
-                )],
-                removed: Vec::new(),
+                )]),
+                removed: BTreeSet::new(),
             },
         }));
 
@@ -2061,7 +2066,7 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_longer_than_a_byte_does_not_match_a_shorter_hash() {
+    fn a_patch_longer_than_a_byte_matches_the_hash_of_its_distinct_components() {
         let component = DamageImpl { damage: 1 };
         let patch: Vec<_> = (0..257)
             .map(|_| (DataComponent::Damage, Some(component.clone().to_dyn())))
@@ -2072,15 +2077,16 @@ mod tests {
             item_id: VarInt::from(Item::DIAMOND_SWORD.id),
             count: VarInt(1),
             components: ItemComponentHash {
-                added: vec![(
-                    VarInt::from(DataComponent::Damage.to_id()),
+                added: BTreeMap::from([(
+                    i32::from(DataComponent::Damage.to_id()),
                     component.get_hash(),
-                )],
-                removed: Vec::new(),
+                )]),
+                removed: BTreeSet::new(),
             },
         }));
 
-        assert!(!hash.hash_equals(&stack));
+        // The client decodes the patch into a map, so the 257 entries reach it as one.
+        assert!(hash.hash_equals(&stack));
     }
 
     // The writer bounds the number of entries, not their distinctness.
