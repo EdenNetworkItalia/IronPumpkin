@@ -791,6 +791,14 @@ async fn import(words: &[&str]) -> Result<String, String> {
                 .await;
             STATE.with_borrow_mut(|state| state.context = Some(context));
         }
+        // The resend of the commands runs the permission check of each command for the player.
+        ["reload-commands"] => {
+            let context = STATE
+                .with_borrow_mut(|state| state.context.take())
+                .ok_or("no context")?;
+            context.reload_commands_for_everyone().await;
+            STATE.with_borrow_mut(|state| state.context = Some(context));
+        }
         ["clear-equipment", id] => world
             .get_entity_by_id(number(id)?)
             .ok_or("no entity")?

@@ -396,17 +396,17 @@ fn a_spawn_placement_rejects_a_position() {
     let natural = EntitySpawnReason::Natural;
     assert!(check_spawn_rules(
         golem,
-        &world,
-        natural,
+        world.as_ref(),
         &at(REJECTED_X + 1),
-        false
+        false,
+        natural
     ));
     assert!(!check_spawn_rules(
         golem,
-        &world,
-        natural,
+        world.as_ref(),
         &at(REJECTED_X),
-        false
+        false,
+        natural
     ));
     let restriction = spawn_restriction(golem);
     assert!(matches!(restriction.location, SpawnLocation::InWater));
@@ -414,17 +414,17 @@ fn a_spawn_placement_rejects_a_position() {
     // The replacement wins over the zombie's darkness rule and keeps its placement type.
     assert!(check_spawn_rules(
         &EntityType::ZOMBIE,
-        &world,
-        natural,
+        world.as_ref(),
         &at(ZOMBIE_REJECTED_X + 1),
-        false
+        false,
+        natural
     ));
     assert!(!check_spawn_rules(
         &EntityType::ZOMBIE,
-        &world,
-        natural,
+        world.as_ref(),
         &at(ZOMBIE_REJECTED_X),
-        false
+        false,
+        natural
     ));
     assert!(matches!(
         spawn_restriction(&EntityType::ZOMBIE).location,

@@ -2759,6 +2759,20 @@ fn a_plugin_registers_a_command_while_a_wasm_handler_listens_to_the_permission_c
     assert!(!w1_fires("PlayerPermissionCheckEvent").is_empty());
 }
 
+/// `context.reload-commands-for-everyone` is an asynchronous import: the resend of the commands
+/// runs the permission check of each command for the online player while the guest call waits for
+/// the import, and the Wasm handler of `PlayerPermissionCheckEvent` still runs.
+#[test]
+fn a_plugin_reloads_the_commands_while_a_wasm_handler_listens_to_the_permission_check() {
+    let _serial = setup();
+    let _player = support::player("CommandReloadPlayer");
+
+    ipc(GUEST, "arm");
+    assert_eq!(ipc_returns("import reload-commands"), "");
+
+    assert!(!w1_fires("PlayerPermissionCheckEvent").is_empty());
+}
+
 /// A clear, then a stack in slot 0, of a chest in one guest call: the chest keeps the stack.
 #[test]
 fn a_clear_then_a_set_stack_of_a_chest_keep_their_order() {

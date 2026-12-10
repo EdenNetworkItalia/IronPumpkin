@@ -80,11 +80,12 @@ impl MobEffect for Shock {
         true
     }
 
-    fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) {
+    fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) -> bool {
         SHOCKED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(living.entity_id());
+        true
     }
 }
 
@@ -378,7 +379,8 @@ fn a_mod_effect_applied_to_a_player_ticks_and_expires() {
     assert_eq!(effect.get_string("id"), Some(SHOCK));
 
     let _guard = support::RUNTIME.enter();
-    for _ in 0..3 {
+    // As in vanilla, the effect ends in the tick that brings its duration to 0.
+    for _ in 0..2 {
         player.tick(server);
         assert!(mob_effects::has_effect(living, shock()));
     }
