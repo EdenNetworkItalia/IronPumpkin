@@ -966,14 +966,17 @@ impl Server {
             advancements.player = Arc::downgrade(&player);
         };
 
-        self.admit_new_player(player, world, config)
+        let admitted = self.admit_new_player(player, world, config, Some(&online_profile));
+        admitted.map(|(player, world)| (player, world, online_profile))
     }
 
+    /// `online_profile` is the claim of a real player. A simulated player has none.
     fn admit_new_player(
         self: &Arc<Self>,
         player: Arc<Player>,
         world: Arc<World>,
         config: Option<PlayerConfig>,
+        online_profile: Option<&OnlineProfile>,
     ) -> Option<(Arc<Player>, Arc<World>)> {
         send_cancellable_blocking! {{
             self;
@@ -985,7 +988,7 @@ impl Server {
                     player.client.clear_player();
                     return None;
                 }
-                if online_profile.attach(&player) {
+                if online_profile.is_none_or(|profile| profile.attach(&player)) {
                     player.client.negotiated_state().log_entered_play(&player.gameprofile.name);
                 } else {
                     player.kick(
@@ -1025,7 +1028,7 @@ impl Server {
                         self.telemetry_sessions.record_join(player.gameprofile.id);
                     }
 
-                    (player, world, online_profile)
+                    (player, world)
                 })
             }
 
@@ -1135,7 +1138,8 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .player = Arc::downgrade(&player);
 
-        let Some((player, world)) = self.admit_new_player(player, world.clone(), Some(config))
+        let Some((player, world)) =
+            self.admit_new_player(player, world.clone(), Some(config), None)
         else {
             return Err("Simulated player login was cancelled".to_string());
         };
