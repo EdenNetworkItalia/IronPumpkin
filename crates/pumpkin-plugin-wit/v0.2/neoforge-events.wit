@@ -76,6 +76,8 @@ interface neoforge-events {
         entity-type: string,
         min-count: s32,
         max-count: s32,
+        /// The weight of the entry in the weighted pick of a spawn; at least 1.
+        weight: s32,
     }
 
     /// NeoForge `UseItemOnBlockEvent`: one phase of a right click on a block, after the

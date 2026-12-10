@@ -18,37 +18,37 @@ use pumpkin_core::{
 };
 use pumpkin_wasm_host_common::{
     plugin::WasmPlugin,
-    state::{ItemHookScope, PluginHostState},
+    state::{FromResource, ItemHookScope, PluginHostState},
 };
 
-/// Implements [`ToFromWasmEvent`] for a `NeoForge` event whose record `cleanup` releases: `to`
-/// builds the record, `apply` writes the settable fields of the returned record back.
+/// Implements [`ToFromWasmEvent`] for a `NeoForge` event: `to` builds the record, `apply` writes the
+/// settable fields of the returned record back. The record's resources are released first.
 macro_rules! neoforge_event {
-    ($cleanup:path; $event:ty, $variant:ident, |$this:ident, $state:ident| $to:expr, |$target:ident, $data:ident| $apply:block) => {
+    ($event:ty, $wit:ty, |$this:ident, $state:ident| $to:expr, |$target:ident, $data:ident| $apply:block) => {
         impl $crate::events::ToFromWasmEvent for $event {
+            type Wit = $wit;
+
             fn to_wasm_event(
                 &self,
                 $state: &mut pumpkin_wasm_host_common::state::PluginHostState,
-            ) -> $crate::pumpkin::plugin::event::Event {
+            ) -> $wit {
                 let $this = self;
-                $crate::pumpkin::plugin::event::Event::$variant($to)
+                $to
             }
 
             #[allow(unused_variables)]
             fn apply_wasm_event(
                 &mut self,
-                event: $crate::pumpkin::plugin::event::Event,
+                $data: $wit,
                 state: &mut pumpkin_wasm_host_common::state::PluginHostState,
             ) {
-                $cleanup(&event, state);
-                if let $crate::pumpkin::plugin::event::Event::$variant($data) = event {
-                    let $target = self;
-                    $apply
-                }
+                $crate::events::CleanupEvent::cleanup_event(&$data, state);
+                let $target = self;
+                $apply
             }
 
             fn from_wasm_event(
-                _event: $crate::pumpkin::plugin::event::Event,
+                _data: $wit,
                 _state: &mut pumpkin_wasm_host_common::state::PluginHostState,
             ) -> Self {
                 panic!(concat!(
@@ -56,6 +56,19 @@ macro_rules! neoforge_event {
                     stringify!($event),
                     " from WASM"
                 ))
+            }
+        }
+    };
+}
+
+/// Implements [`CleanupEvent`] for a `NeoForge` record: each listed field holds host resources (a
+/// resource, an `Option` or a `Vec` of them) and is discarded.
+macro_rules! neoforge_cleanup {
+    ($record:ty { $($field:ident),* $(,)? }) => {
+        impl $crate::events::CleanupEvent for $record {
+            #[allow(unused_variables)]
+            fn cleanup_event(&self, state: &mut pumpkin_wasm_host_common::state::PluginHostState) {
+                $($crate::events::DiscardResources::discard_resources(&self.$field, state);)*
             }
         }
     };
@@ -84,6 +97,33 @@ pub mod world;
 pub use cleanup::*;
 
 impl pumpkin::plugin::event::Host for PluginHostState {}
+
+/// A record field of host resources, released by `neoforge_cleanup!`.
+pub(crate) trait DiscardResources {
+    fn discard_resources(&self, state: &mut PluginHostState);
+}
+
+impl<T: FromResource> DiscardResources for Resource<T> {
+    fn discard_resources(&self, state: &mut PluginHostState) {
+        state.discard_to_be_removed(self);
+    }
+}
+
+impl<R: DiscardResources> DiscardResources for Option<R> {
+    fn discard_resources(&self, state: &mut PluginHostState) {
+        if let Some(resource) = self {
+            resource.discard_resources(state);
+        }
+    }
+}
+
+impl<R: DiscardResources> DiscardResources for Vec<R> {
+    fn discard_resources(&self, state: &mut PluginHostState) {
+        for resource in self {
+            resource.discard_resources(state);
+        }
+    }
+}
 
 fn get_event_inner<E: Payload + ToFromWasmEvent + 'static>(
     state: &mut PluginHostState,

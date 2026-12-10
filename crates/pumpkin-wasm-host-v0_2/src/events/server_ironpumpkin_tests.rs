@@ -25,9 +25,7 @@ fn config_custom_payload_appends_only_guest_responses() {
         data: Bytes::from_static(b"neoforge"),
         responses: vec![("native:reply".to_string(), Bytes::from_static(b"n"))],
     };
-    let Event::ConfigCustomPayloadEvent(mut returned) = event.to_wasm_event(&mut state) else {
-        panic!("expected a config custom payload event");
-    };
+    let mut returned = event.to_wasm_event(&mut state);
     assert_eq!(
         from_wit_modded_channels(returned.modded_channels.clone()),
         modded_channels
@@ -45,7 +43,7 @@ fn config_custom_payload_appends_only_guest_responses() {
         data: b"s".to_vec(),
     });
 
-    event.apply_wasm_event(Event::ConfigCustomPayloadEvent(returned), &mut state);
+    event.apply_wasm_event(returned, &mut state);
 
     assert_eq!(event.player_name, "Probe");
     assert_eq!(event.connection_type, ConnectionType::NeoForge);
