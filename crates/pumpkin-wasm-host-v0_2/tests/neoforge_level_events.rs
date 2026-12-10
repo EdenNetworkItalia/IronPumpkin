@@ -35,7 +35,6 @@ use pumpkin_data::{
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::BlockPos as WitBlockPos,
-    event::Event,
     game_rules::{GameRule as WitGameRule, GameRuleValue as WitGameRuleValue},
     neoforge_events::{MobCategory as WitMobCategory, SpawnerData},
 };
@@ -56,10 +55,7 @@ const fn wit_pos(pos: BlockPos) -> WitBlockPos {
 fn a_plugin_receives_the_world_of_an_explosion_start_and_cancels_it() {
     let world = support::world();
     let center = Vector3::new(1.5, 70.0, 1.5);
-    let manager = plugin::<EntityExplodeEvent, _>(|event, state| {
-        let Event::EntityExplodeEvent(data) = event else {
-            panic!("expected entity explode");
-        };
+    let manager = plugin::<EntityExplodeEvent, _>(|data, state| {
         assert!(Arc::ptr_eq(
             &resource(state, &data.target_world),
             &support::world()
@@ -69,7 +65,10 @@ fn a_plugin_receives_the_world_of_an_explosion_start_and_cancels_it() {
         data.cancelled = true;
     });
 
-    let event = fire(&manager, EntityExplodeEvent::new(0, center, 4.0, world));
+    let event = fire(
+        &manager,
+        EntityExplodeEvent::new(world, 0, center, 4.0, Vec::new()),
+    );
 
     assert!(event.cancelled);
     assert!((event.yield_rate - 0.5).abs() < f32::EPSILON);
@@ -96,10 +95,7 @@ fn a_plugin_changes_the_blocks_and_entities_of_a_detonation() {
     let kept = BlockPos::new(0, 69, 0);
     let removed = BlockPos::new(1, 69, 0);
     let added = BlockPos::new(2, 69, 0);
-    let manager = plugin::<ExplosionEventDetonate, _>(move |event, state| {
-        let Event::ExplosionEventDetonate(data) = event else {
-            panic!("expected explosion detonate");
-        };
+    let manager = plugin::<ExplosionEventDetonate, _>(move |data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(data.center, (1.0, 70.0, 0.0));
         assert!((data.power - 3.0).abs() < f32::EPSILON);
@@ -146,10 +142,7 @@ fn a_plugin_sets_the_knockback_of_an_explosion() {
         uuid::Uuid::new_v4(),
     );
     let pig_id = pig.get_entity().entity_id;
-    let manager = plugin::<ExplosionKnockbackEvent, _>(move |event, state| {
-        let Event::ExplosionKnockbackEvent(data) = event else {
-            panic!("expected explosion knockback");
-        };
+    let manager = plugin::<ExplosionKnockbackEvent, _>(move |data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(resource(state, &data.entity).get_entity().entity_id, pig_id);
         assert_eq!(data.center, (0.0, 69.0, 0.0));
@@ -205,10 +198,7 @@ fn loaded_chunk(pos: Vector2<i32>) -> Arc<pumpkin_world::chunk::ChunkData> {
 fn a_plugin_reads_the_chunk_of_a_chunk_load() {
     let chunk = loaded_chunk(Vector2::new(0, 0));
     let expected = chunk.clone();
-    let manager = plugin::<ChunkLoad, _>(move |event, state| {
-        let Event::ChunkLoadEvent(data) = event else {
-            panic!("expected chunk load");
-        };
+    let manager = plugin::<ChunkLoad, _>(move |data, state| {
         let (world, loaded) = resource(state, &data.chunk);
         assert!(Arc::ptr_eq(&world, &support::world()));
         assert!(
@@ -231,10 +221,7 @@ fn a_plugin_receives_a_chunk_unwatch() {
     let player = support::player("Unwatcher");
     let seen = Arc::new(Mutex::new(None));
     let record = seen.clone();
-    let manager = plugin::<ChunkWatchEventUnWatch, _>(move |event, state| {
-        let Event::ChunkWatchEventUnWatch(data) = event else {
-            panic!("expected chunk unwatch");
-        };
+    let manager = plugin::<ChunkWatchEventUnWatch, _>(move |data, state| {
         *record.lock().unwrap_or_else(PoisonError::into_inner) = Some((
             resource(state, &data.player).gameprofile.name.clone(),
             Arc::ptr_eq(&resource(state, &data.target_world), &support::world()),
@@ -265,10 +252,7 @@ fn wit_value(value: WitGameRuleValue) -> String {
 fn a_plugin_receives_the_rule_and_value_of_a_game_rule_change() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<GameRuleChangedEvent, _>(move |event, _state| {
-        let Event::GameRuleChangedEvent(data) = event else {
-            panic!("expected game rule changed");
-        };
+    let manager = plugin::<GameRuleChangedEvent, _>(move |data, _state| {
         record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -303,6 +287,7 @@ fn spawner(entity_type: &str, min_count: i32, max_count: i32) -> SpawnerData {
         entity_type: entity_type.to_owned(),
         min_count,
         max_count,
+        weight: 1,
     }
 }
 
@@ -311,10 +296,7 @@ fn a_plugin_changes_and_cancels_the_potential_spawns() {
     let spawns: Vec<_> = Biome::PLAINS.spawners.creature.iter().collect();
     let first = spawns[0];
     let pos = BlockPos::new(0, 70, 0);
-    let manager = plugin::<LevelEventPotentialSpawns, _>(move |event, state| {
-        let Event::LevelEventPotentialSpawns(data) = event else {
-            panic!("expected potential spawns");
-        };
+    let manager = plugin::<LevelEventPotentialSpawns, _>(move |data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(data.category, WitMobCategory::Creature);
         assert_eq!(native(&data.block_pos), pos);
@@ -329,6 +311,10 @@ fn a_plugin_changes_and_cancels_the_potential_spawns() {
             spawner("minecraft:goat", 0, 2),
             spawner("minecraft:goat", 3, 2),
             spawner("minecraft:goat", 1, MobCategory::CREATURE.max + 1),
+            SpawnerData {
+                weight: 0,
+                ..spawner("minecraft:goat", 1, 3)
+            },
         ];
     });
 
@@ -346,7 +332,7 @@ fn a_plugin_changes_and_cancels_the_potential_spawns() {
     assert_eq!(
         event.spawns.len(),
         3,
-        "the unknown entity type and the counts the spawner cannot use are dropped"
+        "the unknown entity type, the counts and the weight the spawner cannot use are dropped"
     );
     assert!(
         std::ptr::eq(event.spawns[0], first),
@@ -356,19 +342,18 @@ fn a_plugin_changes_and_cancels_the_potential_spawns() {
         (
             event.spawns[1].r#type,
             event.spawns[1].min_count,
-            event.spawns[1].max_count
+            event.spawns[1].max_count,
+            event.spawns[1].weight
         ),
-        ("goat", 1, 3)
+        ("goat", 1, 3, 1)
     );
     assert!(
         std::ptr::eq(event.spawns[1], event.spawns[2]),
         "an added entry is leaked once, with or without the namespace"
     );
 
-    let cancel = plugin::<LevelEventPotentialSpawns, _>(|event, _state| {
-        if let Event::LevelEventPotentialSpawns(data) = event {
-            data.cancelled = true;
-        }
+    let cancel = plugin::<LevelEventPotentialSpawns, _>(|data, _state| {
+        data.cancelled = true;
     });
     let event = fire(
         &cancel,
@@ -409,10 +394,8 @@ fn added_spawn_entries_are_reused_and_capped() {
     let entries = new_monster_entries();
     assert!(entries.len() >= 400);
     let replace_with = |list: Vec<SpawnerData>| {
-        plugin::<LevelEventPotentialSpawns, _>(move |event, _state| {
-            if let Event::LevelEventPotentialSpawns(data) = event {
-                data.spawns.clone_from(&list);
-            }
+        plugin::<LevelEventPotentialSpawns, _>(move |data, _state| {
+            data.spawns.clone_from(&list);
         })
     };
     let first_list = entries[..200].to_vec();

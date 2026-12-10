@@ -20,8 +20,9 @@ use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl pumpkin::plugin::context::Host for PluginHostState {}
 
+/// The name of the core event that `event_type` stands for.
 #[expect(clippy::too_many_lines)]
-fn event_type_to_name(event_type: EventType) -> &'static str {
+pub fn event_type_to_name(event_type: EventType) -> &'static str {
     use pumpkin_core::plugin::api::events::{
         block::{
             bell_resonate::BellResonateEvent,

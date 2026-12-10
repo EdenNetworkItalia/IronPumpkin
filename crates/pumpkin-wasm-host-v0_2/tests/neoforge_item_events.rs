@@ -44,7 +44,6 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     attributes::{Attribute, AttributeModifier, ModifierOperation},
     enchantments::{AttributeModifierSlot as WitSlot, Enchantment as WitEnchantment},
-    event::Event,
     item_stack::{EnchantmentValue, ItemAttributeModifier},
     neoforge_events::ClickAction as WitClickAction,
 };
@@ -78,10 +77,7 @@ const fn modifier(attribute: &'static Attributes, id: &'static str, amount: f64)
 fn a_plugin_replaces_the_attribute_modifiers_of_an_item() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<ItemAttributeModifierEvent, _>(move |event, state| {
-        let Event::ItemAttributeModifierEvent(data) = event else {
-            panic!("expected item attribute modifiers");
-        };
+    let manager = plugin::<ItemAttributeModifierEvent, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             item_id(state, &data.item),
             data.default_modifiers.len(),
@@ -132,10 +128,7 @@ fn a_plugin_changes_the_stacks_of_a_click_and_cancels_with_a_result() {
     let player = support::player("WasmStackedPlayer");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<ItemStackedOnOtherEvent, _>(move |event, state| {
-        let Event::ItemStackedOnOtherEvent(data) = event else {
-            panic!("expected item stacked on other");
-        };
+    let manager = plugin::<ItemStackedOnOtherEvent, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             resource(state, &data.player).gameprofile.name.clone(),
             item_id(state, &data.carried_item),
@@ -200,10 +193,7 @@ fn guest_replace_stack(
 fn a_plugin_changes_the_enchantment_levels_of_a_lookup() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<GetEnchantmentLevelEvent, _>(move |event, state| {
-        let Event::GetEnchantmentLevelEvent(data) = event else {
-            panic!("expected enchantment level lookup");
-        };
+    let manager = plugin::<GetEnchantmentLevelEvent, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             item_id(state, &data.item),
             data.enchantments.len(),
@@ -246,10 +236,7 @@ fn a_plugin_changes_the_enchantment_levels_of_a_lookup() {
 /// A handler reads the block loot context and sets the level; a negative level changes nothing.
 #[test]
 fn a_plugin_changes_the_level_of_a_block_loot_and_the_host_ignores_a_negative_level() {
-    let manager = plugin::<EnchantedBlockLootEvent, _>(|event, state| {
-        let Event::EnchantedBlockLootEvent(data) = event else {
-            panic!("expected enchanted block loot");
-        };
+    let manager = plugin::<EnchantedBlockLootEvent, _>(|data, state| {
         assert_eq!(
             (data.block_pos.x, data.block_pos.y, data.block_pos.z),
             (4, 70, -2)
@@ -278,10 +265,7 @@ fn a_plugin_changes_the_level_of_a_block_loot_and_the_host_ignores_a_negative_le
 fn a_plugin_changes_the_level_of_an_entity_loot() {
     let victim = support::player("WasmLootVictim");
     let victim_id = victim.entity_id();
-    let manager = plugin::<EnchantedEntityLootEvent, _>(move |event, state| {
-        let Event::EnchantedEntityLootEvent(data) = event else {
-            panic!("expected enchanted entity loot");
-        };
+    let manager = plugin::<EnchantedEntityLootEvent, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.entity).get_entity().entity_id,
             victim_id
@@ -315,10 +299,7 @@ fn a_plugin_receives_the_player_and_the_potion_of_a_brew_take() {
     let player = support::player("WasmBrewedPlayer");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<PlayerBrewedPotionEvent, _>(move |event, state| {
-        let Event::PlayerBrewedPotionEvent(data) = event else {
-            panic!("expected brewed potion");
-        };
+    let manager = plugin::<PlayerBrewedPotionEvent, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             resource(state, &data.player).gameprofile.name.clone(),
             item_id(state, &data.stack),
