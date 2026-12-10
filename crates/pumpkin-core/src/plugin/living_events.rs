@@ -46,7 +46,7 @@ where
 {
     let server = listening::<E>(entity)?;
     let mut event = make(shared(entity)?);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     Some(event)
 }
 
@@ -343,7 +343,7 @@ pub fn get_projectile(
         return (projectile, slot);
     };
     let mut event = LivingGetProjectileEvent::new(shared, weapon.clone(), projectile.clone());
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     if event.projectile.item_count == projectile.item_count
         && event.projectile.are_items_and_components_equal(&projectile)
     {

@@ -848,7 +848,7 @@ impl PendingConnection {
             data: Bytes::copy_from_slice(plugin_message.data),
             responses: Vec::new(),
         };
-        server.plugin_manager.fire(server, &mut event).await;
+        event = server.plugin_manager.fire(server, event).await;
         for (channel, data) in event.responses {
             if self.is_closed() {
                 break;

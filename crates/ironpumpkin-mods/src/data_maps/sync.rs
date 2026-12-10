@@ -46,7 +46,7 @@ impl DataMapHost for Host {
         consumers::publish(&ServerLookup { server });
         for registry in updated {
             let mut event = DataMapsUpdatedEvent::new(registry, UpdateCause::ServerReload);
-            server.plugin_manager.fire_blocking(server, &mut event);
+            event = server.plugin_manager.fire_blocking(server, event);
         }
     }
 

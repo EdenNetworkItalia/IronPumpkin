@@ -429,7 +429,7 @@ pub fn chunk_unwatch(
     }
     for pos in chunks {
         let mut event = ChunkWatchEventUnWatch::new(player.clone(), world.clone(), pos);
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
     }
 }
 
@@ -462,7 +462,7 @@ pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
                 super::capabilities::invalidate_chunk(world, pos);
                 if listens_to_load {
                     let mut event = ChunkLoad::new(world.clone(), chunk);
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                 }
             }
             LoadedChunkChange::Unloaded(pos) => {
