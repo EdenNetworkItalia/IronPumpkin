@@ -2086,7 +2086,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "ironpumpkin-mods"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "arc-swap",
  "criterion",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "ironpumpkin-test-mod"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "hex",
  "ironpumpkin-mods",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "ironpumpkin-test-support"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "arc-swap",
  "pumpkin-config",
@@ -2718,7 +2718,7 @@ dependencies = [
 
 [[package]]
 name = "parity-probe-rust"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "ironpumpkin-mods",
  "pumpkin",
@@ -3385,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-neoforge-client"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "clap",
@@ -5437,6 +5437,16 @@ dependencies = [
 
 [[package]]
 name = "wasm-encoder"
+version = "0.262.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4495a6f85dd94c411c749303efcbc5defade0b0cbdbc0541495241ab917a9b5a"
+dependencies = [
+ "leb128fmt",
+ "wasmparser 0.262.0",
+]
+
+[[package]]
+name = "wasm-encoder"
 version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b883a26aea02eaabe2d2c3fba7eb039ef5cdcb5d5201ae5551e73d5e251a81f"
@@ -5453,6 +5463,18 @@ checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.264.0",
+]
+
+[[package]]
+name = "wasm-metadata"
+version = "0.262.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c86ff6668190d9fb70372b306b4f9fe8930f0e2f57ce72e4922bf2f117900949"
+dependencies = [
+ "anyhow",
+ "indexmap",
+ "wasm-encoder 0.262.0",
+ "wasmparser 0.262.0",
 ]
 
 [[package]]
@@ -5477,6 +5499,18 @@ dependencies = [
  "indexmap",
  "wasm-encoder 0.264.0",
  "wasmparser 0.264.0",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.262.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "974d643b125b272607e2fff8012ea14a8328acd7621e4bafa7afb32500052b1b"
+dependencies = [
+ "bitflags 2.13.2",
+ "hashbrown 0.17.1",
+ "indexmap",
+ "semver",
 ]
 
 [[package]]
@@ -6135,6 +6169,25 @@ dependencies = [
 
 [[package]]
 name = "wit-component"
+version = "0.262.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "078def49fdb49cab405c3006e05793b3fdaf7069126ba6b9c97d01ec8c98fe4c"
+dependencies = [
+ "anyhow",
+ "bitflags 2.13.2",
+ "indexmap",
+ "log",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "wasm-encoder 0.262.0",
+ "wasm-metadata 0.262.0",
+ "wasmparser 0.262.0",
+ "wit-parser 0.262.0",
+]
+
+[[package]]
+name = "wit-component"
 version = "0.263.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4189bd180353b942b788715519dff886517b540e648c6f6e5129f57429945bf7"
@@ -6181,6 +6234,25 @@ dependencies = [
  "semver",
  "serde",
  "wit-parser 0.263.0",
+]
+
+[[package]]
+name = "wit-parser"
+version = "0.262.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00f0dc051466ffe46787721fca3d088536f158ae400be044f1b1c386ba9397ad"
+dependencies = [
+ "anyhow",
+ "hashbrown 0.17.1",
+ "id-arena",
+ "indexmap",
+ "log",
+ "semver",
+ "serde",
+ "serde_derive",
+ "serde_json",
+ "unicode-ident",
+ "wasmparser 0.262.0",
 ]
 
 [[package]]
