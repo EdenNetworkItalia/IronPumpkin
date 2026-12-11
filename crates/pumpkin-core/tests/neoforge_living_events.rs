@@ -22,6 +22,7 @@ use pumpkin_core::{
     entity::{
         Entity, EntityBase,
         boss::wither::WitherEntity,
+        experience_orb::ExperienceOrbEntity,
         living::LivingEntity,
         mob::{Mob, hoglin::HoglinEntity, piglin::PiglinEntity},
         passive::villager::VillagerEntity,
@@ -566,17 +567,17 @@ fn change_a_settable_field_living_drown_event() {
     assert_eq!(player.living_entity.health.load(), health - 5.0);
 }
 
-fn orbs_near(pos: Vector3<f64>) -> usize {
+/// The experience points of the orbs near `pos`: the value of an orb times the orbs merged into
+/// it, so the sum does not depend on how the orbs merge.
+fn orb_points_near(pos: Vector3<f64>) -> i32 {
     support::world()
         .entities
         .load()
         .iter()
-        .filter(|entity| {
-            let entity = entity.get_entity();
-            entity.entity_type == &EntityType::EXPERIENCE_ORB
-                && entity.pos.load().squared_distance_to_vec(&pos) < 4.0
-        })
-        .count()
+        .filter(|entity| entity.get_entity().pos.load().squared_distance_to_vec(&pos) < 4.0)
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+        .map(|orb| orb.value() * orb.count())
+        .sum()
 }
 
 /// `LivingExperienceDropEvent` fires when a player kills a mob. A cancel drops no experience.
@@ -613,7 +614,7 @@ fn cancel_living_experience_drop_event() {
     );
 
     assert_eq!(entries(&seen), ["Hunter true"]);
-    assert_eq!(orbs_near(pos), 0);
+    assert_eq!(orb_points_near(pos), 0);
 }
 
 /// `LivingEvent.LivingJumpEvent` (`LivingEventLivingJumpEvent`) fires for the jump of a player
@@ -975,8 +976,9 @@ fn cancel_living_drown_event() {
     assert_eq!(player.living_entity.health.load(), health);
 }
 
-/// `LivingExperienceDropEvent` writes back the dropped experience: 12 points are 4 orbs (7, 3,
-/// 1, 1), where the 5 points of a zombie are 3.
+/// `LivingExperienceDropEvent` writes back the dropped experience: the orbs hold 12 points, where
+/// the 5 points of a zombie are 5. The test sums the points because the two orbs of value 1 merge
+/// when their random group matches.
 #[test]
 fn change_a_settable_field_living_experience_drop_event() {
     let _serial = support::serial();
@@ -999,7 +1001,7 @@ fn change_a_settable_field_living_experience_drop_event() {
         Some(killer.as_ref()),
     );
 
-    assert_eq!(orbs_near(pos), 4);
+    assert_eq!(orb_points_near(pos), 12);
 }
 
 /// A cancelled `LivingEntityUseItemEventTick` leaves no use tick, so a food finishes at once.
