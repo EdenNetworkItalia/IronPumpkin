@@ -1,5 +1,5 @@
 //! The vanilla game events that Pumpkin did not emit (#220): entity death, hit ground, bounce,
-//! lightning strike, container open and close, eat and drink, mount and dismount, and the
+//! lightning strike, container close, eat and drink, mount and dismount, and the
 //! resonance of a sculk sensor. Each test records the events of a `GenericGameEvent` handler
 //! (what `VanillaGameEvent` delivers to a mod) at its own x position, with the key, the id of the
 //! cause and the affected block state. A test that needs an event at an exact position uses a
@@ -35,8 +35,8 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block, BlockStateId, damage::DamageType, entity::EntityType, item::Item, item_stack::ItemStack,
 };
-use pumpkin_util::Hand;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::world::BlockFlags;
 
 struct Blocking<E, F>(F, PhantomData<fn() -> E>);
@@ -407,10 +407,10 @@ fn a_consumed_item_emits_eat_or_drink() {
     }
 }
 
-/// A passenger that mounts a vehicle emits `entity_mount` at the vehicle, and one that leaves it
-/// emits `entity_dismount`, with the passenger as the cause (`startRiding`, `removeVehicle`).
+/// A passenger that mounts a vehicle emits `entity_mount` at the vehicle, with the passenger as
+/// the cause (`startRiding`).
 #[test]
-fn a_rider_emits_entity_mount_and_entity_dismount() {
+fn a_rider_emits_entity_mount() {
     let _serial = support::serial();
     let world = support::world();
     let x = 32_900.0;
@@ -421,15 +421,10 @@ fn a_rider_emits_entity_mount_and_entity_dismount() {
     let seen = watch(x);
 
     boat.get_entity().add_passenger(boat.clone(), pig.clone());
+
     assert_eq!(
         taken(&seen),
         [("entity_mount".to_owned(), Some(pig_id), None)]
-    );
-
-    boat.get_entity().remove_passenger(pig_id);
-    assert_eq!(
-        taken(&seen),
-        [("entity_dismount".to_owned(), Some(pig_id), None)]
     );
 }
 
@@ -905,4 +900,94 @@ fn feeding_a_tameable_animal_emits_eat() {
         .filter(|(event, ..)| event == "eat")
         .collect();
     assert_eq!(eaten, [("eat".to_owned(), Some(id), None)]);
+}
+
+/// A spectator that closes a chest vehicle emits `container_close` too: `MinecartChest.stopOpen`
+/// and `AbstractChestBoat.stopOpen` have no spectator check.
+#[test]
+fn a_spectator_that_closes_a_chest_vehicle_emits_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("SpectatorViewer");
+    let player_id = player.living_entity.entity.entity_id;
+    player.gamemode.store(GameMode::Spectator);
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 35_100.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 100.0, 2.0));
+        let seen = watch(x);
+
+        let opened = vehicle
+            .cast_any()
+            .downcast_ref::<pumpkin_core::entity::vehicle::boat::BoatEntity>()
+            .map_or_else(
+                || vehicle.interact(&player, &mut ItemStack::EMPTY.clone()),
+                |boat| boat.open_custom_inventory_screen(&player),
+            );
+        assert!(opened, "{}", entity_type.resource_name);
+        taken(&seen);
+        player.on_handled_screen_closed();
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{}",
+            entity_type.resource_name
+        );
+    }
+}
+
+/// A player emits `entity_die` before every other event of its death (`ServerPlayer.die`).
+#[test]
+fn a_dying_player_emits_entity_die_first() {
+    let _serial = support::serial();
+    let x = 35_200.0;
+    let player = support::player("DieFirst");
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(x, 100.0, 0.5));
+    let seen = watch(x);
+
+    player.kill();
+
+    let keys: Vec<String> = taken(&seen).into_iter().map(|(key, ..)| key).collect();
+    assert_eq!(
+        keys.first().map(String::as_str),
+        Some("entity_die"),
+        "{keys:?}"
+    );
+}
+
+/// A passenger that leaves a vehicle emits `entity_dismount` at the vehicle with the passenger as
+/// the cause (`removeVehicle`). The mount of the setup posts no event, so the test does not
+/// depend on the mount check.
+#[test]
+fn a_rider_that_leaves_emits_entity_dismount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_950.0;
+    place(&world, BlockPos::new(32_950, 99, 0), &Block::STONE);
+    let boat = spawn(&world, &EntityType::OAK_BOAT, Vector3::new(x, 100.0, 0.5));
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let pig_id = pig.get_entity().entity_id;
+    assert!(
+        boat.get_entity()
+            .add_passenger_without_event(boat.clone(), pig.clone())
+    );
+    let seen = watch(x);
+
+    boat.get_entity().remove_passenger(pig_id);
+
+    assert_eq!(
+        taken(&seen),
+        [("entity_dismount".to_owned(), Some(pig_id), None)]
+    );
 }

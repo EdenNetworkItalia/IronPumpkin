@@ -142,6 +142,32 @@ impl MinecartInventory {
         let inventory: Arc<dyn Inventory> = self.clone();
         crate::world::loot::fill_chest_inventory_handle(&inventory, &table, seed, params);
     }
+
+    /// `MinecartChest.stopOpen`: `container_close` at the vehicle, caused by the closing entity.
+    fn emit_container_close(&self, closer: Option<i32>) {
+        let Some((world, vehicle_id)) = self
+            .close_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        let Some(world) = world.upgrade() else {
+            return;
+        };
+        let (Some(vehicle), closer) = (
+            world.get_entity_by_id(vehicle_id),
+            closer.and_then(|id| world.get_entity_by_id(id)),
+        ) else {
+            return;
+        };
+        world.emit_game_event_with_context(
+            GameEvent::ContainerClose.name(),
+            vehicle.get_entity().pos.load(),
+            &GameEventContext::of_entity(closer.as_deref()),
+        );
+    }
 }
 
 impl Inventory for MinecartInventory {
@@ -185,28 +211,11 @@ impl Inventory for MinecartInventory {
     }
 
     fn on_close_by(&self, closer: Option<i32>) {
-        let Some((world, vehicle_id)) = self
-            .close_event
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        else {
-            return;
-        };
-        let Some(world) = world.upgrade() else {
-            return;
-        };
-        let (Some(vehicle), closer) = (
-            world.get_entity_by_id(vehicle_id),
-            closer.and_then(|id| world.get_entity_by_id(id)),
-        ) else {
-            return;
-        };
-        world.emit_game_event_with_context(
-            GameEvent::ContainerClose.name(),
-            vehicle.get_entity().pos.load(),
-            &GameEventContext::of_entity(closer.as_deref()),
-        );
+        self.emit_container_close(closer);
+    }
+
+    fn on_spectator_close(&self, closer: Option<i32>) {
+        self.emit_container_close(closer);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -258,13 +267,6 @@ pub fn open(
     hopper: bool,
     minecart: Option<&dyn crate::entity::EntityBase>,
 ) -> bool {
-    if !hopper {
-        *inventory
-            .close_event
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((Arc::downgrade(&entity.world.load_full()), entity.entity_id));
-    }
     if !player.is_spectator() {
         let world = entity.world.load();
         inventory.unpack_loot(&crate::world::loot::LootContextParameters {
@@ -282,7 +284,7 @@ pub fn open(
         });
     }
 
-    player
+    let opened = player
         .open_handled_screen(
             &MinecartScreenFactory {
                 inventory: inventory.clone(),
@@ -291,7 +293,16 @@ pub fn open(
             },
             None,
         )
-        .is_some()
+        .is_some();
+    // Set once the screen is open, so that a cancelled open closes without an event.
+    if opened && !hopper {
+        *inventory
+            .close_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Arc::downgrade(&entity.world.load_full()), entity.entity_id));
+    }
+    opened
 }
 
 /// Vanilla `AbstractMinecartContainer.applyNaturalSlowdown`: fuller carts roll further.
