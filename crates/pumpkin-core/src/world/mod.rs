@@ -386,6 +386,9 @@ pub struct World {
     natural_spawn_chunk_cache: std::sync::Mutex<NaturalSpawnChunkCache>,
     /// The full chunks that hold one watcher of their entity chunk.
     full_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// The chunks whose entities an unload takes now, with the number of unloads. No
+    /// activation makes them live meanwhile.
+    unloading_entity_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -609,6 +612,7 @@ impl World {
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             full_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
@@ -5957,7 +5961,7 @@ impl World {
     /// activation and the unload see it as live; the events fire once for each record; then the
     /// lock is retaken, and the records whose events fired go live. A record added during the
     /// fire gets its own events, and an unload during the fire revokes the claim and keeps the
-    /// records saved.
+    /// records saved. While an unload of the chunk runs, the activation leaves the records.
     #[doc(hidden)]
     pub fn activate_entity_chunk(
         self: &Arc<Self>,
@@ -5983,6 +5987,9 @@ impl World {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.is_entity_chunk_unloading(Vector2::new(chunk.x, chunk.z)) {
+                return None;
+            }
             let activation = chunk.activation.load(Ordering::Acquire);
             if claimed {
                 if activation != claim.id {
@@ -6923,8 +6930,11 @@ impl World {
         true
     }
 
+    /// Saves the entities of the chunks and takes them out of the world. A chunk that is full
+    /// again at the end gets its entities back, as vanilla
+    /// `PersistentEntitySectionManager.updateChunkStatus` loads a chunk that is visible again.
     pub async fn remove_entities_in_chunks(
-        &self,
+        self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) {
         let chunks_set: FxHashSet<_> = chunks
@@ -6934,6 +6944,19 @@ impl World {
             .collect();
         if chunks_set.is_empty() {
             return;
+        }
+        // An activation that holds the chunk lock now finishes before the snapshot, so its
+        // entities are in it. A later one finds the chunk unloading and leaves the records.
+        self.mark_entity_chunks_unloading(&chunks_set, true);
+        for pos in &chunks_set {
+            if let Some(chunk) = self.level.get_entity_chunk_sync(pos) {
+                drop(
+                    chunk
+                        .data
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+            }
         }
         let mut entities_to_remove = Vec::new();
 
@@ -6952,8 +6975,11 @@ impl World {
             new_entities
         });
 
+        #[cfg(test)]
+        tests::pause_unload(&chunks_set).await;
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
+        self.mark_entity_chunks_unloading(&chunks_set, false);
 
         for entity in &entities_to_remove {
             let base = entity.get_entity();
@@ -6978,6 +7004,36 @@ impl World {
             });
             self.attachments.unload_chunk(chunk_pos);
         }
+        // The loader of a chunk that became full again found it unloading and left it.
+        for pos in &chunks_set {
+            if let Some(chunk) = self.level.get_entity_chunk_sync(pos) {
+                self.activate_full_entity_chunk(&chunk);
+            }
+        }
+    }
+
+    fn mark_entity_chunks_unloading(&self, chunks: &FxHashSet<Vector2<i32>>, unloading: bool) {
+        let mut marks = self
+            .unloading_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &pos in chunks {
+            if unloading {
+                *marks.entry(pos).or_default() += 1;
+            } else if let Some(count) = marks.get_mut(&pos) {
+                *count -= 1;
+                if *count == 0 {
+                    marks.remove(&pos);
+                }
+            }
+        }
+    }
+
+    fn is_entity_chunk_unloading(&self, pos: Vector2<i32>) -> bool {
+        self.unloading_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&pos)
     }
 
     pub(crate) fn set_block_breaking(
@@ -11423,6 +11479,168 @@ mod tests {
         for w in server.worlds.load().iter() {
             w.shutdown().await;
         }
+        Ok(())
+    }
+
+    /// Pauses the unload of `pos` between its entity snapshot and its save.
+    pub(super) struct UnloadWindow {
+        pub pos: Vector2<i32>,
+        pub entered: tokio::sync::oneshot::Sender<()>,
+        pub release: tokio::sync::oneshot::Receiver<()>,
+    }
+
+    pub(super) static UNLOAD_WINDOW: std::sync::Mutex<Option<UnloadWindow>> =
+        std::sync::Mutex::new(None);
+
+    pub(super) async fn pause_unload(chunks: &rustc_hash::FxHashSet<Vector2<i32>>) {
+        let window = {
+            let mut window = UNLOAD_WINDOW
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if window
+                .as_ref()
+                .is_some_and(|window| chunks.contains(&window.pos))
+            {
+                window.take()
+            } else {
+                None
+            }
+        };
+        if let Some(window) = window {
+            let _ = window.entered.send(());
+            let _ = window.release.await;
+        }
+    }
+
+    /// Runs `remove_entities_in_chunks` on `pos` and pauses it after its entity snapshot.
+    async fn unload_with_window(
+        world: &std::sync::Arc<super::World>,
+        pos: Vector2<i32>,
+    ) -> Result<
+        (
+            tokio::task::JoinHandle<()>,
+            tokio::sync::oneshot::Sender<()>,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release) = tokio::sync::oneshot::channel();
+        *UNLOAD_WINDOW
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(UnloadWindow {
+            pos,
+            entered,
+            release,
+        });
+        let unloading = world.clone();
+        let unload = tokio::spawn(async move { unloading.remove_entities_in_chunks([pos]).await });
+        entered_rx.await?;
+        Ok((unload, release_tx))
+    }
+
+    /// The saved record of a cow in chunk 0, 0, with its UUID.
+    fn cow_record(world: &std::sync::Arc<super::World>) -> (NbtCompound, Uuid) {
+        use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let mut record = NbtCompound::new();
+        cow.write_nbt(&mut record);
+        (record, cow.get_entity().entity_uuid)
+    }
+
+    fn is_live(world: &super::World, uuid: Uuid) -> bool {
+        world
+            .entities
+            .load()
+            .iter()
+            .any(|entity| entity.get_entity().entity_uuid == uuid)
+    }
+
+    /// Vanilla `PersistentEntitySectionManager.updateChunkStatus`: a chunk that is full again
+    /// after its unload started ends with live entities. The loader of the watcher runs while
+    /// the unload serializes the entities.
+    #[tokio::test]
+    async fn a_chunk_that_is_full_again_during_its_unload_ends_with_live_entities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::atomic::Ordering;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(record);
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+        assert!(is_live(&world, uuid));
+
+        let (unload, release) = unload_with_window(&world, pos).await?;
+        world
+            .full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let _ = world.activate_entity_chunk(&chunk);
+        let _ = release.send(());
+        unload.await?;
+
+        let live = chunk.live.load(Ordering::Acquire);
+        let entity_live = is_live(&world, uuid);
+        world.level.shutdown().await;
+        assert!(live, "the full chunk is dormant after its unload");
+        assert!(entity_live, "the entity of the full chunk is not live");
+        Ok(())
+    }
+
+    /// An activation that runs while an unload serializes the entities of its chunk keeps the
+    /// records: an entity is live in a live chunk, or saved in a chunk that is not.
+    #[tokio::test]
+    async fn an_activation_during_an_unload_keeps_the_records_of_its_entities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::atomic::Ordering;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(record);
+
+        let (unload, release) = unload_with_window(&world, pos).await?;
+        let _ = world.activate_entity_chunk(&chunk);
+        let _ = release.send(());
+        unload.await?;
+
+        let live = chunk.live.load(Ordering::Acquire);
+        let entity_live = is_live(&world, uuid);
+        let saved = chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|record| record.get_uuid("UUID") == Some(uuid));
+        world.level.shutdown().await;
+        assert_eq!(
+            entity_live, live,
+            "the entity is live in a chunk that is not"
+        );
+        assert!(entity_live || saved, "the entity is neither live nor saved");
         Ok(())
     }
 }
