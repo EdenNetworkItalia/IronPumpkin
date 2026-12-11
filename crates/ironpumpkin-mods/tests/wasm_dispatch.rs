@@ -2283,6 +2283,29 @@ fn a_plugin_reads_a_tab_list_name_while_a_wasm_handler_listens_to_the_name_event
     assert!(guest_log(GUEST, "PlayerEventTabListNameFormat").is_empty());
 }
 
+/// A Wasm handler of `PlayerEvent.Clone` reads the experience and the inventory that the respawn
+/// reset took, through `player-event-clone-original-state`.
+#[test]
+fn a_wasm_handler_reads_the_old_state_of_a_player_that_respawns_after_a_death() {
+    let _serial = setup();
+    let player = support::player_with_writer("CloneStatePlayer");
+    player.set_experience(7, 0.5, 3);
+    let mut stack = ItemStack::new(1, &Item::DIAMOND);
+    player.inventory.insert_stack_anywhere(&mut stack);
+    let slot = (0..36)
+        .find(|slot| player.inventory.get_slot(*slot).item.id == Item::DIAMOND.id)
+        .unwrap();
+    ipc(GUEST, "arm");
+
+    let world = support::world();
+    support::RUNTIME.block_on(world.respawn_player(&player, false));
+
+    assert_eq!(
+        guest_log(GUEST, "PlayerEventClone"),
+        [format!("W1 level=7 progress=0.5 points=3 slots={slot} -")]
+    );
+}
+
 /// `living-entity.remove-effect` returns inside a guest call while a Wasm handler listens to
 /// `EffectParticleModificationEvent`, and a native handler still gets the event of the effect
 /// that stays.

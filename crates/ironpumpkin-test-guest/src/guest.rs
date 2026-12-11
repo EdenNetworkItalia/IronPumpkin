@@ -86,8 +86,9 @@ const EVENTS: [(EventType, &str); 32] = [
 
 /// The events that synchronous imports fire, through the queue of the host. Only the first
 /// handler listens, and it logs only while the test arms it: other tests also fire these events.
+/// `PlayerEventClone` is here because `respawn_player` fires it, not an import.
 
-const IMPORT_EVENTS: [(EventType, &str); 13] = [
+const IMPORT_EVENTS: [(EventType, &str); 14] = [
     (EventType::PlayerOpenSign, "PlayerOpenSignEvent"),
     (EventType::PlayerVelocity, "PlayerVelocityEvent"),
     (EventType::EntityKnockback, "EntityKnockbackEvent"),
@@ -101,6 +102,7 @@ const IMPORT_EVENTS: [(EventType, &str); 13] = [
     (EventType::PlayerEventHarvestCheck, "PlayerEventHarvestCheck"),
     (EventType::PlayerEventTabListNameFormat, "PlayerEventTabListNameFormat"),
     (EventType::PlayerPermissionCheck, "PlayerPermissionCheckEvent"),
+    (EventType::PlayerEventClone, "PlayerEventClone"),
 ];
 
 /// A field that the test reads and sets as text, the same text as the native side.
@@ -147,6 +149,20 @@ impl Field for Vec<BlockPos> {
     fn assign(&mut self, value: &str) -> Result<(), String> {
         self.truncate(value.parse().map_err(|_| format!("not a length: {value}"))?);
         Ok(())
+    }
+}
+
+/// What a handler of `PlayerEventClone` reads from `player-event-clone-original-state`. It only
+/// shows.
+struct CloneState(String);
+
+impl Field for CloneState {
+    fn show(&self) -> String {
+        self.0.clone()
+    }
+
+    fn assign(&mut self, _value: &str) -> Result<(), String> {
+        Err("the old state of a clone is read only".to_owned())
     }
 }
 
@@ -255,6 +271,18 @@ fn with_view<R>(kind: EventType, event: &Event, run: impl FnOnce(View<'_>) -> R)
         EventType::PacketSent => arm!(get_packet_sent, set_packet_sent, val, |data| (Some(&mut data.packet_id), Some(&mut data.cancelled))),
         EventType::PlayerEventHarvestCheck => arm!(get_player_event_harvest_check, set_player_event_harvest_check, val, |data| (Some(&mut data.can_harvest), None)),
         EventType::PlayerEventTabListNameFormat => arm!(get_player_event_tab_list_name_format, set_player_event_tab_list_name_format, val, |data| (None, None)),
+        EventType::PlayerEventClone => {
+            let old = event.player_event_clone_original_state().ok()?;
+            let slots: Vec<String> = old.inventory.iter().map(|slot| slot.slot.to_string()).collect();
+            let mut shown = CloneState(format!(
+                "level={} progress={} points={} slots={}",
+                old.experience_level,
+                old.experience_progress,
+                old.total_experience,
+                slots.join(","),
+            ));
+            Some(run((Some(&mut shown), None)))
+        }
         EventType::PlayerPermissionCheck => arm!(get_player_permission_check, set_player_permission_check, val, |data| (None, None)),
         _ => None,
     }
