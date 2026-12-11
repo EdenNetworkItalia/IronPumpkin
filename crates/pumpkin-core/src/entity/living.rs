@@ -4497,7 +4497,9 @@ impl LivingEntity {
                 )
             })
         {
-            if damage_event.cancelled {
+            // `NeoForge` `CommonHooks.onEntityIncomingDamage`: a handler that killed the entity
+            // stops the hit.
+            if damage_event.cancelled || self.is_dead_or_dying() {
                 return false;
             }
             container = damage_event.container;

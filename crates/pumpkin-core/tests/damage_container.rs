@@ -14,7 +14,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -22,7 +22,10 @@ use pumpkin_core::{
     entity::{EntityBase, living::LivingEntity, r#type::from_type},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
-        entity::entity_damage::EntityDamageEvent,
+        entity::{
+            entity_damage::EntityDamageEvent, entity_damage_by_block::EntityDamageByBlockEvent,
+            entity_damage_by_entity::EntityDamageByEntityEvent, entity_death::EntityDeathEvent,
+        },
         living::{DamageContainer, LivingDamageEventPost, LivingDamageEventPre, Reduction},
     },
     server::Server,
@@ -709,4 +712,32 @@ fn a_hit_with_a_negative_damage_returns_false_and_fires_no_event() {
     // No cooldown started: the next hit lands whole.
     hit(&zombie, 2.0, DamageType::MAGIC);
     assert_eq!(living(&zombie).health.load(), 18.0);
+}
+
+/// `NeoForge` `CommonHooks.onEntityIncomingDamage` returns `isCanceled() || isDeadOrDying()`: a
+/// hit whose incoming handler killed the entity stops there, and the entity dies once.
+#[test]
+fn a_hit_whose_incoming_handler_killed_the_entity_stops() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 606.5);
+    let zombie_id = id(&zombie);
+    let killer = zombie.clone();
+    let fired = AtomicBool::new(false);
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == zombie_id && !fired.swap(true, Ordering::SeqCst) {
+            living(&killer).damage(killer.as_ref(), 25.0, DamageType::MAGIC);
+        }
+    });
+    let deaths = Arc::new(AtomicUsize::new(0));
+    let count = deaths.clone();
+    on::<EntityDeathEvent, _>(move |event| {
+        if event.entity_id == zombie_id {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let hurt = living(&zombie).damage(zombie.as_ref(), 30.0, DamageType::MAGIC);
+
+    assert_eq!(deaths.load(Ordering::SeqCst), 1, "one death event");
+    assert!(!hurt, "the outer hit of a dead entity is cancelled");
 }
