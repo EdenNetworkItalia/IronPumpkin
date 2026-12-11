@@ -599,6 +599,29 @@ fn a_plugin_reads_the_clone_of_a_player() {
     fire(&clone, PlayerEventClone::new(player.clone(), player, true));
 }
 
+/// The old state of the player that `player-event-clone-original-state` returns: the experience
+/// that the respawn reset took.
+#[test]
+fn a_plugin_reads_the_old_state_of_a_clone() {
+    let snapshot = pumpkin_core::plugin::api::events::player::player_clone::PlayerCloneSnapshot {
+        experience_level: 12,
+        experience_progress: 0.5,
+        total_experience: 400,
+        ..Default::default()
+    };
+
+    let wit = pumpkin_wasm_host_v0_2::events::clone_snapshot_to_wasm(&snapshot);
+
+    assert_eq!(
+        (
+            wit.experience_level,
+            wit.experience_progress,
+            wit.total_experience
+        ),
+        (12, 0.5, 400)
+    );
+}
+
 #[test]
 fn a_plugin_reads_an_advancement_progress() {
     let player = support::player("AdvancementReader");

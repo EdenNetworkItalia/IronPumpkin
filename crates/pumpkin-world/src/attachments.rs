@@ -147,6 +147,22 @@ impl Attachments {
             .map_or_else(Vec::new, |map| map.cells())
     }
 
+    /// A slot that holds `cells`, with no map when `cells` is empty.
+    #[must_use]
+    pub fn from_cells(cells: Vec<(u32, AttachmentCell)>) -> Self {
+        if cells.is_empty() {
+            return Self::default();
+        }
+        let mut map = AttachmentMap::default();
+        for (index, cell) in cells {
+            map.insert(index, cell);
+        }
+        Self {
+            map: Mutex::new(Some(Box::new(map))),
+            sync: Mutex::new(()),
+        }
+    }
+
     /// A slot that shares the cells of this one: a proto chunk that becomes a full chunk, or
     /// the reverse, keeps its attachments.
     #[must_use]

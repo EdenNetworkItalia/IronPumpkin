@@ -80,7 +80,7 @@ interface event {
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
         living-equipment-change-event-data, can-continue-sleeping-event-data,
-        xp-orb-targeting-event-data, player-event-clone-data,
+        xp-orb-targeting-event-data, player-event-clone-data, player-clone-snapshot,
         advancement-event-advancement-progress-event-data, player-negotiation-event-data,
         explosion-event-start-data, block-event-farmland-trample-event-data,
         entity-event-entering-section-data, entity-event-entity-constructing-data,
@@ -3698,6 +3698,10 @@ interface event {
 
         get-player-event-clone: func() -> result<player-event-clone-data>;
         set-player-event-clone: func(data: player-event-clone-data) -> result;
+
+        /// The old state of the player of a `player-event-clone` event. It fails for another kind
+        /// of event.
+        player-event-clone-original-state: func() -> result<player-clone-snapshot>;
 
         get-advancement-event-advancement-progress: func() -> result<advancement-event-advancement-progress-event-data>;
         set-advancement-event-advancement-progress: func(data: advancement-event-advancement-progress-event-data) -> result;

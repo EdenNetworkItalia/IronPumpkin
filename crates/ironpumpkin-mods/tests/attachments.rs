@@ -30,7 +30,7 @@ use ironpumpkin_mods::{
         plugin::{
             BoxFuture, EventHandler, EventPriority, api::events::network::ConnectionProtocol,
             attachments as hooks, level::EntityEventEntityConstructing,
-            network_events::send_to_player, startup::STARTUP_HOOK,
+            network_events::send_to_player, player::PlayerEventClone, startup::STARTUP_HOOK,
         },
         server::Server,
         world::World,
@@ -637,4 +637,59 @@ fn an_attachment_of_the_entity_constructing_event_survives_the_load() {
     let renamed = Entity::new(world, pos, &EntityType::ARMADILLO);
     renamed.read_nbt_non_mut(&with_name);
     assert_eq!(renamed.get_existing_data(name()), Some("Bob".to_owned()));
+}
+
+/// What the handler of `PlayerEvent.Clone` read from the snapshot of the dropped attachments.
+static DROPPED_READS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct ReadDropped;
+
+impl EventHandler<PlayerEventClone> for ReadDropped {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut PlayerEventClone,
+    ) -> BoxFuture<'a, ()> {
+        if event.player.gameprofile.name == "AttachDropped" {
+            let snapshot = &event.original_state;
+            DROPPED_READS.lock().unwrap().push(format!(
+                "name {:?} mana {:?} combo {:?} new {:?}",
+                attachments::dropped_data(snapshot, name()),
+                attachments::dropped_data(snapshot, mana()),
+                attachments::dropped_data(snapshot, combo()),
+                event.player.get_entity().get_existing_data(name()),
+            ));
+        }
+        Box::pin(async {})
+    }
+}
+
+/// `NeoForge` keeps `getOriginal()` readable during `PlayerEvent.Clone`, the dropped types
+/// included. The new player here holds the copies, so a handler reads the types that the death
+/// dropped from the snapshot of the event, and the copied types from the player.
+#[test]
+fn a_clone_handler_reads_the_attachments_that_the_death_dropped() {
+    let world = started();
+    let _serial = support::serial();
+    support::server()
+        .plugin_manager
+        .register_with::<PlayerEventClone, _>(
+            Arc::new(ReadDropped),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+    let player = support::player_with_writer("AttachDropped");
+    let entity = player.get_entity();
+    entity.set_data(mana(), 5);
+    entity.set_data(name(), "dropped by the death".to_owned());
+    entity.set_data(combo(), 3);
+
+    support::RUNTIME.block_on(world.respawn_player(&player, false));
+
+    assert_eq!(
+        *DROPPED_READS.lock().unwrap(),
+        ["name Some(\"dropped by the death\") mana None combo Some(3) new None"]
+    );
+    support::RUNTIME.block_on(world.remove_player(&player, false));
 }

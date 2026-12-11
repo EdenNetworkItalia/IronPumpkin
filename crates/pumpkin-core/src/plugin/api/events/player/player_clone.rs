@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use pumpkin_world::attachments::Attachments;
+
 use pumpkin_macros::Event;
 
 use super::PlayerEvent;
@@ -14,13 +16,21 @@ use crate::entity::player::Player;
 /// `ServerPlayer.restoreFrom` fires it in `PlayerList.respawn`.
 ///
 /// Pumpkin keeps the same `Arc<Player>` across a respawn, so `original` is `player`: both are one
-/// object, and the state of the old player is already on it. A handler reads the new state from
-/// either handle. The attachment copy (`AttachmentInternals.onPlayerClone`, a handler of this
-/// event on `NeoForge`) runs before the handlers, so a handler of any priority sees the player
-/// after the copy; `NeoForge` shows a handler that runs before the copy the new player without
-/// the attachments of the old one. The equipment diff of the player starts from empty slots, as
-/// that of a new vanilla player does, so the next tick fires `LivingEquipmentChangeEvent` for
-/// each worn stack. It has no cancel and no result.
+/// object, and it is the new player when the event fires. The respawn reset (experience,
+/// inventory, health, food) has run, so a handler sees the new state and what it writes stays,
+/// as on the fresh `ServerPlayer` of `NeoForge`. A handler cannot read the old state from
+/// `original`: it reads it from [`PlayerEventClone::original_state`]. The attachment copy
+/// (`AttachmentInternals.onPlayerClone`, a handler of this event on `NeoForge`) runs before the
+/// handlers, so a handler of any priority sees the player after the copy. The equipment diff of
+/// the player starts from empty slots, as that of a new vanilla player does, so the next tick
+/// fires `LivingEquipmentChangeEvent` for each worn stack. It has no cancel and no result.
+///
+/// The death drops the main inventory, the armor and the off hand before the respawn, so the
+/// inventory is empty at this point and the snapshot has none. With `keepInventory` the new
+/// player still holds it.
+///
+/// The exit of the End fires it at the exit portal, before the credits and the teleport, and
+/// fires no `PlayerRespawnEvent`: the exit does not go through `respawn_player`.
 #[derive(Event, Clone)]
 pub struct PlayerEventClone {
     pub player: Arc<Player>,
@@ -28,16 +38,38 @@ pub struct PlayerEventClone {
     pub original: Arc<Player>,
     /// `true` when the player died, `false` for the exit of the End.
     pub was_death: bool,
+    /// The state of the old player that the respawn reset or the death dropped.
+    pub original_state: PlayerCloneSnapshot,
+}
+
+/// What a handler of [`PlayerEventClone`] cannot read from the player any more: the experience
+/// that the respawn reset, and the attachments that the death dropped.
+#[derive(Clone, Default)]
+pub struct PlayerCloneSnapshot {
+    pub experience_level: i32,
+    /// The progress to the next level, `0.0` to `1.0`.
+    pub experience_progress: f32,
+    pub total_experience: i32,
+    /// The attachments that the death dropped: the types without `copyOnDeath`. Empty on the
+    /// exit of the End. A mod reads it through `ironpumpkin-mods`.
+    pub dropped_attachments: Arc<Attachments>,
 }
 
 impl PlayerEventClone {
     #[must_use]
-    pub const fn new(player: Arc<Player>, original: Arc<Player>, was_death: bool) -> Self {
+    pub fn new(player: Arc<Player>, original: Arc<Player>, was_death: bool) -> Self {
         Self {
             player,
             original,
             was_death,
+            original_state: PlayerCloneSnapshot::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_original_state(mut self, original_state: PlayerCloneSnapshot) -> Self {
+        self.original_state = original_state;
+        self
     }
 }
 

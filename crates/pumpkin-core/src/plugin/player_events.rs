@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 use crate::entity::{EntityBase, combat::AttackType, player::Player};
 use crate::net::PlayerConfig;
+use crate::plugin::api::events::player::player_clone::PlayerCloneSnapshot;
 use crate::plugin::api::events::{
     Payload,
     inventory::PlayerBrewedPotionEvent,
@@ -665,13 +666,35 @@ pub fn flyable_fall(caller: &dyn EntityBase, distance: f64, multiplier: f32) {
 /// The clone of a player, `ServerPlayer.restoreFrom` of `PlayerList.respawn`.
 ///
 /// It copies the attachments, starts the equipment diff from empty slots and fires
-/// [`PlayerEventClone`]. `was_death` is `false` for the exit of the End.
-pub fn cloned(player: &Arc<Player>, was_death: bool) {
-    crate::plugin::attachments::clone_player(player, was_death);
+/// [`PlayerEventClone`]. `was_death` is `false` for the exit of the End. `experience` is the
+/// snapshot of [`clone_snapshot`], taken before the respawn reset.
+pub fn cloned(player: &Arc<Player>, was_death: bool, experience: Option<PlayerCloneSnapshot>) {
+    let mut snapshot = experience.unwrap_or_default();
+    let keep_dropped = listening::<PlayerEventClone>(player).is_some();
+    snapshot.dropped_attachments = Arc::new(crate::plugin::attachments::clone_player(
+        player,
+        was_death,
+        keep_dropped,
+    ));
     player.living_entity.reset_equipment_diff();
     let _ = fire_shared(player, |player| {
-        PlayerEventClone::new(player.clone(), player, was_death)
+        PlayerEventClone::new(player.clone(), player, was_death).with_original_state(snapshot)
     });
+}
+
+/// The experience of `player` for [`cloned`], when a handler of [`PlayerEventClone`] listens.
+/// Call it before the respawn reset: a handler cannot read the old experience afterwards.
+#[must_use]
+pub fn clone_snapshot(player: &Player) -> Option<PlayerCloneSnapshot> {
+    listening::<PlayerEventClone>(player)?;
+    Some(PlayerCloneSnapshot {
+        experience_level: player.get_experience_level(),
+        experience_progress: player.get_experience_progress(),
+        total_experience: player
+            .experience_points
+            .load(std::sync::atomic::Ordering::Relaxed),
+        dropped_attachments: Arc::default(),
+    })
 }
 
 /// Whether a handler of [`AdvancementEventAdvancementProgressEvent`] listens for `player`.

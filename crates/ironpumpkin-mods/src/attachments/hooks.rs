@@ -31,7 +31,7 @@ use tracing::error;
 
 use super::{
     AttachmentHolder, sync,
-    types::{TYPES, Types},
+    types::{ErasedType, TYPES, Types},
 };
 
 struct Hooks;
@@ -187,20 +187,34 @@ impl AttachmentHooks for Hooks {
         }
     }
 
-    fn clone_player(&self, player: &Player, was_death: bool) {
+    fn clone_player(&self, player: &Player, was_death: bool, keep_dropped: bool) -> Attachments {
         let Some(types) = types() else {
-            return;
+            return Attachments::default();
         };
         let entity = player.get_entity();
         // Pumpkin keeps the player, so the old attachments leave the holder first and the copy
         // handlers see the new player as `NeoForge` shows them the fresh `ServerPlayer`.
         let Some(old) = entity.attachments.take() else {
-            return;
+            return Attachments::default();
         };
-        let copies = types.copy_map(&old.cells(), &AttachmentHolder::Entity(entity), |entry| {
-            !was_death || entry.copy_on_death()
-        });
+        let cells = old.cells();
+        let kept = |entry: &dyn ErasedType| !was_death || entry.copy_on_death();
+        let copies = types.copy_map(&cells, &AttachmentHolder::Entity(entity), &kept);
         store(&entity.attachments, copies);
+        if !keep_dropped || !was_death {
+            return Attachments::default();
+        }
+        // A type that the copy skips, or that has no serializer, is gone from the new player.
+        Attachments::from_cells(
+            cells
+                .into_iter()
+                .filter(|(index, _)| {
+                    types
+                        .get(*index)
+                        .is_none_or(|entry| !(entry.has_serializer() && kept(entry)))
+                })
+                .collect(),
+        )
     }
 
     fn copy_on_conversion(&self, from: &Entity, to: &Entity) {

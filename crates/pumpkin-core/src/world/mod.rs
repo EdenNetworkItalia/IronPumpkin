@@ -5468,6 +5468,9 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
+        // The reset takes the experience: a handler of `PlayerEvent.Clone` reads it from the
+        // snapshot.
+        let clone_snapshot = crate::plugin::player_events::clone_snapshot(player);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
@@ -5486,7 +5489,7 @@ impl World {
         // `PlayerEvent.Clone` fires at the end of `restoreFrom`, on the new player: the respawn
         // reset above is done, so a handler sees the reset player and what it writes stays.
         // Pumpkin keeps the player, so the copy runs on it.
-        crate::plugin::player_events::cloned(player, !alive);
+        crate::plugin::player_events::cloned(player, !alive, clone_snapshot);
 
         // Notify plugins that the player has respawned (non-cancellable), after `PlayerEvent.Clone`
         // as `PlayerList.respawn` of `NeoForge` does.

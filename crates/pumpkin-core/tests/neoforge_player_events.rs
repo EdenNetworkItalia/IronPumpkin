@@ -78,6 +78,7 @@ use pumpkin_inventory::{
     anvil::AnvilScreenHandler,
     inventory::Inventory,
     merchant::merchant_screen_handler::MerchantScreenHandler,
+    player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
 };
 use pumpkin_protocol::{
@@ -2525,4 +2526,56 @@ fn a_clone_handler_sees_the_player_after_the_respawn_reset() {
     respawn_after_death(&player);
 
     assert_eq!(entries(&seen), ["level 0"]);
+}
+
+/// The reset of the respawn runs before the handlers, so a handler reads the experience of the
+/// old player from the snapshot of the event.
+#[test]
+fn a_clone_handler_reads_the_old_experience_from_the_snapshot() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneSnapshot");
+    player.set_experience(12, 0.5, 400);
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneSnapshot") {
+            let old = &event.original_state;
+            push(
+                &sink,
+                format!(
+                    "old {} {} {}",
+                    old.experience_level, old.experience_progress, old.total_experience
+                ),
+            );
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(entries(&seen), ["old 12 0.5 400"]);
+}
+
+/// The death drops the whole inventory before the respawn, so there is no inventory to
+/// snapshot: the stacks of the main inventory, the armor and the off hand are gone.
+#[test]
+fn a_death_empties_the_inventory_before_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("DeathInventory");
+    let mut stack = ItemStack::new(1, &Item::DIAMOND);
+    player.inventory.insert_stack_anywhere(&mut stack);
+    player
+        .inventory
+        .set_slot(PlayerInventory::OFF_HAND_SLOT, ItemStack::new(1, &Item::SHIELD));
+    player
+        .inventory
+        .set_slot(39, ItemStack::new(1, &Item::IRON_HELMET));
+
+    player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
+
+    let left: Vec<_> = (0..=PlayerInventory::OFF_HAND_SLOT)
+        .map(|slot| player.inventory.get_slot(slot))
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| stack.item.registry_key)
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

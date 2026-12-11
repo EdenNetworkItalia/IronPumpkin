@@ -62,10 +62,12 @@ pub trait AttachmentHooks: Send + Sync {
     /// `NeoForge`: the save of `LevelAttachmentsSavedData`.
     fn save_level(&self, world: &World);
     /// Applies the copy rules of `PlayerEvent.Clone` to `player`, which is both the original
-    /// and the new player in Pumpkin.
+    /// and the new player in Pumpkin. With `keep_dropped`, returns a slot that holds the
+    /// attachments that a death dropped from the old player, so a handler of the event can still
+    /// read them. The slot is empty without a death and without `keep_dropped`.
     ///
     /// `NeoForge`: `AttachmentInternals.onPlayerClone`.
-    fn clone_player(&self, player: &Player, was_death: bool);
+    fn clone_player(&self, player: &Player, was_death: bool, keep_dropped: bool) -> Attachments;
     /// Copies the copy-on-death attachments of a converted mob to the mob it became.
     ///
     /// `NeoForge`: `AttachmentInternals.onLivingConvert`.
@@ -273,10 +275,10 @@ pub fn save_level(world: &World) {
 }
 
 /// See [`AttachmentHooks::clone_player`].
-pub fn clone_player(player: &Player, was_death: bool) {
-    if let Some(hooks) = hooks() {
-        hooks.clone_player(player, was_death);
-    }
+pub fn clone_player(player: &Player, was_death: bool, keep_dropped: bool) -> Attachments {
+    hooks().map_or_else(Attachments::default, |hooks| {
+        hooks.clone_player(player, was_death, keep_dropped)
+    })
 }
 
 /// See [`AttachmentHooks::copy_on_conversion`].

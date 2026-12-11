@@ -163,6 +163,37 @@ fn get_event_inner<E: Payload + ToFromWasmEvent + 'static>(
     result
 }
 
+/// The WIT record of the old state of a `PlayerEvent.Clone`.
+#[must_use]
+pub fn clone_snapshot_to_wasm(
+    snapshot: &pumpkin_core::plugin::api::events::player::player_clone::PlayerCloneSnapshot,
+) -> pumpkin::plugin::neoforge_events::PlayerCloneSnapshot {
+    pumpkin::plugin::neoforge_events::PlayerCloneSnapshot {
+        experience_level: snapshot.experience_level,
+        experience_progress: snapshot.experience_progress,
+        total_experience: snapshot.total_experience,
+    }
+}
+
+/// Reads a value of the event that has no record field: `read` maps the payload of the event.
+fn read_event_inner<E: Payload + 'static, R>(
+    state: &mut PluginHostState,
+    event: &Resource<WasmEvent>,
+    read: impl FnOnce(&E) -> R,
+) -> wasmtime::Result<Result<R, ()>> {
+    let handle = state
+        .get_mut(event)?
+        .take()
+        .ok_or(wasmtime::Error::msg("event resource is empty"))?;
+    let result = handle.read::<E>().map(read).ok_or(());
+    let slot = state.get_mut(event)?;
+    if slot.is_some() {
+        return Err(wasmtime::Error::msg("event resource isn't empty"));
+    }
+    slot.replace(handle);
+    Ok(result)
+}
+
 fn set_event_inner<E: Payload + ToFromWasmEvent + 'static>(
     state: &mut PluginHostState,
     event: &Resource<WasmEvent>,
@@ -223,6 +254,17 @@ macro_rules! impl_event_getter_setter {
 impl pumpkin::plugin::event::HostEvent for PluginHostState {
     fn drop(&mut self, rep: Resource<WasmEvent>) -> wasmtime::Result<()> {
         self.drop(rep)
+    }
+
+    fn player_event_clone_original_state(
+        &mut self,
+        event: Resource<WasmEvent>,
+    ) -> wasmtime::Result<Result<pumpkin::plugin::neoforge_events::PlayerCloneSnapshot, ()>> {
+        read_event_inner::<pumpkin_core::plugin::player::PlayerEventClone, _>(
+            self,
+            &event,
+            |clone| clone_snapshot_to_wasm(&clone.original_state),
+        )
     }
 
     impl_event_getter_setter!(
