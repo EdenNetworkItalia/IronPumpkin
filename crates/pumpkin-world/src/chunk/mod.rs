@@ -66,6 +66,78 @@ pub enum CompressionError {
     ZstdError(std::io::Error),
 }
 
+/// Cached structure and piece bounding boxes for structures with `spawn_overrides` intersecting a chunk.
+#[derive(Clone, Debug)]
+pub struct ChunkStructureBounds {
+    pub structure: pumpkin_data::structures::StructureKeys,
+    pub bounding_box: pumpkin_util::math::block_box::BlockBox,
+    pub pieces: Box<[pumpkin_util::math::block_box::BlockBox]>,
+}
+
+impl ChunkStructureBounds {
+    #[must_use]
+    pub fn from_collectors<'a>(
+        chunk_x: i32,
+        chunk_z: i32,
+        collectors: impl IntoIterator<
+            Item = (
+                pumpkin_data::structures::StructureKeys,
+                &'a std::sync::Mutex<
+                    crate::generation::structure::structures::StructurePiecesCollector,
+                >,
+            ),
+        >,
+    ) -> Box<[Self]> {
+        let start_x = crate::generation::positions::chunk_pos::start_block_x(chunk_x);
+        let start_z = crate::generation::positions::chunk_pos::start_block_z(chunk_z);
+        let end_x = start_x + 15;
+        let end_z = start_z + 15;
+
+        let mut result: Vec<Self> = Vec::new();
+        for (structure, collector) in collectors {
+            if pumpkin_data::structures::Structure::get(&structure)
+                .spawn_overrides
+                .is_empty()
+            {
+                continue;
+            }
+            let mut guard = collector
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.pieces.is_empty() {
+                continue;
+            }
+            let bounding_box = guard.get_adjusted_bounding_box(&structure);
+            if bounding_box.max.x < start_x
+                || bounding_box.min.x > end_x
+                || bounding_box.max.z < start_z
+                || bounding_box.min.z > end_z
+            {
+                continue;
+            }
+            if result.iter().any(|existing| {
+                existing.structure == structure && existing.bounding_box == bounding_box
+            }) {
+                continue;
+            }
+            let pieces: Box<[pumpkin_util::math::block_box::BlockBox]> = guard
+                .pieces
+                .iter()
+                .map(|p| p.bounding_box())
+                .filter(|b| {
+                    b.max.x >= start_x && b.min.x <= end_x && b.max.z >= start_z && b.min.z <= end_z
+                })
+                .collect();
+            result.push(Self {
+                structure,
+                bounding_box,
+                pieces,
+            });
+        }
+        result.into_boxed_slice()
+    }
+}
+
 // Clone here cause we want to clone a snapshot of the chunk so we don't block writing for too long
 pub struct ChunkData {
     pub section: ChunkSections,
@@ -75,6 +147,8 @@ pub struct ChunkData {
     pub z: i32,
     pub block_ticks: ChunkTickScheduler<&'static Block>,
     pub fluid_ticks: ChunkTickScheduler<&'static Fluid>,
+    /// Incremented under the pending block entities lock when new live snapshots are installed.
+    pub block_entity_snapshot_revision: AtomicU64,
     pub pending_block_entities: std::sync::Mutex<FxHashMap<BlockPos, NbtCompound>>,
     pub light_engine: std::sync::Mutex<ChunkLight>,
     pub light_populated: AtomicBool,
@@ -90,6 +164,12 @@ pub struct ChunkData {
     pub attachments: crate::attachments::Attachments,
     /// The blocks that world generation marked for an update when the chunk becomes full.
     pub post_processing: std::sync::Mutex<post_processing::PostProcessing>,
+    /// Root tags this server does not model, kept verbatim so a save does not
+    /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
+    /// `carving_mask` and others; writing the chunk back without them loses
+    /// map data that nothing here can regenerate.
+    pub preserved_tags: std::sync::Mutex<NbtCompound>,
+    pub structure_spawn_bounds: std::sync::OnceLock<Box<[ChunkStructureBounds]>>,
 }
 
 pub struct ChunkEntityData {
@@ -98,9 +178,12 @@ pub struct ChunkEntityData {
     /// Chunk Z
     pub z: i32,
     pub data: std::sync::Mutex<Vec<NbtCompound>>,
-    /// Set once the serialized entities have been consumed and spawned. From then on the
-    /// live entity list is the source of truth and `data` is rebuilt from it on every save.
+    /// Whether the live entity list is authoritative. Activation consumes `data`, and
+    /// unloading restores the saved records and clears this flag.
     pub live: AtomicBool,
+    /// The claim of the activation that fires the events of the saved entities outside `data`,
+    /// 0 for none. A claimed chunk counts as live, and an unload revokes the claim.
+    pub activation: std::sync::atomic::AtomicU64,
 
     pub dirty: AtomicBool,
 }
@@ -645,6 +728,7 @@ impl ChunkData {
             z,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(FxHashMap::default()),
             light_engine: std::sync::Mutex::new(ChunkLight::default()),
             light_populated: std::sync::atomic::AtomicBool::new(false),
@@ -656,6 +740,8 @@ impl ChunkData {
             attachments: crate::attachments::Attachments::default(),
             structures: NbtCompound::new(),
             post_processing: std::sync::Mutex::default(),
+            preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         }
     }
 

@@ -9,7 +9,7 @@ use crate::world::{BlockAccessor, WorldPortalExt};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::biome::Biome;
 use pumpkin_data::block_properties::is_air;
-use pumpkin_data::fluid::Fluid;
+use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::HeightMap;
@@ -264,6 +264,10 @@ impl GenerationCache for Cache {
         self.chunks[mid].get_proto_chunk_mut()
     }
 
+    fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
+        Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
+    }
+
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
         let dx = (pos.x >> 4) - self.x;
         let dz = (pos.z >> 4) - self.z;
@@ -497,6 +501,12 @@ impl GenerationCache for Cache {
         }
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        crate::lighting::storage::get_sky_light(self, *pos)
+    }
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        crate::lighting::storage::get_block_light(self, *pos)
+    }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_center_chunk().get_terrain_gen_biome_pos(x, y, z);
         let dx = (biome_pos.x >> 2) - self.x;

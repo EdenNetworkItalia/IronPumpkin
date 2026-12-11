@@ -79,10 +79,9 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn try_get_proto_chunk(&self, chunk_x: i32, chunk_z: i32) -> Option<&ProtoChunk>;
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
-    /// Vanilla `LevelReader.getFluidState`: the fluid of the block at `position` and its level.
-    fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (Fluid, FluidState) {
-        fluid_and_fluid_state(GenerationCache::get_block_state(self, position))
-    }
+    fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8;
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     /// Vanilla `WorldGenRegion.addFreshEntity`: stores the entity in the chunk that holds `pos`,
@@ -136,49 +135,6 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_sea_level(&self) -> i32 {
         self.get_center_chunk().get_sea_level()
     }
-}
-
-/// Vanilla `BlockState.getFluidState` for world generation.
-///
-/// A source reads as `Fluid::WATER` or `Fluid::LAVA`, a flowing liquid as the flowing fluid with
-/// the amount and the falling flag of vanilla `LiquidBlock.getFluidState`.
-#[must_use]
-pub fn fluid_and_fluid_state(id: BlockStateId) -> (Fluid, FluidState) {
-    let fluid = Fluid::from_state_id(id).unwrap_or_else(|| {
-        if id.is_waterlogged()
-            || matches!(
-                id.to_block_id(),
-                BlockId::KELP
-                    | BlockId::KELP_PLANT
-                    | BlockId::SEAGRASS
-                    | BlockId::TALL_SEAGRASS
-                    | BlockId::BUBBLE_COLUMN
-            )
-        {
-            &Fluid::WATER
-        } else {
-            &Fluid::EMPTY
-        }
-    });
-    let mut state = fluid.states[fluid.default_state_index as usize].clone();
-    if matches!(id.to_block_id(), BlockId::WATER | BlockId::LAVA) {
-        // `LiquidBlock.getFluidState`: level 0 is the source, 1 to 7 flow with amount
-        // `8 - level`, and 8 or more fall with amount 8.
-        let level = pumpkin_data::block_properties::WaterLikeProperties::from_state_id(id).level;
-        if level != 0 {
-            let amount = if level >= 8 { 8 } else { 8 - level };
-            state.level = i16::from(amount);
-            state.height = f32::from(amount) / 9.0;
-            state.is_source = false;
-            state.is_still = false;
-            state.falling = level >= 8;
-            state.block_state_id = pumpkin_data::block_properties::WaterLikeProperties {
-                level: level.min(8),
-            }
-            .to_state_id(id.to_block());
-        }
-    }
-    (fluid.clone(), state)
 }
 
 const AIR_BLOCK: Block = Block::AIR;
@@ -636,6 +592,11 @@ impl ProtoChunk {
             position: BlockPos::new(x, y, z),
             value: block,
         });
+    }
+
+    /// A template entity: `finalize` is the `finalizeEntities` flag of the template placement.
+    pub fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.pending_structure_entities.push((nbt, finalize));
     }
 
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
@@ -1346,11 +1307,9 @@ impl ProtoChunk {
             .take_pending_structure_entities()
             .into_iter()
             .map(|(nbt, finalize)| {
-                let entity_biome = finalize.then(|| {
-                    structure_entity_position(&nbt)
-                        .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z))
-                });
-                (nbt, entity_biome)
+                let entity_biome = structure_entity_position(&nbt)
+                    .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
+                (nbt, entity_biome, finalize)
             })
             .collect();
         block_registry.spawn_structure_entities(entities);
@@ -1781,7 +1740,7 @@ impl ProtoChunk {
     }
 
     /// Returns the deterministic weighted fallback order for structures in a set.
-    fn weighted_structure_order(
+    pub(crate) fn weighted_structure_order(
         entries: &[WeightedEntry],
         seed: u64,
         chunk_x: i32,
@@ -2152,6 +2111,22 @@ impl ProtoChunk {
     }
 }
 
+impl ProtoChunk {
+    fn light_at(&self, sections: &[LightContainer], pos: &BlockPos) -> u8 {
+        if pos.0.x >> 4 != self.x || pos.0.z >> 4 != self.z || pos.0.y < self.bottom_y() as i32 {
+            return 0;
+        }
+        let section = ((pos.0.y - self.bottom_y() as i32) >> 4) as usize;
+        sections.get(section).map_or(0, |light| {
+            light.get(
+                (pos.0.x & 15) as usize,
+                (pos.0.y & 15) as usize,
+                (pos.0.z & 15) as usize,
+            )
+        })
+    }
+}
+
 impl BlockAccessor for ProtoChunk {
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state(&position.0).to_block()
@@ -2192,6 +2167,14 @@ impl BlockPlacer for ProtoChunk {
     fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, _delay: u8) {
         Self::schedule_fluid_tick(self, pos.x, pos.y, pos.z, fluid);
     }
+
+    fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.add_template_entity(nbt, finalize);
+    }
+
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
+        Some(self.get_top_y(&heightmap, x, z))
+    }
 }
 
 impl GenerationCache for ProtoChunk {
@@ -2212,6 +2195,9 @@ impl GenerationCache for ProtoChunk {
     }
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
         Self::get_block_state(self, pos)
+    }
+    fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
+        Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
     }
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         Self::set_block_state(self, pos.x, pos.y, pos.z, block_state);
@@ -2259,6 +2245,12 @@ impl GenerationCache for ProtoChunk {
     fn is_air(&self, local_pos: &Vector3<i32>) -> bool {
         self.is_air(local_pos)
     }
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.light_at(&self.light.sky_light, pos)
+    }
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.light_at(&self.light.block_light, pos)
+    }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_terrain_gen_biome_pos(x, y, z);
         Self::get_biome(self, biome_pos.x, biome_pos.y, biome_pos.z)
@@ -2293,40 +2285,6 @@ mod fluid_state_tests {
 
     fn water(level: u8) -> BlockStateId {
         WaterLikeProperties { level }.to_state_id(&Block::WATER)
-    }
-
-    #[test]
-    fn flowing_fluid_reads_its_level() {
-        // Vanilla `LiquidBlock` state cache: level 0 is the source, level 1 to 7 is
-        // `getFlowing(8 - level, false)`, level 8 and more is `getFlowing(8, true)`.
-        let (fluid, state) = fluid_and_fluid_state(water(0));
-        assert_eq!(fluid.id, Fluid::WATER.id);
-        assert!(state.is_source && !state.falling);
-
-        let (fluid, state) = fluid_and_fluid_state(water(3));
-        assert_eq!(fluid.id, Fluid::FLOWING_WATER.id);
-        assert!(!state.is_source && !state.falling);
-        assert_eq!(state.level, 5);
-
-        let (fluid, state) = fluid_and_fluid_state(water(11));
-        assert_eq!(fluid.id, Fluid::FLOWING_WATER.id);
-        assert!(!state.is_source && state.falling);
-        assert_eq!(state.level, 8);
-        assert_eq!(state.block_state_id, water(8));
-
-        let lava = WaterLikeProperties { level: 6 }.to_state_id(&Block::LAVA);
-        let (fluid, state) = fluid_and_fluid_state(lava);
-        assert_eq!(fluid.id, Fluid::FLOWING_LAVA.id);
-        assert_eq!(state.level, 2);
-
-        let waterlogged = Block::OAK_STAIRS
-            .default_state
-            .id
-            .to_state()
-            .set_waterlogged(true);
-        let (fluid, state) = fluid_and_fluid_state(waterlogged.unwrap().id);
-        assert_eq!(fluid.id, Fluid::WATER.id);
-        assert!(state.is_source);
     }
 
     #[test]

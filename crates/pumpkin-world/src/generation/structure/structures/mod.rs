@@ -456,10 +456,8 @@ impl StructurePiece {
     fn set_placed_block(world: &mut ProtoChunk, block_pos: Vector3<i32>, block: &BlockState) {
         world.set_block_state(block_pos.x, block_pos.y, block_pos.z, block);
 
-        let (fluid, _) = crate::generation::proto_chunk::fluid_and_fluid_state(block.id);
-        if fluid.id != pumpkin_data::fluid::Fluid::EMPTY.id
-            && let Some(fluid) = pumpkin_data::fluid::Fluid::from_id(fluid.id)
-        {
+        let (fluid, _) = pumpkin_data::fluid::Fluid::fluid_state_of(block.id);
+        if fluid.id != pumpkin_data::fluid::Fluid::EMPTY.id {
             world.schedule_fluid_tick(block_pos.x, block_pos.y, block_pos.z, fluid);
         }
 

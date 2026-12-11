@@ -44,9 +44,10 @@ use pumpkin_core::{
         level::{
             BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
             ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost,
-            EntityTickEventPre, ExplosionEventDetonate, ExplosionKnockbackEvent, FIRESTARTER_LIGHT,
-            GameRuleChangedEvent, LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost,
-            PistonMoveType, PlayerTickEventPost, PlayerTickEventPre,
+            EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart,
+            ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
+            LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
+            PlayerTickEventPost, PlayerTickEventPre,
         },
         world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
     },
@@ -902,7 +903,7 @@ fn explode(pos: BlockPos) {
     support::world().explode(center(pos), 4.0, ExplosionInteraction::Tnt);
 }
 
-/// `ExplosionEvent.Start` (`EntityExplodeEvent`) fires before the explosion with its world,
+/// `ExplosionEvent.Start` (`ExplosionEventStart`) fires before the explosion with its world,
 /// center and power, and a cancel keeps the blocks and fires no `ExplosionEventDetonate`.
 #[test]
 fn cancel_explosion_event_start() {
@@ -912,14 +913,15 @@ fn cancel_explosion_event_start() {
     let seen = log();
     let start = seen.clone();
     let world_name = support::world().dimension.minecraft_name;
-    on::<EntityExplodeEvent, _>(move |event| {
-        if event.position == center(pos) {
+    on::<ExplosionEventStart, _>(move |event| {
+        if event.center == center(pos) {
             push(
                 &start,
                 format!(
-                    "start {} {}",
+                    "start {} {} {}",
                     event.world.dimension.minecraft_name == world_name,
-                    event.yield_rate
+                    event.power,
+                    event.source_entity_id
                 ),
             );
             event.set_cancelled(true);
@@ -934,8 +936,45 @@ fn cancel_explosion_event_start() {
 
     explode(pos);
 
-    assert_eq!(entries(&seen), ["start true 4"]);
+    assert_eq!(entries(&seen), ["start true 4 0"]);
     assert_eq!(state_at(pos), Block::DIRT.default_state.id);
+}
+
+/// An explosion with an entity source fires `ExplosionEventStart` once, before its blocks, and
+/// upstream's `EntityExplodeEvent` once, with the blocks and the yield of `1 / power`.
+#[test]
+fn an_entity_explosion_fires_the_start_and_the_explode_event_once() {
+    let _serial = support::serial();
+    let pos = spot(97);
+    dirt_at(pos);
+    let seen = log();
+    let start = seen.clone();
+    on::<ExplosionEventStart, _>(move |event| {
+        if event.center == center(pos) {
+            push(&start, format!("start {}", event.source_entity_id != 0));
+        }
+    });
+    let explode = seen.clone();
+    on::<EntityExplodeEvent, _>(move |event| {
+        if event.position == center(pos) {
+            push(
+                &explode,
+                format!(
+                    "explode blocks={} yield={}",
+                    event.affected_blocks.len(),
+                    event.yield_rate
+                ),
+            );
+        }
+    });
+    let world = support::world();
+    let source = Entity::new(world.clone(), center(pos), &EntityType::CREEPER);
+    world.explode_from(&source, center(pos), 4.0, ExplosionInteraction::Tnt);
+
+    assert_eq!(
+        entries(&seen),
+        ["start true", "explode blocks=1 yield=0.25"]
+    );
 }
 
 /// `ExplosionEvent.Detonate` (`ExplosionEventDetonate`) fires with the blocks and the entities
@@ -1064,7 +1103,7 @@ fn log_chunk_events(chunk: Vector2<i32>) -> Log {
     let loaded = seen.clone();
     on::<ChunkLoad, _>(move |event| {
         if event.chunk.x == chunk.x && event.chunk.z == chunk.y {
-            push(&loaded, "load");
+            push(&loaded, format!("load new={}", event.is_new_chunk));
         }
     });
     let unloaded = seen.clone();
@@ -1111,7 +1150,8 @@ fn update_chunks_until(seen: &Log, expected: &[&str]) {
 }
 
 /// `ChunkEvent.Load` (`ChunkLoad`) and `ChunkEvent.Unload` (`ChunkUnloadEvent`) fire in the world
-/// tick after a chunk joined or left the loaded chunks of the world.
+/// tick after a chunk joined or left the loaded chunks of the world. `isNewChunk` is `true` for
+/// the load that generated the chunk, and `false` for the next load.
 #[test]
 fn one_event_per_fire_site_chunk_load_and_unload_events() {
     let _serial = support::serial();
@@ -1120,27 +1160,41 @@ fn one_event_per_fire_site_chunk_load_and_unload_events() {
     let seen = log_chunk_events(chunk);
 
     load(spot(64));
-    update_chunks_until(&seen, &["load"]);
+    update_chunks_until(&seen, &["load new=true"]);
 
     unload(chunk);
-    update_chunks_until(&seen, &["load", "unload"]);
+    update_chunks_until(&seen, &["load new=true", "unload"]);
+
+    load(spot(64));
+    update_chunks_until(&seen, &["load new=true", "unload", "load new=false"]);
+
+    unload(chunk);
+    update_chunks_until(
+        &seen,
+        &["load new=true", "unload", "load new=false", "unload"],
+    );
 }
 
-/// A chunk that loads and unloads again between two world ticks fires neither `ChunkLoad` nor
-/// `ChunkUnloadEvent`.
+/// A chunk that the generation made full and that unloads before the next world tick fires its
+/// `ChunkLoad` with `isNewChunk` and its `ChunkUnloadEvent`, as `NeoForge` fires the load at
+/// once: each generated chunk reports `isNewChunk` once. A chunk read from disk that loads and
+/// unloads again between two world ticks fires neither event.
 #[test]
-fn a_chunk_loaded_and_unloaded_within_one_tick_fires_no_chunk_event() {
+fn a_chunk_loaded_and_unloaded_within_one_tick_fires_both_events_only_when_new() {
     let _serial = support::serial();
     let chunk = spot(32).chunk_position();
     let seen = log_chunk_events(chunk);
 
     load(spot(32));
     unload(chunk);
+    update_chunks_until(&seen, &["load new=true", "unload"]);
+
+    load(spot(32));
+    unload(chunk);
     // The scheduler queues the unload right after it removes the chunk.
     std::thread::sleep(Duration::from_millis(100));
     support::world().update_active_chunks();
-
-    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
+    assert_eq!(entries(&seen), ["load new=true", "unload"]);
 }
 
 /// Two water sources around a flowing water at `pos`, on a stone floor.
@@ -1393,6 +1447,7 @@ static TEST_SPAWNER: Spawner = Spawner {
     r#type: "minecraft:enderman",
     min_count: 1,
     max_count: 1,
+    weight: 1,
 };
 
 /// `LevelEvent.PotentialSpawns` (`LevelEventPotentialSpawns`) fires when the natural spawner picks

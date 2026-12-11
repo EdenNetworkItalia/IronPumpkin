@@ -281,6 +281,7 @@ impl Chunk {
                 z: 0,
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
+                block_entity_snapshot_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
@@ -292,6 +293,8 @@ impl Chunk {
                 attachments: crate::attachments::Attachments::default(),
                 structures: NbtCompound::new(),
                 post_processing: Mutex::default(),
+                preserved_tags: Mutex::new(NbtCompound::new()),
+                structure_spawn_bounds: std::sync::OnceLock::new(),
             })),
         ) {
             Self::Proto(proto) => proto,
@@ -325,6 +328,36 @@ impl Chunk {
             }
         }
 
+        let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
+            let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
+                proto_chunk.x,
+                proto_chunk.z,
+                proto_chunk
+                    .structure_starts
+                    .iter()
+                    .map(|(k, inst)| {
+                        let col = match inst {
+                            crate::generation::structure::structures::StructureInstance::Start(
+                                pos,
+                            ) => pos.collector.as_ref(),
+                            crate::generation::structure::structures::StructureInstance::Reference(
+                                col,
+                            ) => col.as_ref(),
+                        };
+                        (*k, col)
+                    })
+                    .chain(
+                        proto_chunk
+                            .structure_references
+                            .iter()
+                            .map(|(k, col)| (*k, col.as_ref())),
+                    ),
+            );
+            std::sync::OnceLock::from(bounds)
+        } else {
+            std::sync::OnceLock::new()
+        };
+
         let chunk = ChunkData {
             light_engine: Mutex::new(light_data),
             light_populated: AtomicBool::new(is_lit),
@@ -335,6 +368,7 @@ impl Chunk {
             dirty: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
@@ -343,6 +377,8 @@ impl Chunk {
             attachments: proto_chunk.attachments,
             structures,
             post_processing: Mutex::new(proto_chunk.post_processing),
+            preserved_tags: Mutex::new(NbtCompound::new()),
+            structure_spawn_bounds,
         };
 
         *self = Self::Level(Arc::new(chunk));

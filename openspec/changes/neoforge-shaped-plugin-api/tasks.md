@@ -71,14 +71,14 @@ Every event task has the performance guardrail as a verification line: no eviden
 - [x] 2.36 (#179) Sound and vanilla game events through one `World` entry point, and the sound ranges of the wave 4 review; verify: one test per event, the list of direct sound sends that stay, a v0.2 round trip per event
 - [x] 2.37 (#180) Item, enchantment and brewing events with their fire sites; verify: one test per event, no extra cost on the enchantment lookup without a handler
 - [ ] 2.38 (#181) Living and player events that need a vanilla code path (equipment diff, wake checks, the experience orb follow, clone, advancement progress, negotiation); verify: one test per event and per ported vanilla path
-- [ ] 2.39 (#182) Farmland trample, entity section, entity constructing and spawn position events; verify: one test per event, the fixed-seed spawn equal to master, the world generation benches
+- [x] 2.39 (#182) Farmland trample, entity section, entity constructing and spawn position events; verify: one test per event, the fixed-seed spawn equal to master, the world generation benches
 - [x] 2.40 (#183) The NeoForge tag ids missing from the conventional tags; verify: a codegen rerun changes nothing, a unit test per registry
 - [x] 2.41 (#184) Extension interfaces as one inventory row per hook, with the demand of the modpack scan; verify: the script reruns with no diff, `mapping_status.py --check`
 - [ ] 2.42 (#185) Damage container, permission nodes, transfer handlers and the other remaining packages; verify: a test per handler and per reduction kind
 - [ ] 2.43 (#186) Block and item event gaps of the wave 4 review; verify: a test per fix
 - [ ] 2.44 (#187) Damage, cause, explosion and tick gaps of the wave 4 review; verify: a test per fix
-- [ ] 2.45 (#188) Registration and registry gaps of the wave 4 review; verify: a test per fix
-- [ ] 2.46 (#151) Component hashes and nested item stack templates like vanilla; verify: hashes against the decompiled `HashOps`, template bytes from the decompiled codecs
+- [x] 2.45 (#188) Registration and registry gaps of the wave 4 review; verify: a test per fix
+- [x] 2.46 (#151) Component hashes and nested item stack templates like vanilla; verify: hashes against the decompiled `HashOps`, template bytes from the decompiled codecs
 - [x] 2.47 (#162) The hopper and the dropper ask the mod block capability before the entity containers; verify: the minecart test, the `hopper_tick` bench
 - [x] 2.48 (#189) World generation adds the vanilla placement modifiers `cuboid`, `random_chance` and `randomly_selected`, and the codegen fails on an unknown modifier; verify: a test per modifier, a fixed-seed chunk test, a codegen rerun changes nothing, the world generation benches
 - [x] 2.49 (#190) Forced chunks save and load in the vanilla format, and the fluid spread event carries the source, the destination and the fluid block; verify: a save and reload test, a test for water and lava
@@ -100,8 +100,8 @@ Every event task has the performance guardrail as a verification line: no eviden
 - [ ] 2.66 (#214) The slot tracker checks a client hash in the connection mode of its player only (follows #151); verify: a `Real` client hash without a mod component triggers a resync
 - [x] 2.67 (#215) Sync v0.2 imports that reach native events use the v0.2 mechanism of #179, so a Wasm handler of the event does not hang the call; verify: a `wasm_dispatch` test per event group
 - [ ] 2.68 (#217) Players load chunks at the server view distance, and inhabited time and thunder run in the spawning chunks only, as vanilla; verify: a test per item, the chunk load benches, an upstream PR draft
-- [ ] 2.69 (#220) The vanilla game events that Pumpkin never emits fire at their vanilla sites (entity death, hit ground, lightning, container close, drink, bounce, mount and dismount, resonance); verify: a test per event, an upstream PR draft
-- [ ] 2.70 (#221) Scheduled ticks that a chunk loads from disk or gets from its generation step from the load on, as vanilla `LevelChunk.registerTickContainerInLevel`; verify: a save and reload test for a block tick and a fluid tick, a new chunk test, the `chunk_tick` bench, an upstream PR draft
+- [x] 2.69 (#220) The vanilla game events that Pumpkin never emits fire at their vanilla sites (entity death, hit ground, lightning, container close, drink, bounce, mount and dismount, resonance); verify: a test per event, an upstream PR draft
+- [x] 2.70 (#221) Scheduled ticks that a chunk loads from disk or gets from its generation step from the load on, as vanilla `LevelChunk.registerTickContainerInLevel`; verify: a save and reload test for a block tick and a fluid tick, a new chunk test, the `chunk_tick` bench, an upstream PR draft
 - [ ] 2.71 (#224) No event that a mob brain behaviour fires runs under the brain lock, and a save during the tick keeps the brain memories; verify: handler tests for the melee and sensing damage that read the attacker, the #206 lock tests
 - [ ] 2.72 (#225) The other vanilla post-processing mark sources (the block `postProcess` property of mushrooms, soul sand and magma, aquifers, the blender, the template structure pieces) and the `capped` processor; verify: a test per source, a Java oracle for `capped`, the world generation benches
 - [ ] 2.73 (#226) Async v0.2 imports that reach a blocking fire outside `run_blocking` run inside it or defer, and the calls on one jukebox keep their order; verify: a test per import group, `sync_fires.py --check` with no open row

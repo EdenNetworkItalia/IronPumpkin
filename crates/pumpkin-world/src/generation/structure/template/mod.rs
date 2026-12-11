@@ -39,11 +39,9 @@ use pumpkin_data::block_properties::{
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{BlockDirection, BlockId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_util::HeightMap;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
-
-use crate::ProtoChunk;
-use crate::generation::proto_chunk::fluid_and_fluid_state;
 
 pub use block_state_resolver::BlockStateResolver;
 pub use cache::{
@@ -75,6 +73,10 @@ pub trait BlockPlacer {
         _delay: u8,
     ) {
     }
+    fn add_template_entity(&mut self, _nbt: NbtCompound, _finalize: bool) {}
+    /// The first free y above the heightmap column, like vanilla `LevelReader.getHeight`, or
+    /// `None` if this placer has no such heightmap.
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32>;
 }
 
 /// Places a template at a world origin with an un-rotated XZ offset.
@@ -252,13 +254,9 @@ fn place_blocks<'a>(
         let wy = origin.y + local_pos.y;
         let wz = world_z + local_pos.z;
 
+        // The y is checked after the processors, since gravity can move the block.
         if let Some(bbox) = chunk_box
-            && (wx < bbox.min.x
-                || wx > bbox.max.x
-                || wy < bbox.min.y
-                || wy > bbox.max.y
-                || wz < bbox.min.z
-                || wz > bbox.max.z)
+            && (wx < bbox.min.x || wx > bbox.max.x || wz < bbox.min.z || wz > bbox.max.z)
         {
             continue;
         }
@@ -297,12 +295,19 @@ fn place_blocks<'a>(
             continue;
         };
 
-        let world_pos = Vector3::new(wx, wy, wz);
+        let mut world_pos = Vector3::new(wx, wy, wz);
 
         // Apply processors
         let mut should_place = true;
         let mut capped_idx = 0;
         for processor in processors {
+            // Mirrors `GravityProcessor`: the block keeps its template y on top of the column.
+            if let StructureProcessor::Gravity { heightmap, offset } = processor {
+                if let Some(height) = placer.get_height(*heightmap, world_pos.x, world_pos.z) {
+                    world_pos.y = height + offset + pos.y;
+                }
+                continue;
+            }
             // Vanilla `RuleProcessor` and `StructurePlaceSettings.getRandom(pos)` make a new
             // random from the block position for each processor.
             let mut rng =
@@ -321,7 +326,9 @@ fn place_blocks<'a>(
             };
             state = processed_state;
         }
-        if !should_place {
+        if !should_place
+            || chunk_box.is_some_and(|bbox| world_pos.y < bbox.min.y || world_pos.y > bbox.max.y)
+        {
             continue;
         }
         // Legacy pool elements ignore air after jigsaw replacement and custom processors.
@@ -355,18 +362,18 @@ fn place_processed(
     for block in processed {
         let (wx, wy, wz) = (block.pos.x, block.pos.y, block.pos.z);
         let previous_fluid =
-            apply_waterlogging.then(|| fluid_and_fluid_state(placer.get_block_state(&block.pos)));
+            apply_waterlogging.then(|| Fluid::fluid_state_of(placer.get_block_state(&block.pos)));
         placer.set_block_state(&block.pos, block.state);
 
         if let Some((previous_fluid, previous_fluid_state)) = previous_fluid {
-            if fluid_and_fluid_state(block.state.id).1.is_source {
+            if Fluid::fluid_state_of(block.state.id).1.is_source {
                 locked_fluids.insert(block.pos);
             } else if is_liquid_block_container(block.state.id) {
                 place_liquid(
                     placer,
                     &block.pos,
                     block.state.id,
-                    &previous_fluid,
+                    previous_fluid,
                     previous_fluid_state.is_source,
                 );
                 if !previous_fluid_state.is_source {
@@ -431,14 +438,14 @@ fn fill_from_neighbor_sources(
     while filled && !to_fill.is_empty() {
         filled = false;
         to_fill.retain(|pos| {
-            let (mut fluid, mut fluid_state) = fluid_and_fluid_state(placer.get_block_state(pos));
+            let (mut fluid, mut fluid_state) = Fluid::fluid_state_of(placer.get_block_state(pos));
             for direction in DIRECTIONS {
                 if fluid_state.is_source {
                     break;
                 }
                 let neighbor_pos = pos.add(&direction.to_offset());
                 let (neighbor, neighbor_state) =
-                    fluid_and_fluid_state(placer.get_block_state(&neighbor_pos));
+                    Fluid::fluid_state_of(placer.get_block_state(&neighbor_pos));
                 if neighbor_state.is_source && !locked_fluids.contains(&neighbor_pos) {
                     (fluid, fluid_state) = (neighbor, neighbor_state);
                 }
@@ -450,7 +457,7 @@ fn fill_from_neighbor_sources(
             if !is_liquid_block_container(state) {
                 return true;
             }
-            place_liquid(placer, pos, state, &fluid, true);
+            place_liquid(placer, pos, state, fluid, true);
             filled = true;
             false
         });
@@ -509,20 +516,16 @@ fn place_liquid(
 }
 
 pub(crate) fn place_template_entities(
-    chunk: &mut ProtoChunk,
+    placer: &mut impl BlockPlacer,
     template: &StructureTemplate,
     origin: Vector3<i32>,
     rotation: Rotation,
-    chunk_box: &pumpkin_util::math::block_box::BlockBox,
-    finalize_entities: bool,
+    chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
+    finalize: bool,
 ) {
     for (block_pos, nbt) in template_entities(template, origin, rotation) {
-        if chunk_box.contains_pos(&block_pos) {
-            if finalize_entities {
-                chunk.add_structure_entity(nbt);
-            } else {
-                chunk.add_fresh_entity(nbt);
-            }
+        if chunk_box.is_none_or(|chunk_box| chunk_box.contains_pos(&block_pos)) {
+            placer.add_template_entity(nbt, finalize);
         }
     }
 }
@@ -787,6 +790,10 @@ mod tests {
         }
 
         fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+
+        fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
+            None
+        }
     }
 
     #[test]

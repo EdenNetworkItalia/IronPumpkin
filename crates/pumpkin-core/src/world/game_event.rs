@@ -83,7 +83,7 @@ impl<'a> GameEventContext<'a> {
     /// also when the world does not list it: an entity that the world removed (the shulker bullet
     /// emits `entity_damage` after its removal) or that it has not yet added (a bee leaves its
     /// hive before it joins the world). Vanilla `Entity.kill` also emits `entity_die` after the
-    /// removal, but Pumpkin emits no `entity_die` yet (#220).
+    /// removal, and `Entity::kill_and_emit_die` does so with this constructor.
     #[must_use]
     pub fn of_owner(owner: &'a Arc<dyn EntityBase>) -> Self {
         Self {

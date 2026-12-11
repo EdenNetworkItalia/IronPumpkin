@@ -1,6 +1,10 @@
 use std::sync::Arc;
 
-use pumpkin_data::{Block, BlockState, BlockStateId, biome::Biome, fluid::Fluid};
+use pumpkin_data::{
+    Block, BlockState, BlockStateId,
+    biome::Biome,
+    fluid::{Fluid, FluidState},
+};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     HeightMap,
@@ -139,6 +143,14 @@ impl GenerationCache for WorldGenerationCache {
         &mut self.center
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_sky_light_level(pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.world.get_block_light_level(pos).unwrap_or(0)
+    }
+
     fn get_center_chunk(&self) -> &ProtoChunk {
         &self.center
     }
@@ -157,6 +169,10 @@ impl GenerationCache for WorldGenerationCache {
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
         self.read(&BlockPos(*pos))
+    }
+
+    fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState) {
+        Fluid::fluid_state_of(self.read(&BlockPos(*position)))
     }
 
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {

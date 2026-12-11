@@ -100,7 +100,7 @@ impl World {
             | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
         for pos in positions {
             let state_id = self.get_block_state_id(pos);
-            let fluid = Self::get_fluid_from_state_id(state_id);
+            let fluid = Fluid::of_block_state(state_id);
             if fluid.id != Fluid::EMPTY.id
                 && let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id)
             {

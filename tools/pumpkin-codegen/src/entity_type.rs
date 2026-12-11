@@ -57,6 +57,8 @@ pub struct EntityType {
     pub saveable: bool,
     /// Mob category controlling this entity's spawn cap and persistence.
     pub category: MobCategory,
+    /// Whether this entity type remains present on Peaceful difficulty.
+    pub allowed_in_peaceful: bool,
     /// Whether this entity can spawn far from the player (beyond normal spawn range).
     pub can_spawn_far_from_player: bool,
     /// Client tracking range in chunks.
@@ -73,6 +75,9 @@ pub struct EntityType {
     pub spawn_dimensions_scale: f32,
     /// Spawn location restrictions for natural spawning.
     pub spawn_restriction: SpawnRestriction,
+    /// Whether vanilla `SpawnPlacements` has an entry for this type. A type without one carries a
+    /// default `spawn_restriction`.
+    pub has_spawn_placement: bool,
     pub passenger_attachments: Vec<[f64; 3]>,
     pub vehicle_attachment: [f64; 3],
     pub baby: Option<Baby>,
@@ -285,6 +290,8 @@ impl ToTokens for NamedEntityType<'_> {
             heightmap: #spawn_restriction_heightmap,
         }};
 
+        let has_spawn_placement = entity.has_spawn_placement;
+
         let spawn_category = match entity.category {
             MobCategory::MONSTER => quote! { MobCategory::MONSTER },
             MobCategory::CREATURE => quote! { MobCategory::CREATURE },
@@ -333,6 +340,7 @@ impl ToTokens for NamedEntityType<'_> {
         let is_enemy = entity.is_enemy;
         let limit_per_chunk = entity.limit_per_chunk.unwrap_or(0);
         let can_spawn_far_from_player = entity.can_spawn_far_from_player;
+        let allowed_in_peaceful = entity.allowed_in_peaceful;
 
         let dimension0 = entity.dimension[0];
         let dimension1 = entity.dimension[1];
@@ -404,6 +412,7 @@ impl ToTokens for NamedEntityType<'_> {
                 fire_immune: #fire_immune,
                 immune_to: &crate::tag::Block::#immune_to,
                 category: &#spawn_category,
+                allowed_in_peaceful: #allowed_in_peaceful,
                 can_spawn_far_from_player: #can_spawn_far_from_player,
                 client_tracking_range: #client_tracking_range,
                 update_interval: #update_interval,
@@ -412,6 +421,7 @@ impl ToTokens for NamedEntityType<'_> {
                 eye_height: #eye_height,
                 spawn_dimensions_scale: #spawn_dimensions_scale,
                 spawn_restriction: #spawn_restriction,
+                has_spawn_placement: #has_spawn_placement,
                 attachments: #attachments,
                 baby_attachments: #baby_attachments,
                 baby_dimensions: #baby_dimensions,
@@ -529,6 +539,7 @@ pub fn build() -> TokenStream {
             pub fire_immune: bool,
             pub immune_to: &'static crate::tag::Tag,
             pub category: &'static MobCategory,
+            pub allowed_in_peaceful: bool,
             pub can_spawn_far_from_player: bool,
             pub client_tracking_range: u32,
             pub update_interval: u32,
@@ -537,6 +548,8 @@ pub fn build() -> TokenStream {
             pub eye_height: f32,
             pub spawn_dimensions_scale: f32,
             pub spawn_restriction: SpawnRestriction,
+            /// Whether vanilla `SpawnPlacements` has an entry for this type.
+            pub has_spawn_placement: bool,
             pub attachments: EntityAttachments,
             pub baby_attachments: Option<EntityAttachments>,
             pub baby_dimensions: Option<EntityDimensions>,

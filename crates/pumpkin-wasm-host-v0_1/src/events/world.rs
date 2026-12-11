@@ -84,6 +84,7 @@ impl ToFromWasmEvent for ChunkLoad {
                     z: data.chunk_z,
                     block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
                     fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
+                    block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
                     pending_block_entities: std::sync::Mutex::new(
                         std::collections::HashMap::default(),
                     ),
@@ -97,10 +98,13 @@ impl ToFromWasmEvent for ChunkLoad {
                     attachments: pumpkin_world::attachments::Attachments::default(),
                     structures: pumpkin_nbt::compound::NbtCompound::new(),
                     post_processing: std::sync::Mutex::default(),
+                    preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+                    structure_spawn_bounds: std::sync::OnceLock::new(),
                 };
                 Self {
                     world,
                     chunk: Arc::new(chunk_data),
+                    is_new_chunk: false,
                     cancelled: data.cancelled,
                 }
             }
@@ -140,6 +144,7 @@ impl ToFromWasmEvent for ChunkSave {
                     z: data.chunk_z,
                     block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
                     fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
+                    block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
                     pending_block_entities: std::sync::Mutex::new(
                         std::collections::HashMap::default(),
                     ),
@@ -153,6 +158,8 @@ impl ToFromWasmEvent for ChunkSave {
                     attachments: pumpkin_world::attachments::Attachments::default(),
                     structures: pumpkin_nbt::compound::NbtCompound::new(),
                     post_processing: std::sync::Mutex::default(),
+                    preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+                    structure_spawn_bounds: std::sync::OnceLock::new(),
                 };
                 Self {
                     world,
@@ -192,6 +199,7 @@ impl ToFromWasmEvent for ChunkSend {
                     z: data.chunk_z,
                     block_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
                     fluid_ticks: pumpkin_world::tick::scheduler::ChunkTickScheduler::default(),
+                    block_entity_snapshot_revision: std::sync::atomic::AtomicU64::new(0),
                     pending_block_entities: std::sync::Mutex::new(
                         std::collections::HashMap::default(),
                     ),
@@ -205,6 +213,8 @@ impl ToFromWasmEvent for ChunkSend {
                     attachments: pumpkin_world::attachments::Attachments::default(),
                     structures: pumpkin_nbt::compound::NbtCompound::new(),
                     post_processing: std::sync::Mutex::default(),
+                    preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
+                    structure_spawn_bounds: std::sync::OnceLock::new(),
                 };
                 Self {
                     world,

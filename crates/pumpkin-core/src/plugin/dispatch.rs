@@ -4,10 +4,11 @@
 use std::{borrow::Cow, sync::Arc};
 
 use arc_swap::ArcSwap;
+use tokio::sync::RwLock;
 
 use super::{
-    BoxFuture, DynEventHandler, EventHandler, EventPriority, HandlerMap, Payload, PluginManager,
-    TypedEventHandler,
+    BoxFuture, DynEventHandler, EventHandler, EventPriority, EventSlot, HandlerMap, Payload,
+    PluginManager, QueuedEvent, QueuedEventInner, TypedEventHandler,
 };
 use crate::server::Server;
 
@@ -49,17 +50,17 @@ impl<H: ParentEventHandler> DynEventHandler for ParentHandler<H> {
     fn handle_dyn<'a>(
         &'a self,
         server: &'a Arc<Server>,
-        event: &'a (dyn Payload + Send + Sync),
+        mut event: QueuedEvent,
     ) -> BoxFuture<'a, ()> {
-        self.handler.handle(server, event)
-    }
-
-    fn handle_blocking_dyn<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a mut (dyn Payload + Send + Sync),
-    ) -> BoxFuture<'a, ()> {
-        self.handler.handle_blocking(server, event)
+        Box::pin(async move {
+            if self.blocking {
+                if let Some(payload) = event.write_dyn() {
+                    self.handler.handle_blocking(server, payload).await;
+                }
+            } else if let Some(payload) = event.read_dyn() {
+                self.handler.handle(server, payload).await;
+            }
+        })
     }
 
     fn is_blocking(&self) -> bool {
@@ -91,8 +92,22 @@ pub(crate) fn insert_handler(
     event_name: &'static str,
     handler: &Arc<dyn DynEventHandler>,
 ) {
+    insert_handler_if(handlers, event_name, handler, || true);
+}
+
+/// Like [`insert_handler`], skipped once `accept` returns `false`.
+pub(crate) fn insert_handler_if(
+    handlers: &ArcSwap<HandlerMap>,
+    event_name: &'static str,
+    handler: &Arc<dyn DynEventHandler>,
+    accept: impl Fn() -> bool,
+) {
     super::item_events::note_registration(event_name);
     handlers.rcu(|handlers| {
+        // Checked per attempt: an rcu that lost to the unload sweep sees the change on retry
+        if !accept() {
+            return Arc::clone(handlers);
+        }
         let mut new_handlers = (**handlers).clone();
         let list = new_handlers.entry(event_name).or_default();
         let rank = dispatch_rank(handler.as_ref());
@@ -153,40 +168,42 @@ fn dispatch_list<'a>(
     Cow::Owned(merged)
 }
 
-/// Calls the handlers in dispatch order. A handler without receive-canceled does not run once a
-/// handler before it cancelled the event.
-pub(crate) async fn dispatch(
-    map: &HandlerMap,
+/// Calls the handlers in dispatch order over the event of `slot`. A handler without
+/// receive-canceled does not run once a handler before it cancelled the event. With `skip_wasm`,
+/// the Wasm plugin handlers do not run.
+///
+/// Each handler gets its own guard on the slot, write for a blocking handler and read for a
+/// notification, and drops it before the next handler.
+pub(super) async fn dispatch_slot(
+    slot: &Arc<RwLock<dyn EventSlot>>,
     server: &Arc<Server>,
+    map: &HandlerMap,
     event_name: &str,
     parent_names: &[&str],
-    event: &mut (dyn Payload + Send + Sync),
-) {
-    dispatch_skipping(map, server, event_name, parent_names, event, false).await;
-}
-
-/// Like [`dispatch`]. With `skip_wasm`, the Wasm plugin handlers do not run.
-pub(crate) async fn dispatch_skipping(
-    map: &HandlerMap,
-    server: &Arc<Server>,
-    event_name: &str,
-    parent_names: &[&str],
-    event: &mut (dyn Payload + Send + Sync),
     skip_wasm: bool,
 ) {
     for handler in dispatch_list(map, event_name, parent_names).iter() {
-        if !handler.receive_canceled() && event.is_cancelled() {
+        if !handler.receive_canceled() && is_cancelled(slot).await {
             continue;
         }
         if skip_wasm && handler.is_wasm_plugin() {
             continue;
         }
-        if handler.is_blocking() {
-            handler.handle_blocking_dyn(server, event).await;
+        let guard = Arc::clone(slot);
+        let event = if handler.is_blocking() {
+            QueuedEvent(QueuedEventInner::ReadWrite(guard.write_owned().await))
         } else {
-            handler.handle_dyn(server, event).await;
-        }
+            QueuedEvent(QueuedEventInner::ReadOnly(guard.read_owned().await))
+        };
+        handler.handle_dyn(server, event).await;
     }
+}
+
+async fn is_cancelled(slot: &Arc<RwLock<dyn EventSlot>>) -> bool {
+    slot.read()
+        .await
+        .payload()
+        .is_some_and(super::api::events::Payload::is_cancelled)
 }
 
 impl PluginManager {
@@ -246,9 +263,7 @@ impl PluginManager {
         if !self.has_handlers::<E>() {
             return None;
         }
-        let mut event = make();
-        self.fire(server, &mut event).await;
-        Some(event)
+        Some(self.fire(server, make()).await)
     }
 
     /// The synchronous form of [`PluginManager::fire_with`], for fire sites outside async code.
@@ -260,8 +275,6 @@ impl PluginManager {
         if !self.has_handlers::<E>() {
             return None;
         }
-        let mut event = make();
-        self.fire_blocking(server, &mut event);
-        Some(event)
+        Some(self.fire_blocking(server, make()))
     }
 }

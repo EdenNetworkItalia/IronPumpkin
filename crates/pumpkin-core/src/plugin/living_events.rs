@@ -46,7 +46,7 @@ where
 {
     let server = listening::<E>(entity)?;
     let mut event = make(shared(entity)?);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     Some(event)
 }
 
@@ -273,13 +273,13 @@ pub fn knockback(
 
 /// Fires `LivingFallEvent`. Returns the fall distance and the damage multiplier, or `None` when
 /// a handler cancelled it.
-pub fn fall(living: &LivingEntity, distance: f32, damage_multiplier: f32) -> Option<(f32, f32)> {
+pub fn fall(living: &LivingEntity, distance: f64, damage_multiplier: f32) -> Option<(f64, f32)> {
     let Some(event) = fire(&living.entity, |entity| {
-        LivingFallEvent::new(entity, f64::from(distance), damage_multiplier)
+        LivingFallEvent::new(entity, distance, damage_multiplier)
     }) else {
         return Some((distance, damage_multiplier));
     };
-    (!event.cancelled).then_some((event.distance as f32, event.damage_multiplier))
+    (!event.cancelled).then_some((event.distance, event.damage_multiplier))
 }
 
 /// Fires `LivingDrownEvent` for a player out of air. Returns the drowning damage to deal, or
@@ -343,7 +343,7 @@ pub fn get_projectile(
         return (projectile, slot);
     };
     let mut event = LivingGetProjectileEvent::new(shared, weapon.clone(), projectile.clone());
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     if event.projectile.item_count == projectile.item_count
         && event.projectile.are_items_and_components_equal(&projectile)
     {

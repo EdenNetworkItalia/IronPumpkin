@@ -357,6 +357,14 @@ impl BlockEntity for BeaconBlockEntity {
         }
     }
 
+    fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+
+    fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Relaxed);
+    }
+
     /// Vanilla `saveCustomOnly`: the effects, the levels, the component `CustomName` and the
     /// `lock` predicate, without the legacy string keys of the saved form.
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {

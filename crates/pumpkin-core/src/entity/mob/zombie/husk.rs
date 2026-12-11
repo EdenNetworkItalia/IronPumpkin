@@ -84,7 +84,8 @@ impl Mob for HuskEntity {
             if let Some(camel_mob) = camel_husk.get_mob() {
                 camel_mob.get_mob_entity().add_pending_rider(parched);
             }
-            self.get_mob_entity().set_pending_vehicle(camel_husk);
+            self.get_mob_entity()
+                .set_pending_vehicle_with_event(camel_husk);
         }
         group_data
     }

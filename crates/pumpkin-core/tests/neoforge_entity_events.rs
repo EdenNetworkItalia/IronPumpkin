@@ -17,7 +17,7 @@ use std::{
     marker::PhantomData,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -56,7 +56,10 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{
     boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
-use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
+use pumpkin_world::{
+    chunk::{ChunkEntityData, ChunkHeightmapType},
+    world::BlockFlags,
+};
 use uuid::Uuid;
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -193,6 +196,14 @@ fn one_event_per_fire_site_entity_leave_level_event() {
     let world = support::world();
 
     removed.get_entity().remove();
+    // A chunk with a ticket keeps its entities. No `send_change`: the chunk scheduler must not
+    // unload the chunk and fire the event on its own thread.
+    world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap()
+        .remove_force_ticket(unloaded_pos.chunk_position());
     support::RUNTIME.block_on(async {
         world
             .remove_entities_in_chunks([unloaded_pos.chunk_position()])
@@ -238,6 +249,131 @@ fn one_event_per_fire_site_entity_join_level_event_on_load() {
     assert_eq!(entries(&seen), ["true"]);
     assert_eq!(loaded.get_entity().entity_uuid, pig_uuid);
     assert!(is_live(loaded));
+}
+
+/// An entity chunk at `pos` that is not in the level yet, with `records` saved.
+fn entity_chunk(pos: BlockPos, records: Vec<NbtCompound>) -> Arc<ChunkEntityData> {
+    let chunk = pos.chunk_position();
+    Arc::new(ChunkEntityData {
+        x: chunk.x,
+        z: chunk.y,
+        data: Mutex::new(records),
+        live: AtomicBool::new(false),
+        activation: AtomicU64::new(0),
+        dirty: AtomicBool::new(false),
+    })
+}
+
+/// Counts the `EntitySpawnEvent`s of loaded entities at each of `positions`, and runs
+/// `on_first` in the handler of the first one.
+fn count_loads(
+    positions: Vec<Vector3<f64>>,
+    on_first: impl Fn() + Send + Sync + 'static,
+) -> Arc<Mutex<Vec<usize>>> {
+    let counts = Arc::new(Mutex::new(vec![0; positions.len()]));
+    let seen = counts.clone();
+    on::<EntitySpawnEvent, _>(move |event| {
+        let Some(index) = positions.iter().position(|pos| *pos == event.position) else {
+            return;
+        };
+        if !event.loaded_from_disk {
+            return;
+        }
+        let first = {
+            let mut counts = seen.lock().unwrap();
+            counts[index] += 1;
+            counts.iter().sum::<usize>() == 1
+        };
+        if first {
+            on_first();
+        }
+    });
+    counts
+}
+
+/// A second activation of an entity chunk while the first fires its events finds the chunk
+/// claimed: each record fires `EntitySpawnEvent` once, and its entity goes live once.
+#[test]
+fn a_second_activation_during_the_events_fires_no_event() {
+    let pos = spot(41);
+    load(pos);
+    let (pig, record) = pig_record(pos);
+    let chunk = entity_chunk(pos, vec![record]);
+    let second = Arc::new(Mutex::new(None));
+    let (second_chunk, second_result) = (chunk.clone(), second.clone());
+    let counts = count_loads(vec![center(pos)], move || {
+        let chunk = second_chunk.clone();
+        let loaded = std::thread::spawn(move || support::world().activate_entity_chunk(&chunk))
+            .join()
+            .unwrap();
+        *second_result.lock().unwrap() = Some(loaded.map(|entities| entities.len()));
+    });
+
+    let loaded = support::world().activate_entity_chunk(&chunk).unwrap();
+
+    assert_eq!(*counts.lock().unwrap(), [1]);
+    assert_eq!(*second.lock().unwrap(), Some(None));
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(
+        loaded[0].get_entity().entity_uuid,
+        pig.get_entity().entity_uuid
+    );
+    assert!(chunk.live.load(Ordering::Acquire));
+    assert_eq!(chunk.activation.load(Ordering::Acquire), 0);
+}
+
+/// A record that the chunk gains while the events fire gets its own event, and the records whose
+/// events fired do not fire again.
+#[test]
+fn a_record_added_during_the_events_fires_once_and_the_others_do_not_refire() {
+    let pos = spot(42);
+    let added_pos = pos.offset(Vector3::new(2, 0, 0));
+    load(pos);
+    let (_, record) = pig_record(pos);
+    let (added, added_record) = pig_record(added_pos);
+    let chunk = entity_chunk(pos, vec![record]);
+    let writer = chunk.clone();
+    let counts = count_loads(vec![center(pos), center(added_pos)], move || {
+        writer.data.lock().unwrap().push(added_record.clone());
+    });
+
+    let loaded = support::world().activate_entity_chunk(&chunk).unwrap();
+
+    assert_eq!(*counts.lock().unwrap(), [1, 1]);
+    assert_eq!(loaded.len(), 2);
+    assert!(
+        loaded
+            .iter()
+            .any(|entity| entity.get_entity().entity_uuid == added.get_entity().entity_uuid)
+    );
+}
+
+/// An unload of the chunk while the events fire revokes the claim of the activation: no entity
+/// goes live, and the chunk keeps its records saved.
+#[test]
+fn an_unload_during_the_events_keeps_the_entities_saved() {
+    let pos = spot(43);
+    let cpos = pos.chunk_position();
+    let world = support::world();
+    let (pig, record) = pig_record(pos);
+    let chunk = support::RUNTIME.block_on(world.level.get_entity_chunk(cpos));
+    assert!(!chunk.live.load(Ordering::Acquire));
+    chunk.data.lock().unwrap().push(record);
+    let unloading = world.clone();
+    let counts = count_loads(vec![center(pos)], move || {
+        assert!(!unloading.level.is_chunk_retained(&cpos));
+        futures::executor::block_on(unloading.remove_entities_in_chunks([cpos]));
+        unloading.level.clean_entity_chunks([cpos]);
+    });
+
+    let loaded = world.activate_entity_chunk(&chunk);
+
+    assert_eq!(*counts.lock().unwrap(), [1]);
+    assert!(loaded.is_none());
+    assert!(!is_live(&pig));
+    assert!(!chunk.live.load(Ordering::Acquire));
+    assert_eq!(chunk.activation.load(Ordering::Acquire), 0);
+    assert_eq!(chunk.data.lock().unwrap().len(), 1);
 }
 
 /// A cancelled `EntitySpawnEvent` of a loaded entity keeps it out of the world.
@@ -354,6 +490,16 @@ fn cancel_entity_struck_by_lightning_event() {
 
 /// Runs `/spreadplayers` around `pos` for `pig`. The top block of each column of the area turns
 /// to stone, so no pile lands on a liquid.
+/// Waits until `done` holds. `/spreadplayers` moves the entities in a task after the command
+/// returns, because it reads its chunks asynchronously.
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what} did not happen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn spread(pig: &Arc<dyn EntityBase>, pos: BlockPos) {
     let world = support::world();
     for x in -2..=2 {
@@ -399,7 +545,7 @@ fn change_a_settable_field_entity_teleport_event_spread_players_command() {
 
     spread(&pig, pos);
 
-    assert_eq!(pig.get_entity().pos.load(), target);
+    wait_until("the spread", || pig.get_entity().pos.load() == target);
 }
 
 /// A cancelled `EntityTeleportEventSpreadPlayersCommand` leaves the entity where it is.
@@ -421,6 +567,7 @@ fn cancel_entity_teleport_event_spread_players_command() {
 
     spread(&pig, pos);
 
+    wait_until("the spread event", || !entries(&seen).is_empty());
     assert_eq!(entries(&seen), ["spread"]);
     assert_eq!(pig.get_entity().pos.load(), start);
 }
@@ -630,10 +777,10 @@ fn change_a_settable_field_mob_spawn_event_spawn_placement_check() {
 
     let passes = check_spawn_rules(
         &EntityType::ZOMBIE,
-        &support::world(),
-        EntitySpawnReason::Natural,
+        support::world().as_ref(),
         &pos,
         false,
+        EntitySpawnReason::Natural,
     );
 
     // The handler turns the result of the spawn rules around.
@@ -723,6 +870,7 @@ static PIG_PACK: Spawner = Spawner {
     r#type: "minecraft:pig",
     min_count: 4,
     max_count: 4,
+    weight: 1,
 };
 
 /// `SpawnClusterSizeEvent` fires after each natural spawn of a pack with the limit of the
@@ -768,14 +916,6 @@ fn change_a_settable_field_spawn_cluster_size_event() {
         }
     });
 
-    natural_spawner::spawn_category_for_position(
-        &MobCategory::CREATURE,
-        &world,
-        pos,
-        &Vector2::new(pos.chunk_position().x, pos.chunk_position().y),
-        &SpawnState::empty(),
-        false,
-    );
     let chunk = pos.chunk_position();
     let chunk_box = BoundingBox::new(
         Vector3::new(f64::from(chunk.x * 16), -64.0, f64::from(chunk.y * 16)),
@@ -785,9 +925,23 @@ fn change_a_settable_field_spawn_cluster_size_event() {
             f64::from(chunk.y * 16 + 16),
         ),
     );
-    let spawned = world.get_entities_of_type_at_box(&chunk_box, |kind| kind == &EntityType::PIG);
+    let pigs = || {
+        world
+            .get_entities_of_type_at_box(&chunk_box, |kind| kind == &EntityType::PIG)
+            .len()
+    };
+    // Chunk generation can leave a pack of pigs in the chunk: count only the new ones.
+    let before = pigs();
+    natural_spawner::spawn_category_for_position(
+        &MobCategory::CREATURE,
+        &world,
+        pos,
+        &Vector2::new(pos.chunk_position().x, pos.chunk_position().y),
+        &SpawnState::empty(),
+        false,
+    );
 
-    assert_eq!(spawned.len(), 1);
+    assert_eq!(pigs() - before, 1);
     assert_eq!(
         entries(&seen),
         [EntityType::PIG.limit_per_chunk.to_string()]
