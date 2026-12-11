@@ -276,6 +276,10 @@ impl Inventory for BarrelBlockEntity {
         self.viewers.close_container();
     }
 
+    fn on_close_by(&self, closer: Option<i32>) {
+        self.viewers.close_container_by(closer);
+    }
+
     fn mark_dirty(&self) {
         self.dirty.store(true, Ordering::Relaxed);
         self.comparator_dirty.store(true, Ordering::Relaxed);

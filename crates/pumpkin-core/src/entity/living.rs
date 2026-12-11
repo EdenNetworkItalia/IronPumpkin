@@ -2063,7 +2063,7 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
     }
 
-    fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
+    pub(crate) fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
         let final_gravity = if self.entity.has_no_gravity() {
             0.0
         } else {
@@ -2804,10 +2804,23 @@ impl LivingEntity {
                 return;
             }
             let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_pos_with_y_offset(0.2).0);
+            let below = self.entity.get_pos_with_y_offset(0.2).0;
+            let block = world.get_block(&below);
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
+            // `Entity.checkFallDamage`: the affected state is the supporting block, else the
+            // block below.
+            let on_state =
+                world.get_block_state_id(&self.entity.supporting_block_pos.load().unwrap_or(below));
+            world.emit_game_event_with_context(
+                pumpkin_data::game_event::GameEvent::HitGround.name(),
+                self.entity.pos.load(),
+                &crate::world::game_event::GameEventContext::of_entity_state(
+                    Some(caller),
+                    on_state,
+                ),
+            );
         }
     }
 
@@ -3026,6 +3039,18 @@ impl LivingEntity {
             .compare_exchange(false, true, Relaxed, Relaxed)
             .is_ok()
         {
+            let emit_die = || {
+                world.emit_game_event_with_context(
+                    pumpkin_data::game_event::GameEvent::EntityDie.name(),
+                    self.entity.pos.load(),
+                    &crate::world::game_event::GameEventContext::of_entity(Some(dyn_self.as_ref())),
+                );
+            };
+            // `ServerPlayer.die` emits first and unconditionally.
+            let is_player = dyn_self.get_player().is_some();
+            if is_player {
+                emit_die();
+            }
             if let Some(mob) = dyn_self.get_mob() {
                 mob.on_die(cause.or(source));
             }
@@ -3042,6 +3067,10 @@ impl LivingEntity {
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
+            // `LivingEntity.die`: the event follows `killedEntity` and precedes the loot.
+            if perished && !is_player {
+                emit_die();
+            }
             world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
@@ -5191,6 +5220,20 @@ impl EntityBase for LivingEntity {
             if let Some(item) = item_in_use.as_ref() {
                 // Consume item
                 self.consume_food_and_effects(caller, item);
+
+                // `Consumable.onConsume`: after the effects, before the stack shrinks.
+                if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+                    self.entity.world.load().emit_game_event_by(
+                        if consumable.animation == ConsumeAnimation::Drink {
+                            pumpkin_data::game_event::GameEvent::Drink
+                        } else {
+                            pumpkin_data::game_event::GameEvent::Eat
+                        }
+                        .name(),
+                        self.entity.pos.load(),
+                        &self.entity,
+                    );
+                }
 
                 if let Some(player) = caller.get_player() {
                     player.trigger_advancement(

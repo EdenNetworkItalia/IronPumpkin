@@ -1,8 +1,9 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_hopper};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
@@ -15,12 +16,17 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, player::Player};
+use crate::world::{World, game_event::GameEventContext};
 
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
     drops_claimed: AtomicBool,
+    /// The world and the id of the vehicle whose `container_close` game event a close emits, set
+    /// by a chest vehicle when a player opens it (`MinecartChest.stopOpen`,
+    /// `AbstractChestBoat.stopOpen`).
+    close_event: Mutex<Option<(Weak<World>, i32)>>,
 }
 
 impl MinecartInventory {
@@ -30,6 +36,7 @@ impl MinecartInventory {
             size,
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
+            close_event: Mutex::new(None),
         }
     }
 
@@ -135,6 +142,32 @@ impl MinecartInventory {
         let inventory: Arc<dyn Inventory> = self.clone();
         crate::world::loot::fill_chest_inventory_handle(&inventory, &table, seed, params);
     }
+
+    /// `MinecartChest.stopOpen`: `container_close` at the vehicle, caused by the closing entity.
+    fn emit_container_close(&self, closer: Option<i32>) {
+        let Some((world, vehicle_id)) = self
+            .close_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        let Some(world) = world.upgrade() else {
+            return;
+        };
+        let (Some(vehicle), closer) = (
+            world.get_entity_by_id(vehicle_id),
+            closer.and_then(|id| world.get_entity_by_id(id)),
+        ) else {
+            return;
+        };
+        world.emit_game_event_with_context(
+            GameEvent::ContainerClose.name(),
+            vehicle.get_entity().pos.load(),
+            &GameEventContext::of_entity(closer.as_deref()),
+        );
+    }
 }
 
 impl Inventory for MinecartInventory {
@@ -175,6 +208,14 @@ impl Inventory for MinecartInventory {
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+    }
+
+    fn on_close_by(&self, closer: Option<i32>) {
+        self.emit_container_close(closer);
+    }
+
+    fn on_spectator_close(&self, closer: Option<i32>) {
+        self.emit_container_close(closer);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -243,7 +284,7 @@ pub fn open(
         });
     }
 
-    player
+    let opened = player
         .open_handled_screen(
             &MinecartScreenFactory {
                 inventory: inventory.clone(),
@@ -252,7 +293,16 @@ pub fn open(
             },
             None,
         )
-        .is_some()
+        .is_some();
+    // Set once the screen is open, so that a cancelled open closes without an event.
+    if opened && !hopper {
+        *inventory
+            .close_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Arc::downgrade(&entity.world.load_full()), entity.entity_id));
+    }
+    opened
 }
 
 /// Vanilla `AbstractMinecartContainer.applyNaturalSlowdown`: fuller carts roll further.

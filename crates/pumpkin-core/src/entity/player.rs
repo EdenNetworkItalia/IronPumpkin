@@ -1575,9 +1575,11 @@ impl Player {
             return;
         }
 
+        // `ServerPlayer.loadAndSpawnEntities` restores the vehicle with `sendEventAndTriggers`
+        // false.
         vehicle
             .get_entity()
-            .add_passenger(vehicle.clone(), self.clone());
+            .add_passenger_without_event(vehicle.clone(), self.clone());
     }
 
     pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
@@ -7236,6 +7238,9 @@ impl Player {
             .clone();
 
         let window_type = {
+            // The close of a container emits a game event, and its handlers must not run under
+            // the screen handler lock.
+            let _fires = crate::world::fire_deferral::FireDeferral::start();
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9555,6 +9560,10 @@ impl MessageCache {
 impl InventoryPlayer for Player {
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+
+    fn entity_id(&self) -> Option<i32> {
+        Some(self.living_entity.entity.entity_id)
     }
 
     fn content_ids(&self) -> pumpkin_data::dynamic::ContentIds {

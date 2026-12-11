@@ -185,8 +185,8 @@ pub struct MobEntity {
     pub death_loot_table: std::sync::Mutex<Option<String>>,
     pub death_loot_table_seed: AtomicI64,
     pub ambient_sound_time: AtomicI32,
-    pending_riders: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
-    pending_vehicle: std::sync::Mutex<Option<Arc<dyn EntityBase>>>,
+    pending_riders: std::sync::Mutex<Vec<spawn::PendingMount>>,
+    pending_vehicle: std::sync::Mutex<Option<spawn::PendingMount>>,
     mob_flags: AtomicU8,
 }
 /// Vanilla `Mob.DEFAULT_ATTACK_REACH`: `Math.sqrt(2.04F) - 0.6F`, from floats

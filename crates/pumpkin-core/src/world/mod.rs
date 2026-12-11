@@ -720,11 +720,9 @@ impl World {
         let collect_changes = crate::plugin::level_events::listens_to_chunk_changes(self);
         let mut changes = Vec::new();
         for change in self.level.loaded_chunk_changes() {
-            if collect_changes {
-                changes.push(change);
-            }
-            match change {
-                pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+            match &change {
+                pumpkin_world::level::LoadedChunkChange::Loaded(pos, _) => {
+                    let pos = *pos;
                     loaded_for_poi.insert(pos);
                     if block_ticking_chunks.contains(&pos)
                         && self.level.is_chunk_loaded(&pos)
@@ -734,10 +732,14 @@ impl World {
                     }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                    let pos = *pos;
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_block_ticking_chunks.remove(&pos);
                     }
                 }
+            }
+            if collect_changes {
+                changes.push(change);
             }
         }
         let mut pending_migrations = FxHashSet::default();
@@ -1044,9 +1046,13 @@ impl World {
                 continue;
             }
             let player_entity: Arc<dyn EntityBase> = player;
-            vehicle
-                .get_entity()
-                .add_passenger_forced(vehicle.clone(), player_entity);
+            // `Entity.teleport` remounts with `startRiding(vehicle, true, false)`.
+            vehicle.get_entity().add_passenger_with_force(
+                vehicle.clone(),
+                player_entity,
+                true,
+                false,
+            );
         }
     }
 
@@ -6488,7 +6494,8 @@ impl World {
             return;
         };
         let world = vehicle.get_entity().world.load_full();
-        if let Some(own_vehicle) = mob.get_mob_entity().take_pending_vehicle() {
+        if let Some(pending_vehicle) = mob.get_mob_entity().take_pending_vehicle() {
+            let own_vehicle = pending_vehicle.entity;
             // Taken first so this mob mounts before the vehicle's other riders.
             let riders = own_vehicle
                 .get_mob()
@@ -6504,29 +6511,40 @@ impl World {
                     own_vehicle.init_data_tracker();
                     self.add_entity_silent(own_vehicle.clone());
                 }
-                own_vehicle
-                    .get_entity()
-                    .add_passenger(own_vehicle.clone(), vehicle.clone());
+                own_vehicle.get_entity().add_passenger_with_force(
+                    own_vehicle.clone(),
+                    vehicle.clone(),
+                    false,
+                    pending_vehicle.send_event,
+                );
                 for rider in riders {
-                    if world.spawn_cancelled(rider.as_ref(), false) {
+                    if world.spawn_cancelled(rider.entity.as_ref(), false) {
                         continue;
                     }
-                    rider.init_data_tracker();
-                    self.add_entity_silent(rider.clone());
-                    own_vehicle
-                        .get_entity()
-                        .add_passenger(own_vehicle.clone(), rider);
+                    rider.entity.init_data_tracker();
+                    self.add_entity_silent(rider.entity.clone());
+                    own_vehicle.get_entity().add_passenger_with_force(
+                        own_vehicle.clone(),
+                        rider.entity,
+                        false,
+                        rider.send_event,
+                    );
                 }
             }
         }
         for rider in mob.get_mob_entity().take_pending_riders() {
             // Vanilla `addFreshEntityWithPassengers` adds each rider with `addFreshEntity`.
-            if world.spawn_cancelled(rider.as_ref(), false) {
+            if world.spawn_cancelled(rider.entity.as_ref(), false) {
                 continue;
             }
-            rider.init_data_tracker();
-            self.add_entity_silent(rider.clone());
-            vehicle.get_entity().add_passenger(vehicle.clone(), rider);
+            rider.entity.init_data_tracker();
+            self.add_entity_silent(rider.entity.clone());
+            vehicle.get_entity().add_passenger_with_force(
+                vehicle.clone(),
+                rider.entity,
+                false,
+                rider.send_event,
+            );
         }
     }
 

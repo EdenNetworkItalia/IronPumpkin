@@ -14,6 +14,7 @@ interface neoforge-events {
     use damage-types.{damage-type};
     use permission.{permission-level};
     use sounds.{sound-category};
+    use uuid.{uuid};
 
     /// NeoForge `TriState`: allow, let vanilla decide, or refuse.
     enum tri-state {
@@ -1038,6 +1039,43 @@ interface neoforge-events {
         center: position,
         power: f32,
         source-entity-id: s32,
+        cancelled: bool,
+    }
+
+    /// NeoForge `BlockEvent.FarmlandTrampleEvent`: an entity falls on farmland and the vanilla
+    /// rules allow the trample. A cancel keeps the farmland.
+    record block-event-farmland-trample-event-data {
+        entity: entity,
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        fall-distance: f64,
+        cancelled: bool,
+    }
+
+    /// NeoForge `EntityEvent.EnteringSection`: an entity moved into another chunk section. The
+    /// positions are in the vanilla `SectionPos.asLong` format.
+    record entity-event-entering-section-data {
+        entity: entity,
+        packed-old-pos: s64,
+        packed-new-pos: s64,
+    }
+
+    /// NeoForge `EntityEvent.EntityConstructing`: an entity is constructed. The entity is not in
+    /// a world yet, so the record has its id, its UUID and its namespaced type, such as
+    /// `minecraft:zombie`, and no `entity` resource. It has no settable field.
+    record entity-event-entity-constructing-data {
+        entity-id: s32,
+        entity-uuid: uuid,
+        entity-type: string,
+    }
+
+    /// NeoForge `LevelEvent.CreateSpawnPosition`: a new world picks its spawn. A handler sets the
+    /// spawn through the world; a cancel skips the vanilla spawn search and keeps that spawn.
+    /// On a real server no Wasm plugin gets it: the event fires while the worlds load, and the
+    /// Wasm plugins load after the worlds. Only a native mod sees it.
+    record level-event-create-spawn-position-data {
+        target-world: %world,
         cancelled: bool,
     }
 

@@ -95,6 +95,46 @@ impl CropGrowEventPre {
     }
 }
 
+/// An entity tramples farmland: it falls on it from high enough and is large enough.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.level.BlockEvent.FarmlandTrampleEvent`, fired by
+/// `CommonHooks.onFarmlandTrample` in `FarmlandBlock.fallOn` after `Entity.canTrample` allowed
+/// the trample: a living entity, a random roll below `fall_distance - 0.5`, the spawn protection
+/// for a player or `EntityMobGriefingEvent` for another entity, and a size above 0.512. A cancel
+/// keeps the farmland.
+#[cancellable]
+#[derive(Event, Clone)]
+pub struct BlockEventFarmlandTrampleEvent {
+    /// The entity that falls (`getEntity`).
+    pub entity: Arc<dyn EntityBase>,
+    pub world: Arc<World>,
+    pub pos: BlockPos,
+    /// The farmland state (`getState`).
+    pub state: &'static BlockState,
+    /// `getFallDistance`.
+    pub fall_distance: f64,
+}
+
+impl BlockEventFarmlandTrampleEvent {
+    #[must_use]
+    pub const fn new(
+        entity: Arc<dyn EntityBase>,
+        world: Arc<World>,
+        pos: BlockPos,
+        state: &'static BlockState,
+        fall_distance: f64,
+    ) -> Self {
+        Self {
+            entity,
+            world,
+            pos,
+            state,
+            fall_distance,
+            cancelled: false,
+        }
+    }
+}
+
 /// A crop grew one age in its random tick.
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.level.block.CropGrowEvent.Post`, fired by
