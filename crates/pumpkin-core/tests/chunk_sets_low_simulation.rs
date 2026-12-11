@@ -105,9 +105,17 @@ fn spawn_attempts(world: &Arc<World>, chunk: Vector2<i32>, attempts: usize) -> u
         &MobCategory::WATER_CREATURE,
         &MobCategory::WATER_AMBIENT,
     ];
+    let can_position_tick = world.can_position_tick(chunk);
     let before = mobs_in(world, chunk);
     for _ in 0..attempts {
-        world.tick_spawning_chunk(chunk, &data, &categories, &state, in_simulation);
+        world.tick_spawning_chunk(
+            chunk,
+            &data,
+            &categories,
+            &state,
+            in_simulation,
+            can_position_tick,
+        );
     }
     mobs_in(world, chunk) - before
 }
@@ -154,7 +162,7 @@ fn mobs_spawn_past_the_simulation_distance_where_the_loading_level_is_entity_tic
         world
             .collect_spawning_chunks()
             .iter()
-            .any(|(pos, _)| *pos == target)
+            .any(|(pos, ..)| *pos == target)
     );
     assert!(world.can_position_tick(target));
 

@@ -122,7 +122,7 @@ fn is_spawning_chunk(world: &World, chunk: Vector2<i32>) -> bool {
     world
         .collect_spawning_chunks()
         .iter()
-        .any(|(pos, _)| *pos == chunk)
+        .any(|(pos, ..)| *pos == chunk)
 }
 
 /// Vanilla loads every player at the server view distance (`DistanceManager
@@ -252,7 +252,7 @@ fn a_forced_chunk_without_a_player_gets_no_thunder_and_no_spawn_attempt() {
         world
             .collect_spawning_chunks()
             .iter()
-            .filter(|(pos, _)| active.contains(pos))
+            .filter(|(pos, ..)| active.contains(pos))
             .count() as u64
     };
     assert!(spawning_in_range > 0);
@@ -908,7 +908,8 @@ fn spawn_attempts(world: &Arc<World>, chunk: Vector2<i32>, attempts: usize) -> u
     ];
     let before = mobs_in(world, chunk);
     for _ in 0..attempts {
-        world.tick_spawning_chunk(chunk, &data, &categories, &state, true);
+        let can_position_tick = world.can_position_tick(chunk);
+        world.tick_spawning_chunk(chunk, &data, &categories, &state, true, can_position_tick);
     }
     mobs_in(world, chunk) - before
 }
@@ -1001,7 +1002,7 @@ fn the_spawning_chunks_match_the_vanilla_128_block_scan() {
         let mut spawning: Vec<_> = world
             .collect_spawning_chunks()
             .into_iter()
-            .map(|(pos, _)| pos)
+            .map(|(pos, ..)| pos)
             .collect();
         spawning.sort_unstable_by_key(|pos| (pos.x, pos.y));
         let positions = [

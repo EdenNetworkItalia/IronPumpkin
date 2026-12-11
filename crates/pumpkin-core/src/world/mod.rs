@@ -890,8 +890,8 @@ impl World {
     /// Vanilla `ChunkMap.collectSpawningChunks`: the spawn candidate chunks that are loaded at the
     /// block ticking level and have a non-spectator player within 128 blocks or a `NeoForge`
     /// ticket that forces natural spawning. Natural spawning, inhabited time and thunder run in
-    /// these chunks.
-    pub fn collect_spawning_chunks(&self) -> Vec<(Vector2<i32>, Arc<ChunkData>)> {
+    /// these chunks. Each chunk comes with [`Self::can_position_tick`].
+    pub fn collect_spawning_chunks(&self) -> Vec<(Vector2<i32>, Arc<ChunkData>, bool)> {
         let players: Vec<_> = self
             .players
             .load()
@@ -937,7 +937,7 @@ impl World {
                             natural_spawner::is_close_enough_for_spawning(pos, player)
                         }))
             })
-            .map(|&(pos, _)| pos)
+            .map(|&(pos, _)| (pos, false))
             .collect();
         drop(cache);
         drop(forced);
@@ -948,19 +948,20 @@ impl World {
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        candidates.retain(|pos| {
-            loading
-                .pos_level
-                .get(pos)
-                .is_some_and(|&level| level < ChunkLoading::FULL_CHUNK_LEVEL)
+        candidates.retain_mut(|(pos, can_position_tick)| {
+            let Some(&level) = loading.pos_level.get(pos) else {
+                return false;
+            };
+            *can_position_tick = is_entity_ticking_level(level);
+            level < ChunkLoading::FULL_CHUNK_LEVEL
         });
         drop(loading);
         candidates
             .into_iter()
-            .filter_map(|pos| {
+            .filter_map(|(pos, can_position_tick)| {
                 self.level
                     .read_chunk_sync(&pos, std::clone::Clone::clone)
-                    .map(|chunk| (pos, chunk))
+                    .map(|chunk| (pos, chunk, can_position_tick))
             })
             .collect()
     }
@@ -3087,13 +3088,14 @@ impl World {
         // and natural spawning
         let mut spawning_chunks = self.collect_spawning_chunks();
         spawning_chunks.shuffle(&mut rng());
-        for (pos, chunk) in spawning_chunks {
+        for (pos, chunk, can_position_tick) in spawning_chunks {
             self.tick_spawning_chunk(
                 pos,
                 &chunk,
                 &spawn_list,
                 &spawn_state,
                 active_chunks.contains(&pos),
+                can_position_tick,
             );
         }
 
@@ -3554,7 +3556,8 @@ impl World {
 
     /// Vanilla `ServerChunkCache.tickSpawningChunk`. `in_entity_ticking_range` is vanilla
     /// `DistanceManager.inEntityTickingRange`, the simulation distance: thunder runs only there.
-    /// Natural spawning checks the loading level instead, see [`Self::can_position_tick`].
+    /// Natural spawning checks the loading level instead: `can_position_tick` is
+    /// [`Self::can_position_tick`] of the chunk.
     pub fn tick_spawning_chunk(
         self: &Arc<Self>,
         chunk_pos: Vector2<i32>,
@@ -3562,6 +3565,7 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
         in_entity_ticking_range: bool,
+        can_position_tick: bool,
     ) {
         chunk.inhabited_time.fetch_add(1, Relaxed);
         if in_entity_ticking_range {
@@ -3571,7 +3575,7 @@ impl World {
             return;
         }
         // Vanilla `ServerLevel.canSpawnEntitiesInChunk`.
-        if !self.can_position_tick(chunk_pos) || !self.is_chunk_within_border(chunk_pos) {
+        if !can_position_tick || !self.is_chunk_within_border(chunk_pos) {
             return;
         }
         spawn_for_chunk(
@@ -3594,7 +3598,7 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pos_level
             .get(&chunk_pos)
-            .is_some_and(|&level| level <= ChunkLoading::FULL_CHUNK_LEVEL - 2)
+            .is_some_and(|&level| is_entity_ticking_level(level))
     }
 
     fn tick_chunk_weather(self: &Arc<Self>, chunk_pos: Vector2<i32>, random_tick_speed: i64) {
@@ -9929,6 +9933,11 @@ fn take_match<T>(fired: &[(NbtCompound, T)], matched: &mut [bool], nbt: &NbtComp
         matched[index] = true;
     }
     found.is_some()
+}
+
+/// Whether a chunk at the loading level `level` is entity ticking, two below FULL.
+const fn is_entity_ticking_level(level: i8) -> bool {
+    level <= ChunkLoading::FULL_CHUNK_LEVEL - 2
 }
 
 /// The claim of `activate_entity_chunk` on an entity chunk. The drop releases it unless an
