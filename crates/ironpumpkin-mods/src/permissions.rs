@@ -5,7 +5,8 @@
 //! `PermissionAPI` of a server: it registers the nodes, and resolves a node for an online player
 //! or for the UUID of an offline player. A server has one [`PermissionApi`], as `NeoForge` has one
 //! `PermissionAPI`: [`PermissionApi::of`] gives the same instance to every mod, so a node of one
-//! mod resolves through the handle of another and a name registered twice is a duplicate.
+//! mod resolves through the handle of another and a node of the same name and type registered twice
+//! is a duplicate.
 //!
 //! The Pumpkin permission manager stores booleans, so it decides a boolean node: the node of the
 //! permission manager is `modid:path`, the first dot of the `NeoForge` name turned into a colon. An
@@ -18,7 +19,7 @@
 
 use std::{
     any::Any,
-    collections::HashMap,
+    collections::BTreeSet,
     fmt,
     marker::PhantomData,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -314,7 +315,8 @@ impl<T: PermissionValue> PartialEq for PermissionNode<T> {
 pub enum PermissionError {
     /// `UnregisteredPermissionException`: the node is not registered.
     Unregistered(String),
-    /// A node of this name is registered with another type, or the node is registered twice.
+    /// A node of this name and type is registered. A node of the same name and another type is
+    /// another node, as in `NeoForge`, where `PermissionNode.equals` compares the name and the type.
     Duplicate(String),
 }
 
@@ -336,15 +338,15 @@ static APIS: LazyLock<Mutex<Vec<Arc<PermissionApi>>>> = LazyLock::new(|| Mutex::
 /// `PermissionAPI`: the nodes of a server and their resolution over its permission manager.
 pub struct PermissionApi {
     manager: Arc<PermissionManager>,
-    /// The type name of each registered node, by node name.
-    nodes: Mutex<HashMap<String, &'static str>>,
+    /// The name and the type name of each registered node.
+    nodes: Mutex<BTreeSet<(String, &'static str)>>,
 }
 
 impl PermissionApi {
     fn new(manager: Arc<PermissionManager>) -> Self {
         Self {
             manager,
-            nodes: Mutex::new(HashMap::new()),
+            nodes: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -367,16 +369,16 @@ impl PermissionApi {
     ///
     /// # Errors
     ///
-    /// [`PermissionError::Duplicate`] when a node of this name is registered.
+    /// [`PermissionError::Duplicate`] when a node of this name and type is registered.
     pub fn register<T: PermissionValue>(
         &self,
         node: &PermissionNode<T>,
     ) -> Result<(), PermissionError> {
         let mut nodes = self.nodes.lock().unwrap_or_else(PoisonError::into_inner);
-        if nodes.contains_key(node.node_name()) {
+        if !nodes.insert((node.node_name().to_owned(), T::TYPE_NAME)) {
             return Err(PermissionError::Duplicate(node.node_name().to_owned()));
         }
-        nodes.insert(node.node_name().to_owned(), T::TYPE_NAME);
+        drop(nodes);
         let description = node
             .description
             .clone()
@@ -397,10 +399,11 @@ impl PermissionApi {
             .nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .cloned()
+            .iter()
+            .map(|(name, _)| name.clone())
             .collect();
-        names.sort();
+        // The set is sorted by name, so the names of two types of one name are adjacent.
+        names.dedup();
         names
     }
 
@@ -444,8 +447,7 @@ impl PermissionApi {
             .nodes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(node.node_name())
-            .is_some_and(|type_name| *type_name == T::TYPE_NAME);
+            .contains(&(node.node_name().to_owned(), T::TYPE_NAME));
         if !registered {
             return Err(PermissionError::Unregistered(node.node_name().to_owned()));
         }
@@ -630,6 +632,22 @@ mod tests {
             "Buy in a shop"
         );
         assert_eq!(node.readable_name(), Some(&TextComponent::text("Buy")));
+    }
+
+    #[test]
+    fn a_node_of_the_same_name_and_another_type_is_another_node() {
+        let api = api();
+        let flag = PermissionNode::<bool>::new("examplemod", "shop.buy", |_, _, _| true);
+        let price = PermissionNode::<i32>::new("examplemod", "shop.buy", |_, _, _| 5);
+        api.register(&flag).unwrap();
+        api.register(&price).unwrap();
+        assert_eq!(
+            api.register(&price),
+            Err(PermissionError::Duplicate("examplemod.shop.buy".to_owned()))
+        );
+        assert_eq!(api.registered_nodes(), ["examplemod.shop.buy"]);
+        assert_eq!(api.get_offline_permission(player(), &flag, &[]), Ok(true));
+        assert_eq!(api.get_offline_permission(player(), &price, &[]), Ok(5));
     }
 
     #[test]

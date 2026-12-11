@@ -10,12 +10,12 @@ In IronPumpkin, the `permissions` module of `ironpumpkin-mods` has the same node
 | `setInformation(name, description)` | `set_information(name, description)` |
 | `PermissionDynamicContextKey<T>(type, name, serializer)` | `PermissionDynamicContextKey::<T>::new(name, serializer)`. Add it to a node with `with_dynamic`. |
 | `key.createContext(value)` | `key.create_context(value)`. A resolver reads it with `context.value(&key)`. |
-| `PermissionGatherEvent.Nodes#addNodes` | `PermissionApi::register(&node)`. A second node with the same name returns `PermissionError::Duplicate`. |
+| `PermissionGatherEvent.Nodes#addNodes` | `PermissionApi::register(&node)`. A second node with the same name and type returns `PermissionError::Duplicate`. The same name with another type is another node, as `PermissionNode.equals` compares the name and the type. |
 | `PermissionAPI.getPermission(player, node, ctx...)` | `api.get_permission(&player, &node, &[ctx])` |
 | `PermissionAPI.getOfflinePermission(uuid, node, ctx...)` | `api.get_offline_permission(uuid, &node, &[ctx])` |
 | `UnregisteredPermissionException` | `PermissionError::Unregistered` |
 
-`PermissionApi::of` takes the `permission_manager` of the server and gives the same instance to every mod, as NeoForge has one `PermissionAPI`. A node that one mod registers resolves through the handle of another, and a name that two mods register is a duplicate. `register` adds the node to that manager as `modid:path`, the first dot of the name turned into a colon, with the default of no permission.
+`PermissionApi::of` takes the `permission_manager` of the server and gives the same instance to every mod, as NeoForge has one `PermissionAPI`. A node that one mod registers resolves through the handle of another, and a node that two mods register with the same name and type is a duplicate. `register` adds the node to that manager as `modid:path`, the first dot of the name turned into a colon, with the default of no permission.
 
 A boolean node reads the manager first. For an online player the check is `Player::has_permission`: an attachment of the player, a wildcard or parent grant such as `modid:*`, or the permission level of the player wins over the default resolver. Every online check fires `PlayerPermissionCheckEvent`, so a handler of that event can grant a node. A handler that denies a node wins over an attachment of the player that grants it. A node that no attachment, wildcard or event grants takes the default resolver. A wildcard that denies the node does not win, because the manager gives no way to tell a denial from the default. An integer, string or component node always takes the default resolver, as the default handler of NeoForge does.
 
