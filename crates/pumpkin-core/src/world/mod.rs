@@ -404,6 +404,11 @@ pub struct World {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound>,
+    /// The saved block entities that `get_block_entity` is loading, with the loading thread.
+    promoting_block_entities: (
+        std::sync::Mutex<FxHashMap<BlockPos, std::thread::ThreadId>>,
+        std::sync::Condvar,
+    ),
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
@@ -604,6 +609,7 @@ impl World {
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
+            promoting_block_entities: Default::default(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
             attachments: crate::plugin::attachments::WorldAttachments::default(),
@@ -8284,40 +8290,81 @@ impl World {
             return Some(entity);
         }
 
-        let (entity, loaded_nbt) = self
-            .level
-            .read_chunk_sync(&chunk_pos, |chunk| {
-                // Keep the saved entry locked until the live entity is installed so removal
-                // cannot delete the NBT between reading and promoting it.
-                let pending = chunk
-                    .pending_block_entities
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let nbt = pending.get(block_pos)?;
-                let entity = block_entity_from_nbt(nbt)?;
-                if let Some(weak) = self.weak_self() {
-                    entity.set_world(weak);
+        let chunk = self.level.read_chunk_sync(&chunk_pos, Arc::clone)?;
+        let (claims, claim_released) = &self.promoting_block_entities;
+        loop {
+            // Lock order: pending, then the claims.
+            let pending = chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entity) = self
+                .block_entities
+                .get(&chunk_pos)
+                .and_then(|m| m.get(block_pos).cloned())
+            {
+                return Some(entity);
+            }
+            let nbt = pending.get(block_pos)?.clone();
+            let mut claimed = claims
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match claimed.get(block_pos) {
+                // Vanilla `promotePendingBlockEntity` takes the tag first: a read from the
+                // attachment readers of this load finds no block entity.
+                Some(thread) if *thread == std::thread::current().id() => return None,
+                Some(_) => {
+                    drop(pending);
+                    drop(
+                        claim_released
+                            .wait(claimed)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                    continue;
                 }
-                let mut live = self.block_entities.entry(chunk_pos).or_default();
-                if let Some(entity) = live.get(block_pos) {
-                    return Some((entity.clone(), None));
+                None => {
+                    claimed.insert(*block_pos, std::thread::current().id());
                 }
-                if let Some(custom_data) = nbt
-                    .get_compound("PumpkinCustomData")
-                    .or_else(|| nbt.get_compound("BukkitValues"))
-                {
-                    self.custom_block_entity_data
-                        .insert(*block_pos, custom_data.clone());
-                }
-                live.insert(*block_pos, entity.clone());
-                Some((entity, Some(nbt.clone())))
-            })
-            .flatten()?;
-        // The mod attachments are read outside the chunk locks: their readers are mod code.
-        if let Some(nbt) = loaded_nbt {
+            }
+            drop(claimed);
+            drop(pending);
+            let _claim = PromotionClaim {
+                world: self,
+                pos: *block_pos,
+            };
+
+            let entity = block_entity_from_nbt(&nbt)?;
+            if let Some(weak) = self.weak_self() {
+                entity.set_world(weak);
+            }
+            // The mod attachments are read before the entity is visible and outside the chunk
+            // locks: their readers are mod code.
             crate::plugin::attachments::read_block_entity(self, &entity, &nbt);
+
+            let pending = chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut live = self.block_entities.entry(chunk_pos).or_default();
+            if let Some(winner) = live.get(block_pos) {
+                return Some(winner.clone());
+            }
+            match pending.get(block_pos) {
+                None => return None,
+                // A save or a change replaced the saved entry during the load: load it again.
+                Some(current) if *current != nbt => continue,
+                Some(_) => {}
+            }
+            if let Some(custom_data) = nbt
+                .get_compound("PumpkinCustomData")
+                .or_else(|| nbt.get_compound("BukkitValues"))
+            {
+                self.custom_block_entity_data
+                    .insert(*block_pos, custom_data.clone());
+            }
+            live.insert(*block_pos, entity.clone());
+            return Some(entity);
         }
-        Some(entity)
     }
 
     fn bedrock_block_entity_data(
@@ -9625,6 +9672,24 @@ impl Drop for ActivationClaim<'_> {
             self.chunk
                 .activation
                 .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
+
+/// The claim of `get_block_entity` on a saved block entity it loads. The drop releases it and
+/// wakes the threads that wait for it.
+struct PromotionClaim<'a> {
+    world: &'a World,
+    pos: BlockPos,
+}
+
+impl Drop for PromotionClaim<'_> {
+    fn drop(&mut self) {
+        let (claims, claim_released) = &self.world.promoting_block_entities;
+        claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.pos);
+        claim_released.notify_all();
     }
 }
 
