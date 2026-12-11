@@ -6258,7 +6258,17 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) -> bool {
-        self.add_passenger_with_force(vehicle, passenger, false)
+        self.add_passenger_with_force(vehicle, passenger, false, true)
+    }
+
+    /// `startRiding(vehicle, false, false)`: the mount of a spawn jockey, a raid rider or a
+    /// restored vehicle, which posts no `entity_mount`.
+    pub fn add_passenger_without_event(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.add_passenger_with_force(vehicle, passenger, false, false)
     }
 
     pub fn add_passenger_forced(
@@ -6266,7 +6276,7 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) -> bool {
-        self.add_passenger_with_force(vehicle, passenger, true)
+        self.add_passenger_with_force(vehicle, passenger, true, true)
     }
 
     #[expect(
@@ -6274,11 +6284,13 @@ impl Entity {
         clippy::too_many_lines,
         reason = "callers pass owned Arc for vehicle and passenger, handles mount admission, sync, and events"
     )]
+    /// Vanilla `Entity.startRiding(vehicle, force, sendEventAndTriggers)`.
     pub fn add_passenger_with_force(
         &self,
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
         force: bool,
+        send_event_and_triggers: bool,
     ) -> bool {
         if !force && !vehicle.can_add_passenger(passenger.as_ref()) {
             return false;
@@ -6402,11 +6414,13 @@ impl Entity {
         drop(passengers);
 
         // `Entity.startRiding`: the passenger causes the event, at the position of the vehicle.
-        self.world.load().emit_game_event_with_context(
-            GameEvent::EntityMount.name(),
-            self.pos.load(),
-            &crate::world::game_event::GameEventContext::of_owner(&passenger),
-        );
+        if send_event_and_triggers {
+            self.world.load().emit_game_event_with_context(
+                GameEvent::EntityMount.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::of_owner(&passenger),
+            );
+        }
 
         position_rider(vehicle.as_ref(), passenger.as_ref());
 

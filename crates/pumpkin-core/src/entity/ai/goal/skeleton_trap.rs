@@ -66,7 +66,9 @@ impl Goal for SkeletonTrapGoal {
                 continue;
             };
             let skeleton = create_skeleton(&world, &difficulty, pos);
-            other_mob.get_mob_entity().add_pending_rider(skeleton);
+            other_mob
+                .get_mob_entity()
+                .add_pending_rider_with_event(skeleton);
             let mut rng = mob.get_random();
             let push = Vector3::new(
                 triangle(&mut rng, PUSH_SPREAD),

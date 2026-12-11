@@ -1575,9 +1575,11 @@ impl Player {
             return;
         }
 
+        // `ServerPlayer.loadAndSpawnEntities` restores the vehicle with `sendEventAndTriggers`
+        // false.
         vehicle
             .get_entity()
-            .add_passenger(vehicle.clone(), self.clone());
+            .add_passenger_without_event(vehicle.clone(), self.clone());
     }
 
     pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {

@@ -525,7 +525,7 @@ impl Raid {
                         world.spawn_entity_non_save(rider_base.clone());
                         entity_base
                             .get_entity()
-                            .add_passenger(entity_base.clone(), rider_base);
+                            .add_passenger_without_event(entity_base.clone(), rider_base);
                     }
                 }
             }

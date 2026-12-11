@@ -487,3 +487,93 @@ fn an_activated_sculk_sensor_resonates_with_a_neighbouring_amethyst_block() {
         [("block.amethyst_block.resonate".to_owned(), 0.890_898_7)]
     );
 }
+
+/// Vanilla `Spider.finalizeSpawn` mounts the skeleton with `startRiding(this, false, false)`:
+/// `sendEventAndTriggers` is false, so a jockey that spawns emits no `entity_mount`.
+#[test]
+fn a_spawned_jockey_emits_no_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_100.0;
+    place(&world, BlockPos::new(34_100, 99, 0), &Block::STONE);
+    let spider = from_type(
+        &EntityType::SPIDER,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let skeleton = from_type(
+        &EntityType::SKELETON,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    spider
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .add_pending_rider(skeleton.clone());
+    let seen = watch(x);
+
+    world.spawn_entity(spider.clone());
+    assert!(skeleton.get_entity().has_vehicle(), "the jockey mounted");
+
+    assert!(taken(&seen).is_empty());
+}
+
+/// `SkeletonTrapGoal` mounts the skeleton of the other horses with `startRiding(horse)`, which
+/// sends the event.
+#[test]
+fn a_rider_that_vanilla_mounts_with_the_event_emits_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_150.0;
+    place(&world, BlockPos::new(34_150, 99, 0), &Block::STONE);
+    let horse = from_type(
+        &EntityType::SKELETON_HORSE,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let skeleton = from_type(
+        &EntityType::SKELETON,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let skeleton_id = skeleton.get_entity().entity_id;
+    horse
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .add_pending_rider_with_event(skeleton.clone());
+    let seen = watch(x);
+
+    world.spawn_entity(horse.clone());
+
+    assert_eq!(
+        taken(&seen),
+        [("entity_mount".to_owned(), Some(skeleton_id), None)]
+    );
+}
+
+/// `startRiding(vehicle, false, false)`, as a raid rider and the restored vehicle of a login,
+/// emits no `entity_mount`.
+#[test]
+fn a_mount_without_the_event_flag_emits_no_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_160.0;
+    place(&world, BlockPos::new(34_160, 99, 0), &Block::STONE);
+    let boat = spawn(&world, &EntityType::OAK_BOAT, Vector3::new(x, 100.0, 0.5));
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let seen = watch(x);
+
+    assert!(
+        boat.get_entity()
+            .add_passenger_without_event(boat.clone(), pig.clone())
+    );
+
+    assert!(pig.get_entity().has_vehicle());
+    assert!(taken(&seen).is_empty());
+}
