@@ -2617,3 +2617,24 @@ fn a_partial_trigger_award_fires_the_progress_event() {
 
     assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
 }
+
+/// With no handler of `AdvancementProgressEvent`, `finish_progress` has nothing to fire and
+/// takes no advancement lock, so the trigger path does not wait for a player that another
+/// thread holds the advancement state of.
+#[test]
+fn finishing_the_progress_without_a_handler_takes_no_advancement_lock() {
+    let _serial = support::serial();
+    let player = support::player("NoProgressHandler");
+    let held = player.advancements.lock().unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let finishing = player.clone();
+    std::thread::spawn(move || {
+        PlayerAdvancement::finish_progress(&finishing);
+        let _ = done_tx.send(());
+    });
+
+    let finished = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+    drop(held);
+
+    assert!(finished, "finish_progress waited for the advancement lock");
+}

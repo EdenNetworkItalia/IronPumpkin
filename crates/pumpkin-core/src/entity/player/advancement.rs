@@ -615,6 +615,10 @@ impl PlayerAdvancement {
     /// [`Self::award`] and [`Self::revoke`] noted. Call it after releasing the player's
     /// advancement lock, as [`Self::finish_award`] does.
     pub fn finish_progress(player: &Arc<Player>) {
+        // `note_progress` records nothing without a handler, so there is nothing to take.
+        if !crate::plugin::player_events::listens_to_advancement_progress(player) {
+            return;
+        }
         let pending = std::mem::take(
             &mut player
                 .advancements
