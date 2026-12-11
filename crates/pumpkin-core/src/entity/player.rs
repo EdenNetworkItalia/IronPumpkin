@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::living::prevents_equipment_drop;
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
 use advancement::PlayerAdvancement;
@@ -6263,25 +6264,39 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
-            let mut main_inv = self
+            // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
+            // for the main slots and every equipment slot.
+            let mut stacks: Vec<ItemStack> = self
                 .inventory()
                 .main_inventory
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for item in main_inv.iter_mut() {
-                if !item.is_empty() {
-                    let stack = std::mem::replace(item, ItemStack::EMPTY.clone());
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter_mut()
+                .map(|item| std::mem::replace(item, ItemStack::EMPTY.clone()))
+                .collect();
+            stacks.extend(
+                self.inventory()
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .equipment
+                    .drain()
+                    .map(|(_, stack)| stack),
+            );
+            for stack in stacks {
+                if stack.is_empty() || prevents_equipment_drop(&stack) {
+                    continue;
                 }
+                self.increment_stat(
+                    statistics::StatisticCategory::Dropped,
+                    stack.item.id as i32,
+                    stack.item_count as i32,
+                );
+                self.increment_custom_stat(
+                    statistics::CustomStatistic::Drop,
+                    stack.item_count as i32,
+                );
+                self.world().drop_stack(&block_pos, stack);
             }
         }
 
@@ -10513,6 +10528,123 @@ mod tests {
         write_last_death_location(&mut nbt, &"Not A Valid Dimension!".to_string(), &pos);
 
         assert_eq!(read_last_death_location(&nbt), None);
+    }
+
+    fn cursed(item: &'static pumpkin_data::item::Item) -> pumpkin_data::item_stack::ItemStack {
+        use pumpkin_data::{Enchantment, data_component_impl::EnchantmentsImpl};
+
+        let mut stack = pumpkin_data::item_stack::ItemStack::new(1, item);
+        stack.set_data_component(EnchantmentsImpl {
+            enchantment: std::borrow::Cow::Owned(vec![(&Enchantment::VANISHING_CURSE, 1)]),
+        });
+        stack
+    }
+
+    fn fill_inventory(player: &super::Player) {
+        use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+        let inventory = player.inventory();
+        inventory.set_slot(0, ItemStack::new(3, &Item::STONE));
+        inventory.set_slot(20, cursed(&Item::DIAMOND_SWORD));
+        let mut equipment = inventory
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        equipment.put(&EquipmentSlot::HEAD, ItemStack::new(1, &Item::IRON_HELMET));
+        equipment.put(&EquipmentSlot::FEET, cursed(&Item::LEATHER_BOOTS));
+        equipment.put(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::SHIELD));
+        equipment.put(&EquipmentSlot::BODY, ItemStack::new(1, &Item::WOLF_ARMOR));
+    }
+
+    fn dropped_items(world: &crate::world::World) -> Vec<(u16, u8)> {
+        let mut dropped: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| {
+                entity
+                    .cast_any()
+                    .downcast_ref::<crate::entity::item::ItemEntity>()
+            })
+            .map(|item| {
+                let stack = item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (stack.item.id, stack.item_count)
+            })
+            .collect();
+        dropped.sort_unstable();
+        dropped
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn death_drops_every_slot_and_destroys_the_vanishing_items()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{damage::DamageType, dimension::Dimension, item::Item};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Mortal")?;
+        fill_inventory(&player);
+
+        player
+            .living_entity
+            .on_death(DamageType::OUT_OF_WORLD, None, None);
+
+        let mut expected = vec![
+            (Item::STONE.id, 3),
+            (Item::IRON_HELMET.id, 1),
+            (Item::SHIELD.id, 1),
+            (Item::WOLF_ARMOR.id, 1),
+        ];
+        expected.sort_unstable();
+        assert_eq!(dropped_items(&world), expected);
+        assert!(
+            player
+                .inventory()
+                .entity_equipment
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn death_with_keep_inventory_drops_nothing() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{damage::DamageType, dimension::Dimension};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut level_data = (**world.level_info.load()).clone();
+        level_data.game_rules.keep_inventory = true;
+        world.level_info.store(Arc::new(level_data));
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Keeper")?;
+        fill_inventory(&player);
+
+        player
+            .living_entity
+            .on_death(DamageType::OUT_OF_WORLD, None, None);
+
+        assert!(dropped_items(&world).is_empty());
+        assert_eq!(
+            player
+                .inventory()
+                .entity_equipment
+                .lock()
+                .unwrap()
+                .equipment
+                .len(),
+            4
+        );
+        server.shutdown().await;
+        Ok(())
     }
 }
 

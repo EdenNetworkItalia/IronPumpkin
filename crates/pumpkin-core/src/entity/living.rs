@@ -3256,7 +3256,8 @@ impl LivingEntity {
             }
             self.entity.pose.store(EntityPose::Dying);
 
-            if should_drop_loot {
+            // Players drop every inventory slot in `Player::handle_killed`.
+            if should_drop_loot && dyn_self.get_player().is_none() {
                 // Vanilla `processEquipmentDropChance` asks `getEntityLootEnchantmentLevel` for
                 // the level of each equipment drop effect of the attacker.
                 let equipment_looting = if looting_level > 0 {
