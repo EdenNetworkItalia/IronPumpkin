@@ -4452,6 +4452,27 @@ impl LivingEntity {
             amount = 0.0;
         }
 
+        let world = self.entity.world.load();
+        let is_fire_damage = damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE);
+
+        // `NeoForge` fires `LivingIncomingDamageEvent` after these two returns of `hurtServer`:
+        // a hit that the fire game rule or the fire resistance ignores raises no event.
+        if is_fire_damage {
+            // Check game rule for fire damage (only for players)
+            if self.entity.entity_type == &EntityType::PLAYER
+                && !world.level_info.load().game_rules.fire_damage
+            {
+                return false;
+            }
+
+            // Check for fire resistance effect
+            if self.has_effect(&StatusEffect::FIRE_RESISTANCE)
+                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_EFFECTS)
+            {
+                return false;
+            }
+        }
+
         let event_world = self.entity.world.load_full();
         let server = event_world.server.upgrade();
         if let Some(server) = &server
@@ -4539,26 +4560,6 @@ impl LivingEntity {
                     return false;
                 }
                 amount = by_block_event.damage;
-            }
-        }
-
-        let world = self.entity.world.load();
-        let is_fire_damage = damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE);
-
-        // Fire damage can be prevented by either game rules or fire resistance
-        if is_fire_damage {
-            // Check game rule for fire damage (only for players)
-            if self.entity.entity_type == &EntityType::PLAYER
-                && !world.level_info.load().game_rules.fire_damage
-            {
-                return false;
-            }
-
-            // Check for fire resistance effect
-            if self.has_effect(&StatusEffect::FIRE_RESISTANCE)
-                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_EFFECTS)
-            {
-                return false;
             }
         }
 

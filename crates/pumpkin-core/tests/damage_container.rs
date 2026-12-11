@@ -589,3 +589,33 @@ fn the_witch_reduces_the_value_that_the_vanilla_steps_returned() {
         post.health_damage
     );
 }
+
+/// `LivingIncomingDamageEvent` comes after the returns of `hurtServer` for fire resistance.
+#[test]
+fn the_incoming_event_does_not_fire_for_fire_damage_that_fire_resistance_ignores() {
+    let _serial = support::serial();
+    let resistant = spawn(&EntityType::ZOMBIE, 454.5);
+    let plain = spawn(&EntityType::ZOMBIE, 456.5);
+    living(&resistant).add_effect(Effect {
+        effect_type: &StatusEffect::FIRE_RESISTANCE,
+        duration: 600,
+        amplifier: 0,
+        ambient: false,
+        show_particles: false,
+        show_icon: false,
+        blend: false,
+    });
+    let fired = Arc::new(Mutex::new(Vec::new()));
+    let seen = fired.clone();
+    on::<EntityDamageEvent, _>(move |event| seen.lock().unwrap().push(event.entity_id));
+
+    assert!(!living(&resistant).damage(resistant.as_ref(), 4.0, DamageType::IN_FIRE));
+    assert!(living(&plain).damage(plain.as_ref(), 4.0, DamageType::IN_FIRE));
+
+    let fired = fired.lock().unwrap();
+    assert!(
+        !fired.contains(&id(&resistant)),
+        "no event for the resistant zombie"
+    );
+    assert!(fired.contains(&id(&plain)), "an event for the plain zombie");
+}
