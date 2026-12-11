@@ -51,6 +51,8 @@ pub struct PlayerCloneSnapshot {
     pub experience_level: i32,
     /// The progress to the next level, `0.0` to `1.0`.
     pub experience_progress: f32,
+    /// The points inside the current level, as `Player::experience_points` stores them. It is not
+    /// the `totalExperience` of vanilla, the points of all levels together.
     pub total_experience: i32,
     /// The stacks of the inventory before the respawn reset, as slot index and stack. The slots
     /// are those of `PlayerInventory`: the main inventory, the armor and the off hand.

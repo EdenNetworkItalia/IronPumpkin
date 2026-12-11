@@ -1101,6 +1101,9 @@ interface neoforge-events {
         experience-level: s32,
         /// The progress to the next level, `0.0` to `1.0`.
         experience-progress: f32,
+        /// The points inside the current level, as `player.get-experience-points` returns them
+        /// for a live player. It is not the `totalExperience` of vanilla, the points of all
+        /// levels together.
         total-experience: s32,
         inventory: list<clone-inventory-slot>,
     }
