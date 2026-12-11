@@ -11,9 +11,10 @@ impl JavaClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match *awaiting_teleport {
                 Some((id, position)) if id == confirm_id => {
-                    player.get_entity().set_pos(position);
                     *awaiting_teleport = None;
                     drop(awaiting_teleport);
+                    // The lock is free here: an `EnteringSection` handler of this move may teleport.
+                    player.get_entity().set_pos(position);
                     // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`.
                     // Without it the view only follows the next client move, which never comes
                     // while the client stands in chunks it does not have.

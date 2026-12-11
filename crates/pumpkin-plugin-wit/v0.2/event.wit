@@ -79,7 +79,9 @@ interface event {
         item-attribute-modifier-event-data, item-stacked-on-other-event-data,
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
-        explosion-event-start-data,
+        explosion-event-start-data, block-event-farmland-trample-event-data,
+        entity-event-entering-section-data, entity-event-entity-constructing-data,
+        level-event-create-spawn-position-data,
     };
 
     variant serverbound-packet {
@@ -2559,6 +2561,10 @@ interface event {
         enchanted-entity-loot,
         player-brewed-potion,
         explosion-event-start,
+        block-event-farmland-trample,
+        entity-event-entering-section,
+        entity-event-entity-constructing,
+        level-event-create-spawn-position,
     }
 
     resource event {
@@ -3670,5 +3676,17 @@ interface event {
 
         get-explosion-event-start: func() -> result<explosion-event-start-data>;
         set-explosion-event-start: func(data: explosion-event-start-data) -> result;
+
+        get-block-event-farmland-trample: func() -> result<block-event-farmland-trample-event-data>;
+        set-block-event-farmland-trample: func(data: block-event-farmland-trample-event-data) -> result;
+
+        get-entity-event-entering-section: func() -> result<entity-event-entering-section-data>;
+        set-entity-event-entering-section: func(data: entity-event-entering-section-data) -> result;
+
+        get-entity-event-entity-constructing: func() -> result<entity-event-entity-constructing-data>;
+        set-entity-event-entity-constructing: func(data: entity-event-entity-constructing-data) -> result;
+
+        get-level-event-create-spawn-position: func() -> result<level-event-create-spawn-position-data>;
+        set-level-event-create-spawn-position: func(data: level-event-create-spawn-position-data) -> result;
     }
 }

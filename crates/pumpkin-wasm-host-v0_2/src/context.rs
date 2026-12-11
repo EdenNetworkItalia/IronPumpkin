@@ -712,6 +712,10 @@ pub fn event_type_to_name(event_type: EventType) -> &'static str {
         EventType::EnchantedEntityLoot => pumpkin_core::plugin::enchantment::EnchantedEntityLootEvent::get_name_static(),
         EventType::PlayerBrewedPotion => pumpkin_core::plugin::inventory::PlayerBrewedPotionEvent::get_name_static(),
         EventType::ExplosionEventStart => pumpkin_core::plugin::level::ExplosionEventStart::get_name_static(),
+        EventType::BlockEventFarmlandTrample => pumpkin_core::plugin::level::BlockEventFarmlandTrampleEvent::get_name_static(),
+        EventType::EntityEventEnteringSection => pumpkin_core::plugin::level::EntityEventEnteringSection::get_name_static(),
+        EventType::EntityEventEntityConstructing => pumpkin_core::plugin::level::EntityEventEntityConstructing::get_name_static(),
+        EventType::LevelEventCreateSpawnPosition => pumpkin_core::plugin::level::LevelEventCreateSpawnPosition::get_name_static(),
     }
 }
 

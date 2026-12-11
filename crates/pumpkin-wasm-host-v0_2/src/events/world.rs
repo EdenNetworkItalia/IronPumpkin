@@ -113,12 +113,14 @@ impl ToFromWasmEvent for ChunkLoad {
             return Self {
                 world,
                 chunk,
+                is_new_chunk: false,
                 cancelled: data.cancelled,
             };
         }
         Self {
             world,
             chunk: Arc::new(empty_chunk_data(data.chunk_x, data.chunk_z)),
+            is_new_chunk: false,
             cancelled: data.cancelled,
         }
     }
