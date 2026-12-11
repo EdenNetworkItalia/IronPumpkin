@@ -170,10 +170,10 @@ impl ToFromWasmEvent for EntityDamageEvent {
     /// Keeps the damage container of the event: it has no WIT counterpart.
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         // The container holds the damage: a native handler at another priority sees it.
-        let container = std::mem::take(&mut self.container);
+        let container = std::mem::take(self.container_mut());
         let damage = data.damage;
         *self = Self::from_wasm_event(data, state);
-        self.container = container;
+        *self.container_mut() = container;
         self.set_damage(damage);
     }
 }

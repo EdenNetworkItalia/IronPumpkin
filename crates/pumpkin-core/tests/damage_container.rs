@@ -98,7 +98,9 @@ fn modify(
     let entity_id = id(entity);
     on::<EntityDamageEvent, _>(move |event| {
         if event.entity_id == entity_id {
-            event.container.add_modifier(reduction, function.clone());
+            event
+                .container_mut()
+                .add_modifier(reduction, function.clone());
         }
     });
 }
@@ -343,8 +345,10 @@ fn the_incoming_container_changes_the_damage_and_the_cooldown() {
     let last = watch(&zombie);
     on::<EntityDamageEvent, _>(move |event| {
         if event.entity_id == entity_id {
-            event.container.set_new_damage(3.0);
-            event.container.set_post_attack_invulnerability_ticks(5);
+            event.container_mut().set_new_damage(3.0);
+            event
+                .container_mut()
+                .set_post_attack_invulnerability_ticks(5);
         }
     });
 
@@ -382,8 +386,8 @@ fn the_pre_container_changes_the_side_effects_and_shows_the_reductions() {
             record
                 .lock()
                 .unwrap()
-                .push(event.container.reduction(Reduction::MobEffects));
-            event.container.set_should_cause_side_effects(false);
+                .push(event.container().reduction(Reduction::MobEffects));
+            event.container_mut().set_should_cause_side_effects(false);
         }
     });
     let last = watch(&resistant);
@@ -426,7 +430,7 @@ fn an_infinite_damage_that_a_handler_sets_kills_with_the_largest_float() {
     let entity_id = id(&zombie);
     on::<EntityDamageEvent, _>(move |event| {
         if event.entity_id == entity_id {
-            event.container.set_new_damage(f32::INFINITY);
+            event.container_mut().set_new_damage(f32::INFINITY);
         }
     });
 
@@ -470,10 +474,10 @@ fn the_incoming_event_has_one_damage_for_every_priority() {
     // handler after it, and the handler halves it.
     let (seen, health_damage) = chain_incoming(
         440.5,
-        |event| event.container.set_new_damage(4.0),
+        |event| event.container_mut().set_new_damage(4.0),
         |event, seen| {
-            *seen = event.container.new_damage();
-            event.container.set_new_damage(*seen / 2.0);
+            *seen = event.container().new_damage();
+            event.container_mut().set_new_damage(*seen / 2.0);
         },
     );
     assert_eq!((seen, health_damage), (4.0, 2.0));
@@ -482,15 +486,15 @@ fn the_incoming_event_has_one_damage_for_every_priority() {
         442.5,
         |event| event.set_damage(4.0),
         |event, seen| {
-            *seen = event.container.new_damage();
-            event.container.set_new_damage(*seen / 2.0);
+            *seen = event.container().new_damage();
+            event.container_mut().set_new_damage(*seen / 2.0);
         },
     );
     assert_eq!((seen, health_damage), (4.0, 2.0));
     // A change through the container reaches the `damage` field of the handler after it.
     let (seen, health_damage) = chain_incoming(
         444.5,
-        |event| event.container.set_new_damage(4.0),
+        |event| event.container_mut().set_new_damage(4.0),
         |event, seen| {
             *seen = event.damage();
             event.set_damage(*seen / 2.0);
@@ -511,7 +515,7 @@ fn the_pre_event_has_one_damage_for_every_priority() {
         on_at::<LivingDamageEventPre, _>(EventPriority::High, move |event| {
             if id(&event.entity) == entity_id {
                 if through_container {
-                    event.container.set_new_damage(4.0);
+                    event.container_mut().set_new_damage(4.0);
                 } else {
                     event.set_new_damage(4.0);
                 }
@@ -519,8 +523,8 @@ fn the_pre_event_has_one_damage_for_every_priority() {
         });
         on_at::<LivingDamageEventPre, _>(EventPriority::Low, move |event| {
             if id(&event.entity) == entity_id {
-                *record.lock().unwrap() = event.container.new_damage();
-                event.set_new_damage(event.container.new_damage() / 2.0);
+                *record.lock().unwrap() = event.container().new_damage();
+                event.set_new_damage(event.container().new_damage() / 2.0);
             }
         });
         hit(&zombie, 10.0, DamageType::MAGIC);

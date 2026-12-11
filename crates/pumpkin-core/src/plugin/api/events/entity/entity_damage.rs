@@ -26,8 +26,9 @@ pub struct EntityDamageEvent {
     /// The damage type.
     pub damage_type: DamageType,
 
-    /// The damage container of the hit.
-    pub container: DamageContainer,
+    /// The damage container of the hit. A handler reads it with [`container`](Self::container) and
+    /// changes it with [`container_mut`](Self::container_mut).
+    pub(crate) container: DamageContainer,
 }
 
 impl EntityDamageEvent {
@@ -61,6 +62,17 @@ impl EntityDamageEvent {
             container,
             cancelled: false,
         }
+    }
+
+    /// The damage container of the hit.
+    #[must_use]
+    pub const fn container(&self) -> &DamageContainer {
+        &self.container
+    }
+
+    /// The damage container of the hit, to add a reduction function to it.
+    pub const fn container_mut(&mut self) -> &mut DamageContainer {
+        &mut self.container
     }
 
     /// The amount of damage taken.

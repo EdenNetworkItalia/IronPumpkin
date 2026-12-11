@@ -434,11 +434,11 @@ The package `event.entity.living` maps to Pumpkin events. Where Pumpkin already 
 
 ### The damage container
 
-`DamageContainer` of NeoForge is `living::DamageContainer`. The server creates one for each hit of a living entity and passes it through the events: `entity::EntityDamageEvent` (`LivingIncomingDamageEvent`) has it in `container`, `LivingDamageEventPre` has it in `container`, and `LivingDamageEventPost` has the final one in `container`.
+`DamageContainer` of NeoForge is `living::DamageContainer`. The server creates one for each hit of a living entity and passes it through the events: `entity::EntityDamageEvent` (`LivingIncomingDamageEvent`) has it behind `container()` and `container_mut()`, `LivingDamageEventPre` has it behind the same two methods, and `LivingDamageEventPost` has the final one in its `container` field. The field of the first two events is private: the server owns the container, and a handler uses the two methods.
 
 | NeoForge | IronPumpkin |
 | :--- | :--- |
-| `event.addReductionModifier(type, function)` | `event.container.add_modifier(Reduction::Armor, \|container, reduction\| ...)` |
+| `event.addReductionModifier(type, function)` | `event.container_mut().add_modifier(Reduction::Armor, \|container, reduction\| ...)` |
 | `IReductionFunction.modify(container, reductionIn)` | a closure `Fn(&DamageContainer, f32) -> f32`. A result that is not finite is skipped. |
 | `DamageContainer.Reduction` | `Reduction`: `Invulnerability`, `Armor`, `Enchantments`, `MobEffects`, `Absorption` and `InnateResistance` |
 | `container.getReduction(type)` | `container.reduction(type)`. It is 0 until the server computes the reduction. |

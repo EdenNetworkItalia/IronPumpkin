@@ -100,9 +100,9 @@ fn a_plugin_reads_and_writes_the_damage_through_the_container() {
         data.damage = 1.5;
     });
     let mut event = EntityDamageEvent::new(support::world(), id(&zombie), DamageType::GENERIC, 6.0);
-    event.container.set_new_damage(3.0);
+    event.container_mut().set_new_damage(3.0);
     let event = fire(&incoming, event);
-    assert_eq!(event.container.new_damage(), 1.5);
+    assert_eq!(event.container().new_damage(), 1.5);
 
     let pre = plugin::<LivingDamageEventPre, _>(|data, _state| {
         assert_eq!(data.new_damage, 3.0, "the plugin reads the container");
@@ -114,9 +114,9 @@ fn a_plugin_reads_and_writes_the_damage_through_the_container() {
         6.0,
         DamageContainer::new(6.0),
     );
-    event.container.set_new_damage(3.0);
+    event.container_mut().set_new_damage(3.0);
     let event = fire(&pre, event);
-    assert_eq!(event.container.new_damage(), 1.5);
+    assert_eq!(event.container().new_damage(), 1.5);
 }
 
 #[test]

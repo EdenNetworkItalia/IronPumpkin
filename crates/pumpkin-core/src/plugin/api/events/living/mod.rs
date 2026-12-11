@@ -65,7 +65,7 @@ pub struct LivingDamageEventPre {
     /// The damage when the hurt began, before `EntityDamageEvent` (`LivingIncomingDamageEvent`),
     /// as `DamageContainer.originalDamage`.
     pub original_damage: f32,
-    pub container: DamageContainer,
+    pub(crate) container: DamageContainer,
 }
 
 impl LivingDamageEventPre {
@@ -82,6 +82,18 @@ impl LivingDamageEventPre {
             original_damage,
             container,
         }
+    }
+
+    /// The damage container of the hit.
+    #[must_use]
+    pub const fn container(&self) -> &DamageContainer {
+        &self.container
+    }
+
+    /// The damage container of the hit, to change its post attack invulnerability ticks and its
+    /// side effects.
+    pub const fn container_mut(&mut self) -> &mut DamageContainer {
+        &mut self.container
     }
 
     /// The damage that the absorption and the health take.
