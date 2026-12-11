@@ -86,6 +86,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/ai/brain/behavior/work/harvest_farmland.rs` | 3 | the brain lock of the mob, through `FireDeferral`; the inventory of the villager is free at the fires (fixed) |
 | `pumpkin-core/src/entity/ai/goal/bow_attack.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/destroy_egg.rs` | 2 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
+| `pumpkin-core/src/entity/ai/goal/eat_grass.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/pick_up_block.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/place_block.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/ranged_crossbow_attack.rs` | 4 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
@@ -94,7 +95,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/decoration/armor_stand.rs` | 3 | none |
 | `pumpkin-core/src/entity/decoration/cushion.rs` | 2 | none |
 | `pumpkin-core/src/entity/decoration/item_frame.rs` | 4 | none |
-| `pumpkin-core/src/entity/decoration/leash_knot.rs` | 3 | none |
+| `pumpkin-core/src/entity/decoration/leash_knot.rs` | 2 | none |
 | `pumpkin-core/src/entity/decoration/painting.rs` | 1 | none |
 | `pumpkin-core/src/entity/effect/infested.rs` | 1 | none |
 | `pumpkin-core/src/entity/item.rs` | 1 | none |
@@ -116,9 +117,9 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/mob/skeleton/bogged.rs` | 1 | none |
 | `pumpkin-core/src/entity/mob/sulfur_cube.rs` | 10 | none |
 | `pumpkin-core/src/entity/mob/warden.rs` | 1 | none |
-| `pumpkin-core/src/entity/mob/witch.rs` | 3 | none |
+| `pumpkin-core/src/entity/mob/witch.rs` | 2 | none |
 | `pumpkin-core/src/entity/mob/zombie/drowned.rs` | 1 | none |
-| `pumpkin-core/src/entity/mod.rs` | 10 | none |
+| `pumpkin-core/src/entity/mod.rs` | 11 | none |
 | `pumpkin-core/src/entity/ominous_item_spawner.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/abstract_horse.rs` | 3 | none |
 | `pumpkin-core/src/entity/passive/allay.rs` | 2 | none |
@@ -138,6 +139,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/passive/sheep.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/sniffer.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/snow_golem.rs` | 2 | none |
+| `pumpkin-core/src/entity/passive/tamable.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/turtle.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/villager/mod.rs` | 4 | none |
 | `pumpkin-core/src/entity/player.rs` | 11 | the screen handler lock, at the sound of a take result and of an equipment change (fixed: the sound waits for the `Deferral` of the click, also in the creative slot set) |
@@ -152,7 +154,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/projectile/shulker_bullet.rs` | 3 | none |
 | `pumpkin-core/src/entity/shearable.rs` | 1 | none |
 | `pumpkin-core/src/entity/vehicle/boat.rs` | 1 | none |
-| `pumpkin-core/src/entity/vehicle/minecart/container.rs` | 1 | the screen handler lock of the closing player, through `FireDeferral`: `on_handled_screen_closed` queues the close and fires it after the lock |
+| `pumpkin-core/src/entity/vehicle/minecart/container.rs` | 1 | the screen handler lock of the closing player, through `FireDeferral`: `on_handled_screen_closed` queues the close and fires it after the lock; a cancelled `InventoryOpenEvent` closes the new handler under its own lock, without a `FireDeferral`: no mod can reach that handler, and the vehicle sets `close_event` only after the open succeeded, so the first open that a plugin cancels emits nothing |
 | `pumpkin-core/src/entity/vehicle/minecart/tnt.rs` | 1 | none |
 | `pumpkin-core/src/item/items/armor_stand.rs` | 2 | none |
 | `pumpkin-core/src/item/items/axe.rs` | 2 | none |
