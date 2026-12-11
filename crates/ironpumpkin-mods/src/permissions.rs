@@ -22,7 +22,7 @@ use std::{
     collections::BTreeSet,
     fmt,
     marker::PhantomData,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use pumpkin_core::entity::player::Player;
@@ -332,20 +332,21 @@ impl fmt::Display for PermissionError {
 impl std::error::Error for PermissionError {}
 
 /// The `PermissionApi` of each server, by its permission manager. A process has one server, so the
-/// list holds one entry.
+/// list holds one entry. The API holds its manager weakly and `of` drops the entries of a manager
+/// that is gone, so the list does not keep the managers of old servers alive.
 static APIS: LazyLock<Mutex<Vec<Arc<PermissionApi>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// `PermissionAPI`: the nodes of a server and their resolution over its permission manager.
 pub struct PermissionApi {
-    manager: Arc<PermissionManager>,
+    manager: Weak<PermissionManager>,
     /// The name and the type name of each registered node.
     nodes: Mutex<BTreeSet<(String, &'static str)>>,
 }
 
 impl PermissionApi {
-    fn new(manager: Arc<PermissionManager>) -> Self {
+    fn new(manager: &Arc<PermissionManager>) -> Self {
         Self {
-            manager,
+            manager: Arc::downgrade(manager),
             nodes: Mutex::new(BTreeSet::new()),
         }
     }
@@ -355,10 +356,14 @@ impl PermissionApi {
     #[must_use]
     pub fn of(manager: &Arc<PermissionManager>) -> Arc<Self> {
         let mut apis = APIS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(api) = apis.iter().find(|api| Arc::ptr_eq(&api.manager, manager)) {
+        apis.retain(|api| api.manager.strong_count() > 0);
+        if let Some(api) = apis
+            .iter()
+            .find(|api| std::ptr::eq(api.manager.as_ptr(), Arc::as_ptr(manager)))
+        {
             return api.clone();
         }
-        let api = Arc::new(Self::new(manager.clone()));
+        let api = Arc::new(Self::new(manager));
         apis.push(api.clone());
         api
     }
@@ -384,11 +389,13 @@ impl PermissionApi {
             .clone()
             .map_or_else(|| node.node_name().to_owned(), TextComponent::get_text);
         // A node of the manager that another plugin registered stays as it is.
-        let _ = self.manager.register_permission(Permission::new(
-            &node.manager_node(),
-            &description,
-            PermissionDefault::Deny,
-        ));
+        if let Some(manager) = self.manager.upgrade() {
+            let _ = manager.register_permission(Permission::new(
+                &node.manager_node(),
+                &description,
+                PermissionDefault::Deny,
+            ));
+        }
         Ok(())
     }
 
@@ -452,10 +459,12 @@ impl PermissionApi {
             return Err(PermissionError::Unregistered(node.node_name().to_owned()));
         }
         let manager_node = node.manager_node();
-        let held = player.map_or_else(
-            || T::from_manager(&self.manager, &player_id, &manager_node),
-            |player| T::from_player(&self.manager, player, &manager_node),
-        );
+        let held = self.manager.upgrade().and_then(|manager| {
+            player.map_or_else(
+                || T::from_manager(&manager, &player_id, &manager_node),
+                |player| T::from_player(&manager, player, &manager_node),
+            )
+        });
         Ok(held.unwrap_or_else(|| {
             (node.default_resolver)(player.map(AsRef::as_ref), player_id, context)
         }))
@@ -475,7 +484,7 @@ mod tests {
         PermissionDynamicContextKey::new("dimension", String::clone);
 
     fn api() -> PermissionApi {
-        PermissionApi::new(Arc::new(PermissionManager::new()))
+        PermissionApi::new(&Arc::new(PermissionManager::new()))
     }
 
     fn player() -> Uuid {
@@ -559,7 +568,7 @@ mod tests {
     #[test]
     fn an_attachment_of_the_player_wins_over_the_default_of_a_boolean_node() {
         let manager = Arc::new(PermissionManager::new());
-        let api = PermissionApi::new(manager.clone());
+        let api = PermissionApi::new(&manager);
         let node = PermissionNode::<bool>::new("examplemod", "shop.buy", |_, _, _| true);
         api.register(&node).unwrap();
         let id = player();
@@ -572,7 +581,7 @@ mod tests {
     #[test]
     fn a_wildcard_grant_wins_over_the_default_of_a_boolean_node() {
         let manager = Arc::new(PermissionManager::new());
-        let api = PermissionApi::new(manager.clone());
+        let api = PermissionApi::new(&manager);
         let node = PermissionNode::<bool>::new("examplemod", "shop.buy", |_, _, _| false);
         api.register(&node).unwrap();
         let id = player();
@@ -584,7 +593,7 @@ mod tests {
     #[test]
     fn an_attachment_does_not_change_an_integer_node() {
         let manager = Arc::new(PermissionManager::new());
-        let api = PermissionApi::new(manager.clone());
+        let api = PermissionApi::new(&manager);
         let node = PermissionNode::<i32>::new("examplemod", "homes.limit", |_, _, _| 3);
         api.register(&node).unwrap();
         let id = player();
@@ -611,7 +620,7 @@ mod tests {
     #[test]
     fn a_node_registers_once_and_the_manager_gets_it() {
         let manager = Arc::new(PermissionManager::new());
-        let api = PermissionApi::new(manager.clone());
+        let api = PermissionApi::new(&manager);
         let node = PermissionNode::<bool>::new("examplemod", "shop.buy", |_, _, _| true)
             .set_information(
                 TextComponent::text("Buy"),
@@ -668,6 +677,15 @@ mod tests {
         let other = PermissionApi::of(&Arc::new(PermissionManager::new()));
         assert!(!Arc::ptr_eq(&mod_a, &other));
         assert!(other.registered_nodes().is_empty());
+    }
+
+    #[test]
+    fn the_registry_does_not_keep_the_manager_of_a_dropped_server_alive() {
+        let manager = Arc::new(PermissionManager::new());
+        let weak = Arc::downgrade(&manager);
+        drop(PermissionApi::of(&manager));
+        drop(manager);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
