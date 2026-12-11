@@ -3,12 +3,16 @@
 //! A [`PermissionNode`] has a value type (a boolean, an integer, a string or a component), a
 //! default resolver and the dynamic context keys that a check can pass. [`PermissionApi`] is the
 //! `PermissionAPI` of a server: it registers the nodes, and resolves a node for an online player
-//! or for the UUID of an offline player.
+//! or for the UUID of an offline player. A server has one [`PermissionApi`], as `NeoForge` has one
+//! `PermissionAPI`: [`PermissionApi::of`] gives the same instance to every mod, so a node of one
+//! mod resolves through the handle of another and a name registered twice is a duplicate.
 //!
 //! The Pumpkin permission manager stores booleans, so it decides a boolean node: the node of the
 //! permission manager is `modid:path`, the first dot of the `NeoForge` name turned into a colon. An
 //! attachment of the player for that node, or a wildcard or parent grant that covers it, wins
-//! over the default resolver. The other types, and a boolean node with no attachment, take the
+//! over the default resolver. For an online player the check goes through [`Player::has_permission`]:
+//! the permission level of the player counts and a `PlayerPermissionCheckEvent` handler can grant
+//! the node. The other types, and a boolean node with no attachment, take the
 //! default resolver, as the default handler of `NeoForge` does. A wildcard that denies a node does
 //! not win over the resolver: the manager gives no way to tell a denial from the default.
 
@@ -17,7 +21,7 @@ use std::{
     collections::HashMap,
     fmt,
     marker::PhantomData,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 
 use pumpkin_core::entity::player::Player;
@@ -37,6 +41,16 @@ pub trait PermissionValue: Clone + Send + Sync + 'static {
     fn from_manager(_manager: &PermissionManager, _player: &Uuid, _node: &str) -> Option<Self> {
         None
     }
+
+    /// The value that the server holds for `node` for an online player, if it has one.
+    #[must_use]
+    fn from_player(
+        _manager: &PermissionManager,
+        _player: &Arc<Player>,
+        _node: &str,
+    ) -> Option<Self> {
+        None
+    }
 }
 
 impl PermissionValue for bool {
@@ -48,6 +62,21 @@ impl PermissionValue for bool {
                 .has_permission(player, node, PermissionLvl::Zero)
                 .then_some(true)
         })
+    }
+
+    /// `Player::has_permission` decides a grant: it reads the attachment, the wildcards and the
+    /// permission level of the player, and fires `PlayerPermissionCheckEvent`. A check that is not
+    /// granted falls back to an attachment that denies the node, then to the default resolver.
+    fn from_player(manager: &PermissionManager, player: &Arc<Player>, node: &str) -> Option<Self> {
+        let granted = player
+            .world()
+            .server
+            .upgrade()
+            .is_some_and(|server| player.has_permission(&server, node));
+        if granted {
+            return Some(true);
+        }
+        manager.has_permission_set(&player.gameprofile.id, node)
     }
 }
 
@@ -297,6 +326,10 @@ impl fmt::Display for PermissionError {
 
 impl std::error::Error for PermissionError {}
 
+/// The `PermissionApi` of each server, by its permission manager. A process has one server, so the
+/// list holds one entry.
+static APIS: LazyLock<Mutex<Vec<Arc<PermissionApi>>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
 /// `PermissionAPI`: the nodes of a server and their resolution over its permission manager.
 pub struct PermissionApi {
     manager: Arc<PermissionManager>,
@@ -305,13 +338,24 @@ pub struct PermissionApi {
 }
 
 impl PermissionApi {
-    /// The API over `manager`, the `permission_manager` of the server.
-    #[must_use]
-    pub fn new(manager: Arc<PermissionManager>) -> Self {
+    fn new(manager: Arc<PermissionManager>) -> Self {
         Self {
             manager,
             nodes: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The API of the server that owns `manager`, its `permission_manager`. Every caller gets the
+    /// same instance, so the mods of a server share one registry of nodes.
+    #[must_use]
+    pub fn of(manager: &Arc<PermissionManager>) -> Arc<Self> {
+        let mut apis = APIS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(api) = apis.iter().find(|api| Arc::ptr_eq(&api.manager, manager)) {
+            return api.clone();
+        }
+        let api = Arc::new(Self::new(manager.clone()));
+        apis.push(api.clone());
+        api
     }
 
     /// Registers `node`, as a handler of `PermissionGatherEvent.Nodes` does. The permission
@@ -364,7 +408,7 @@ impl PermissionApi {
     /// [`PermissionError::Unregistered`] when `node` is not registered.
     pub fn get_permission<T: PermissionValue>(
         &self,
-        player: &Player,
+        player: &Arc<Player>,
         node: &PermissionNode<T>,
         context: &[PermissionDynamicContext],
     ) -> Result<T, PermissionError> {
@@ -388,7 +432,7 @@ impl PermissionApi {
 
     fn resolve<T: PermissionValue>(
         &self,
-        player: Option<&Player>,
+        player: Option<&Arc<Player>>,
         player_id: Uuid,
         node: &PermissionNode<T>,
         context: &[PermissionDynamicContext],
@@ -402,10 +446,14 @@ impl PermissionApi {
         if !registered {
             return Err(PermissionError::Unregistered(node.node_name().to_owned()));
         }
-        Ok(
-            T::from_manager(&self.manager, &player_id, &node.manager_node())
-                .unwrap_or_else(|| (node.default_resolver)(player, player_id, context)),
-        )
+        let manager_node = node.manager_node();
+        let held = player.map_or_else(
+            || T::from_manager(&self.manager, &player_id, &manager_node),
+            |player| T::from_player(&self.manager, player, &manager_node),
+        );
+        Ok(held.unwrap_or_else(|| {
+            (node.default_resolver)(player.map(AsRef::as_ref), player_id, context)
+        }))
     }
 }
 
@@ -579,6 +627,26 @@ mod tests {
             "Buy in a shop"
         );
         assert_eq!(node.readable_name(), Some(&TextComponent::text("Buy")));
+    }
+
+    #[test]
+    fn the_mods_of_a_server_share_one_registry_of_nodes() {
+        let manager = Arc::new(PermissionManager::new());
+        let mod_a = PermissionApi::of(&manager);
+        let mod_b = PermissionApi::of(&manager);
+        assert!(Arc::ptr_eq(&mod_a, &mod_b));
+        let node = PermissionNode::<bool>::new("examplemod", "shop.buy", |_, _, _| true);
+        mod_a.register(&node).unwrap();
+        // A node of mod A resolves through the handle of mod B, and a second mod cannot take its name.
+        assert_eq!(mod_b.get_offline_permission(player(), &node, &[]), Ok(true));
+        assert_eq!(
+            mod_b.register(&node),
+            Err(PermissionError::Duplicate("examplemod.shop.buy".to_owned()))
+        );
+        // Another server has its own registry.
+        let other = PermissionApi::of(&Arc::new(PermissionManager::new()));
+        assert!(!Arc::ptr_eq(&mod_a, &other));
+        assert!(other.registered_nodes().is_empty());
     }
 
     #[test]
