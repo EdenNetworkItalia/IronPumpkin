@@ -7125,12 +7125,13 @@ impl Player {
         self.set_experience(new_level, progress, new_points);
     }
 
+    /// Vanilla `ExperienceOrb.repairPlayerItems`: repairs a random damaged mending item of the
+    /// player with `xp` points, and what the item leaves of the award repairs the next item.
+    /// Returns the points that no item took.
     pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {
         if xp <= 0 {
             return xp;
         }
-
-        let mut candidates: Vec<(usize, ItemStack)> = Vec::new();
 
         let selected_slot = self.inventory.get_selected_slot() as usize;
         let mut slot_indexes: Vec<usize> = vec![selected_slot, PlayerInventory::OFF_HAND_SLOT];
@@ -7140,56 +7141,59 @@ impl Player {
             }
         }
 
-        for slot_index in slot_indexes {
-            let stack = self.inventory.get_slot(slot_index);
-            if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0 {
-                candidates.push((slot_index, stack));
+        while xp > 0 {
+            let mut candidates: Vec<(usize, ItemStack)> = Vec::new();
+            for slot_index in &slot_indexes {
+                let stack = self.inventory.get_slot(*slot_index);
+                if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0
+                {
+                    candidates.push((*slot_index, stack));
+                }
             }
-        }
-
-        if candidates.is_empty() {
-            return xp;
-        }
-
-        let idx = rand::random::<u32>() as usize % candidates.len();
-        let (slot_index, mut stack) = candidates.swap_remove(idx);
-
-        let repaired = stack.repair_item(xp.saturating_mul(2));
-        if repaired <= 0 {
-            return xp;
-        }
-
-        let xp_used = (repaired + 1) / 2;
-
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-            && let Some(server) = self.world().server.upgrade()
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
-                    player: player_arc,
-                    item_name: stack.item.registry_key.to_string(),
-                    repair_amount: repaired,
-                    exp_consumed: xp_used,
-                    cancelled: false,
-                };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if candidates.is_empty() {
                 return xp;
             }
+
+            let idx = rand::random::<u32>() as usize % candidates.len();
+            let (slot_index, mut stack) = candidates.swap_remove(idx);
+
+            let to_repair_from_xp = stack.modify_durability_to_repair_from_xp(xp);
+            let repaired = stack.repair_item(to_repair_from_xp);
+            if repaired <= 0 {
+                return 0;
+            }
+            let xp_used = (i64::from(repaired) * i64::from(xp) / i64::from(to_repair_from_xp))
+                as i32;
+
+            if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+                && let Some(server) = self.world().server.upgrade()
+            {
+                let mut event =
+                    crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
+                        player: player_arc,
+                        item_name: stack.item.registry_key.to_string(),
+                        repair_amount: repaired,
+                        exp_consumed: xp_used,
+                        cancelled: false,
+                    };
+                event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    return xp;
+                }
+            }
+
+            let updated_stack = stack.clone();
+            self.inventory.set_slot(slot_index, updated_stack.clone());
+
+            xp -= xp_used;
+
+            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                (slot_index as i32).into(),
+                &ItemStackSerializer::from(updated_stack),
+            ));
+            self.sync_inventory_to_client();
         }
-
-        let updated_stack = stack.clone();
-        self.inventory.set_slot(slot_index, updated_stack.clone());
-
-        xp = xp.saturating_sub(xp_used);
-
-        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-            (slot_index as i32).into(),
-            &ItemStackSerializer::from(updated_stack),
-        ));
-        self.sync_inventory_to_client();
-
-        xp
+        0
     }
 
     pub fn increment_screen_handler_sync_id(&self) {

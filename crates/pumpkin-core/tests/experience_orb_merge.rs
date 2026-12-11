@@ -322,6 +322,69 @@ fn an_award_without_an_orb_to_join_spawns_an_orb() {
     assert_eq!((spawned.value(), spawned.count()), (3, 1));
 }
 
+fn mending_pickaxe(damage: i32) -> ItemStack {
+    let mut stack = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+    stack.add_enchantment(&Enchantment::MENDING, 1);
+    stack.set_damage(damage);
+    stack
+}
+
+/// Vanilla `repairPlayerItems`: an award of 1 on an item with 1 damage repairs it and keeps
+/// `remaining = amount - repair * amount / toRepair` = 1 - 1 * 1 / 2 = 1 point for the player.
+#[test]
+fn an_odd_mending_repair_leaves_the_vanilla_remainder() {
+    let _serial = support::serial();
+    let player = support::player("OrbOddRepair");
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(5800.5, 120.0, 0.5));
+    player
+        .inventory
+        .set_stack_in_hand(Hand::Right, mending_pickaxe(1));
+    let touched = orb(GROUP_BASE + 5, 5800.5, 1);
+
+    *player.experience_pick_up_delay.lock().unwrap() = 0;
+    touched.on_player_collision(&player);
+
+    assert_eq!(
+        player.inventory.get_stack_in_hand(Hand::Right).get_damage(),
+        0
+    );
+    assert_eq!(player.experience_points.load(Ordering::Relaxed), 1);
+}
+
+/// Vanilla `repairPlayerItems` recurses: what one item leaves of an award repairs the next one.
+/// An award of 3 with two mending items of 2 damage repairs both and leaves 1 point.
+#[test]
+fn the_remainder_of_an_award_repairs_the_next_mending_item() {
+    let _serial = support::serial();
+    let player = support::player("OrbRecursion");
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(5900.5, 120.0, 0.5));
+    player
+        .inventory
+        .set_stack_in_hand(Hand::Right, mending_pickaxe(2));
+    player
+        .inventory
+        .set_stack_in_hand(Hand::Left, mending_pickaxe(2));
+    let touched = orb(GROUP_BASE + 6, 5900.5, 3);
+
+    *player.experience_pick_up_delay.lock().unwrap() = 0;
+    touched.on_player_collision(&player);
+
+    assert_eq!(
+        (
+            player.inventory.get_stack_in_hand(Hand::Right).get_damage(),
+            player.inventory.get_stack_in_hand(Hand::Left).get_damage(),
+        ),
+        (0, 0)
+    );
+    assert_eq!(player.experience_points.load(Ordering::Relaxed), 1);
+}
+
 /// An orb that runs out of its lifetime takes its awards with it, so a late `add_award` of
 /// another island fails and the award spawns an orb of its own.
 #[test]
