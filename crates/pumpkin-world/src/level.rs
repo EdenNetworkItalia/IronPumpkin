@@ -956,6 +956,10 @@ impl Level {
             .clone()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fetch merges cached chunks, waiters of other reads and its own disk read"
+    )]
     pub fn receive_entity_chunks(
         self: &Arc<Self>,
         chunks: Vec<Vector2<i32>>,
@@ -973,11 +977,11 @@ impl Level {
                     positions: FxHashSet::default(),
                 };
                 for pos in chunks {
-                    if let Some(chunk) = level.loaded_entity_chunks.get(&pos) {
-                        let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
-                        continue;
-                    }
-                    match level.pending_entity_loads.entry(pos) {
+                    let cached = level
+                        .loaded_entity_chunks
+                        .get(&pos)
+                        .map(|chunk| Arc::downgrade(chunk.value()));
+                    let cached = cached.or_else(|| match level.pending_entity_loads.entry(pos) {
                         dashmap::mapref::entry::Entry::Occupied(mut entry) => {
                             // Another fetch reads this chunk: wait for its result.
                             let (tx, rx) = oneshot::channel();
@@ -988,18 +992,27 @@ impl Level {
                                     let _ = sender.send((Arc::downgrade(&chunk), false)).await;
                                 }
                             });
+                            None
                         }
                         dashmap::mapref::entry::Entry::Vacant(entry) => {
                             // The read that held the entry inserts the chunk before it removes
                             // the entry, so check again under the entry lock.
-                            if let Some(chunk) = level.loaded_entity_chunks.get(&pos) {
-                                let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
-                                continue;
+                            let cached = level
+                                .loaded_entity_chunks
+                                .get(&pos)
+                                .map(|chunk| Arc::downgrade(chunk.value()));
+                            if cached.is_none() {
+                                entry.insert(Vec::new());
+                                pending.positions.insert(pos);
+                                to_fetch.push(pos);
                             }
-                            entry.insert(Vec::new());
-                            pending.positions.insert(pos);
-                            to_fetch.push(pos);
+                            cached
                         }
+                    });
+                    // Sent with no map guard held. The channel holds 64 chunks, and the receiver
+                    // needs every one: a full chunk whose entity chunk is lost stays dormant.
+                    if let Some(chunk) = cached {
+                        let _ = sender.send((chunk, false)).await;
                     }
                 }
 
@@ -1450,6 +1463,32 @@ mod tests {
             finished.is_ok(),
             "Level::shutdown hangs on the waiter of a cancelled read (entry leaked: {leaked})"
         );
+    }
+
+    /// A fetch hands every cached chunk to its receiver, also past the capacity of the channel.
+    #[tokio::test]
+    async fn every_cached_entity_chunk_reaches_the_receiver() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let chunks: Vec<_> = (0..100).map(|x| Vector2::new(x, 0)).collect();
+        for &pos in &chunks {
+            level.spawn_entity_generation(pos);
+        }
+
+        let mut receiver = level.receive_entity_chunks(chunks.clone());
+        let mut received = 0;
+        while let Ok(Some(_)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv()).await
+        {
+            received += 1;
+        }
+        level.shutdown().await;
+        assert_eq!(received, chunks.len(), "cached entity chunks were dropped");
     }
 
     #[tokio::test]
