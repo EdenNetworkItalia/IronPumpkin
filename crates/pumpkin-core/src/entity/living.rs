@@ -4448,12 +4448,6 @@ impl LivingEntity {
             return false; // Dying or dead
         }
 
-        // Like vanilla, negative damage is still a hit, just of zero. A damage that is not a number
-        // stays so until the vanilla check below.
-        if amount < 0.0 {
-            amount = 0.0;
-        }
-
         let world = self.entity.world.load();
         let is_fire_damage = damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE);
 
@@ -4473,6 +4467,13 @@ impl LivingEntity {
             {
                 return false;
             }
+        }
+
+        // `NeoForge` (`LivingEntity.java.patch`, "Avoid negative base damage") ends the hit here, so
+        // no event fires for it. Vanilla clamps it to 0 and goes on. A damage that is not a number
+        // stays so until the vanilla check below.
+        if amount < 0.0 {
+            return false;
         }
 
         let event_world = self.entity.world.load_full();

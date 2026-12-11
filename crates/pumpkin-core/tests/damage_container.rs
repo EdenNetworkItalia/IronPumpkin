@@ -12,7 +12,10 @@ mod support;
 use std::{
     marker::PhantomData,
     panic::AssertUnwindSafe,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use pumpkin_core::{
@@ -678,4 +681,32 @@ fn an_infinite_damage_that_a_shield_blocks_whole_kills_with_the_largest_float() 
 
     assert!(hurt);
     assert_eq!(living(&zombie).health.load(), 0.0);
+}
+
+/// `NeoForge` `LivingEntity.java.patch` ("Avoid negative base damage being passed through due to
+/// entity-specific damage calculations like rolled-up Armadillos"): `if (damage < 0.0F) return
+/// false;` comes before the damage container and `LivingIncomingDamageEvent`. Vanilla clamps the
+/// damage to 0 and goes on. The hit fires no event and starts no hurt cooldown.
+#[test]
+fn a_hit_with_a_negative_damage_returns_false_and_fires_no_event() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 604.5);
+    let zombie_id = id(&zombie);
+    let fired = Arc::new(AtomicUsize::new(0));
+    let count = fired.clone();
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == zombie_id {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let last = watch(&zombie);
+
+    assert!(!living(&zombie).damage(zombie.as_ref(), -3.0, DamageType::MAGIC));
+
+    assert_eq!(fired.load(Ordering::SeqCst), 0, "no incoming event");
+    assert!(last.lock().unwrap().is_none(), "no post event");
+    assert_eq!(living(&zombie).health.load(), 20.0);
+    // No cooldown started: the next hit lands whole.
+    hit(&zombie, 2.0, DamageType::MAGIC);
+    assert_eq!(living(&zombie).health.load(), 18.0);
 }
