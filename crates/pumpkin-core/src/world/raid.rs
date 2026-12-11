@@ -714,6 +714,7 @@ impl Raid {
 
     fn are_raid_entity_chunks_loaded(&self, world: &Arc<World>) -> bool {
         const REQUIRED_CHUNK_RADIUS: i32 = 2;
+        // The full chunk watcher makes the entities of every full chunk live.
         let is_entity_chunk_live = |pos: &pumpkin_util::math::vector2::Vector2<i32>| {
             world
                 .level
@@ -721,20 +722,14 @@ impl Raid {
                 .is_some_and(|chunk| chunk.live.load(std::sync::atomic::Ordering::Acquire))
         };
         let center_chunk = self.center.chunk_position();
-        if !world.level.is_chunk_loaded(&center_chunk) {
-            return false;
-        }
-        if !is_entity_chunk_live(&center_chunk) {
-            world.request_raid_entity_chunk(center_chunk);
+        if !world.is_entity_chunk_full(center_chunk) || !is_entity_chunk_live(&center_chunk) {
             return false;
         }
         if !self.restoring_entities {
             return true;
         }
-        // Require the 5x5 chunks around the raid center to have both block and live entity
-        // chunks loaded (and explicitly request/activate entity chunks for any loaded chunk
-        // in raid range so low client view distance cannot stall restoration).
-        let mut all_ready = true;
+        // Restoring raiders waits for the 5x5 chunks around the raid center to be full with
+        // live entities, and for each other full chunk in raid range to have live entities.
         for dx in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
             for dz in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
                 let cp = pumpkin_util::math::vector2::Vector2::new(
@@ -743,16 +738,13 @@ impl Raid {
                 );
                 let in_core =
                     dx.abs() <= REQUIRED_CHUNK_RADIUS && dz.abs() <= REQUIRED_CHUNK_RADIUS;
-                let loaded = world.level.is_chunk_loaded(&cp);
-                if in_core && !loaded {
-                    all_ready = false;
-                } else if loaded && !is_entity_chunk_live(&cp) {
-                    world.request_raid_entity_chunk(cp);
-                    all_ready = false;
+                let full = world.is_entity_chunk_full(cp);
+                if (in_core || full) && !(full && is_entity_chunk_live(&cp)) {
+                    return false;
                 }
             }
         }
-        all_ready
+        true
     }
 
     #[allow(clippy::too_many_lines)]

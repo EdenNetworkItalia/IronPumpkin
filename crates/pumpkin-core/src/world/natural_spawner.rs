@@ -39,6 +39,19 @@ const MAGIC_NUMBER: i32 = 17 * 17;
 
 pub(crate) const SPAWN_DISTANCE_CHUNK: u8 = 8;
 
+/// Vanilla `NaturalSpawner.INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK`, `floor(8 / sqrt(2))`: a
+/// player at most this many chunks away is always within 128 blocks of the chunk center.
+pub(crate) const INSCRIBED_SQUARE_SPAWN_DISTANCE_CHUNK: u8 = 5;
+
+/// Vanilla `ChunkMap.playerIsCloseEnoughForSpawning` for a non-spectator player: the player is
+/// less than 128 blocks from the center of the chunk on the horizontal plane.
+pub(crate) const fn is_close_enough_for_spawning(
+    chunk_pos: Vector2<i32>,
+    player_pos: &Vector3<f64>,
+) -> bool {
+    LocalMobCapCalculator::calc_distance(chunk_pos, player_pos) < 16384.0
+}
+
 pub struct MobCounts([AtomicI32; 8]);
 
 impl Default for MobCounts {
@@ -72,6 +85,12 @@ impl MobCounts {
     #[inline]
     pub fn remove(&self, category: &'static MobCategory) {
         self.0[category.id].fetch_sub(1, Relaxed);
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get(&self, category: &'static MobCategory) -> i32 {
+        self.0[category.id].load(Relaxed)
     }
 
     #[inline]
@@ -200,7 +219,7 @@ impl LocalMobCapCalculator {
             for p in active_players.iter() {
                 if (chunk_pos.x - p.chunk_pos.x).abs() <= 9
                     && (chunk_pos.y - p.chunk_pos.y).abs() <= 9
-                    && Self::calc_distance(chunk_pos, &p.pos) < 16384.0
+                    && is_close_enough_for_spawning(chunk_pos, &p.pos)
                 {
                     players.push(p.entity_id);
                 }
@@ -210,7 +229,7 @@ impl LocalMobCapCalculator {
                 if player.gamemode.load() == GameMode::Spectator {
                     continue;
                 }
-                if Self::calc_distance(chunk_pos, &player.position()) < 16384.0 {
+                if is_close_enough_for_spawning(chunk_pos, &player.position()) {
                     players.push(player.entity_id());
                 }
             }
@@ -435,10 +454,13 @@ impl SpawnState {
         self.mob_category_counts.remove(entity_type.category);
     }
 
+    /// Vanilla `NaturalSpawner.createState` counts the entities of full chunks only
+    /// (`ServerChunkCache.getFullChunk`): `is_full_chunk` tells them apart.
     pub fn new(
         chunk_count: i32,
         entities: &ArcSwap<Vec<Arc<dyn EntityBase>>>,
         world: &World,
+        is_full_chunk: impl Fn(Vector2<i32>) -> bool,
     ) -> Self {
         let potential = PotentialCalculator::default();
         let local_mob_cap = LocalMobCapCalculator::for_world(world);
@@ -456,6 +478,9 @@ impl SpawnState {
                 continue;
             }
             let chunk_pos = base_entity.chunk_pos.load();
+            if !is_full_chunk(chunk_pos) {
+                continue;
+            }
             let entity_pos = base_entity.block_pos.load();
             let biome = base_entity.current_biome.load();
             if let Some(cost) = biome.spawn_costs.get(entity_type.resource_name) {
@@ -1371,7 +1396,7 @@ mod tests {
         );
         let entities = ArcSwap::from_pointee(vec![entity]);
 
-        let state = SpawnState::new(289, &entities, &world);
+        let state = SpawnState::new(289, &entities, &world, |_| true);
 
         assert_eq!(
             state.mob_category_counts.0[MobCategory::MONSTER.id].load(Relaxed),

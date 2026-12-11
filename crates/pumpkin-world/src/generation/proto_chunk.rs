@@ -87,6 +87,33 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     /// Vanilla `WorldGenRegion.addFreshEntity`: stores the entity in the chunk that holds `pos`,
     /// the block position of the entity. The chunk spawns it when it is complete.
     fn add_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
+    /// Vanilla `WorldGenRegion.scheduleTick` for a block: the chunk that holds `pos` keeps the
+    /// tick until it becomes full. A proto chunk drops the delay, as vanilla `ProtoChunkTicks`
+    /// does.
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, delay: u8);
+    /// Vanilla `WorldGenRegion.scheduleTick` for a fluid, as [`Self::schedule_block_tick`].
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8);
+    /// Vanilla `WorldGenRegion.getBlockTicks().hasScheduledTick`.
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool;
+    /// Vanilla `WorldGenRegion.markPosForPostProcessing`: marks `pos` in the chunk that holds
+    /// it. The full chunk runs the fluid tick of the block, then the `LiquidBlock` tick or
+    /// `Block.updateFromNeighbourShapes` (`LevelChunk.postProcessGeneration`).
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>);
+    /// Vanilla `Feature.markAboveForPostProcessing`: marks the blocks above `pos` up to the
+    /// first block that is not air.
+    fn mark_above_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        let mut above = *pos;
+        for _ in 0..2 {
+            above.y += 1;
+            if GenerationCache::get_block_state(self, &above)
+                .to_state()
+                .is_air()
+            {
+                return;
+            }
+            self.mark_pos_for_post_processing(&above);
+        }
+    }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn top_motion_blocking_block_no_leaves_height_exclusive(&self, x: i32, z: i32) -> i32;
     fn get_top_y(&self, heightmap: &HeightMap, x: i32, z: i32) -> i32;
@@ -184,9 +211,13 @@ pub struct ProtoChunk {
     pub custom_data: NbtCompound,
     /// The `NeoForge` data attachments of the chunk data this chunk resumed from.
     pub attachments: crate::attachments::Attachments,
-    pending_structure_entities: Vec<NbtCompound>,
-    pending_template_entities: Vec<(NbtCompound, bool)>,
+    /// The entity NBT and whether the spawn runs vanilla `Mob.finalizeSpawn`.
+    pending_structure_entities: Vec<(NbtCompound, bool)>,
+    /// Vanilla `ProtoChunk.blockTicks`: the full chunk takes them.
+    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    /// Vanilla `ProtoChunk.postProcessing`: the full chunk takes the marks.
+    pub post_processing: crate::chunk::post_processing::PostProcessing,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -311,8 +342,9 @@ impl ProtoChunk {
             custom_data: NbtCompound::new(),
             attachments: crate::attachments::Attachments::default(),
             pending_structure_entities: Vec::new(),
-            pending_template_entities: Vec::new(),
+            block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
+            post_processing: crate::chunk::post_processing::PostProcessing::default(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
@@ -351,6 +383,13 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         proto_chunk.attachments = chunk_data.attachments.share();
+        proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
+        proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
+        proto_chunk.post_processing = chunk_data
+            .post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
 
         let section_data = &chunk_data.section;
         let heightmap_data = chunk_data
@@ -520,29 +559,77 @@ impl ProtoChunk {
         std::mem::take(&mut self.pending_block_entities)
     }
 
+    /// A mob of a structure piece: vanilla runs `Mob.finalizeSpawn` before `addFreshEntity`.
     pub fn add_structure_entity(&mut self, nbt: NbtCompound) {
-        self.pending_structure_entities.push(nbt);
+        self.pending_structure_entities.push((nbt, true));
     }
 
-    pub fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
-        self.pending_template_entities.push((nbt, finalize));
+    /// Vanilla `WorldGenRegion.addFreshEntity` without `Mob.finalizeSpawn`: the entity keeps its
+    /// saved data.
+    pub fn add_fresh_entity(&mut self, nbt: NbtCompound) {
+        self.pending_structure_entities.push((nbt, false));
     }
 
-    pub fn take_pending_structure_entities(&mut self) -> Vec<NbtCompound> {
+    pub fn take_pending_structure_entities(&mut self) -> Vec<(NbtCompound, bool)> {
         std::mem::take(&mut self.pending_structure_entities)
     }
 
-    pub fn take_pending_template_entities(&mut self) -> Vec<(NbtCompound, bool)> {
-        std::mem::take(&mut self.pending_template_entities)
+    /// Whether `x` and `z` are in this chunk. Vanilla `WorldGenRegion` gives a position of
+    /// another chunk to that chunk, so this chunk ignores it.
+    const fn holds(&self, x: i32, z: i32) -> bool {
+        x >> 4 == self.x && z >> 4 == self.z
+    }
+
+    /// Vanilla `ProtoChunkTicks.schedule`: the tick keeps delay 0. The full chunk drops a
+    /// second tick of the same block at the same position.
+    pub fn schedule_block_tick(&mut self, x: i32, y: i32, z: i32, block: &'static Block) {
+        if !self.holds(x, z) {
+            return;
+        }
+        self.block_ticks.push(ScheduledTick {
+            delay: 0,
+            priority: TickPriority::Normal,
+            position: BlockPos::new(x, y, z),
+            value: block,
+        });
+    }
+
+    /// A template entity: `finalize` is the `finalizeEntities` flag of the template placement.
+    pub fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.pending_structure_entities.push((nbt, finalize));
     }
 
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
+        if !self.holds(x, z) {
+            return;
+        }
         self.fluid_ticks.push(ScheduledTick {
             delay: 0,
             priority: TickPriority::Normal,
             position: BlockPos::new(x, y, z),
             value: fluid,
         });
+    }
+
+    #[must_use]
+    pub fn has_scheduled_block_tick(&self, x: i32, y: i32, z: i32, block: &'static Block) -> bool {
+        let position = BlockPos::new(x, y, z);
+        self.block_ticks
+            .iter()
+            .any(|tick| tick.position == position && tick.value == block)
+    }
+
+    /// Vanilla `ProtoChunk.markPosForPostProcessing`, for a position of this chunk.
+    pub fn mark_pos_for_post_processing(&mut self, x: i32, y: i32, z: i32) {
+        if !self.holds(x, z) {
+            return;
+        }
+        let bottom_y = i32::from(self.bottom_y);
+        self.post_processing.mark(
+            (y >> 4) - (bottom_y >> 4),
+            usize::from(self.height) / 16,
+            crate::chunk::post_processing::PostProcessing::pack(x, y, z),
+        );
     }
 
     fn update_height_map_column(
@@ -1216,13 +1303,9 @@ impl ProtoChunk {
         block_registry.spawn_mobs_for_chunk_generation(cache, biome, x, z);
 
         let center = cache.get_center_chunk_mut();
-        let piece_entities = center
+        let entities = center
             .take_pending_structure_entities()
             .into_iter()
-            .map(|nbt| (nbt, true));
-        let template_entities = center.take_pending_template_entities().into_iter();
-        let entities = piece_entities
-            .chain(template_entities)
             .map(|(nbt, finalize)| {
                 let entity_biome = structure_entity_position(&nbt)
                     .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
@@ -2064,7 +2147,12 @@ impl BlockAccessor for ProtoChunk {
 }
 
 impl BlockPlacer for ProtoChunk {
+    /// A position outside this chunk reads as void air: `get_block_state` would wrap it into
+    /// this chunk.
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId {
+        if pos.x >> 4 != self.x || pos.z >> 4 != self.z {
+            return Block::VOID_AIR.default_state.id;
+        }
         self.get_block_state(pos)
     }
 
@@ -2074,6 +2162,10 @@ impl BlockPlacer for ProtoChunk {
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.add_block_entity(nbt);
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, _delay: u8) {
+        Self::schedule_fluid_tick(self, pos.x, pos.y, pos.z, fluid);
     }
 
     fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
@@ -2115,7 +2207,19 @@ impl GenerationCache for ProtoChunk {
     }
 
     fn add_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {
-        self.add_structure_entity(nbt);
+        self.add_fresh_entity(nbt);
+    }
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, _delay: u8) {
+        Self::schedule_block_tick(self, pos.x, pos.y, pos.z, block);
+    }
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, _delay: u8) {
+        Self::schedule_fluid_tick(self, pos.x, pos.y, pos.z, fluid);
+    }
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
+        Self::has_scheduled_block_tick(self, pos.x, pos.y, pos.z, block)
+    }
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        Self::mark_pos_for_post_processing(self, pos.x, pos.y, pos.z);
     }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         Self::top_motion_blocking_block_height_exclusive(self, x, z)
@@ -2171,4 +2275,43 @@ fn structure_entity_position(nbt: &NbtCompound) -> Option<(i32, i32, i32)> {
             .map(|value| value.floor() as i32)
     };
     Some((coordinate(0)?, coordinate(1)?, coordinate(2)?))
+}
+
+#[cfg(test)]
+mod fluid_state_tests {
+    use pumpkin_data::block_properties::WaterLikeProperties;
+
+    use super::*;
+
+    fn water(level: u8) -> BlockStateId {
+        WaterLikeProperties { level }.to_state_id(&Block::WATER)
+    }
+
+    #[test]
+    fn a_position_of_another_chunk_gets_no_mark_and_no_tick() {
+        // Vanilla `WorldGenRegion` routes a mark and a tick to the chunk that holds the
+        // position. A proto chunk keeps only its own positions: a mark of another chunk would
+        // wrap into this one.
+        use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            pumpkin_util::world_seed::Seed(42),
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+        )));
+        let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+        for (x, z) in [(16, 3), (-1, 3), (3, 16), (3, -1)] {
+            chunk.mark_pos_for_post_processing(x, 64, z);
+            chunk.schedule_block_tick(x, 64, z, &Block::STONE);
+            chunk.schedule_fluid_tick(x, 64, z, &Fluid::WATER);
+        }
+        assert!(chunk.post_processing.is_empty());
+        assert!(chunk.block_ticks.is_empty());
+        assert!(chunk.fluid_ticks.is_empty());
+
+        chunk.mark_pos_for_post_processing(3, 64, 3);
+        chunk.schedule_block_tick(3, 64, 3, &Block::STONE);
+        chunk.schedule_fluid_tick(3, 64, 3, &Fluid::WATER);
+        assert!(!chunk.post_processing.is_empty());
+        assert_eq!(chunk.block_ticks.len(), 1);
+        assert_eq!(chunk.fluid_ticks.len(), 1);
+    }
 }

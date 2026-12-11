@@ -592,8 +592,22 @@ pub enum SpamType {
     Command,
 }
 
-/// Center chunk and levels of the view and simulation tickets a player holds.
-pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+/// The loading ticket a player holds: the level that holds it, its center chunk and its level.
+/// The ticket names its level, so the cleanup removes it from the right world after a world
+/// change.
+#[derive(Clone)]
+pub struct HeldChunkTicket {
+    pub level: Weak<pumpkin_world::level::Level>,
+    pub center: Vector2<i32>,
+    pub ticket_level: i8,
+}
+
+impl HeldChunkTicket {
+    #[must_use]
+    pub fn is_in(&self, level: &Arc<pumpkin_world::level::Level>) -> bool {
+        std::ptr::eq(self.level.as_ptr(), Arc::as_ptr(level))
+    }
+}
 
 #[repr(C)]
 pub struct Player {
@@ -713,7 +727,9 @@ pub struct Player {
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
-    pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
+    /// The loading ticket of the player. Lock order: this lock, then `chunk_loading` of the
+    /// level: the ticket update and the cleanup run on different threads.
+    pub held_chunk_ticket: Mutex<Option<HeldChunkTicket>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
@@ -1063,7 +1079,7 @@ impl Player {
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
-            held_chunk_tickets: Mutex::new(None),
+            held_chunk_ticket: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
             last_sent_xp: AtomicI32::new(-1),
             last_sent_health: AtomicI32::new(-1),
@@ -1540,11 +1556,10 @@ impl Player {
 
         // Release tickets before retention checks so the last departing player's
         // chunks are cleaned; chunk unload flushes live block entities via `ChunkSaveHook`.
-        self.clean_up_chunk_tickets(&world.level);
+        self.clean_up_chunk_tickets();
 
         // Decrement the value of watched chunks
-        let mut chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        world.retain_active_raid_entity_chunks(&mut chunks_to_clean);
+        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
         // Remove chunks with no watchers from the cache
         if !chunks_to_clean.is_empty() {
             world.remove_entities_in_chunks(&chunks_to_clean).await;
@@ -1552,8 +1567,7 @@ impl Player {
         }
         crate::plugin::level_events::chunk_unwatch(self, &world, cylindrical.all_chunks_within());
         // Remove left over entries from all possiblily loaded chunks
-        let mut cleaned_chunks = level.clean_memory();
-        world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
+        let cleaned_chunks = level.clean_memory();
         if !cleaned_chunks.is_empty() {
             world.remove_entities_in_chunks(&cleaned_chunks).await;
             level.clean_entity_chunks(&cleaned_chunks);
@@ -1587,39 +1601,38 @@ impl Player {
             .add_passenger_without_event(vehicle.clone(), self.clone());
     }
 
-    pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
+    /// Removes the loading ticket of the player from the level that holds it.
+    pub fn clean_up_chunk_tickets(&self) {
+        let mut held = self
+            .held_chunk_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(ticket) = held.take() else {
+            return;
+        };
+        let Some(level) = ticket.level.upgrade() else {
+            return;
+        };
         let mut lock = level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = self
-            .held_chunk_tickets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some((center, view_level, sim_level)) = held {
-            if let Some(view) = view_level {
-                lock.remove_ticket(center, view);
-            }
-            if let Some(sim) = sim_level {
-                lock.remove_ticket(center, sim);
-            }
-        }
+        lock.remove_ticket(ticket.center, ticket.ticket_level);
         lock.send_change();
+        drop(lock);
+        drop(held);
         level.should_unload.store(true, Ordering::Relaxed);
         level.level_channel.notify();
     }
 
+    /// A gamemode change only changes whether the player loads chunks: vanilla `ChunkMap.move`
+    /// updates the tickets when `skipPlayer` changes. The sent chunks stay as they are.
     pub fn update_chunk_tickets_for_gamemode(self: &Arc<Self>) {
-        crate::world::chunker::update_position(self);
+        crate::world::chunker::update_load_ticket(self);
     }
 
-    pub fn change_world_chunks(
-        &self,
-        old_level: &Arc<pumpkin_world::level::Level>,
-        new_world: &Arc<crate::world::World>,
-    ) {
-        self.clean_up_chunk_tickets(old_level);
+    pub fn change_world_chunks(&self, new_world: &Arc<crate::world::World>) {
+        self.clean_up_chunk_tickets();
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
@@ -5192,17 +5205,13 @@ impl Player {
         closest_entity
     }
 
-    pub async fn unload_watched_chunks(&self, world: &World) {
+    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
         let radial_chunks = self.watched_section.load().all_chunks_within();
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        let mut entity_chunks_to_clean = chunks_to_clean.clone();
-        world.retain_active_raid_entity_chunks(&mut entity_chunks_to_clean);
-        if !entity_chunks_to_clean.is_empty() {
-            world
-                .remove_entities_in_chunks(&entity_chunks_to_clean)
-                .await;
-            level.clean_entity_chunks(&entity_chunks_to_clean);
+        if !chunks_to_clean.is_empty() {
+            world.remove_entities_in_chunks(&chunks_to_clean).await;
+            level.clean_entity_chunks(&chunks_to_clean);
         }
         for chunk in &chunks_to_clean {
             self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
@@ -5298,7 +5307,7 @@ impl Player {
                     watched.all_chunks_within(),
                 );
 
-                self.change_world_chunks(&current_world.level, &new_world);
+                self.change_world_chunks(&new_world);
                 self.living_entity.entity.set_world(new_world.clone());
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
@@ -6322,6 +6331,9 @@ impl Player {
             abilities.set_for_gamemode(gamemode);
         };
         self.send_abilities_update();
+        // Vanilla `ChunkMap.skipPlayer`: a spectator loads no chunks unless
+        // `spectatorsGenerateChunks` is on.
+        self.update_chunk_tickets_for_gamemode();
 
         if gamemode == GameMode::Creative {
             self.get_entity().extinguish();

@@ -355,9 +355,38 @@ impl GenerationCache for Cache {
                 debug!("add_entity on non-proto chunk at {pos:?}");
             }
             Chunk::Proto(data) => {
-                data.add_structure_entity(nbt);
+                data.add_fresh_entity(nbt);
             }
         }
+    }
+
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, delay: u8) {
+        if let Some(chunk) = self.get_chunk_mut(pos.x >> 4, pos.z >> 4) {
+            GenerationCache::schedule_block_tick(chunk, pos, block, delay);
+        } else {
+            debug!("schedule_block_tick outside the proto chunks of the cache at {pos:?}");
+        }
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8) {
+        if let Some(chunk) = self.get_chunk_mut(pos.x >> 4, pos.z >> 4) {
+            GenerationCache::schedule_fluid_tick(chunk, pos, fluid, delay);
+        } else {
+            debug!("schedule_fluid_tick outside the proto chunks of the cache at {pos:?}");
+        }
+    }
+
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        if let Some(chunk) = self.get_chunk_mut(pos.x >> 4, pos.z >> 4) {
+            GenerationCache::mark_pos_for_post_processing(chunk, pos);
+        } else {
+            debug!("mark_pos_for_post_processing outside the proto chunks of the cache at {pos:?}");
+        }
+    }
+
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
+        self.get_chunk(pos.x >> 4, pos.z >> 4)
+            .is_some_and(|chunk| GenerationCache::has_scheduled_block_tick(chunk, pos, block))
     }
 
     fn get_top_y(&self, heightmap: &HeightMap, x: i32, z: i32) -> i32 {

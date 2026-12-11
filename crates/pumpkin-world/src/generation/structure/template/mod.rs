@@ -33,6 +33,11 @@ mod template_piece;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::Mirror;
 use pumpkin_data::Rotation;
+use pumpkin_data::block_properties::{
+    CampfireLikeProperties, CandleLikeProperties, SlabType, WhiteWoolSlabLikeProperties,
+};
+use pumpkin_data::fluid::Fluid;
+use pumpkin_data::{BlockDirection, BlockId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::HeightMap;
 use pumpkin_util::math::vector3::Vector3;
@@ -60,6 +65,14 @@ pub trait BlockPlacer {
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
     fn add_block_entity(&mut self, nbt: NbtCompound);
+    /// Vanilla `LevelAccessor.scheduleTick` for a fluid. The default drops the tick.
+    fn schedule_fluid_tick(
+        &mut self,
+        _pos: &Vector3<i32>,
+        _fluid: &'static pumpkin_data::fluid::Fluid,
+        _delay: u8,
+    ) {
+    }
     fn add_template_entity(&mut self, _nbt: NbtCompound, _finalize: bool) {}
     /// The first free y above the heightmap column, like vanilla `LevelReader.getHeight`, or
     /// `None` if this placer has no such heightmap.
@@ -284,18 +297,9 @@ fn place_blocks<'a>(
 
         let mut world_pos = Vector3::new(wx, wy, wz);
 
-        if flags.apply_waterlogging
-            && placer.get_block_state(&world_pos).to_block_id() == pumpkin_data::Block::WATER.id
-            && let Some(waterlogged_state) = state.set_waterlogged(true)
-        {
-            state = waterlogged_state;
-        }
-
         // Apply processors
         let mut should_place = true;
         let mut capped_idx = 0;
-        let mut rng =
-            LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
         for processor in processors {
             // Mirrors `GravityProcessor`: the block keeps its template y on top of the column.
             if let StructureProcessor::Gravity { heightmap, offset } = processor {
@@ -304,6 +308,10 @@ fn place_blocks<'a>(
                 }
                 continue;
             }
+            // Vanilla `RuleProcessor` and `StructurePlaceSettings.getRandom(pos)` make a new
+            // random from the block position for each processor.
+            let mut rng =
+                LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
             let Some(processed_state) = processor.process_with_context(
                 placer,
                 world_pos,
@@ -334,7 +342,12 @@ fn place_blocks<'a>(
         });
     }
 
-    place_processed(placer, processed, context.settings_random);
+    place_processed(
+        placer,
+        processed,
+        context.settings_random,
+        flags.apply_waterlogging,
+    );
 }
 
 /// The placement loop of vanilla `placeInWorld`: blocks, block entities and loot seeds.
@@ -342,10 +355,32 @@ fn place_processed(
     placer: &mut impl BlockPlacer,
     processed: Vec<ProcessedBlock>,
     mut settings_random: Option<&mut RandomGenerator>,
+    apply_waterlogging: bool,
 ) {
+    let mut to_fill = Vec::new();
+    let mut locked_fluids = rustc_hash::FxHashSet::default();
     for block in processed {
         let (wx, wy, wz) = (block.pos.x, block.pos.y, block.pos.z);
+        let previous_fluid =
+            apply_waterlogging.then(|| Fluid::fluid_state_of(placer.get_block_state(&block.pos)));
         placer.set_block_state(&block.pos, block.state);
+
+        if let Some((previous_fluid, previous_fluid_state)) = previous_fluid {
+            if Fluid::fluid_state_of(block.state.id).1.is_source {
+                locked_fluids.insert(block.pos);
+            } else if is_liquid_block_container(block.state.id) {
+                place_liquid(
+                    placer,
+                    &block.pos,
+                    block.state.id,
+                    previous_fluid,
+                    previous_fluid_state.is_source,
+                );
+                if !previous_fluid_state.is_source {
+                    to_fill.push(block.pos);
+                }
+            }
+        }
 
         // Create block entities for interactive blocks (furnaces, chests, etc.)
         let final_block = pumpkin_data::Block::from_id(block.state.id.to_block_id());
@@ -381,6 +416,103 @@ fn place_processed(
             placer.add_block_entity(placed_nbt);
         }
     }
+    fill_from_neighbor_sources(placer, to_fill, &locked_fluids);
+}
+
+/// The `toFill` pass of vanilla `placeInWorld`: a liquid container that was not placed in a
+/// source takes the source of a neighbor (up, north, east, south, west) that the template did not
+/// place, until a pass fills nothing.
+fn fill_from_neighbor_sources(
+    placer: &mut impl BlockPlacer,
+    mut to_fill: Vec<Vector3<i32>>,
+    locked_fluids: &rustc_hash::FxHashSet<Vector3<i32>>,
+) {
+    const DIRECTIONS: [BlockDirection; 5] = [
+        BlockDirection::Up,
+        BlockDirection::North,
+        BlockDirection::East,
+        BlockDirection::South,
+        BlockDirection::West,
+    ];
+    let mut filled = true;
+    while filled && !to_fill.is_empty() {
+        filled = false;
+        to_fill.retain(|pos| {
+            let (mut fluid, mut fluid_state) = Fluid::fluid_state_of(placer.get_block_state(pos));
+            for direction in DIRECTIONS {
+                if fluid_state.is_source {
+                    break;
+                }
+                let neighbor_pos = pos.add(&direction.to_offset());
+                let (neighbor, neighbor_state) =
+                    Fluid::fluid_state_of(placer.get_block_state(&neighbor_pos));
+                if neighbor_state.is_source && !locked_fluids.contains(&neighbor_pos) {
+                    (fluid, fluid_state) = (neighbor, neighbor_state);
+                }
+            }
+            if !fluid_state.is_source {
+                return true;
+            }
+            let state = placer.get_block_state(pos);
+            if !is_liquid_block_container(state) {
+                return true;
+            }
+            place_liquid(placer, pos, state, fluid, true);
+            filled = true;
+            false
+        });
+    }
+}
+
+/// Vanilla `LiquidBlockContainer`: the waterloggable blocks (`SimpleWaterloggedBlock`), kelp and
+/// seagrass.
+fn is_liquid_block_container(state: BlockStateId) -> bool {
+    state.to_block().is_waterloggable()
+        || matches!(
+            state.to_block_id(),
+            BlockId::KELP | BlockId::KELP_PLANT | BlockId::SEAGRASS | BlockId::TALL_SEAGRASS
+        )
+}
+
+/// Vanilla `LiquidBlockContainer.placeLiquid` in world generation. A waterloggable block takes a
+/// water source and schedules its fluid tick. A lit candle or campfire goes out, and a double slab
+/// stays dry. Kelp and seagrass ignore the liquid.
+fn place_liquid(
+    placer: &mut impl BlockPlacer,
+    pos: &Vector3<i32>,
+    state: BlockStateId,
+    fluid: &Fluid,
+    is_source: bool,
+) {
+    let block = state.to_block();
+    if !is_source || fluid.id != Fluid::WATER.id || state.is_waterlogged() {
+        return;
+    }
+    if block.id.has_tag(pumpkin_data::tag::Block::MINECRAFT_SLABS)
+        && WhiteWoolSlabLikeProperties::from_state_id(state).r#type == SlabType::Double
+    {
+        return;
+    }
+    let Some(mut waterlogged) = block.set_waterlogged(state, true) else {
+        return;
+    };
+    if block
+        .id
+        .has_tag(pumpkin_data::tag::Block::MINECRAFT_CANDLES)
+    {
+        let mut properties = CandleLikeProperties::from_state_id(waterlogged);
+        properties.lit = false;
+        waterlogged = properties.to_state_id(block);
+    } else if block
+        .id
+        .has_tag(pumpkin_data::tag::Block::MINECRAFT_CAMPFIRES)
+    {
+        let mut properties = CampfireLikeProperties::from_state_id(waterlogged);
+        properties.lit = false;
+        waterlogged = properties.to_state_id(block);
+    }
+    placer.set_block_state(pos, waterlogged.to_state());
+    placer.schedule_fluid_tick(pos, &Fluid::WATER, 5);
 }
 
 pub(crate) fn place_template_entities(
@@ -454,22 +586,128 @@ pub fn template_entities(
             );
         }
 
-        if let Some(rotation_nbt) = nbt.get_list("Rotation")
-            && rotation_nbt.len() == 2
-        {
-            let yaw = rotation_nbt[0].extract_float().unwrap_or_default()
-                + match rotation {
-                    Rotation::None => 0.0,
-                    Rotation::Clockwise90 => 90.0,
-                    Rotation::Rotate180 => 180.0,
-                    Rotation::CounterClockwise90 => 270.0,
-                };
-            let pitch = rotation_nbt[1].extract_float().unwrap_or_default();
-            nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
-        }
+        let (yaw, pitch) = nbt
+            .get_list("Rotation")
+            .filter(|list| list.len() == 2)
+            .map_or((0.0, 0.0), |list| {
+                (
+                    list[0].extract_float().unwrap_or_default(),
+                    list[1].extract_float().unwrap_or_default(),
+                )
+            });
+        let (yaw, pitch) = rotate_entity(&mut nbt, yaw, pitch, rotation);
+        nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
 
         (world_block_pos, nbt)
     })
+}
+
+/// Vanilla `Mth.wrapDegrees`.
+fn wrap_degrees(degrees: f32) -> f32 {
+    let mut wrapped = degrees % 360.0;
+    if wrapped >= 180.0 {
+        wrapped -= 360.0;
+    }
+    if wrapped < -180.0 {
+        wrapped += 360.0;
+    }
+    wrapped
+}
+
+/// Vanilla `Entity.setXRot`: a pitch that is not finite is dropped.
+fn clamp_pitch(pitch: f32) -> f32 {
+    if pitch.is_finite() {
+        (pitch % 360.0).clamp(-90.0, 90.0)
+    } else {
+        0.0
+    }
+}
+
+/// A number tag as vanilla `Codec.BYTE` reads it: Java `Number.byteValue`.
+const fn number_as_byte(tag: &NbtTag) -> Option<i8> {
+    Some(match tag {
+        NbtTag::Byte(value) => *value,
+        NbtTag::Short(value) => *value as i8,
+        NbtTag::Int(value) => *value as i8,
+        NbtTag::Long(value) => *value as i8,
+        NbtTag::Float(value) => *value as i32 as i8,
+        NbtTag::Double(value) => *value as i32 as i8,
+        _ => return None,
+    })
+}
+
+/// The yaw and pitch of vanilla `addEntitiesToWorld` with `Mirror.NONE`: the yaw is
+/// `entity.rotate(rotation) + entity.mirror(NONE) - entity.getYRot()`, and `snapTo` clamps the
+/// pitch.
+///
+/// `HangingEntity.rotate` (item frames and paintings) also turns the saved facing, and its load
+/// sets the yaw from the facing first. `ItemFrame.setDirection` sets the pitch too.
+fn rotate_entity(nbt: &mut NbtCompound, yaw: f32, pitch: f32, rotation: Rotation) -> (f32, f32) {
+    let id = nbt.get_string("id").unwrap_or_default();
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    // The facing key, and whether it holds a 3D (`Direction.LEGACY_ID_CODEC`) or a 2D
+    // (`LEGACY_ID_CODEC_2D`) value. The vanilla load defaults to down and to south, 0 in both.
+    let facing = match id {
+        "item_frame" | "glow_item_frame" => Some(("Facing", true)),
+        "painting" => Some(("facing", false)),
+        _ => None,
+    };
+    let Some((key, three_d)) = facing else {
+        let angle = wrap_degrees(yaw);
+        let rotated = angle
+            + match rotation {
+                Rotation::None => 0.0,
+                Rotation::Clockwise90 => 90.0,
+                Rotation::Rotate180 => 180.0,
+                Rotation::CounterClockwise90 => 270.0,
+            };
+        return (rotated + angle - yaw, clamp_pitch(pitch));
+    };
+
+    // `Direction.from3DDataValue` and `from2DDataValue` index with `abs(value % length)`.
+    let value = i32::from(nbt.get(key).and_then(number_as_byte).unwrap_or(0));
+    let hanging_delta = match rotation {
+        Rotation::None => 0.0,
+        Rotation::Clockwise90 => 270.0,
+        Rotation::Rotate180 => 180.0,
+        Rotation::CounterClockwise90 => 90.0,
+    };
+    // `Direction.get2DDataValue`: south 0, west 1, north 2, east 3.
+    let horizontal = if three_d {
+        // `Direction.BY_3D_DATA`: down, up, north, south, west, east.
+        let direction = (value % 6).abs();
+        match direction {
+            2 => 2,
+            3 => 0,
+            4 => 1,
+            5 => 3,
+            _ => {
+                // `ItemFrame.setDirection` sets yaw 0 for a frame on a floor or a ceiling, and
+                // the pitch `-90 * step`; the rotation keeps the facing.
+                nbt.put_byte(key, direction as i8);
+                let frame_pitch = if direction == 0 { 90.0 } else { -90.0 };
+                return (hanging_delta, frame_pitch);
+            }
+        }
+    } else {
+        (value % 4).abs()
+    };
+    let turned = match rotation {
+        Rotation::None => horizontal,
+        Rotation::Clockwise90 => (horizontal + 1) % 4,
+        Rotation::Rotate180 => (horizontal + 2) % 4,
+        Rotation::CounterClockwise90 => (horizontal + 3) % 4,
+    };
+    let stored = if three_d {
+        [3, 4, 2, 5][turned as usize]
+    } else {
+        turned as i8
+    };
+    nbt.put_byte(key, stored);
+    let set_yaw = turned as f32 * 90.0;
+    let angle = wrap_degrees(set_yaw);
+    let pitch = if three_d { 0.0 } else { clamp_pitch(pitch) };
+    (angle + hanging_delta + angle - set_yaw, pitch)
 }
 
 /// Returns the block entity ID for blocks that require one, or None if not needed.

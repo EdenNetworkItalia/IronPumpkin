@@ -97,14 +97,7 @@ impl CommandExecutor for SetBoolExecutor {
         });
 
         if self.0 == GameRule::SpectatorsGenerateChunks {
-            let server = context.server();
-            for world in server.worlds.load().iter() {
-                for player in world.players.load().iter() {
-                    if player.is_spectator() {
-                        player.update_chunk_tickets_for_gamemode();
-                    }
-                }
-            }
+            crate::world::chunker::update_spectator_tickets(context.server());
         }
 
         let value_component = TextComponent::text(arg_value.to_string());

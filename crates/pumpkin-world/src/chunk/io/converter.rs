@@ -502,6 +502,7 @@ mod tests {
             custom_data: Mutex::new(NbtCompound::default()),
             attachments: crate::attachments::Attachments::default(),
             structures: NbtCompound::default(),
+            post_processing: Mutex::default(),
             preserved_tags: Mutex::new(NbtCompound::default()),
             structure_spawn_bounds: std::sync::OnceLock::new(),
         };

@@ -292,6 +292,7 @@ impl Chunk {
                 custom_data: Mutex::new(NbtCompound::new()),
                 attachments: crate::attachments::Attachments::default(),
                 structures: NbtCompound::new(),
+                post_processing: Mutex::default(),
                 preserved_tags: Mutex::new(NbtCompound::new()),
                 structure_spawn_bounds: std::sync::OnceLock::new(),
             })),
@@ -365,7 +366,7 @@ impl Chunk {
             x: proto_chunk.x,
             z: proto_chunk.z,
             dirty: AtomicBool::new(true),
-            block_ticks: ChunkTickScheduler::default(),
+            block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
@@ -375,6 +376,7 @@ impl Chunk {
             custom_data: Mutex::new(proto_chunk.custom_data),
             attachments: proto_chunk.attachments,
             structures,
+            post_processing: Mutex::new(proto_chunk.post_processing),
             preserved_tags: Mutex::new(NbtCompound::new()),
             structure_spawn_bounds,
         };
@@ -385,7 +387,58 @@ impl Chunk {
 
 #[cfg(test)]
 mod tests {
-    use super::StagedChunkEnum;
+    use super::{Chunk, StagedChunkEnum};
+    use crate::generation::generator::GeneratorInit;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, dimension::Dimension, fluid::Fluid};
+    use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn generation_ticks_move_into_the_full_chunk() {
+        // Vanilla `LevelChunk(ServerLevel, ProtoChunk, ...)` takes the block and fluid ticks of
+        // the proto chunk.
+        let world_gen = crate::generation::generator::WorldGenerator::Noise(Box::new(
+            crate::generation::generator::VanillaGenerator::new(
+                pumpkin_util::world_seed::Seed(42),
+                Dimension::OVERWORLD,
+            ),
+        ));
+        let mut proto = crate::ProtoChunk::new(0, 0, &world_gen);
+        proto.schedule_block_tick(1, 64, 2, &Block::CAVE_AIR);
+        proto.schedule_block_tick(1, 64, 2, &Block::CAVE_AIR);
+        proto.schedule_fluid_tick(3, 65, 4, &Fluid::WATER);
+        proto.mark_pos_for_post_processing(5, -60, 6);
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(data) = chunk else {
+            unreachable!()
+        };
+        let block_ticks = data.block_ticks.to_vec();
+        assert_eq!(
+            block_ticks.len(),
+            1,
+            "the full chunk keeps one tick per position"
+        );
+        assert_eq!(block_ticks[0].position, BlockPos::new(1, 64, 2));
+        assert_eq!(block_ticks[0].value.id, Block::CAVE_AIR.id);
+        let fluid_ticks = data.fluid_ticks.to_vec();
+        assert_eq!(fluid_ticks.len(), 1);
+        assert_eq!(fluid_ticks[0].position, BlockPos::new(3, 65, 4));
+        // Vanilla `LevelChunk(ServerLevel, ProtoChunk, ...)` takes the post-processing marks,
+        // and a proto chunk read back from the chunk data keeps them.
+        let marks: Vec<_> = data
+            .post_processing
+            .lock()
+            .unwrap()
+            .positions(0, 0, -4)
+            .collect();
+        assert_eq!(marks, [BlockPos::new(5, -60, 6)]);
+        let resumed = crate::ProtoChunk::from_chunk_data(&data, &world_gen);
+        assert_eq!(
+            resumed.post_processing,
+            *data.post_processing.lock().unwrap()
+        );
+    }
 
     #[test]
     fn surface_reads_neighbor_biomes_without_owning_neighbors() {
