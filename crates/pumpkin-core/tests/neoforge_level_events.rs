@@ -1328,7 +1328,7 @@ crop_pre_tests!(
     PreCase {
         slot: 110,
         setup: |pos| plant_at(pos, &Block::SAND, &Block::CACTUS),
-        pre_at: same_pos,
+        pre_at: |pos| pos.up(),
         post_at: same_pos,
     }
 );
@@ -1350,7 +1350,7 @@ crop_pre_tests!(
     PreCase {
         slot: 112,
         setup: |pos| plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER),
-        pre_at: same_pos,
+        pre_at: |pos| pos.up(),
         post_at: same_pos,
     }
 );
@@ -2342,6 +2342,28 @@ fn cancel_level_event_potential_spawns() {
         natural_spawner::get_random_spawn_mob_at(&support::world(), &MobCategory::MONSTER, &pos);
 
     assert!(spawner.is_none());
+}
+
+/// `CactusBlock.randomTick` of `NeoForge` posts `CropGrowEvent.Pre` with `above`.
+#[test]
+fn cactus_pre_carries_the_block_above() {
+    let _serial = support::serial();
+    let pos = spot(130);
+    plant_at(pos, &Block::SAND, &Block::CACTUS);
+    let (pre, _post) = crop_pre_watch(pos.up(), pos, CropGrowResult::Default);
+    random_tick_at(pos);
+    assert_eq!(entries(&pre).len(), 1);
+}
+
+/// `ChorusFlowerBlock.randomTick` of `NeoForge` posts `CropGrowEvent.Pre` with `above`.
+#[test]
+fn chorus_flower_pre_carries_the_block_above() {
+    let _serial = support::serial();
+    let pos = spot(131);
+    plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER);
+    let (pre, _post) = crop_pre_watch(pos.up(), pos, CropGrowResult::Default);
+    random_tick_at(pos);
+    assert_eq!(entries(&pre).len(), 1);
 }
 
 /// `NeoForge` posts the bamboo `Pre` only below the height of 16.

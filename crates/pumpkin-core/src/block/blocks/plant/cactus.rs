@@ -40,7 +40,7 @@ impl BlockBehaviour for CactusBlock {
 
             if !crate::plugin::level_events::crop_can_grow(
                 args.world,
-                args.position,
+                &block_up,
                 state.id,
                 || true,
             ) {

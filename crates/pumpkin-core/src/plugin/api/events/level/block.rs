@@ -73,8 +73,10 @@ pub enum CropGrowResult {
 /// a nether wart, a growing plant head (kelp, weeping, twisting and cave vines), a cactus, a
 /// bamboo, a chorus flower and a cocoa pod. It fires in each tick where the block can grow,
 /// before the growth roll. A block that has no roll in vanilla grows on `Grow` and on
-/// `Default`. `pos` and `state` are those of the block that grows; a growing plant head gives
-/// the block that it grows into and its own state. `result` is settable.
+/// `Default`. `state` is the state of the plant. `pos` is the plant, except for a growing plant
+/// head, a cactus and a chorus flower: the head gives the block that it grows into, the other two
+/// the block above them (`canCropGrow(level, above, state, true)` in `NeoForge`). `result` is
+/// settable.
 #[derive(Event, Clone)]
 pub struct CropGrowEventPre {
     pub world: Arc<World>,
