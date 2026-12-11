@@ -355,9 +355,11 @@ impl EntityBase for ArmorStandEntity {
             return false;
         }
 
+        // `ArmorStand.kill(level, source.getEntity())`: the causing entity only. A direct entity
+        // without an owner leaves the stand as the cause of `entity_die`.
         let attacker = cause.or(source);
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY) {
-            entity.kill_and_emit_die(attacker);
+            entity.kill_and_emit_die(cause);
             return false;
         }
 
@@ -368,7 +370,7 @@ impl EntityBase for ArmorStandEntity {
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
             Self::on_break(entity);
-            entity.kill_and_emit_die(attacker);
+            entity.kill_and_emit_die(cause);
             return false;
         }
 
@@ -394,7 +396,7 @@ impl EntityBase for ArmorStandEntity {
                 return false;
             } else if player.is_creative() {
                 Self::spawn_break_particles(entity);
-                entity.kill_and_emit_die(Some(attacker));
+                entity.kill_and_emit_die(cause);
                 return true;
             }
         }
@@ -421,7 +423,7 @@ impl EntityBase for ArmorStandEntity {
                 &entity.block_pos.load().to_f64(),
             );
             self.break_and_drop_items();
-            entity.kill_and_emit_die(attacker);
+            entity.kill_and_emit_die(cause);
         }
 
         true

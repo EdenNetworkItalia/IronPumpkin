@@ -684,3 +684,119 @@ fn a_copper_golem_that_closes_a_chest_is_the_cause_of_container_close() {
         [("container_close".to_owned(), Some(golem_id), None)]
     );
 }
+
+/// The item entities within three blocks of `x`.
+fn items_near(world: &World, x: f64) -> usize {
+    world
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| {
+            entity.get_entity().entity_type == &EntityType::ITEM
+                && (entity.get_entity().pos.load().x - x).abs() < 3.0
+        })
+        .count()
+}
+
+/// The number of item entities near `x` each time `entity_die` fires at `x`.
+fn items_when_it_dies(x: f64) -> Arc<Mutex<Vec<usize>>> {
+    let counts: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let record = counts.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<GenericGameEvent, _>(
+            Arc::new(Blocking(
+                move |event: &mut GenericGameEvent| {
+                    if event.event_key() == "entity_die" && event.position().x == x {
+                        record.lock().unwrap().push(items_near(&event.world, x));
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+    counts
+}
+
+/// `ArmorStand.hurtServer` kills with `source.getEntity()`, the causing entity. A direct entity
+/// without an owner (an arrow nobody shot) leaves it null, so the cause is the stand itself.
+#[test]
+fn an_armor_stand_killed_by_an_ownerless_direct_entity_is_its_own_cause() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_400.0;
+    let stand = spawn(
+        &world,
+        &EntityType::ARMOR_STAND,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let stand_id = stand.get_entity().entity_id;
+    let arrow = spawn(
+        &world,
+        &EntityType::ARROW,
+        Vector3::new(x + 5.0, 100.0, 0.5),
+    );
+    let seen = watch(x);
+
+    stand.damage_with_context(
+        stand.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        Some(arrow.as_ref()),
+        None,
+    );
+    assert!(stand.get_entity().is_removed());
+
+    assert_eq!(deaths(&seen), [Some(stand_id)]);
+}
+
+/// `BlockAttachedEntity.hurtServer` kills with `source.getEntity()` (the causing entity only),
+/// and `kill` emits `entity_die` before `dropItem`: the item frame and the painting have no item
+/// entity yet when the event fires.
+#[test]
+fn a_block_attached_entity_emits_entity_die_with_its_own_cause_before_its_drop() {
+    let _serial = support::serial();
+    let world = support::world();
+    for (index, entity_type) in [&EntityType::ITEM_FRAME, &EntityType::PAINTING]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 34_450.0 + 20.0 * index as f64;
+        place(&world, BlockPos::new(x as i32, 99, 0), &Block::STONE);
+        let entity = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        let id = entity.get_entity().entity_id;
+        let arrow = spawn(
+            &world,
+            &EntityType::ARROW,
+            Vector3::new(x + 8.0, 100.0, 0.5),
+        );
+        let seen = watch(x);
+        let items = items_when_it_dies(x);
+
+        entity.damage_with_context(
+            entity.as_ref(),
+            1.0,
+            DamageType::GENERIC_KILL,
+            None,
+            Some(arrow.as_ref()),
+            None,
+        );
+        assert!(entity.get_entity().is_removed());
+
+        let name = entity_type.resource_name;
+        assert_eq!(
+            deaths(&seen),
+            [Some(id)],
+            "{name}: an arrow without an owner is no cause"
+        );
+        assert_eq!(
+            *items.lock().unwrap(),
+            [0],
+            "{name}: the event precedes the drop"
+        );
+        assert!(items_near(&world, x) > 0, "{name}: the drop followed");
+    }
+}

@@ -425,8 +425,9 @@ impl EntityBase for ItemFrameEntity {
             {
                 return false;
             }
+            // `BlockAttachedEntity.hurtServer` kills first, then drops.
+            self.entity.kill_and_emit_die(cause);
             self.drop_item(source, true);
-            self.entity.kill_and_emit_die(cause.or(source));
             return true;
         }
 
@@ -442,9 +443,9 @@ impl EntityBase for ItemFrameEntity {
             self.drop_item(source, false);
             self.entity.play_sound(self.get_remove_item_sound());
         } else {
+            self.entity.kill_and_emit_die(cause);
             self.drop_item(source, true);
             self.entity.play_sound(self.get_break_sound());
-            self.entity.kill_and_emit_die(cause.or(source));
         }
         true
     }
