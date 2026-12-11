@@ -21,6 +21,10 @@ use pumpkin_core::{
     block::blocks::redstone::sculk_sensor::SculkSensorBlock,
     entity::passive::copper_golem::CopperGolemEntity,
     entity::{EntityBase, r#type::from_type},
+    entity::{
+        ai::goal::{Goal, eat_grass::EatGrassGoal},
+        passive::{tamable::TamableAnimal, wolf::WolfEntity},
+    },
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         world::{GenericGameEvent, PlayLevelSoundEventAtPosition},
@@ -855,4 +859,50 @@ fn a_broken_leash_knot_emits_entity_die_with_the_attacker_or_itself() {
     );
     assert!(knot.get_entity().is_removed());
     assert_eq!(deaths(&seen), [Some(knot_id)]);
+}
+
+/// A sheep that eats grass emits `eat` with itself as the cause (`EatBlockGoal` -> `Mob.ate`).
+#[test]
+fn a_sheep_that_eats_grass_emits_eat() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_900.0;
+    place(&world, BlockPos::new(34_900, 99, 0), &Block::GRASS_BLOCK);
+    let sheep = spawn(&world, &EntityType::SHEEP, Vector3::new(x, 100.0, 0.5));
+    let id = sheep.get_entity().entity_id;
+    let mob = sheep.get_mob().unwrap();
+    let seen = watch(x);
+
+    let mut goal = EatGrassGoal::default();
+    goal.start(mob);
+    for _ in 0..60 {
+        goal.tick(mob);
+    }
+
+    let eaten: Vec<_> = taken(&seen)
+        .into_iter()
+        .filter(|(event, ..)| event == "eat")
+        .collect();
+    assert_eq!(eaten, [("eat".to_owned(), Some(id), None)]);
+}
+
+/// `NeoForge` adds `EAT` to `TamableAnimal.feed`.
+#[test]
+fn feeding_a_tameable_animal_emits_eat() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_950.0;
+    let wolf = spawn(&world, &EntityType::WOLF, Vector3::new(x, 100.0, 0.5));
+    let id = wolf.get_entity().entity_id;
+    let player = support::player("WolfFeeder");
+    let wolf_entity = wolf.cast_any().downcast_ref::<WolfEntity>().unwrap();
+    let seen = watch(x);
+
+    wolf_entity.feed(&player, &mut ItemStack::new(1, &Item::BEEF), 1.0, 1.0);
+
+    let eaten: Vec<_> = taken(&seen)
+        .into_iter()
+        .filter(|(event, ..)| event == "eat")
+        .collect();
+    assert_eq!(eaten, [("eat".to_owned(), Some(id), None)]);
 }
