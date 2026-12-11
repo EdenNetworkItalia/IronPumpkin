@@ -113,9 +113,14 @@ impl BlockBehaviour for BambooBlock {
         let state_id = args.world.get_block_state_id(args.position);
         let props = BambooLikeProperties::from_state_id(state_id);
         if props.stage == 0
-            && rand::rng().random_range(0..3) == 0
             && args.world.get_block_state(&args.position.up()).is_air()
             && args.world.get_raw_brightness(&args.position.up(), 0) >= 9
+            && crate::plugin::level_events::crop_can_grow(
+                args.world,
+                args.position,
+                state_id,
+                || rand::rng().random_range(0..3) == 0,
+            )
             && update_leaves_and_grow(args.world, args.position)
         {
             crate::plugin::level_events::crop_grow_post(args.world, args.position, state_id);

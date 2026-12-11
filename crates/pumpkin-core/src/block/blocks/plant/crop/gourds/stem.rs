@@ -112,8 +112,10 @@ impl BlockBehaviour for StemBlock {
         }
 
         let f: f32 = get_available_moisture(args.world, args.position, args.block);
-        if rand::rng().random_range(0..=(25.0 / f).floor() as i32) == 0 {
-            let (block, state) = args.world.get_block_and_state_id(args.position);
+        let (block, state) = args.world.get_block_and_state_id(args.position);
+        if crate::plugin::level_events::crop_can_grow(args.world, args.position, state, || {
+            rand::rng().random_range(0..=(25.0 / f).floor() as i32) == 0
+        }) {
             let props = StemProperties::from_state_id(state);
             let age = i32::from(props.age);
             if age < 7 {

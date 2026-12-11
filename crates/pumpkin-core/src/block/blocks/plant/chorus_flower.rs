@@ -75,7 +75,14 @@ impl BlockBehaviour for ChorusFlowerBlock {
             let state_id = args.world.get_block_state_id(args.position);
             let state_props = ChorusFlowerLikeProperties::from_state_id(state_id);
             let current_age = state_props.age;
-            if current_age < DEAD_AGE {
+            if current_age < DEAD_AGE
+                && crate::plugin::level_events::crop_can_grow(
+                    args.world,
+                    args.position,
+                    state_id,
+                    || true,
+                )
+            {
                 let mut grow_upwards = false;
                 let mut pillar_on_support_block = false;
                 let below_pos = args.position.down();

@@ -2077,6 +2077,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         get_explosion_event_start,
         set_explosion_event_start
     );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::CropGrowEventPre,
+        get_crop_grow_event_pre,
+        set_crop_grow_event_pre
+    );
 }
 
 pub struct WasmPluginEventHandler {

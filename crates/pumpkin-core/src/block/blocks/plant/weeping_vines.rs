@@ -72,21 +72,27 @@ impl BlockBehaviour for WeepingVinesBlock {
         if args.block == &Block::WEEPING_VINES {
             let state_id = args.world.get_block_state_id(args.position);
             let mut props = WeepingVinesProperties::from_state_id(state_id);
-            if props.age < 25 && rand::rng().random::<f64>() < 0.1 {
-                let growth_pos = args.position.down();
-                if args.world.get_block_state(&growth_pos).is_air() {
-                    props.age += 1;
-                    args.world.set_block_state(
-                        &growth_pos,
-                        props.to_state_id(&Block::WEEPING_VINES),
-                        BlockFlags::NOTIFY_ALL,
-                    );
-                    crate::plugin::level_events::crop_grow_post(
-                        args.world,
-                        &growth_pos,
-                        args.world.get_block_state_id(&growth_pos),
-                    );
-                }
+            let growth_pos = args.position.down();
+            if props.age < 25
+                && crate::plugin::level_events::crop_can_grow(
+                    args.world,
+                    &growth_pos,
+                    state_id,
+                    || rand::rng().random::<f64>() < 0.1,
+                )
+                && args.world.get_block_state(&growth_pos).is_air()
+            {
+                props.age += 1;
+                args.world.set_block_state(
+                    &growth_pos,
+                    props.to_state_id(&Block::WEEPING_VINES),
+                    BlockFlags::NOTIFY_ALL,
+                );
+                crate::plugin::level_events::crop_grow_post(
+                    args.world,
+                    &growth_pos,
+                    args.world.get_block_state_id(&growth_pos),
+                );
             }
         }
     }

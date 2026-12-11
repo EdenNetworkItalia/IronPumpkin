@@ -162,9 +162,7 @@ impl BlockBehaviour for SweetBerryBushBlock {
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
-        if rand::rng().random_range(0..5) == 0 {
-            <Self as CropBlockBase>::random_tick(self, args.world, args.position);
-        }
+        <Self as CropBlockBase>::random_tick(self, args.world, args.position);
     }
 }
 
@@ -209,7 +207,12 @@ impl CropBlockBase for SweetBerryBushBlock {
     fn random_tick(&self, world: &Arc<World>, pos: &BlockPos) {
         let (block, state) = world.get_block_and_state_id(pos);
         let age = self.get_age(state, block);
-        if age < self.max_age() && world.get_raw_brightness(&pos.up(), 0) >= MIN_GROWTH_LIGHT {
+        if age < self.max_age()
+            && world.get_raw_brightness(&pos.up(), 0) >= MIN_GROWTH_LIGHT
+            && crate::plugin::level_events::crop_can_grow(world, pos, state, || {
+                rand::rng().random_range(0..5) == 0
+            })
+        {
             world.set_block_state(
                 pos,
                 self.state_with_age(block, state, age + 1),

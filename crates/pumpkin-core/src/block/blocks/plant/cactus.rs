@@ -38,6 +38,15 @@ impl BlockBehaviour for CactusBlock {
                 }
             }
 
+            if !crate::plugin::level_events::crop_can_grow(
+                args.world,
+                args.position,
+                state.id,
+                || true,
+            ) {
+                return;
+            }
+
             if age == 8 && can_place_at(args.world.as_ref(), &block_up) {
                 let d = if i >= 3 { 0.25 } else { 0.1 };
                 if rand::rng().random_range(0.0..1.0) <= d {

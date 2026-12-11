@@ -1040,4 +1040,21 @@ interface neoforge-events {
         source-entity-id: s32,
         cancelled: bool,
     }
+
+    /// NeoForge `CropGrowEvent.Pre.Result`: grow without the roll, keep the vanilla roll, or do
+    /// not grow.
+    enum crop-grow-result {
+        grow,
+        default,
+        do-not-grow,
+    }
+
+    /// NeoForge `CropGrowEvent.Pre`: a plant is about to roll its growth in a random tick.
+    /// Settable: `result`.
+    record crop-grow-event-pre-data {
+        target-world: %world,
+        block-pos: block-pos,
+        state-id: u16,
+        %result: crop-grow-result,
+    }
 }

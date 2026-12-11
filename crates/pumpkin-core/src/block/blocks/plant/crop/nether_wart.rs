@@ -73,7 +73,11 @@ impl CropBlockBase for NetherWartBlock {
     fn random_tick(&self, world: &Arc<World>, pos: &BlockPos) {
         let (block, state) = world.get_block_and_state_id(pos);
         let age = self.get_age(state, block);
-        if age < self.max_age() && rand::rng().random_range(0..10) == 0 {
+        if age < self.max_age()
+            && crate::plugin::level_events::crop_can_grow(world, pos, state, || {
+                rand::rng().random_range(0..10) == 0
+            })
+        {
             let grown = self.state_with_age(block, state, age + 1);
             world.set_block_state(pos, grown, BlockFlags::NOTIFY_LISTENERS);
             // `NetherWartBlock.randomTick` reassigns `state` before it posts, so the event

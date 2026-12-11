@@ -341,6 +341,7 @@ event_kinds! {
         EnchantedEntityLootEventData => EnchantedEntityLoot, get_enchanted_entity_loot, set_enchanted_entity_loot;
         PlayerBrewedPotionEventData => PlayerBrewedPotion, get_player_brewed_potion, set_player_brewed_potion;
         ExplosionEventStartData => ExplosionEventStart, get_explosion_event_start, set_explosion_event_start;
+        CropGrowEventPreData => CropGrowEventPre, get_crop_grow_event_pre, set_crop_grow_event_pre;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;

@@ -54,11 +54,52 @@ impl BlockEventEntityPlaceEvent {
     }
 }
 
+/// The result of [`CropGrowEventPre`], as `CropGrowEvent.Pre.Result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CropGrowResult {
+    /// The plant grows without the growth roll.
+    Grow,
+    /// The vanilla growth roll decides.
+    #[default]
+    Default,
+    /// The plant does not grow in this tick.
+    DoNotGrow,
+}
+
+/// A plant is about to roll its growth in a random tick.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.level.block.CropGrowEvent.Pre`, fired by
+/// `CommonHooks.canCropGrow` in the random tick of a crop, a stem, a sweet berry bush, sugar cane,
+/// a nether wart, a growing plant head (kelp, weeping, twisting and cave vines), a cactus, a
+/// bamboo, a chorus flower and a cocoa pod. It fires in each tick where the block can grow,
+/// before the growth roll. A block that has no roll in vanilla grows on `Grow` and on
+/// `Default`. `pos` and `state` are those of the block that grows; a growing plant head gives
+/// the block that it grows into and its own state. `result` is settable.
+#[derive(Event, Clone)]
+pub struct CropGrowEventPre {
+    pub world: Arc<World>,
+    pub pos: BlockPos,
+    pub state: &'static BlockState,
+    pub result: CropGrowResult,
+}
+
+impl CropGrowEventPre {
+    #[must_use]
+    pub const fn new(world: Arc<World>, pos: BlockPos, state: &'static BlockState) -> Self {
+        Self {
+            world,
+            pos,
+            state,
+            result: CropGrowResult::Default,
+        }
+    }
+}
+
 /// A crop grew one age in its random tick.
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.level.block.CropGrowEvent.Post`, fired by
 /// `CommonHooks.fireCropGrowPost` in `CropBlock.randomTick` after the block changed. It fires
-/// where `CropGrowEvent.Pre` (`BlockGrowEvent`) fires: the crops of `CropBlockBase`.
+/// in the same blocks as [`CropGrowEventPre`].
 #[derive(Event, Clone)]
 pub struct CropGrowEventPost {
     pub world: Arc<World>,

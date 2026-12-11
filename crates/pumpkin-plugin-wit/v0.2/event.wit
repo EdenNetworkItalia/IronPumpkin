@@ -79,7 +79,7 @@ interface event {
         item-attribute-modifier-event-data, item-stacked-on-other-event-data,
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
-        explosion-event-start-data,
+        explosion-event-start-data, crop-grow-event-pre-data,
     };
 
     variant serverbound-packet {
@@ -2559,6 +2559,7 @@ interface event {
         enchanted-entity-loot,
         player-brewed-potion,
         explosion-event-start,
+        crop-grow-event-pre,
     }
 
     resource event {
@@ -3670,5 +3671,8 @@ interface event {
 
         get-explosion-event-start: func() -> result<explosion-event-start-data>;
         set-explosion-event-start: func(data: explosion-event-start-data) -> result;
+
+        get-crop-grow-event-pre: func() -> result<crop-grow-event-pre-data>;
+        set-crop-grow-event-pre: func(data: crop-grow-event-pre-data) -> result;
     }
 }

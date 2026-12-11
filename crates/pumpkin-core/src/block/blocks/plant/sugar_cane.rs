@@ -30,6 +30,14 @@ impl BlockBehaviour for SugarCaneBlock {
         {
             let state_id = args.world.get_block_state(args.position).id;
             let age = CactusLikeProperties::from_state_id(state_id).age;
+            if !crate::plugin::level_events::crop_can_grow(
+                args.world,
+                args.position,
+                state_id,
+                || true,
+            ) {
+                return;
+            }
             if age == 15 {
                 args.world.set_block_state(
                     &args.position.up(),

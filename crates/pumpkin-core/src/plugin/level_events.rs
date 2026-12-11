@@ -29,10 +29,11 @@ use crate::plugin::api::events::{
     },
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
-        CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
-        LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
-        PlayerTickEventPost, PlayerTickEventPre,
+        CreateFluidSourceEvent, CropGrowEventPost, CropGrowEventPre, CropGrowResult,
+        EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart,
+        ExplosionKnockbackEvent, GameRuleChangedEvent, LevelEventPotentialSpawns,
+        NoteBlockEventChange, PistonEventPost, PistonMoveType, PlayerTickEventPost,
+        PlayerTickEventPre,
     },
     world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
 };
@@ -328,6 +329,31 @@ pub fn player_tick_pre(player: &Player, handlers: TickEventHandlers) {
 pub fn player_tick_post(player: &Player, handlers: TickEventHandlers) {
     if handlers.player_post {
         player_events::fire(player, PlayerTickEventPost::new);
+    }
+}
+
+/// Fires `CropGrowEventPre` for the plant at `pos` with `state`, before its growth roll. Returns
+/// whether the plant grows: `Grow` and `DoNotGrow` decide, `Default` gives `roll()`, which runs
+/// only then.
+pub fn crop_can_grow(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: BlockStateId,
+    roll: impl FnOnce() -> bool,
+) -> bool {
+    let result = world
+        .server
+        .upgrade()
+        .and_then(|server| {
+            server.plugin_manager.fire_blocking_with(&server, || {
+                CropGrowEventPre::new(world.clone(), *pos, BlockState::from_id(state))
+            })
+        })
+        .map_or(CropGrowResult::Default, |event| event.result);
+    match result {
+        CropGrowResult::Grow => true,
+        CropGrowResult::DoNotGrow => false,
+        CropGrowResult::Default => roll(),
     }
 }
 
