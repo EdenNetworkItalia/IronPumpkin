@@ -653,7 +653,14 @@ impl World {
                 .keys()
                 .copied(),
         );
-        // Lock order: `chunk_loading`, then the tracker, then the ticking sets.
+        // Lock order: `full_entity_chunks`, then `chunk_loading`, then the tracker, then the
+        // ticking sets. `full_entity_chunks` stays held until the full chunk watchers are
+        // updated, so concurrent updates apply their snapshots in order. No site takes
+        // `full_entity_chunks` under `chunk_loading` or under a player's `held_chunk_ticket`.
+        let mut full_chunks = self
+            .full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut loading = self
             .level
             .chunk_loading
@@ -820,6 +827,9 @@ impl World {
             .collect();
         // Plugin events fire below: a listener may change a ticket.
         drop(loading);
+        let (unloaded_entities, loaded_entities) =
+            self.update_full_chunk_watchers(&mut full_chunks, full_changes);
+        drop(full_chunks);
         let spawnable_chunks = self.count_natural_spawn_chunks(
             players
                 .iter()
@@ -835,7 +845,7 @@ impl World {
         if !changes.is_empty() {
             crate::plugin::level_events::chunk_changes(self, &changes);
         }
-        self.update_full_chunk_entities(full_changes);
+        self.update_full_chunk_entities(unloaded_entities, loaded_entities);
 
         let full_entity_chunks = self
             .full_entity_chunks
@@ -5708,39 +5718,48 @@ impl World {
     /// disk at a border level. `changes` gives each chunk whose state may have changed in a batch
     /// with its state after the batch: a chunk can load and unload in one batch, so the watcher
     /// follows the state, not the events.
-    fn update_full_chunk_entities(self: &Arc<Self>, changes: Vec<(Vector2<i32>, bool)>) {
+    ///
+    /// Runs under the lock of `full_entity_chunks`, so the batches apply in order. Returns the
+    /// chunks whose entities unload and the chunks whose entities load.
+    fn update_full_chunk_watchers(
+        &self,
+        watched: &mut FxHashSet<Vector2<i32>>,
+        changes: Vec<(Vector2<i32>, bool)>,
+    ) -> (Vec<Vector2<i32>>, Vec<Vector2<i32>>) {
         let mut loaded = Vec::new();
         let mut unloaded = Vec::new();
-        {
-            let mut watched = self
-                .full_entity_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (pos, full) in changes {
-                if full {
-                    if watched.insert(pos) {
-                        loaded.push(pos);
-                    }
-                } else if watched.remove(&pos) {
-                    unloaded.push(pos);
+        for (pos, full) in changes {
+            if full {
+                if watched.insert(pos) {
+                    loaded.push(pos);
                 }
+            } else if watched.remove(&pos) {
+                unloaded.push(pos);
             }
         }
+        let chunks_to_clean = self.level.mark_chunks_as_not_watched(&unloaded);
+        self.level.mark_chunks_as_newly_watched(&loaded);
+        (chunks_to_clean, loaded)
+    }
+
+    /// Unloads and loads the entities of the chunks that [`Self::update_full_chunk_watchers`]
+    /// returned.
+    fn update_full_chunk_entities(
+        self: &Arc<Self>,
+        chunks_to_clean: Vec<Vector2<i32>>,
+        loaded: Vec<Vector2<i32>>,
+    ) {
         // The tasks run on the level: a world without a server (unit tests) loads entities too.
-        if !unloaded.is_empty() {
-            let chunks_to_clean = self.level.mark_chunks_as_not_watched(&unloaded);
-            if !chunks_to_clean.is_empty() {
-                let world = self.clone();
-                self.level.spawn_task(async move {
-                    world.remove_entities_in_chunks(&chunks_to_clean).await;
-                    world.level.clean_entity_chunks(&chunks_to_clean);
-                });
-            }
+        if !chunks_to_clean.is_empty() {
+            let world = self.clone();
+            self.level.spawn_task(async move {
+                world.remove_entities_in_chunks(&chunks_to_clean).await;
+                world.level.clean_entity_chunks(&chunks_to_clean);
+            });
         }
         if loaded.is_empty() {
             return;
         }
-        self.level.mark_chunks_as_newly_watched(&loaded);
         let mut entity_receiver = self.level.receive_entity_chunks(loaded);
         let world = self.clone();
         self.level.spawn_task(async move {
