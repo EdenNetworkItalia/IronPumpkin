@@ -18,10 +18,11 @@ use pumpkin_core::plugin::{
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
         BlockEventFarmlandTrampleEvent, ChunkWatchEventUnWatch, CreateFluidSourceEvent,
-        CropGrowEventPost, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
-        ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
-        LevelEventCreateSpawnPosition, LevelEventPotentialSpawns, NoteBlockEventChange,
-        PistonEventPost, PistonMoveType, PlayerTickEventPost, PlayerTickEventPre,
+        CropGrowEventPost, CropGrowEventPre, CropGrowResult, EntityTickEventPost,
+        EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent,
+        GameRuleChangedEvent, LevelEventCreateSpawnPosition, LevelEventPotentialSpawns,
+        NoteBlockEventChange, PistonEventPost, PistonMoveType, PlayerTickEventPost,
+        PlayerTickEventPre,
     },
     player::{
         player_interact_event::LeftClickBlockAction,
@@ -45,15 +46,15 @@ use crate::{
     pumpkin::plugin::neoforge_events::{
         BlockEventBlockToolModificationEventData, BlockEventEntityPlaceEventData,
         BlockEventFarmlandTrampleEventData, ChunkWatchEventUnWatchData, CreateFluidSourceEventData,
-        CropGrowEventPostData, EntityTickEventPostData, EntityTickEventPreData,
-        ExplosionEventDetonateData, ExplosionEventStartData, ExplosionKnockbackEventData,
-        GameRuleChangedEventData, InteractionResult as WitInteractionResult,
-        LeftClickBlockAction as WitLeftClickBlockAction, LevelEventCreateSpawnPositionData,
-        LevelEventPotentialSpawnsData, LevelTickEventPostData, LevelTickEventPreData,
-        MobCategory as WitMobCategory, NoteBlockEventChangeData, PistonEventPostData,
-        PistonMoveType as WitPistonMoveType, PlayerTickEventPostData, PlayerTickEventPreData,
-        PotionBrewEventPostData, SpawnerData, TriState as WitTriState, UseItemOnBlockEventData,
-        UsePhase as WitUsePhase,
+        CropGrowEventPostData, CropGrowEventPreData, CropGrowResult as WitCropGrowResult,
+        EntityTickEventPostData, EntityTickEventPreData, ExplosionEventDetonateData,
+        ExplosionEventStartData, ExplosionKnockbackEventData, GameRuleChangedEventData,
+        InteractionResult as WitInteractionResult, LeftClickBlockAction as WitLeftClickBlockAction,
+        LevelEventCreateSpawnPositionData, LevelEventPotentialSpawnsData, LevelTickEventPostData,
+        LevelTickEventPreData, MobCategory as WitMobCategory, NoteBlockEventChangeData,
+        PistonEventPostData, PistonMoveType as WitPistonMoveType, PlayerTickEventPostData,
+        PlayerTickEventPreData, PotionBrewEventPostData, SpawnerData, TriState as WitTriState,
+        UseItemOnBlockEventData, UsePhase as WitUsePhase,
     },
     world::{to_wit_game_rule, to_wit_game_rule_value},
 };
@@ -371,6 +372,44 @@ impl ToFromWasmEvent for CropGrowEventPost {
 
     fn from_wasm_event(_data: CropGrowEventPostData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct CropGrowEventPost from WASM")
+    }
+}
+
+const fn to_wasm_crop_grow_result(result: CropGrowResult) -> WitCropGrowResult {
+    match result {
+        CropGrowResult::Grow => WitCropGrowResult::Grow,
+        CropGrowResult::Default => WitCropGrowResult::Default,
+        CropGrowResult::DoNotGrow => WitCropGrowResult::DoNotGrow,
+    }
+}
+
+const fn from_wasm_crop_grow_result(result: WitCropGrowResult) -> CropGrowResult {
+    match result {
+        WitCropGrowResult::Grow => CropGrowResult::Grow,
+        WitCropGrowResult::Default => CropGrowResult::Default,
+        WitCropGrowResult::DoNotGrow => CropGrowResult::DoNotGrow,
+    }
+}
+
+impl ToFromWasmEvent for CropGrowEventPre {
+    type Wit = CropGrowEventPreData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> CropGrowEventPreData {
+        CropGrowEventPreData {
+            target_world: add(state, self.world.clone()),
+            block_pos: to_wasm_block_position(self.pos),
+            state_id: self.state.id.as_u16(),
+            result: to_wasm_crop_grow_result(self.result),
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: CropGrowEventPreData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.result = from_wasm_crop_grow_result(data.result);
+    }
+
+    fn from_wasm_event(_data: CropGrowEventPreData, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct CropGrowEventPre from WASM")
     }
 }
 
@@ -831,6 +870,7 @@ neoforge_cleanup!(BlockEventBlockToolModificationEventData {
     held_item
 });
 neoforge_cleanup!(CropGrowEventPostData { target_world });
+neoforge_cleanup!(CropGrowEventPreData { target_world });
 neoforge_cleanup!(BlockEventFarmlandTrampleEventData {
     entity,
     target_world

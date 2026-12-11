@@ -69,6 +69,21 @@ pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
+/// The `pending_entity_loads` entries of one fetch that got no result yet. The drop removes
+/// them, so a fetch that is cancelled, or whose read fails without a result, ends its waiters.
+struct PendingEntityLoads<'a> {
+    loads: &'a DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>,
+    positions: FxHashSet<Vector2<i32>>,
+}
+
+impl Drop for PendingEntityLoads<'_> {
+    fn drop(&mut self) {
+        for pos in &self.positions {
+            self.loads.remove(pos);
+        }
+    }
+}
+
 /// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
 ///
 /// Key features include:
@@ -123,6 +138,9 @@ pub struct Level {
     pub autosave_ticks: u64,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
+    /// The entity chunks that a disk read fetches now, with the fetches that wait for it: one
+    /// read per chunk, so all loaders get the same chunk.
+    pending_entity_loads: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
 
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
@@ -375,6 +393,7 @@ impl Level {
             save_enabled: AtomicBool::new(true),
             autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
+            pending_entity_loads: Arc::new(DashMap::new()),
             level_channel: level_channel.clone(),
             thread_tracker,
             chunk_listener: listener.clone(),
@@ -413,6 +432,7 @@ impl Level {
     }
 
     pub fn spawn_entity_generation(self: &Arc<Self>, pos: Vector2<i32>) {
+        // A disk read of the same chunk may have finished meanwhile: keep its chunk.
         let arc_chunk = self
             .loaded_entity_chunks
             .entry(pos)
@@ -450,6 +470,12 @@ impl Level {
         } else {
             None
         }
+    }
+
+    /// Waits for the tasks of this level, also those that they spawn meanwhile.
+    pub async fn wait_for_tasks(&self) {
+        self.tasks.close();
+        self.tasks.wait().await;
     }
 
     pub async fn shutdown(&self) {
@@ -794,15 +820,31 @@ impl Level {
 
         // if the difference is too big, we can shrink the loaded chunks
         // (1024 chunks is the equivalent to a 32x32 chunks area)
-        if self.chunk_watchers.capacity() - self.chunk_watchers.len() >= 4096 {
+        // Other threads change the maps between the two reads, so `len` can pass `capacity`.
+        if self
+            .chunk_watchers
+            .capacity()
+            .saturating_sub(self.chunk_watchers.len())
+            >= 4096
+        {
             self.chunk_watchers.shrink_to_fit();
         }
 
-        if self.loaded_chunks.capacity() - self.loaded_chunks.len() >= 4096 {
+        if self
+            .loaded_chunks
+            .capacity()
+            .saturating_sub(self.loaded_chunks.len())
+            >= 4096
+        {
             self.loaded_chunks.shrink_to_fit();
         }
 
-        if self.loaded_entity_chunks.capacity() - self.loaded_entity_chunks.len() >= 4096 {
+        if self
+            .loaded_entity_chunks
+            .capacity()
+            .saturating_sub(self.loaded_entity_chunks.len())
+            >= 4096
+        {
             self.loaded_entity_chunks.shrink_to_fit();
         }
         entity_chunks_to_remove
@@ -920,10 +962,14 @@ impl Level {
             .clone()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fetch merges cached chunks, waiters of other reads and its own disk read"
+    )]
     pub fn receive_entity_chunks(
         self: &Arc<Self>,
         chunks: Vec<Vector2<i32>>,
-    ) -> Receiver<(Weak<ChunkEntityData>, bool)> {
+    ) -> Receiver<Weak<ChunkEntityData>> {
         let (sender, receiver) = mpsc::channel(64);
         let level = self.clone();
 
@@ -931,16 +977,50 @@ impl Level {
             let cancel_notifier = level.cancel_token.cancelled();
 
             let fetch_task = async {
-                let to_fetch: Vec<_> = chunks
-                    .iter()
-                    .filter(|pos| {
-                        level.loaded_entity_chunks.get(pos).is_none_or(|chunk| {
-                            let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
-                            false // Don't fetch
-                        })
-                    })
-                    .copied()
-                    .collect();
+                let mut to_fetch = Vec::new();
+                let mut pending = PendingEntityLoads {
+                    loads: &level.pending_entity_loads,
+                    positions: FxHashSet::default(),
+                };
+                for pos in chunks {
+                    let cached = level
+                        .loaded_entity_chunks
+                        .get(&pos)
+                        .map(|chunk| Arc::downgrade(chunk.value()));
+                    let cached = cached.or_else(|| match level.pending_entity_loads.entry(pos) {
+                        dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                            // Another fetch reads this chunk: wait for its result.
+                            let (tx, rx) = oneshot::channel();
+                            entry.get_mut().push(tx);
+                            let sender = sender.clone();
+                            level.spawn_task(async move {
+                                if let Ok(chunk) = rx.await {
+                                    let _ = sender.send(Arc::downgrade(&chunk)).await;
+                                }
+                            });
+                            None
+                        }
+                        dashmap::mapref::entry::Entry::Vacant(entry) => {
+                            // The read that held the entry inserts the chunk before it removes
+                            // the entry, so check again under the entry lock.
+                            let cached = level
+                                .loaded_entity_chunks
+                                .get(&pos)
+                                .map(|chunk| Arc::downgrade(chunk.value()));
+                            if cached.is_none() {
+                                entry.insert(Vec::new());
+                                pending.positions.insert(pos);
+                                to_fetch.push(pos);
+                            }
+                            cached
+                        }
+                    });
+                    // Sent with no map guard held. The channel holds 64 chunks, and the receiver
+                    // needs every one: a full chunk whose entity chunk is lost stays dormant.
+                    if let Some(chunk) = cached {
+                        let _ = sender.send(chunk).await;
+                    }
+                }
 
                 if !to_fetch.is_empty() {
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
@@ -957,24 +1037,39 @@ impl Level {
                             LoadedData::Loaded(chunk) => {
                                 let pos = Vector2::new(chunk.x, chunk.z);
                                 let chunk = level.cache_entity_chunk(pos, chunk);
-                                let _ = sender.send((Arc::downgrade(&chunk), true)).await;
+                                pending.positions.remove(&pos);
+                                if let Some((_, waiters)) = level.pending_entity_loads.remove(&pos)
+                                {
+                                    for waiter in waiters {
+                                        let _ = waiter.send(chunk.clone());
+                                    }
+                                }
+                                let _ = sender.send(Arc::downgrade(&chunk)).await;
                             }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
+                                pending.positions.remove(&pos);
+                                let waiters = level
+                                    .pending_entity_loads
+                                    .remove(&pos)
+                                    .map(|(_, waiters)| waiters)
+                                    .unwrap_or_default();
                                 match level.pending_entity_generations.entry(pos) {
                                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
                                         entry.get_mut().push(tx);
+                                        entry.get_mut().extend(waiters);
                                     }
                                     dashmap::mapref::entry::Entry::Vacant(entry) => {
-                                        entry.insert(vec![tx]);
+                                        let mut all = vec![tx];
+                                        all.extend(waiters);
+                                        entry.insert(all);
                                         level.spawn_entity_generation(pos);
                                     }
                                 }
                                 let sender_clone = sender.clone();
                                 level.spawn_task(async move {
                                     if let Ok(chunk) = rx.await {
-                                        let _ =
-                                            sender_clone.send((Arc::downgrade(&chunk), true)).await;
+                                        let _ = sender_clone.send(Arc::downgrade(&chunk)).await;
                                     }
                                 });
                             }
@@ -1317,6 +1412,88 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    /// A fetch that waits for the disk read of another fetch ends when that read is cancelled,
+    /// so `Level::shutdown` reaches the final save.
+    #[tokio::test]
+    async fn shutdown_ends_when_a_cancelled_entity_read_had_waiters() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            chunk_io_threads: 1,
+            ..LevelConfig::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        // Hold the only ChunkIO thread, so the region open of the first fetch waits.
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::spawn(crate::chunk::io::run_io(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        }));
+        while started_rx.try_recv().is_err() {
+            tokio::task::yield_now().await;
+        }
+
+        let pos = Vector2::new(0, 0);
+        let _first = level.receive_entity_chunks(vec![pos]);
+        while !level.pending_entity_loads.contains_key(&pos) {
+            tokio::task::yield_now().await;
+        }
+        let _second = level.receive_entity_chunks(vec![pos]);
+        while level
+            .pending_entity_loads
+            .get(&pos)
+            .is_none_or(|waiters| waiters.is_empty())
+        {
+            tokio::task::yield_now().await;
+        }
+
+        level.cancel_token.cancel();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let leaked = level.pending_entity_loads.contains_key(&pos);
+        release_tx.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+
+        let finished =
+            tokio::time::timeout(std::time::Duration::from_secs(10), level.shutdown()).await;
+        assert!(
+            finished.is_ok(),
+            "Level::shutdown hangs on the waiter of a cancelled read (entry leaked: {leaked})"
+        );
+    }
+
+    /// A fetch hands every cached chunk to its receiver, also past the capacity of the channel.
+    #[tokio::test]
+    async fn every_cached_entity_chunk_reaches_the_receiver() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let chunks: Vec<_> = (0..100).map(|x| Vector2::new(x, 0)).collect();
+        for &pos in &chunks {
+            level.spawn_entity_generation(pos);
+        }
+
+        let mut receiver = level.receive_entity_chunks(chunks.clone());
+        let mut received = 0;
+        while let Ok(Some(_)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), receiver.recv()).await
+        {
+            received += 1;
+        }
+        level.shutdown().await;
+        assert_eq!(received, chunks.len(), "cached entity chunks were dropped");
     }
 
     #[tokio::test]

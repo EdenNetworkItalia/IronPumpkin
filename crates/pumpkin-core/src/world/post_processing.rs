@@ -1,0 +1,464 @@
+//! Vanilla `LevelChunk.postProcessGeneration`: the updates that world generation marked in a
+//! chunk run when the chunk starts to tick.
+
+use std::sync::Arc;
+
+use pumpkin_data::{Block, fluid::Fluid};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+use pumpkin_world::{
+    chunk::{io::Dirtiable, post_processing::PostProcessing},
+    world::BlockFlags,
+};
+
+use super::World;
+use crate::block::OnScheduledTickArgs;
+
+impl World {
+    /// Runs the post-processing marks of a chunk that became block ticking, and clears them.
+    ///
+    /// Vanilla runs them before the chunk goes to the clients. Here the chunk can be on a
+    /// client already, so a changed block is sent to the clients.
+    ///
+    /// Vanilla ticks a chunk only when its neighbours are loaded. A chunk with a neighbour that
+    /// is not loaded keeps its marks and waits in `pending_post_processing`.
+    pub(super) fn post_process_generation(self: &Arc<Self>, chunk_pos: Vector2<i32>) {
+        let has_marks = self
+            .level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                !chunk
+                    .post_processing
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty()
+            })
+            .unwrap_or(false);
+        if !has_marks {
+            return;
+        }
+        let neighbours_loaded = (-1..=1).all(|dx| {
+            (-1..=1).all(|dz| {
+                self.level
+                    .is_chunk_loaded(&Vector2::new(chunk_pos.x + dx, chunk_pos.y + dz))
+            })
+        });
+        if !neighbours_loaded {
+            self.pending_post_processing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(chunk_pos);
+            return;
+        }
+        let min_section_y = self.dimension.min_y >> 4;
+        let positions: Vec<BlockPos> = self
+            .level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                chunk
+                    .post_processing
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .positions(chunk_pos.x, chunk_pos.y, min_section_y)
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.run_post_processing(&positions);
+        // Vanilla clears the marks after the run, so a save during the run keeps them.
+        self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            *chunk
+                .post_processing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = PostProcessing::default();
+            chunk.mark_dirty(true);
+        });
+    }
+
+    /// Retries the chunks of [`Self::post_process_generation`] that waited for a neighbour.
+    /// A chunk that stopped ticking keeps its marks for the next time it ticks.
+    pub(super) fn retry_post_processing(
+        self: &Arc<Self>,
+        block_ticking_chunks: &rustc_hash::FxHashSet<Vector2<i32>>,
+    ) {
+        let waiting = std::mem::take(
+            &mut *self
+                .pending_post_processing
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for chunk_pos in waiting {
+            if block_ticking_chunks.contains(&chunk_pos) && self.level.is_chunk_loaded(&chunk_pos) {
+                self.post_process_generation(chunk_pos);
+            }
+        }
+    }
+
+    /// The loop body of vanilla `postProcessGeneration` for each marked position: the fluid
+    /// tick, then the `LiquidBlock` tick or `Block.updateFromNeighbourShapes`.
+    pub(crate) fn run_post_processing(self: &Arc<Self>, positions: &[BlockPos]) {
+        // Vanilla flag 276 has no neighbour update and keeps the shape. The client update is
+        // there because the client can have the chunk already.
+        let flags = BlockFlags::NOTIFY_LISTENERS
+            | BlockFlags::UPDATE_KNOWN_SHAPE
+            | BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK;
+        for pos in positions {
+            let state_id = self.get_block_state_id(pos);
+            let fluid = Fluid::of_block_state(state_id);
+            if fluid.id != Fluid::EMPTY.id
+                && let Some(pumpkin_fluid) = self.block_registry.get_pumpkin_fluid(fluid.id)
+            {
+                pumpkin_fluid.on_scheduled_tick(self, fluid, pos);
+            }
+            // The fluid tick can change the block.
+            let state_id = self.get_block_state_id(pos);
+            let block = Block::from_state_id(state_id);
+            if block.id == Block::WATER.id || block.id == Block::LAVA.id {
+                if let Some(pumpkin_block) = self.block_registry.get_pumpkin_block(block.id) {
+                    pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
+                        world: self,
+                        block,
+                        position: pos,
+                    });
+                }
+            } else {
+                let new_state_id = self.update_from_neighbor_shapes(state_id, pos);
+                if new_state_id != state_id {
+                    self.set_block_state(pos, new_state_id, flags);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::{
+        Block, BlockStateId,
+        block_properties::{
+            HorizontalFacing, OakFenceLikeProperties, PointedDripstoneLikeProperties,
+            SpeleothemThickness, StairsShape, WhiteWoolStairsLikeProperties,
+        },
+    };
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+    use pumpkin_world::chunk::{ChunkData, post_processing::PostProcessing};
+
+    use crate::entity::ai::test_support::world;
+
+    /// Writes a block without updates, as world generation does, and marks it.
+    fn place(chunk: &ChunkData, x: i32, y: i32, z: i32, state: BlockStateId, mark: bool) {
+        chunk.set_block_absolute_y((x & 15) as usize, y, (z & 15) as usize, state);
+        if mark {
+            chunk.post_processing.lock().unwrap().mark(
+                (y >> 4) + 4,
+                24,
+                PostProcessing::pack(x, y, z),
+            );
+        }
+    }
+
+    fn stairs(facing: HorizontalFacing) -> BlockStateId {
+        let mut properties =
+            WhiteWoolStairsLikeProperties::from_state_id(Block::OAK_STAIRS.default_state.id);
+        properties.facing = facing;
+        properties.to_state_id(&Block::OAK_STAIRS)
+    }
+
+    #[tokio::test]
+    async fn saved_marks_run_when_the_chunk_starts_to_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let center = ChunkData::empty(0, 0);
+        let stone = Block::STONE.default_state.id;
+        let fence = Block::OAK_FENCE.default_state.id;
+        // A fence next to a stone block, and a fence at the chunk edge next to a stone block of
+        // the east chunk.
+        place(&center, 2, 64, 2, fence, true);
+        place(&center, 3, 64, 2, stone, false);
+        place(&center, 15, 64, 0, fence, true);
+        // Stairs facing north with stairs facing west in front: vanilla `StairBlock` gives the
+        // first one the outer left shape.
+        place(&center, 5, 64, 5, stairs(HorizontalFacing::North), true);
+        place(&center, 5, 64, 4, stairs(HorizontalFacing::West), true);
+        // Two sulfur spikes on stone, both placed as tips: the lower one becomes a frustum, as
+        // in the vanilla sulfur spring at seed 1.
+        place(&center, 10, 63, 10, stone, false);
+        place(
+            &center,
+            10,
+            64,
+            10,
+            Block::SULFUR_SPIKE.default_state.id,
+            true,
+        );
+        place(
+            &center,
+            10,
+            65,
+            10,
+            Block::SULFUR_SPIKE.default_state.id,
+            true,
+        );
+        // A poppy whose dirt the template replaced with air.
+        place(&center, 8, 65, 8, Block::POPPY.default_state.id, true);
+
+        // The marks go through the chunk NBT, as a proto chunk saved before it is full.
+        let bytes = center.internal_to_bytes();
+        let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0))?;
+        assert_eq!(
+            *loaded.post_processing.lock().unwrap(),
+            *center.post_processing.lock().unwrap()
+        );
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), std::sync::Arc::new(loaded));
+        for (x, z) in [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 1)] {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+        world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
+
+        // The east chunk is not loaded: the marks wait.
+        world.update_active_chunks();
+        assert_eq!(world.get_block_state_id(&BlockPos::new(2, 64, 2)), fence);
+
+        let east = ChunkData::empty(1, 0);
+        place(&east, 16, 64, 0, stone, false);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(1, 0), std::sync::Arc::new(east));
+        world.update_active_chunks();
+
+        let fence_at = |x, z| {
+            OakFenceLikeProperties::from_state_id(
+                world.get_block_state_id(&BlockPos::new(x, 64, z)),
+            )
+        };
+        assert!(fence_at(2, 2).east);
+        assert!(!fence_at(2, 2).west);
+        assert!(fence_at(15, 0).east);
+        let shape = |z| {
+            WhiteWoolStairsLikeProperties::from_state_id(
+                world.get_block_state_id(&BlockPos::new(5, 64, z)),
+            )
+            .shape
+        };
+        assert_eq!(shape(5), StairsShape::OuterLeft);
+        assert_eq!(shape(4), StairsShape::Straight);
+        let thickness = |y| {
+            PointedDripstoneLikeProperties::from_state_id(
+                world.get_block_state_id(&BlockPos::new(10, y, 10)),
+            )
+            .thickness
+        };
+        assert_eq!(thickness(64), SpeleothemThickness::Frustum);
+        assert_eq!(thickness(65), SpeleothemThickness::Tip);
+        assert_eq!(
+            world.get_block_state_id(&BlockPos::new(8, 65, 8)),
+            Block::AIR.default_state.id
+        );
+        let cleared = world
+            .level
+            .read_chunk_sync(&Vector2::new(0, 0), |chunk| {
+                chunk.post_processing.lock().unwrap().is_empty()
+            })
+            .unwrap();
+        assert!(cleared);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_marked_water_source_on_soul_sand_becomes_a_bubble_column()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `postProcessGeneration` runs `LiquidBlock.tick` for a liquid block, and it
+        // calls `BubbleColumnBlock.updateColumn` for a water source.
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let center = ChunkData::empty(0, 0);
+        place(&center, 4, 63, 4, Block::SOUL_SAND.default_state.id, false);
+        place(&center, 4, 64, 4, Block::WATER.default_state.id, true);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), std::sync::Arc::new(center));
+        for (x, z) in [
+            (-1, -1),
+            (-1, 0),
+            (-1, 1),
+            (0, -1),
+            (0, 1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+        ] {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+        }
+        world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
+        world.update_active_chunks();
+        let block = world.get_block(&BlockPos::new(4, 64, 4));
+        world.level.shutdown().await;
+        assert_eq!(block.id, Block::BUBBLE_COLUMN.id);
+        Ok(())
+    }
+
+    /// The world of the oracle captures: air from y 60 to 72, stone elsewhere.
+    fn cave_state(y: i32) -> BlockStateId {
+        if (60..=72).contains(&y) {
+            Block::AIR.default_state.id
+        } else {
+            Block::STONE.default_state.id
+        }
+    }
+
+    /// The blocks of an oracle capture of `pumpkin-world`: `(x, y, z, state)` per line after the
+    /// header.
+    fn oracle_blocks(data: &str) -> Vec<(i32, i32, i32, u16)> {
+        data.lines()
+            .skip(1)
+            .map(|line| {
+                let tuple = line.split("//").next().unwrap().trim();
+                let tuple = tuple
+                    .trim_end_matches(',')
+                    .trim_matches(|c| c == '(' || c == ')');
+                let values: Vec<i32> = tuple
+                    .split(',')
+                    .map(|value| value.trim().parse().unwrap())
+                    .collect();
+                (values[0], values[1], values[2], values[3] as u16)
+            })
+            .collect()
+    }
+
+    /// A chunk of the oracle world.
+    fn cave_chunk(x: i32, z: i32) -> ChunkData {
+        let chunk = ChunkData::empty(x, z);
+        for y in -64..320 {
+            let state = cave_state(y);
+            if state != Block::AIR.default_state.id {
+                for local_x in 0..16 {
+                    for local_z in 0..16 {
+                        chunk.set_block_absolute_y(local_x, y, local_z, state);
+                    }
+                }
+            }
+        }
+        chunk
+    }
+
+    /// Places the sulfur spring of `seed` in a proto chunk of the oracle world at chunk (0, 0),
+    /// and returns the full chunk.
+    fn sulfur_spring_chunk(
+        world: &std::sync::Arc<crate::world::World>,
+        seed: u64,
+    ) -> Result<std::sync::Arc<ChunkData>, Box<dyn std::error::Error>> {
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::{
+            configured_feature::ConfiguredFeature as Feature, dimension::Dimension,
+            placed_feature::PlacedFeature,
+        };
+        use pumpkin_util::random::{RandomGenerator, xoroshiro128::Xoroshiro};
+        use pumpkin_world::{
+            ProtoChunk, chunk_system::chunk_state::Chunk,
+            generation::feature::configured_features::CONFIGURED_FEATURES,
+        };
+
+        let portal = crate::world::WorldPortal(world.clone());
+        let mut proto = ProtoChunk::new(0, 0, &world.level.world_gen.load());
+        for y in -64..320 {
+            let state = cave_state(y).to_state();
+            if !state.is_air() {
+                for x in 0..16 {
+                    for z in 0..16 {
+                        proto.set_block_state(x, y, z, state);
+                    }
+                }
+            }
+        }
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed));
+        assert!(CONFIGURED_FEATURES[&Feature::SulfurSpring].generate(
+            &mut proto,
+            &portal,
+            -64,
+            384,
+            PlacedFeature::DesertWell,
+            &mut random,
+            BlockPos::new(8, 60, 8),
+        ));
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::default());
+        match chunk {
+            Chunk::Level(chunk) => Ok(chunk),
+            Chunk::Proto(_) => Err("the upgrade gave a proto chunk".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sulfur_spring_matches_vanilla_after_the_post_processing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla updates the template blocks at placement. Here the feature places them in a
+        // proto chunk, the full chunk runs the marks, and the result is the vanilla capture of
+        // `pumpkin-world` (the `sulfur_spring_matches_vanilla` oracle), with the block states.
+        for (seed, data) in [
+            (
+                1,
+                include_str!(
+                    "../../../pumpkin-world/src/generation/feature/testdata/sulfur_spring_seed_1.txt"
+                ),
+            ),
+            (
+                5,
+                include_str!(
+                    "../../../pumpkin-world/src/generation/feature/testdata/sulfur_spring_seed_5.txt"
+                ),
+            ),
+        ] {
+            let folder = tempfile::tempdir()?;
+            let world = world(&folder);
+            let center = sulfur_spring_chunk(&world, seed)?;
+            world.level.loaded_chunks.insert(Vector2::new(0, 0), center);
+            for (x, z) in [
+                (-1, -1),
+                (-1, 0),
+                (-1, 1),
+                (0, -1),
+                (0, 1),
+                (1, -1),
+                (1, 0),
+                (1, 1),
+            ] {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), std::sync::Arc::new(cave_chunk(x, z)));
+            }
+            world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
+            world.update_active_chunks();
+
+            let mut blocks = Vec::new();
+            for x in 0..16 {
+                for y in -64..320 {
+                    for z in 0..16 {
+                        let state = world.get_block_state_id(&BlockPos::new(x, y, z));
+                        if state != cave_state(y) {
+                            blocks.push((x, y, z, state.as_u16()));
+                        }
+                    }
+                }
+            }
+            world.level.shutdown().await;
+            let expected = oracle_blocks(data);
+            let extra: Vec<_> = blocks.iter().filter(|b| !expected.contains(b)).collect();
+            let missing: Vec<_> = expected.iter().filter(|b| !blocks.contains(b)).collect();
+            assert!(
+                extra.is_empty() && missing.is_empty(),
+                "seed {seed}: extra {extra:?}, missing {missing:?}"
+            );
+        }
+        Ok(())
+    }
+}

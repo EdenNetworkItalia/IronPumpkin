@@ -438,8 +438,42 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
         nbt: pumpkin_nbt::compound::NbtCompound,
     ) {
         if let Some(chunk) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) {
-            chunk.add_structure_entity(nbt);
+            chunk.add_fresh_entity(nbt);
         }
+    }
+    fn schedule_block_tick(
+        &mut self,
+        pos: &pumpkin_util::math::vector3::Vector3<i32>,
+        block: &'static pumpkin_data::Block,
+        _delay: u8,
+    ) {
+        if let Some(chunk) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) {
+            chunk.schedule_block_tick(pos.x, pos.y, pos.z, block);
+        }
+    }
+    fn schedule_fluid_tick(
+        &mut self,
+        pos: &pumpkin_util::math::vector3::Vector3<i32>,
+        fluid: &'static pumpkin_data::fluid::Fluid,
+        _delay: u8,
+    ) {
+        if let Some(chunk) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) {
+            chunk.schedule_fluid_tick(pos.x, pos.y, pos.z, fluid);
+        }
+    }
+    fn mark_pos_for_post_processing(&mut self, pos: &pumpkin_util::math::vector3::Vector3<i32>) {
+        if let Some(chunk) = self.chunks.get_mut(&(pos.x >> 4, pos.z >> 4)) {
+            chunk.mark_pos_for_post_processing(pos.x, pos.y, pos.z);
+        }
+    }
+    fn has_scheduled_block_tick(
+        &self,
+        pos: &pumpkin_util::math::vector3::Vector3<i32>,
+        block: &'static pumpkin_data::Block,
+    ) -> bool {
+        self.chunks
+            .get(&(pos.x >> 4, pos.z >> 4))
+            .is_some_and(|chunk| chunk.has_scheduled_block_tick(pos.x, pos.y, pos.z, block))
     }
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         let cx = x >> 4;

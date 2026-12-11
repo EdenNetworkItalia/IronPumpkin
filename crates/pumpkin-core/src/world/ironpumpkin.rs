@@ -5,9 +5,38 @@ use super::{
     self_and_passengers,
 };
 
+use std::cell::{Cell, RefCell};
+
 use super::sound::is_closer_than;
 
 impl World {
+    /// Runs what `set_block_state` held back for the blocks of a capture, after no handler
+    /// cancelled the placement: for each snapshot in order the `placed` callback of the block
+    /// that is there now, then the client sync, neighbour and POI updates with the flags of the
+    /// change. This is the success branch of `CommonHooks.onPlaceItemIntoWorld`:
+    /// `newBlock.onPlace(...)`, then `markAndNotifyBlock(...)`. The `SKIP_BLOCK_ADDED_CALLBACK`
+    /// flag still skips `placed`: `NeoForge` calls `onPlace` for it anyway.
+    pub fn apply_captured_block_updates(self: &Arc<Self>, snapshots: &[BlockSnapshot]) {
+        for snapshot in snapshots {
+            let current = self.get_block_state_id(&snapshot.pos);
+            let new_block = Block::from_state_id(current);
+            if !snapshot
+                .flags
+                .contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
+                && Block::from_state_id(snapshot.state) != new_block
+            {
+                self.on_block_placed(
+                    &snapshot.pos,
+                    new_block,
+                    current,
+                    snapshot.state,
+                    snapshot.flags.contains(BlockFlags::MOVED),
+                );
+            }
+            self.notify_block_state_set(&snapshot.pos, snapshot.state, current, snapshot.flags);
+        }
+    }
+
     /// Calls `f` for each player of this world, except `excluded`, who is closer than `range` to
     /// `position`.
     ///
@@ -87,10 +116,12 @@ impl World {
                 continue;
             }
 
-            // UUID-dedupes if another watcher already loaded this entity.
-            // Tracker owns pairing (spawn packets + vehicle restore).
-            self.add_entity_silent(entity.clone());
-            loaded.push(entity);
+            // UUID-dedupes if another watcher already loaded this entity. Only the entities that
+            // joined are returned, so a vehicle restore never seats a player on a copy that is
+            // not in the world. Tracker owns pairing (spawn packets + vehicle restore).
+            if self.add_entity_silent(entity.clone()) {
+                loaded.push(entity);
+            }
         }
         loaded
     }
@@ -293,5 +324,73 @@ impl World {
                 )
             })
             .is_some_and(|event| event.cancelled)
+    }
+}
+
+thread_local! {
+    static CAPTURING: Cell<bool> = const { Cell::new(false) };
+    static SNAPSHOTS: RefCell<Vec<BlockSnapshot>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A block that a capture saw changing: the state it had, and the flags of the change.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockSnapshot {
+    pub pos: BlockPos,
+    /// The state before the change.
+    pub state: BlockStateId,
+    pub flags: BlockFlags,
+}
+
+/// Records the blocks that this thread sets while it lives, as `Level.captureBlockSnapshots`
+/// does for `CommonHooks.onPlaceItemIntoWorld`.
+///
+/// While a capture lives, `World::set_block_state` writes the chunk and runs the removal side
+/// effects of the old block, but holds back the `placed` callback and the client sync, the
+/// neighbour updates and the POI update of the new block, as `LevelChunk.setBlockState` and
+/// `Level.setBlock` do. The owner of the capture runs them with
+/// [`World::apply_captured_block_updates`] when no handler cancels the placement.
+///
+/// Captures do not nest, as in `NeoForge`: `start` clears the snapshots of a capture that is
+/// open, and `finish` ends it.
+pub struct BlockCapture;
+
+impl BlockCapture {
+    /// Starts to record on this thread.
+    #[must_use]
+    pub fn start() -> Self {
+        SNAPSHOTS.with_borrow_mut(Vec::clear);
+        CAPTURING.set(true);
+        Self
+    }
+
+    /// Stops the capture and returns the changes in the order they happened.
+    #[must_use]
+    pub fn finish(self) -> Vec<BlockSnapshot> {
+        CAPTURING.set(false);
+        SNAPSHOTS.with_borrow_mut(std::mem::take)
+    }
+}
+
+impl Drop for BlockCapture {
+    fn drop(&mut self) {
+        CAPTURING.set(false);
+    }
+}
+
+impl BlockSnapshot {
+    /// Records the change of `pos` from `state`, if this thread captures. Returns whether it
+    /// did: the caller then holds back `onPlace` and the neighbour updates.
+    pub(super) fn capture(pos: &BlockPos, state: BlockStateId, flags: BlockFlags) -> bool {
+        if !CAPTURING.get() {
+            return false;
+        }
+        SNAPSHOTS.with_borrow_mut(|snapshots| {
+            snapshots.push(Self {
+                pos: *pos,
+                state,
+                flags,
+            });
+        });
+        true
     }
 }

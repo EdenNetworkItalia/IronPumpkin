@@ -323,12 +323,14 @@ fn an_overdue_scheduled_tick_runs_on_the_first_block_tick() {
 }
 
 /// The ring at the simulation distance plus one is at level 32 of the player's simulation
-/// ticket (`31 - simulation distance`): block ticking, not entity ticking.
+/// ticket (`31 - simulation distance`): block ticking, not entity ticking. The loading ticket
+/// of the player makes the chunks ticking by their loading level, too.
 #[test]
 fn the_ring_past_the_simulation_distance_of_a_player_is_block_ticking_only() {
     let _serial = support::serial();
     let world = support::world();
     let player = support::player("SimulationEdge");
+    pumpkin_core::world::chunker::update_position(&player);
     world.update_active_chunks();
     let center = player.get_entity().chunk_pos.load();
     let distance = NonZeroI32::from(
@@ -360,6 +362,7 @@ fn the_ring_past_the_simulation_distance_of_a_player_is_block_ticking_only() {
     assert!(!entity.contains(&chunk) && !block.contains(&chunk));
 
     support::RUNTIME.block_on(world.remove_player(&player, false));
+    player.clean_up_chunk_tickets();
     world.update_active_chunks();
     assert!(
         !world

@@ -81,7 +81,7 @@ interface event {
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
         explosion-event-start-data, block-event-farmland-trample-event-data,
         entity-event-entering-section-data, entity-event-entity-constructing-data,
-        level-event-create-spawn-position-data,
+        level-event-create-spawn-position-data, crop-grow-event-pre-data,
     };
 
     variant serverbound-packet {
@@ -2565,6 +2565,7 @@ interface event {
         entity-event-entering-section,
         entity-event-entity-constructing,
         level-event-create-spawn-position,
+        crop-grow-event-pre,
     }
 
     resource event {
@@ -3688,5 +3689,8 @@ interface event {
 
         get-level-event-create-spawn-position: func() -> result<level-event-create-spawn-position-data>;
         set-level-event-create-spawn-position: func(data: level-event-create-spawn-position-data) -> result;
+
+        get-crop-grow-event-pre: func() -> result<crop-grow-event-pre-data>;
+        set-crop-grow-event-pre: func(data: crop-grow-event-pre-data) -> result;
     }
 }
