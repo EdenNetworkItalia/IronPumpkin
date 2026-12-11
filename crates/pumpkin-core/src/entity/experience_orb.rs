@@ -482,6 +482,8 @@ impl EntityBase for ExperienceOrbEntity {
 
         let age = self.orb_age.fetch_add(1, Ordering::Relaxed) + 1;
         if age >= Self::LIFETIME {
+            // A late `add_award` of another island must fail and spawn an orb of its own.
+            self.count.store(0, Ordering::Release);
             entity.remove();
         }
     }

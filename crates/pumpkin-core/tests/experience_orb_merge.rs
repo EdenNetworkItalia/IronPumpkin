@@ -321,3 +321,17 @@ fn an_award_without_an_orb_to_join_spawns_an_orb() {
         .unwrap();
     assert_eq!((spawned.value(), spawned.count()), (3, 1));
 }
+
+/// An orb that runs out of its lifetime takes its awards with it, so a late `add_award` of
+/// another island fails and the award spawns an orb of its own.
+#[test]
+fn an_expired_orb_has_no_award_left_to_join() {
+    let _serial = support::serial();
+    let expiring = orb(GROUP_BASE + 7, 6000.5, 3);
+    set_age(&expiring, 5999);
+
+    tick_at(&expiring, 5);
+
+    assert!(is_gone(&expiring));
+    assert_eq!(expiring.count(), 0);
+}
