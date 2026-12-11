@@ -134,7 +134,15 @@ impl AllayEntity {
     }
 
     fn considers_item_equal(first: &ItemStack, second: &ItemStack) -> bool {
-        first.item == second.item
+        // Vanilla `isSameItem` reads an empty stack as air, whatever item is left on it.
+        let item = |stack: &ItemStack| {
+            if stack.is_empty() {
+                &pumpkin_data::item::Item::AIR
+            } else {
+                stack.item
+            }
+        };
+        item(first) == item(second)
             && first.get_data_component::<PotionContentsImpl>()
                 == second.get_data_component::<PotionContentsImpl>()
     }
