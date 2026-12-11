@@ -26,7 +26,7 @@ Path prefixes: `NF` = `target/scratch/ref/neoforge-src/net/neoforged/neoforge`,
    never matches (`recipe_loader.rs:57-60`). Only the old object form `{"tag": ..}` gives
    `Tagged`. Code read, not run.
 5. Mod game rules cannot fit the generated `GameRule` enum (section 3). The Wasm hosts transmute
-   the enum to a WIT enum by position (`crates/pumpkin-wasm-host-v0_2/src/world.rs:84-92`).
+   the enum to a WIT enum by position (`crates/pumpkin-wasm-host/src/world.rs:84-92`).
 
 ## 1. Recipes
 
@@ -79,8 +79,8 @@ The recipe book writes entries with id = position in the concatenation `static c
 cooking + dynamic` (`recipe_book_add.rs:534-640`). A `/reload` that changes the dynamic list
 shifts the ids of later entries. The `replace = true` flag on re-add resets the client list.
 
-Plugin side: v0.1 and v0.2 Wasm hosts can add `DynamicRecipe` values
-(`crates/pumpkin-wasm-host-v0_2/src/recipe.rs:128-137`). `ironpumpkin-mods` has no recipe module;
+Plugin side: the Wasm host can add `DynamicRecipe` values
+(`crates/pumpkin-wasm-host/src/recipe.rs:128-137`). `ironpumpkin-mods` has no recipe module;
 its only recipe code is the brewing and furnace read for transfer
 (`crates/ironpumpkin-mods/src/transfer/inventory.rs:65-76,353`).
 
@@ -356,7 +356,7 @@ a modifier with `neoforge:false` must not load.
 - Events: `GameRuleChangedEvent { rule: GameRule, value }`
   (`crates/pumpkin-core/src/plugin/api/events/level/game_rule.rs:13`). It cannot name a mod rule.
 - Wasm: WIT `game-rule` enum is mirrored by position with an unsafe transmute
-  (`crates/pumpkin-wasm-host-v0_2/src/world.rs:84-92`, test `:2892`). Adding a variant in the middle
+  (`crates/pumpkin-wasm-host/src/world.rs:84-92`, test `:2892`). Adding a variant in the middle
   of the generated enum breaks the plugins; the WIT is mirrored publicly and additive only.
 
 ### 3.2 Reference (26.3)
