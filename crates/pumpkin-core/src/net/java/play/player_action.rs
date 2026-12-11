@@ -299,7 +299,7 @@ impl JavaClient {
                     player
                         .mining_face
                         .store(player_action.face, Ordering::Relaxed);
-                    Self::fire_left_click_block(player, player_action, LeftClickBlockAction::Start);
+                    self.fire_left_click_block(player, player_action, LeftClickBlockAction::Start);
                     self.update_sequence(player_action.sequence.0);
                 }
             },

@@ -809,7 +809,7 @@ fn left_click_block_fires_for_the_change_of_the_destroy_direction() {
                 format!(
                     "{:?} {:?} {}",
                     event.left_click_action.unwrap(),
-                    event.face.unwrap(),
+                    event.clicked_face.unwrap(),
                     event.clicked_pos.unwrap()
                 ),
             );
