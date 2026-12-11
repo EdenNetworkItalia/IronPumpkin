@@ -60,8 +60,8 @@ use pumpkin_core::plugin::level::{
     ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
 };
 use pumpkin_wasm_host::{
-    concurrent_store::{LegacySyncReentry, StoreMode, TokioSpawner, start_legacy_store},
-    plugin::{PluginApiVersion, WasmPlugin},
+    concurrent_store::{LegacySyncReentry, TokioSpawner, start_legacy_store},
+    plugin::WasmPlugin,
     scheduler::TaskScheduler,
     state::PluginHostState,
 };
@@ -82,7 +82,6 @@ fn handler() -> Arc<dyn DynEventHandler> {
             Store::new(&engine, PluginHostState::new()),
             LegacySyncReentry::new(),
             Arc::new(TokioSpawner::new(tokio::runtime::Handle::current())),
-            StoreMode::Concurrent,
         )
         .await
         .expect("plugin store")
@@ -95,7 +94,7 @@ fn handler() -> Arc<dyn DynEventHandler> {
         item_hook_event: false,
         plugin: Arc::new(WasmPlugin {
             plugin_instance: Arc::new(()),
-            api_version: PluginApiVersion::V0_2,
+            api_version: "0.2.0".to_owned(),
             binding_language: None,
             store,
             task_scheduler: Arc::new(TaskScheduler::new()),
