@@ -5745,26 +5745,35 @@ impl World {
         let world = self.clone();
         self.level.spawn_task(async move {
             while let Some(chunk_weak) = entity_receiver.recv().await {
-                let Some(chunk) = chunk_weak.upgrade() else {
-                    continue;
-                };
-                if !world
-                    .level
-                    .is_chunk_watched(&Vector2::new(chunk.x, chunk.z))
-                {
-                    continue;
-                }
-                let Some(entities) = world.activate_entity_chunk(&chunk) else {
-                    continue;
-                };
-                let players = world.players.load();
-                for entity in &entities {
-                    for player in players.iter() {
-                        player.try_restore_vehicle(entity);
-                    }
+                if let Some(chunk) = chunk_weak.upgrade() {
+                    world.activate_full_entity_chunk(&chunk);
                 }
             }
         });
+    }
+
+    /// Whether the chunk is full: loaded at FULL or lower, so its entities are live.
+    pub(crate) fn is_entity_chunk_full(&self, pos: Vector2<i32>) -> bool {
+        self.full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&pos)
+    }
+
+    /// Makes the entities of the chunk live if the chunk is full.
+    fn activate_full_entity_chunk(self: &Arc<Self>, chunk: &pumpkin_world::level::SyncEntityChunk) {
+        if !self.is_entity_chunk_full(Vector2::new(chunk.x, chunk.z)) {
+            return;
+        }
+        let Some(entities) = self.activate_entity_chunk(chunk) else {
+            return;
+        };
+        let players = self.players.load();
+        for entity in &entities {
+            for player in players.iter() {
+                player.try_restore_vehicle(entity);
+            }
+        }
     }
 
     // NOTE: This function doesn't actually await on anything, it just spawns two tokio tasks
@@ -5814,14 +5823,20 @@ impl World {
                     continue 'main;
                 }
 
-                // The first loader makes the chunk live, whichever path it came from.
-                if let Some(entities) = world.activate_entity_chunk(&chunk) {
+                // Vanilla loads entities only when a chunk becomes full: this loader makes a full
+                // chunk live sooner than the full-chunk watcher, and only pairs the others.
+                let activated = if world.is_entity_chunk_full(position) {
+                    world.activate_entity_chunk(&chunk)
+                } else {
+                    None
+                };
+                if let Some(entities) = activated {
                     for entity in entities {
                         player.try_restore_vehicle(&entity);
                     }
                 } else {
-                    // Already live for other watchers: pair this player now so
-                    // spawn packets and vehicle restore do not wait on a tracker tick.
+                    // Already live, or not full: pair this player now so spawn
+                    // packets and vehicle restore do not wait on a tracker tick.
                     world
                         .entity_tracker
                         .update_player_chunks(&player, &world, &[position]);

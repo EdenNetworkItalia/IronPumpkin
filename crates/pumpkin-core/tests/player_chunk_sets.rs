@@ -517,6 +517,40 @@ fn the_entities_of_a_chunk_follow_its_loading_level_across_full() {
     remove(&player);
 }
 
+/// Vanilla loads entities only when a chunk becomes full. A spectator with
+/// `spectatorsGenerateChunks` off loads no chunks but watches its view: the entities of the
+/// chunks it watches stay saved.
+#[test]
+fn a_spectator_that_generates_no_chunks_loads_no_entities() {
+    let _serial = support::serial();
+    let world = world();
+    let chunk = Vector2::new(-500, 500);
+    let uuid = save_pig(&world, chunk);
+    world.set_game_rule(
+        &GameRule::SpectatorsGenerateChunks,
+        GameRuleValue::Bool(false),
+    );
+    let player = player("NoLoadSpectator", 10);
+    assert!(player.set_gamemode(GameMode::Spectator));
+
+    teleport(&player, chunk);
+    assert!(world.level.is_chunk_watched(&chunk));
+    settle();
+    let loaded = world.level.is_chunk_loaded(&chunk);
+    let live = world.get_entity_by_uuid(uuid).is_some();
+
+    remove(&player);
+    world.set_game_rule(
+        &GameRule::SpectatorsGenerateChunks,
+        GameRuleValue::Bool(true),
+    );
+    assert!(
+        !loaded,
+        "a spectator that generates no chunks loaded a chunk"
+    );
+    assert!(!live, "the pig of a chunk that is not loaded is live");
+}
+
 /// Vanilla `NaturalSpawner.createState` counts the mobs of full chunks only
 /// (`ServerChunkCache.getFullChunk`).
 #[test]
