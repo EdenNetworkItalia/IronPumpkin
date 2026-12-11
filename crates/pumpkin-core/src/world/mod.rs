@@ -374,8 +374,8 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
-    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots,
-    /// `activate_entity_chunk` raider restoration, and active raid chunk retention.
+    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots and
+    /// `activate_entity_chunk` raider restoration.
     pub(crate) raids_tick_lock: std::sync::Mutex<()>,
     /// Serializes `save_raids` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
@@ -399,7 +399,6 @@ pub struct World {
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
-    pending_raid_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// The chunks with a `NeoForge` ticket that forces natural spawning (`TicketStorage
     /// .shouldForceNaturalSpawning`): a spawn candidate chunk in it spawns with no player near.
@@ -618,7 +617,6 @@ impl World {
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
-            pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             forced_natural_spawning_chunks: std::sync::Mutex::new(FxHashSet::default()),
             thunder_rolls: std::sync::atomic::AtomicU64::new(0),
@@ -2891,16 +2889,13 @@ impl World {
             // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
-                let mut cleaned_chunks = self.level.clean_memory();
+                let cleaned_chunks = self.level.clean_memory();
                 if !cleaned_chunks.is_empty() {
                     let world_clone = self.clone();
                     if let Some(server) = self.server.upgrade() {
                         server.spawn_task(async move {
-                            world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
-                            if !cleaned_chunks.is_empty() {
-                                world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
-                                world_clone.level.clean_entity_chunks(&cleaned_chunks);
-                            }
+                            world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
+                            world_clone.level.clean_entity_chunks(&cleaned_chunks);
                         });
                     }
                 }
@@ -5869,87 +5864,6 @@ impl World {
             #[cfg(debug_assertions)]
             debug!("Chunks queued after {}ms", inst.elapsed().as_millis());
         });
-    }
-
-    /// Keeps loaded entity chunks in range of non-stopped raids from being evicted while
-    /// simulation distance holds their block chunks open outside player view distance.
-    pub(crate) fn retain_active_raid_entity_chunks(&self, chunks_to_clean: &mut Vec<Vector2<i32>>) {
-        if chunks_to_clean.is_empty() {
-            return;
-        }
-        let centers: Vec<Vector2<i32>> = {
-            let _raids_tick = self
-                .raids_tick_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let raids = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            raids
-                .raid_map
-                .values()
-                .filter(|raid| !raid.is_stopped())
-                .map(|raid| raid.center.chunk_position())
-                .collect()
-        };
-        if centers.is_empty() {
-            return;
-        }
-        chunks_to_clean.retain(|pos| {
-            let retained = self.level.is_chunk_loaded(pos)
-                && centers.iter().any(|center| {
-                    (pos.x - center.x).abs() <= raid::RAID_CHUNK_RADIUS
-                        && (pos.y - center.y).abs() <= raid::RAID_CHUNK_RADIUS
-                });
-            if retained {
-                // Flush block-entity state into the loaded chunk before tickets can release it.
-                self.save_block_entities(*pos);
-            }
-            !retained
-        });
-    }
-
-    /// Requests and activates an entity chunk asynchronously so restored raids do not wait
-    /// on player view-distance requests (and never re-enter `raids_tick_lock` synchronously).
-    pub(crate) fn request_raid_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) {
-        if self
-            .level
-            .get_entity_chunk_sync(&pos)
-            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
-        {
-            return;
-        }
-        {
-            let mut pending = self
-                .pending_raid_entity_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !pending.insert(pos) {
-                return;
-            }
-        }
-        let world = self.clone();
-        if self
-            .level
-            .spawn_task(async move {
-                let chunk = world.level.get_entity_chunk(pos).await;
-                if world.level.is_chunk_loaded(&pos) {
-                    world.activate_entity_chunk(&chunk);
-                }
-                world
-                    .pending_raid_entity_chunks
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&pos);
-            })
-            .is_none()
-        {
-            self.pending_raid_entity_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&pos);
-        }
     }
 
     /// Makes saved entities in a loaded chunk live once. The records of placeholder types stay

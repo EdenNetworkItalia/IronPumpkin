@@ -121,19 +121,16 @@ pub fn update_position(player: &Arc<Player>) {
     // after the task of the next move, or after the disconnect, and leave a chunk watched.
     if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
         world.level.mark_chunks_as_newly_watched(&loading_chunks);
-        let mut chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
         if !chunks_to_clean.is_empty()
             && let Some(server) = world.server.upgrade()
         {
             let world_clone = world.clone();
             server.spawn_task(async move {
-                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
+                world_clone
+                    .remove_entities_in_chunks(&chunks_to_clean)
+                    .await;
+                world_clone.level.clean_entity_chunks(&chunks_to_clean);
             });
         }
     }
