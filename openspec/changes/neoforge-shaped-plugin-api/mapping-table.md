@@ -1186,7 +1186,7 @@ How to read it:
 | `fluids.crafting` | 28 | Packages outside the families above | `types` doc (other packages), not supported | planned |
 | `SoundAction` | 23 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `common.world` | 22 | Packages outside the families above | `types` doc (other packages), not supported | planned |
-| `entity` | 20 | Packages outside the families above | `IEntityWithComplexSpawn` is `EntityBase::write_spawn_data`; `PartEntity` is an M5 engine extension (documented in `types`) | planned |
+| `entity` | 20 | Packages outside the families above | `IEntityWithComplexSpawn` is `EntityBase::write_spawn_data`; `PartEntity` is an M5 engine extension: the parts of the ender dragon never join the world (documented in `types`) | planned |
 | `MutableDataComponentHolder` | 20 | Types in the root `common` package | `ItemStack::{get_data_component, set_data_component, remove_data_component, has_data_component}`; `data_components::DataComponentType::{get, set, remove, has}` for mod components | supported |
 | `SoundActions` | 20 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `Tags.EntityTypes` | 20 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
