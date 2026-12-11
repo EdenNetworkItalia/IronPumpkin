@@ -202,7 +202,8 @@ impl DamageContainer {
 
     /// Records `amount` as the vanilla value of `reduction`, runs the functions of `reduction` on
     /// it and takes the result from the damage. A function that returns a value that is not finite
-    /// is skipped: the damage would turn NaN.
+    /// is skipped, and a reduction that is still not finite is 0: the damage would turn NaN or
+    /// infinite. A negative reduction cannot take the damage past the largest float.
     pub(crate) fn set_reduction(&mut self, reduction: Reduction, amount: f32) {
         let functions = self.modifiers[reduction.index()].clone();
         let mut modified = amount;
@@ -212,8 +213,11 @@ impl DamageContainer {
                 modified = next;
             }
         }
+        if !modified.is_finite() {
+            modified = 0.0;
+        }
         self.reductions[reduction.index()] = modified;
-        self.new_damage = (self.new_damage - modified).max(0.0);
+        self.new_damage = (self.new_damage - modified).clamp(0.0, f32::MAX);
     }
 
     /// `set_reduction` for a reduction that a mob effect made: the vanilla server records only a
@@ -344,6 +348,25 @@ mod tests {
         let mut container = container();
         container.set_reduction(Reduction::Armor, 50.0);
         assert_eq!(container.new_damage(), 0.0);
+    }
+
+    #[test]
+    fn a_negative_reduction_cannot_make_the_damage_infinite() {
+        let mut container = container();
+        container.set_new_damage(f32::MAX);
+        container.add_modifier(Reduction::Armor, |_, _| -f32::MAX);
+        container.set_reduction(Reduction::Armor, 1.0);
+        assert_eq!(container.new_damage(), f32::MAX);
+    }
+
+    #[test]
+    fn a_reduction_that_is_not_finite_takes_nothing_from_the_damage() {
+        let mut container = container();
+        container.set_reduction(Reduction::Enchantments, f32::NEG_INFINITY);
+        container.set_reduction(Reduction::MobEffects, f32::NAN);
+        assert_eq!(container.reduction(Reduction::Enchantments), 0.0);
+        assert_eq!(container.reduction(Reduction::MobEffects), 0.0);
+        assert_eq!(container.new_damage(), 20.0);
     }
 
     #[test]
