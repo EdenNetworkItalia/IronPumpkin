@@ -4433,10 +4433,9 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        let hurt_amount = amount;
         let mut amount = amount;
         // `NeoForge` `DamageContainer`: the hit carries it through the events and the reductions.
-        let mut container = DamageContainer::new(hurt_amount);
+        let mut container = DamageContainer::new(amount);
         container.position = position;
 
         // Check invulnerability before applying damage
@@ -4793,7 +4792,7 @@ impl LivingEntity {
                     source,
                     cause,
                 ),
-                original_damage: hurt_amount,
+                original_damage: container.original_damage(),
                 inflicted_damage: container.inflicted_damage(),
                 health_damage: container.new_damage(),
                 blocked_damage: container.blocked_damage(),

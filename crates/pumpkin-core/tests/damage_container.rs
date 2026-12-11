@@ -804,3 +804,16 @@ fn a_negative_damage_of_a_by_block_handler_does_not_raise_the_next_hit_in_the_co
 
     assert_eq!(living(&zombie).health.load(), 19.0);
 }
+
+/// The events show the damage that the hit starts with, never a number that vanilla cannot use: a
+/// damage that is not a number is the largest float, as the vanilla hurt ends up with.
+#[test]
+fn the_original_damage_of_the_events_is_never_not_a_number() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 614.5);
+    let last = watch(&zombie);
+
+    hit(&zombie, f32::NAN, DamageType::MAGIC);
+
+    assert_eq!(post(&last).original_damage, f32::MAX);
+}

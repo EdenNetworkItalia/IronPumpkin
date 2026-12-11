@@ -81,9 +81,16 @@ impl Default for DamageContainer {
 }
 
 impl DamageContainer {
-    /// A container for a hit of `original_damage`, before any reduction.
+    /// A container for a hit of `original_damage`, before any reduction. A negative damage is 0,
+    /// and an infinite damage or one that is not a number is the largest float, as vanilla
+    /// `hurtServer` ends up with it.
     #[must_use]
     pub fn new(original_damage: f32) -> Self {
+        let original_damage = if original_damage.is_nan() {
+            f32::MAX
+        } else {
+            original_damage.clamp(0.0, f32::MAX)
+        };
         Self {
             original_damage,
             new_damage: original_damage,
@@ -400,6 +407,20 @@ mod tests {
         assert_eq!(container.new_damage(), f32::MAX);
         container.set_new_damage(f32::NEG_INFINITY);
         assert_eq!(container.new_damage(), 0.0);
+    }
+
+    #[test]
+    fn a_new_container_holds_the_original_damage_as_a_finite_non_negative_number() {
+        for (given, expected) in [
+            (-4.0, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::INFINITY, f32::MAX),
+            (f32::NAN, f32::MAX),
+        ] {
+            let container = DamageContainer::new(given);
+            assert_eq!(container.original_damage(), expected, "{given}");
+            assert_eq!(container.new_damage(), expected, "{given}");
+        }
     }
 
     #[test]
