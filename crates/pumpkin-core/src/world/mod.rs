@@ -5491,26 +5491,6 @@ impl World {
         // Pumpkin keeps the player, so the copy runs on it.
         crate::plugin::player_events::cloned(player, !alive, clone_snapshot);
 
-        // Notify plugins that the player has respawned (non-cancellable), after `PlayerEvent.Clone`
-        // as `PlayerList.respawn` of `NeoForge` does.
-        if let Some(server) = self.server.upgrade() {
-            server
-                .plugin_manager
-                .fire(
-                    &server,
-                    PlayerRespawnEvent::new(
-                        player.clone(),
-                        self.clone(),
-                        target_world.clone(),
-                        position,
-                        yaw,
-                        pitch,
-                        alive,
-                    ),
-                )
-                .await;
-        }
-
         // TODO: difficulty, exp bar, status effect
 
         // Registered after positioning; a same-dimension respawn keeps its client entities.
@@ -5535,6 +5515,27 @@ impl World {
         player.request_teleport(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
+
+        // Notify plugins that the player has respawned (non-cancellable). `NeoForge` fires it as
+        // the last step of `PlayerList.respawn`, after the teleport and the world info, so what a
+        // handler writes to the player stays.
+        if let Some(server) = self.server.upgrade() {
+            server
+                .plugin_manager
+                .fire(
+                    &server,
+                    PlayerRespawnEvent::new(
+                        player.clone(),
+                        self.clone(),
+                        target_world.clone(),
+                        position,
+                        yaw,
+                        pitch,
+                        alive,
+                    ),
+                )
+                .await;
+        }
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.

@@ -2511,6 +2511,24 @@ fn a_clone_handler_write_survives_the_respawn() {
     assert_eq!((player.get_experience_level(), has_diamond), (7, true));
 }
 
+/// `PlayerList.respawn` fires `PlayerRespawnEvent` as its last step, after the teleport and the
+/// world info, so what a handler writes to the player (here the health that the world info
+/// sets to 20) stays.
+#[test]
+fn a_respawn_event_handler_write_survives_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("RespawnWrite");
+    on::<PlayerRespawnEvent, _>(|event| {
+        if named(&event.player, "RespawnWrite") {
+            event.player.set_health(7.0);
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(player.living_entity.health.load(), 7.0);
+}
+
 /// A handler sees the new player as `NeoForge` shows the fresh `ServerPlayer`: no experience.
 #[test]
 fn a_clone_handler_sees_the_player_after_the_respawn_reset() {
