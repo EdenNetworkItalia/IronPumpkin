@@ -311,3 +311,98 @@ fn neoforge_client_gets_the_data_maps_on_join_and_reload() {
     let log = server.log();
     assert!(!log.contains("Could not encode"), "{log}");
 }
+
+/// `ServerEntity.sendPairingData` with `IEntityExtension.sendPairingData`: a `NeoForge` client that
+/// tracks an entity with spawn data gets `neoforge:advanced_add_entity` right after the `add_entity`
+/// packet of the entity and before its `set_entity_data` packet, once.
+#[test]
+fn neoforge_client_gets_the_spawn_data_between_the_spawn_packet_and_the_entity_data() {
+    use ironpumpkin_test_mod::SPAWN_DATA;
+    use pumpkin_neoforge_client::record::{Direction, State};
+
+    const CHANNEL: &str = "neoforge:advanced_add_entity";
+
+    /// The `VarInt` at the start of `body`, and how many bytes it took.
+    fn var_int(body: &[u8]) -> (i32, usize) {
+        let (mut value, mut shift) = (0i32, 0);
+        for (index, byte) in body.iter().enumerate() {
+            value |= i32::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return (value, index + 1);
+            }
+            shift += 7;
+        }
+        panic!("a VarInt that does not end");
+    }
+
+    if std::env::var_os(SERVER_DIR).is_some() {
+        return;
+    }
+    let script = Script::load(&client_path("scripts/spawn_data.toml")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let mut server = Server::start(dir.path(), port);
+    server.wait_for_log(&format!("{ID} (client_required = true)"));
+    let options = Options {
+        host: Ipv4Addr::LOCALHOST.to_string(),
+        port,
+        username: PLAYER.to_owned(),
+        brand: "neoforge".to_owned(),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        timeout: SESSION_TIMEOUT,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut entries = Vec::new();
+    runtime
+        .block_on(session::play(&options, &script, &mut |entry| {
+            entries.push(entry.clone());
+        }))
+        .unwrap();
+    server.stop();
+
+    let play: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry.direction == Direction::Clientbound && entry.state == State::Play)
+        .collect();
+    let payloads: Vec<usize> = play
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.channel.as_deref() == Some(CHANNEL))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(payloads.len(), 1, "one spawn data payload for one pairing");
+    let payload = hex::decode(&play[payloads[0]].data).unwrap();
+    let (entity_id, id_len) = var_int(&payload);
+    let (data_len, len_len) = var_int(&payload[id_len..]);
+    assert_eq!(
+        &payload[id_len + len_len..],
+        SPAWN_DATA,
+        "the data of `write_spawn_data`"
+    );
+    assert_eq!(data_len as usize, SPAWN_DATA.len());
+
+    // The packet of the entity is the `add_entity` packet with the same id.
+    let spawn = play
+        .iter()
+        .position(|entry| {
+            entry.packet == "add_entity"
+                && var_int(&hex::decode(&entry.data).unwrap()).0 == entity_id
+        })
+        .unwrap_or_else(|| panic!("an add_entity packet for the entity"));
+    assert_eq!(
+        payloads[0],
+        spawn + 1,
+        "the spawn data follows the spawn packet"
+    );
+    let data = play[payloads[0] + 1..]
+        .iter()
+        .position(|entry| {
+            entry.packet == "set_entity_data"
+                && var_int(&hex::decode(&entry.data).unwrap()).0 == entity_id
+        })
+        .unwrap_or_else(|| panic!("a set_entity_data packet for the entity after the spawn data"));
+    assert_eq!(data, 0, "the entity data follows the spawn data");
+}

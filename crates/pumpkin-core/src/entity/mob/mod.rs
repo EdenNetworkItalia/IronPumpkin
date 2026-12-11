@@ -2517,7 +2517,7 @@ pub trait Mob: EntityBase + Send + Sync {
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-        damage: f32,
+        container: &mut crate::plugin::api::events::living::DamageContainer,
     ) {
         if self.as_animal().is_some() {
             self.get_mob_entity().reset_love_ticks();
@@ -2527,7 +2527,7 @@ pub trait Mob: EntityBase + Send + Sync {
             damage_type,
             source,
             cause,
-            damage,
+            container,
         );
     }
 
@@ -2602,6 +2602,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn modify_incoming_damage(&self, amount: f32, _damage_type: DamageType) -> f32 {
         amount
+    }
+
+    /// The damage that the mob resists by its own kind, after the armor, the effects and the
+    /// enchantments reduced `damage`: the vanilla override of `getDamageAfterMagicAbsorb` of a
+    /// witch. `attacker` is the entity that causes the damage. `None` for a mob that resists
+    /// nothing. `NeoForge` takes it as the `InnateResistance` reduction of the damage container.
+    fn innate_damage_resistance(
+        &self,
+        _damage_type: DamageType,
+        _damage: f32,
+        _attacker: Option<&dyn EntityBase>,
+    ) -> Option<f32> {
+        None
     }
 
     fn can_attack_with_owner(&self, _target: &dyn EntityBase, _owner: &dyn EntityBase) -> bool {

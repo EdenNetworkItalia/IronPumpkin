@@ -66,9 +66,10 @@ use pumpkin_core::{
             ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent,
         },
         living::{
-            LivingDamageEventPost, LivingDamageEventPre, LivingEntityUseItemEventStart,
-            LivingEntityUseItemEventStop, LivingExperienceDropEvent, LivingKnockBackEvent,
-            LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
+            DamageContainer, LivingDamageEventPost, LivingDamageEventPre,
+            LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingExperienceDropEvent,
+            LivingKnockBackEvent, LivingShieldBlockEvent, MobEffectEventApplicable,
+            MobEffectEventApplicableResult,
         },
         player::ArrowLooseEvent,
         startup::STARTUP_HOOK,
@@ -143,6 +144,17 @@ impl Field for Vector3<f64> {
     }
 }
 
+/// The damage of a hit: the container holds it, and a change goes through its setter.
+impl Field for DamageContainer {
+    fn show(&self) -> String {
+        self.new_damage().to_string()
+    }
+
+    fn assign(&mut self, value: &str) {
+        self.set_new_damage(value.parse().unwrap());
+    }
+}
+
 impl Field for MobEffectEventApplicableResult {
     fn show(&self) -> String {
         match self {
@@ -204,25 +216,24 @@ fn native() -> MutexGuard<'static, Native> {
 }
 
 /// Logs what native handler `slot` sees, then runs its action.
-fn record(
+fn record<E>(
     name: &'static str,
     slot: u32,
-    mut field: Option<&mut dyn Field>,
-    mut cancelled: Option<&mut bool>,
+    event: &mut E,
+    field: FieldView<E>,
+    cancelled: CancelView<E>,
 ) {
     let mut native = native();
     let fire = native.fires.entry((name, slot)).or_default();
     *fire += 1;
     let fire = *fire;
+    // The two views borrow the event one after the other: an event that keeps its damage behind
+    // an accessor cannot lend the damage and the cancel flag together.
     let entry = format!(
         "{name} N{} {} {}",
         slot + 1,
-        field
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), |field| field.show()),
-        cancelled
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), ToString::to_string),
+        field(event).map_or_else(|| "-".to_owned(), |field| field.show()),
+        cancelled(event).map_or_else(|| "-".to_owned(), |cancelled| cancelled.to_string()),
     );
     native.log.push(entry);
     let Some(action) = native.actions.get(&(name, slot)) else {
@@ -231,21 +242,23 @@ fn record(
     if action.nth.is_some_and(|nth| nth != fire) {
         return;
     }
-    if let (Some(value), Some(field)) = (&action.value, field.as_mut()) {
+    if let (Some(value), Some(field)) = (&action.value, field(event)) {
         field.assign(value);
     }
-    if let (Some(cancel), Some(cancelled)) = (action.cancel, cancelled.as_mut()) {
-        **cancelled = cancel;
+    if let (Some(cancel), Some(cancelled)) = (action.cancel, cancelled(event)) {
+        *cancelled = cancel;
     }
 }
 
-type View<E> = for<'a> fn(&'a mut E) -> (Option<&'a mut dyn Field>, Option<&'a mut bool>);
+type FieldView<E> = for<'a> fn(&'a mut E) -> Option<&'a mut dyn Field>;
+type CancelView<E> = for<'a> fn(&'a mut E) -> Option<&'a mut bool>;
 
 /// A native handler of the mod `dispatch`: N1 for slot 0, N2 for slot 1.
 struct Probe<E> {
     name: &'static str,
     slot: u32,
-    view: View<E>,
+    field: FieldView<E>,
+    cancelled: CancelView<E>,
 }
 
 impl<E: Payload + Send + Sync + 'static> EventHandler<E> for Probe<E> {
@@ -254,8 +267,7 @@ impl<E: Payload + Send + Sync + 'static> EventHandler<E> for Probe<E> {
         _server: &'a Arc<Server>,
         event: &'a mut E,
     ) -> BoxFuture<'a, ()> {
-        let (field, cancelled) = (self.view)(event);
-        record(self.name, self.slot, field, cancelled);
+        record(self.name, self.slot, event, self.field, self.cancelled);
         Box::pin(async {})
     }
 }
@@ -264,9 +276,17 @@ impl<E: Payload + Send + Sync + 'static> EventHandler<E> for Probe<E> {
 macro_rules! probes {
     ($cx:ident; $($event:ident => |$e:ident| ($field:expr, $cancel:expr)),* $(,)?) => {$(
         for (slot, priority) in [(0, EventPriority::High), (1, EventPriority::Low)] {
-            let view: View<$event> = |$e| ($field, $cancel);
+            // A view with no field or no cancel flag leaves the event unused.
+            let field: FieldView<$event> = |$e| {
+                let _ = &$e;
+                $field
+            };
+            let cancelled: CancelView<$event> = |$e| {
+                let _ = &$e;
+                $cancel
+            };
             $cx.register_event::<$event, _>(
-                Arc::new(Probe { name: stringify!($event), slot, view }),
+                Arc::new(Probe { name: stringify!($event), slot, field, cancelled }),
                 priority,
                 true,
                 true,
@@ -304,12 +324,12 @@ impl NativeMod for DispatchMod {
             ExplosionEventDetonate => |e| (Some(&mut e.affected_blocks), None),
             ExplosionKnockbackEvent => |e| (Some(&mut e.knockback), None),
             EntityInvulnerabilityCheckEvent => |e| (Some(&mut e.invulnerable), None),
-            EntityDamageEvent => |e| (Some(&mut e.damage), Some(&mut e.cancelled)),
+            EntityDamageEvent => |e| (Some(e.container_mut()), Some(&mut e.cancelled)),
             EntityDamageByEntityEvent => |e| (Some(&mut e.damage), Some(&mut e.cancelled)),
             EntityDamageByBlockEvent => |e| (Some(&mut e.damage), Some(&mut e.cancelled)),
             LivingShieldBlockEvent => |e| (Some(&mut e.blocked_damage), None),
             LivingKnockBackEvent => |e| (Some(&mut e.strength), Some(&mut e.cancelled)),
-            LivingDamageEventPre => |e| (Some(&mut e.new_damage), None),
+            LivingDamageEventPre => |e| (Some(e.container_mut()), None),
             LivingDamageEventPost => |_e| (None, None),
             EntityDeathEvent => |e| (Some(&mut e.dropped_exp), None),
             PlayerDeathEvent => |e| (Some(&mut e.dropped_exp), Some(&mut e.cancelled)),

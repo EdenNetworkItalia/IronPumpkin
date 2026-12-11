@@ -171,7 +171,8 @@ actions that predict a block change count a sequence number from 1, like
 `BlockStatePredictionHandler`.
 
 `scripts/slice2.toml` is the script of slice 2 of the parity harness. `scripts/boot.toml` is the
-script of the boot test.
+script of the boot test. `scripts/spawn_data.toml` is the script of the spawn data test: the test mod
+spawns an entity with spawn data, and the client waits for `neoforge:advanced_add_entity`.
 
 ### Recording and expectations
 

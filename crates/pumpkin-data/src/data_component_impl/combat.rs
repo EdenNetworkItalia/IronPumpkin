@@ -1136,6 +1136,10 @@ impl BlocksAttacksImpl {
         dealt_damage: f32,
         angle_rad: f64,
     ) -> f32 {
+        // `f32::clamp` panics when the maximum is NaN or below the minimum.
+        if dealt_damage.is_nan() || dealt_damage <= 0.0 {
+            return 0.0;
+        }
         let mut blocked = 0.0f32;
         for reduction in self.damage_reductions.iter() {
             blocked += reduction.resolve(damage_type, dealt_damage, angle_rad);

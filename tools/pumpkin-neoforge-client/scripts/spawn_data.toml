@@ -1,0 +1,9 @@
+# The script of the spawn data test of `ironpumpkin-test-mod`: the command that spawns an entity
+# with spawn data at the player, then the payload of `neoforge:advanced_add_entity`.
+wait_ms = 500
+steps = [
+    "join",
+    "command testmod_spawn",
+    "await_payload neoforge:advanced_add_entity",
+    "leave",
+]

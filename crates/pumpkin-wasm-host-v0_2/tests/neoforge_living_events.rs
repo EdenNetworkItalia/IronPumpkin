@@ -19,10 +19,11 @@ use guest::{Guest, drop_resource, fire, plugin, resource};
 use pumpkin_core::{
     entity::{EntityBase, r#type::from_type},
     plugin::EventPriority,
+    plugin::entity::entity_damage::EntityDamageEvent,
     plugin::living::{
-        BedSleepingProblem, CanContinueSleepingEvent, DamageReductions, DamageSource,
-        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
-        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        BedSleepingProblem, CanContinueSleepingEvent, DamageContainer, DamageReductions,
+        DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
+        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
         LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
         LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
@@ -89,6 +90,36 @@ fn item_id(
         .expect("unlocked stack")
 }
 
+/// The container holds the damage, as in `NeoForge`: a plugin reads the change of a native handler
+/// before it, and a native handler after it reads the change of the plugin.
+#[test]
+fn a_plugin_reads_and_writes_the_damage_through_the_container() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let skeleton = mob(&EntityType::SKELETON);
+    let incoming = plugin::<EntityDamageEvent, _>(|data, _state| {
+        assert_eq!(data.damage, 3.0, "the plugin reads the container");
+        data.damage = 1.5;
+    });
+    let mut event = EntityDamageEvent::new(support::world(), id(&zombie), DamageType::GENERIC, 6.0);
+    event.container_mut().set_new_damage(3.0);
+    let event = fire(&incoming, event);
+    assert_eq!(event.container().new_damage(), 1.5);
+
+    let pre = plugin::<LivingDamageEventPre, _>(|data, _state| {
+        assert_eq!(data.new_damage, 3.0, "the plugin reads the container");
+        data.new_damage = 1.5;
+    });
+    let mut event = LivingDamageEventPre::new(
+        zombie.clone(),
+        source(&skeleton),
+        6.0,
+        DamageContainer::new(6.0),
+    );
+    event.container_mut().set_new_damage(3.0);
+    let event = fire(&pre, event);
+    assert_eq!(event.container().new_damage(), 1.5);
+}
+
 #[test]
 fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
     let zombie = mob(&EntityType::ZOMBIE);
@@ -109,12 +140,14 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
         data.new_damage = 2.0;
     });
 
+    let mut container = DamageContainer::new(6.0);
+    container.set_new_damage(5.0);
     let event = fire(
         &pre,
-        LivingDamageEventPre::new(zombie.clone(), source(&skeleton), 6.0, 5.0),
+        LivingDamageEventPre::new(zombie.clone(), source(&skeleton), 6.0, container),
     );
 
-    assert_eq!(event.new_damage, 2.0);
+    assert_eq!(event.new_damage(), 2.0);
     assert_eq!(
         event.original_damage, 6.0,
         "the original damage is not settable"
@@ -132,8 +165,12 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
         assert_eq!(data.post_attack_invulnerability_ticks, 20);
         assert!(data.should_cause_side_effects);
         assert_eq!(
-            (data.reductions.armor, data.reductions.absorption),
-            (0.5, 2.0)
+            (
+                data.reductions.armor,
+                data.reductions.absorption,
+                data.reductions.innate_resistance
+            ),
+            (0.5, 2.0, 1.5)
         );
     });
     fire(
@@ -153,7 +190,9 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
                 armor: 0.5,
                 magic: 0.0,
                 absorption: 2.0,
+                innate_resistance: 1.5,
             },
+            container: DamageContainer::default(),
         },
     );
 }

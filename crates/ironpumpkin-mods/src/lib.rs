@@ -38,6 +38,7 @@
 //! | [`mob_effects`]   | mod mob effects and the effects of living entities                        |
 //! | [`entity_attributes`] | mod and `NeoForge` attributes and the attributes of living entities |
 //! | [`loot`]        | global loot modifier types and `LootContext`                              |
+//! | [`permissions`] | typed permission nodes, dynamic contexts and `PermissionApi`              |
 //!
 //! The modules are the modules of the pumpkin crates, so what those crates add appears here. The
 //! crates themselves are re-exported too, for what the modules do not cover: [`pumpkin_core`],
@@ -96,6 +97,7 @@ pub mod mob_effects;
 pub mod mod_list;
 pub mod mods_toml;
 pub mod network;
+pub mod permissions;
 pub mod registration;
 pub mod registry;
 pub mod shapes;

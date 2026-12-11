@@ -24,8 +24,8 @@ use ironpumpkin_mods::{
     event::{BoxFuture, EventHandler, EventPriority},
     menus::{
         ContainerData, ContainerInput, MenuAccess, MenuDefinition, MenuError, MenuLogic,
-        SimpleContainerData, SlotDefinition, SlotSource, VanillaMenuLogic, get_open_menu,
-        open_menu, still_valid_at,
+        SimpleContainerData, SlotDefinition, SlotSource, StackCopyInventory, VanillaMenuLogic,
+        get_open_menu, open_menu, still_valid_at,
     },
     pumpkin_core::{
         entity::player::Player,
@@ -1262,4 +1262,48 @@ fn may_pickup_simulates_one_extract() {
         );
         assert_eq!(handler.get_amount_as_long(0), 5, "{name}");
     }
+}
+
+/// `StackCopySlot` as a menu slot: the click reads the stack through the getter and writes each
+/// change through the setter.
+#[test]
+fn a_stack_copy_slot_reads_and_writes_its_callbacks_through_menu_clicks() {
+    let _serial = support::serial();
+    let player = support::player("StackCopier");
+    let cell = Arc::new(Mutex::new(stack(5, &Item::STONE)));
+    let (read, write) = (cell.clone(), cell.clone());
+    let copy = StackCopyInventory::new(
+        move || read.lock().unwrap().clone(),
+        move |stack| *write.lock().unwrap() = stack,
+    );
+    let rest: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(8));
+    let mut definition = MenuDefinition::new(WindowType::Generic9x1, title())
+        .slot(SlotDefinition::new(SlotSource::Container(copy), 0));
+    for index in 0..8 {
+        definition = definition.slot(SlotDefinition::new(
+            SlotSource::Container(rest.clone()),
+            index,
+        ));
+    }
+    let menu = open_menu(
+        &player,
+        definition.player_inventory(),
+        Arc::new(VanillaMenuLogic),
+    )
+    .unwrap();
+
+    click(&player, menu.sync_id(), 0, 0, SlotActionType::Pickup);
+    assert_eq!(cursor(&player).item_count, 5);
+    assert!(
+        cell.lock().unwrap().is_empty(),
+        "the pick-up wrote the setter"
+    );
+
+    click(&player, menu.sync_id(), 0, 0, SlotActionType::Pickup);
+    assert_eq!(
+        cell.lock().unwrap().item_count,
+        5,
+        "the place wrote the setter"
+    );
+    assert!(cursor(&player).is_empty());
 }

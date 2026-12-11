@@ -150,20 +150,31 @@ impl ToFromWasmEvent for EntityDamageEvent {
         Self::Wit {
             target_world,
             entity_id: self.entity_id,
-            damage: self.damage,
+            damage: self.damage(),
             damage_type: to_wit_damage_type(&self.damage_type),
             cancelled: self.cancelled,
         }
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
-        Self {
-            world: consume_world(state, &data.target_world),
-            entity_id: data.entity_id,
-            damage: data.damage,
-            damage_type: from_wit_damage_type(data.damage_type),
-            cancelled: data.cancelled,
-        }
+        let mut event = Self::new(
+            consume_world(state, &data.target_world),
+            data.entity_id,
+            from_wit_damage_type(data.damage_type),
+            data.damage,
+        );
+        event.cancelled = data.cancelled;
+        event
+    }
+
+    /// Keeps the damage container of the event: it has no WIT counterpart.
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        // The container holds the damage: a native handler at another priority sees it.
+        let container = std::mem::take(self.container_mut());
+        let damage = data.damage;
+        *self = Self::from_wasm_event(data, state);
+        *self.container_mut() = container;
+        self.set_damage(damage);
     }
 }
 

@@ -23,6 +23,8 @@ In IronPumpkin, the `capabilities` and `transfer` modules of `ironpumpkin-mods` 
 | **Indexed insert** | `insert(index, resource, amount, tx)` | `insert_at(index, &resource, amount, &mut tx)`. `insert(&resource, amount, &mut tx)` fills the indices in order. |
 | **Amounts** | `int`, negative amounts throw | `u32` |
 | **Own storage** | `ItemStacksResourceHandler`, `SnapshotJournal` | `ItemStacksResourceHandler`, `FluidStacksResourceHandler`, `SimpleEnergyHandler`, and `SnapshotJournal::new` over a type that implements `Journal` |
+| **Wrappers** | `DelegatingResourceHandler`, `EmptyResourceHandler.instance()`, `InfiniteResourceHandler`, `RangedResourceHandler.of`, `VoidingResourceHandler`, and the same for energy with `LimitingEnergyHandler` | `DelegatingResourceHandler::new`, `EmptyResourceHandler::new`, `InfiniteResourceHandler::new`, `RangedResourceHandler::of`, `VoidingResourceHandler::new`, and `DelegatingEnergyHandler`, `EmptyEnergyHandler`, `InfiniteEnergyHandler`, `LimitingEnergyHandler`, `VoidingEnergyHandler` |
+| **Helpers** | `ResourceHandlerUtil.move`, `insertStacking`, `extractFirst`, `EnergyHandlerUtil.move` | `transfer::util::{move_resources, insert_stacking, extract_first, ...}` and `transfer::energy::move_energy` |
 
 ---
 
@@ -137,6 +139,26 @@ A panic in a journal callback does not stop the other callbacks of the transacti
 The handlers over Pumpkin inventories write to the inventory at once and roll back on an abort. Code outside the transaction, such as a Pumpkin hopper or a player click, can change the slot in between, so a rollback adds or takes back only the amount that the transaction moved. When another writer replaced the item, the rollback keeps that item and logs a warning. NeoForge restores the saved stack instead.
 
 The wrappers apply the vanilla container rules (`canPlaceItem`, `getMaxStackSize`, the faces of `WorldlyContainer`): one potion input per brewing stand bottle slot and brewing reagents on top, one record in a jukebox, one book per chiseled bookshelf slot, the even fill of a crafter. A transactional write does not trigger the side effects of `setItem` early, as `insideTransaction` does on NeoForge: the cooking progress of a furnace resets at the root commit, only when the input became empty or was empty, and an insert into an empty hopper sets its cooldown inside the transaction. The Pumpkin jukebox and chiseled bookshelf have no side effect in `set_stack`, so a record that a capability inserts does not start a song and a book does not show on the shelf, as with a Pumpkin hopper.
+
+## Handler wrappers and helpers
+
+The wrappers change what a handler shows or accepts, and forward the rest. Build one over an `Arc<dyn ResourceHandler<T>>`, or over a supplier closure that returns the current handler, as the wrapper of a block entity does when the block entity replaces its handler.
+
+| Wrapper | Behaviour |
+| :--- | :--- |
+| `DelegatingResourceHandler` | Forwards each call. `delegate()` returns the current handler. |
+| `EmptyResourceHandler` | No index. Every call moves nothing. |
+| `InfiniteResourceHandler::new(resource)` | One index with an endless supply of `resource`. It gives and takes `resource` in any amount and refuses other resources. An empty `resource` returns `HandlerError::EmptyResource`. |
+| `RangedResourceHandler::of(handler, start, end)` | The indices `start..end` of `handler`, numbered from 0. `of_single_index` shows one index. A range outside the handler returns `HandlerError::InvalidRange`. |
+| `VoidingResourceHandler` | One index that takes any amount of any resource and keeps nothing. It gives nothing. |
+| `LimitingEnergyHandler` | Caps each `insert` and `extract` of an energy handler. |
+| `InfiniteEnergyHandler`, `VoidingEnergyHandler` | An endless source and an endless sink of energy. |
+
+An index out of range reads as empty and moves nothing. NeoForge throws `IndexOutOfBoundsException`.
+
+The functions of `ResourceHandlerUtil` are in `transfer::util`: `is_empty`, `is_empty_stack`, `is_valid`, `contains`, `index_of`, `get_redstone_signal_from_resource_handler`, `insert_stacking`, `find_extractable_resource`, `extract_first`, `move_resources`, `move_stacking`, `move_first` and `move_first_stacking`. `transfer::is_full` is `ResourceHandlerUtil.isFull`. The functions of `EnergyHandlerUtil` are in `transfer::energy`: `is_full`, `get_redstone_signal_from_energy_handler` and `move_energy`. A handler is `Option<&dyn ResourceHandler<T>>` where NeoForge allows `null`. A function with a transaction parameter takes `Option<&mut TransactionContext>`: `None` opens a root transaction and commits it, and `Some(tx)` leaves the commit to the caller. `move_resources` is `ResourceHandlerUtil.move`: `move` is a Rust keyword.
+
+Not yet in IronPumpkin: the bucket, cauldron and item access fluid handlers (mod-layer work: a bucket holds 1000 mB, a cauldron level is a block state, and only the table of items and fluids is missing; the dispenser behaviour of a fluid container needs an engine hook, because the dispenser has no behaviour registry), `DataComponentHolderResource` and `RegisteredResource` for `ItemResource` (planned: an item stack has components and a registry entry; `FluidResource` has none), and the bundle, composter, player inventory, equipment and item access item handlers.
 
 ## Built-in capabilities and vanilla providers
 

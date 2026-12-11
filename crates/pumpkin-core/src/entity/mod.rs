@@ -776,6 +776,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         &[]
     }
 
+    /// `IEntityWithComplexSpawn.writeSpawnData`: writes the extra data that a `NeoForge` client
+    /// reads when it learns of this entity, and returns `true`. An entity with no such data
+    /// returns `false`, writes nothing and gets no payload. The server sends the data after the
+    /// spawn packet and before its entity data, through `neoforge:advanced_add_entity`, once for
+    /// each client that starts to track the entity and negotiated the channel. The default
+    /// `send_java_spawn_packet` sends it: an entity that overrides that method sends no spawn data.
+    fn write_spawn_data(&self, _buffer: &mut Vec<u8>) -> bool {
+        false
+    }
+
     fn can_control_vehicle(&self) -> bool {
         !self
             .get_entity()
@@ -994,6 +1004,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
             client.try_enqueue_packet(data);
         }
+        // `ServerEntity.sendPairingData`: the spawn data comes after the spawn packet and before
+        // the entity data.
+        crate::plugin::network_events::send_spawn_data(self, client);
         if let Some(meta) = metadata {
             let meta_packet = CSetEntityMetadata::new(entity.entity_id.into(), meta);
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {

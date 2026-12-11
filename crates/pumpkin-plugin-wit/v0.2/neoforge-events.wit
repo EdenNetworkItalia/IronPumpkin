@@ -422,6 +422,8 @@ interface neoforge-events {
         armor: f32,
         magic: f32,
         absorption: f32,
+        /// The damage that the entity resists by its own kind, such as a witch.
+        innate-resistance: f32,
     }
 
     /// An effect of a living entity, by its namespaced id such as `minecraft:speed`.

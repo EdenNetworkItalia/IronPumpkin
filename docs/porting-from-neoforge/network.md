@@ -209,6 +209,10 @@ fn announce(world: &World, entity: &dyn EntityBase, level: u8) {
 }
 ```
 
+## Spawn data of an entity
+
+An entity that implements `IEntityWithComplexSpawn` writes extra data for the client in `writeSpawnData`. In IronPumpkin, the entity overrides `EntityBase::write_spawn_data(&self, buffer: &mut Vec<u8>) -> bool`: it writes the bytes and returns `true`. An entity that returns `false` sends nothing. The server sends the bytes in `neoforge:advanced_add_entity` to each NeoForge client that starts to track the entity, after the spawn packet. A vanilla client does not get the payload. The client mod reads the bytes in `readSpawnData`, so write them as that method reads them: the server gives the bytes without a registry access, so write a registry id as a number or a name.
+
 ## Handing work to the world tick
 
 A handler on `HandlerThread::Network` runs on the connection task, at the same time as the world tick. It calls `PayloadContext::enqueue_work` to run a closure on the world tick of the player. The tick runs the closure in order with the other packets of that player, and the returned `PayloadWork` gives the result. Read it with `try_get` after the tick, or `await` it.

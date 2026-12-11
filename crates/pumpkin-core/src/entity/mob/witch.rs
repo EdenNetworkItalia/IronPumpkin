@@ -471,12 +471,21 @@ impl Mob for WitchEntity {
         true
     }
 
-    fn modify_incoming_damage(&self, mut amount: f32, damage_type: DamageType) -> f32 {
-        // Vanilla `Witch.getDamageAfterMagicAbsorb`.
-        if damage_type.has_tag(&tag::DamageType::MINECRAFT_WITCH_RESISTANT_TO) {
-            amount *= 0.15;
+    fn innate_damage_resistance(
+        &self,
+        damage_type: DamageType,
+        damage: f32,
+        attacker: Option<&dyn EntityBase>,
+    ) -> Option<f32> {
+        // Vanilla `Witch.getDamageAfterMagicAbsorb`: the witch takes no damage that it causes.
+        if attacker.is_some_and(|attacker| {
+            attacker.get_entity().entity_id == self.mob_entity.living_entity.entity.entity_id
+        }) {
+            return Some(damage);
         }
-        amount
+        damage_type
+            .has_tag(&tag::DamageType::MINECRAFT_WITCH_RESISTANT_TO)
+            .then_some(damage * 0.85)
     }
 
     /// Vanilla `Witch.aiStep`.

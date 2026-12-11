@@ -20,7 +20,7 @@ use crate::entity::{EntityBase, living::LivingEntity, player::Player};
 use crate::plugin::api::events::{
     Payload,
     living::{
-        BedSleepingProblem, CanContinueSleepingEvent, DamageSource,
+        BedSleepingProblem, CanContinueSleepingEvent, DamageContainer, DamageSource,
         EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
         LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
@@ -79,24 +79,21 @@ fn listens<E: Payload + 'static>(living: &LivingEntity) -> bool {
     listening::<E>(&living.entity).is_some()
 }
 
-/// Fires `LivingDamageEventPre` and returns the damage for the absorption and the health. A
-/// damage that is not finite keeps the damage before the event: the health would turn NaN.
+/// Fires `LivingDamageEventPre` for the damage container of the hit. The container keeps the
+/// changes of the handlers: the damage for the absorption and the health, the post attack
+/// invulnerability ticks and the side effects.
 pub fn damage_pre(
     living: &LivingEntity,
     source: impl FnOnce() -> DamageSource,
-    original_damage: f32,
-    damage: f32,
-) -> f32 {
-    fire(&living.entity, |entity| {
-        LivingDamageEventPre::new(entity, source(), original_damage, damage)
-    })
-    .map_or(damage, |event| {
-        if event.new_damage.is_finite() {
-            event.new_damage
-        } else {
-            damage
-        }
-    })
+    container: &mut DamageContainer,
+) {
+    let original_damage = container.original_damage();
+    let Some(event) = fire(&living.entity, |entity| {
+        LivingDamageEventPre::new(entity, source(), original_damage, std::mem::take(container))
+    }) else {
+        return;
+    };
+    *container = event.container;
 }
 
 /// Fires `LivingDamageEventPost` built by `make` after a damage changed the health.
@@ -120,7 +117,7 @@ pub fn shield_block(
 ) -> Option<(f32, i32)> {
     let vanilla = (original_blocked && blocked_damage > 0.0).then_some((blocked_damage, -1));
     // Vanilla `applyItemBlocking` returns before the event for a damage of 0.
-    if damage <= 0.0 {
+    if damage.is_nan() || damage <= 0.0 {
         return vanilla;
     }
     let Some(event) = fire(&living.entity, |entity| {
@@ -130,23 +127,6 @@ pub fn shield_block(
     };
     let blocked_damage = event.blocked_damage.clamp(0.0, damage);
     (event.blocked && blocked_damage > 0.0).then_some((blocked_damage, event.shield_damage))
-}
-
-/// `NeoForge` `DamageContainer`: what a hit of `damage_with_context` carries into
-/// `actually_hurt` for `LivingDamageEventPre`, and what `actually_hurt` hands back for
-/// `LivingDamageEventPost`. `LivingEntity` keeps a stack of them, because a handler can damage
-/// the same entity again.
-#[derive(Clone, Copy, Default)]
-pub struct DamageContainer {
-    pub position: Option<Vector3<f64>>,
-    /// The damage that `damage_with_context` got.
-    pub original_damage: f32,
-    pub after_armor: f32,
-    pub after_magic: f32,
-    /// The damage that `LivingDamageEventPre` left for the absorption and the health.
-    pub inflicted_damage: f32,
-    pub health_damage: f32,
-    pub absorbed_damage: f32,
 }
 
 /// Fires `LivingEntityUseItemEventStart` and returns the use duration, `None` when no use starts.

@@ -8,10 +8,13 @@
 //! Amounts are `u32`, so the negative amounts that `TransferPreconditions` rejects do not exist,
 //! and an empty resource inserts and extracts nothing where `NeoForge` throws.
 
+pub mod energy;
+mod handlers;
 pub mod inventory;
 #[cfg(test)]
 mod tests;
 pub mod transaction;
+pub mod util;
 
 use std::{
     fmt,
@@ -20,6 +23,14 @@ use std::{
 
 use pumpkin_data::{fluid::Fluid, item::Item, item_stack::ItemStack};
 
+pub use energy::{
+    DelegatingEnergyHandler, EmptyEnergyHandler, InfiniteEnergyHandler, LimitingEnergyHandler,
+    VoidingEnergyHandler,
+};
+pub use handlers::{
+    DelegatingResourceHandler, EmptyResourceHandler, HandlerError, InfiniteResourceHandler,
+    RangedResourceHandler, VoidingResourceHandler,
+};
 pub use transaction::{
     Journal, Lifecycle, RootCommitJournal, SnapshotJournal, Transaction, TransactionContext,
     TransactionError,
