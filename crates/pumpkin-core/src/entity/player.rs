@@ -5896,6 +5896,11 @@ impl Player {
         }
     }
 
+    /// Vanilla `ServerPlayer.resetSentInfo`: the next tick sends the health and food again.
+    pub fn reset_sent_info(&self) {
+        self.last_sent_health.store(-1, Ordering::Relaxed);
+    }
+
     pub fn tick_health(&self) {
         if !self.has_client_loaded() {
             return;

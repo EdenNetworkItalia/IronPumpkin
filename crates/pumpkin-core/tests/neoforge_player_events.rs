@@ -2513,9 +2513,39 @@ fn a_clone_handler_write_survives_the_respawn() {
     assert_eq!((player.get_experience_level(), has_diamond), (7, true));
 }
 
+/// `PlayerList.respawn` sends the health again and does not change it, so the health that a
+/// `PlayerEvent.Clone` handler gives the new player stays.
+#[test]
+fn a_clone_handler_health_write_survives_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneHealth");
+    on::<PlayerEventClone, _>(|event| {
+        if named(&event.player, "CloneHealth") {
+            event.player.set_health(7.0);
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(health(&player), 7.0);
+}
+
+/// A death respawn gives the maximum health from the respawn reset, not a fixed 20 from the
+/// world info.
+#[test]
+fn a_death_respawn_restores_the_maximum_health() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("RespawnMax");
+    player.living_entity.set_max_health(30.0);
+    player.living_entity.health.store(0.0);
+
+    respawn_after_death(&player);
+
+    assert_eq!(health(&player), 30.0);
+}
+
 /// `PlayerList.respawn` fires `PlayerRespawnEvent` as its last step, after the teleport and the
-/// world info, so what a handler writes to the player (here the health that the world info
-/// sets to 20) stays.
+/// world info, so what a handler writes to the player (here the health) stays.
 #[test]
 fn a_respawn_event_handler_write_survives_the_respawn() {
     let _serial = support::serial();
