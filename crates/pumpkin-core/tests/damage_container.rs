@@ -19,7 +19,7 @@ use std::{
 };
 
 use pumpkin_core::{
-    entity::{EntityBase, living::LivingEntity, r#type::from_type},
+    entity::{Entity, EntityBase, item::ItemEntity, living::LivingEntity, r#type::from_type},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         entity::{
@@ -838,4 +838,87 @@ fn an_absorption_function_added_in_the_pre_event_runs() {
 
     assert_eq!(living(&zombie).absorption.load(), 4.0);
     assert_eq!(living(&zombie).health.load(), 18.0);
+}
+
+/// A hit from the front, on the side that a zombie with a raised shield blocks.
+fn front_hit(entity: &Arc<dyn EntityBase>, x: f64, damage: f32) -> bool {
+    living(entity).damage_with_context(
+        entity.as_ref(),
+        damage,
+        DamageType::MOB_ATTACK,
+        Some(Vector3::new(x, 120.0, 45.5)),
+        None,
+        None,
+    )
+}
+
+/// The container shows a handler the largest float for a damage that is not finite, but the hit
+/// keeps its own damage unless a handler changes it: vanilla and `NeoForge` give the same result
+/// with and without a listener. A NaN damage is not blocked by a shield and then kills.
+#[test]
+fn a_nan_damage_from_the_front_kills_when_a_handler_changes_nothing() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 700.5);
+    let zombie_id = id(&zombie);
+    on::<EntityDamageEvent, _>(move |event| {
+        // A handler that only reads.
+        let _ = (event.entity_id == zombie_id, event.damage());
+    });
+    raise_shield(&zombie);
+
+    assert!(front_hit(&zombie, 700.5, f32::NAN));
+    assert_eq!(living(&zombie).health.load(), 0.0);
+}
+
+/// An infinite damage that a shield blocks whole leaves `inf - inf`: the hit kills, whether a
+/// handler listens or not.
+#[test]
+fn an_infinite_damage_from_the_front_kills_when_a_handler_changes_nothing() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 702.5);
+    on::<EntityDamageEvent, _>(|_| {});
+    raise_shield(&zombie);
+
+    assert!(front_hit(&zombie, 702.5, f32::INFINITY));
+    assert_eq!(living(&zombie).health.load(), 0.0);
+}
+
+/// A handler that sets the damage of a hit that was not finite decides it.
+#[test]
+fn a_handler_that_sets_the_damage_of_a_nan_hit_decides_it() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 704.5);
+    let zombie_id = id(&zombie);
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == zombie_id {
+            event.set_damage(5.0);
+        }
+    });
+
+    assert!(living(&zombie).damage(zombie.as_ref(), f32::NAN, DamageType::MAGIC));
+    assert_eq!(living(&zombie).health.load(), 15.0);
+}
+
+/// `ItemEntity.hurtServer` takes the damage as it is: a NaN damage does not destroy an item, also
+/// when a handler listens and changes nothing.
+#[test]
+fn a_nan_damage_does_not_destroy_an_item_when_a_handler_changes_nothing() {
+    let _serial = support::serial();
+    let world = support::world();
+    let item = Arc::new(ItemEntity::new(
+        Entity::new(
+            world.clone(),
+            Vector3::new(706.5, 120.0, 40.5),
+            &EntityType::ITEM,
+        ),
+        ItemStack::new(1, &Item::STICK),
+    ));
+    world.spawn_entity(item.clone());
+    let item_id = item.get_entity().entity_id;
+    on::<EntityDamageEvent, _>(move |event| {
+        let _ = (event.entity_id == item_id, event.damage());
+    });
+
+    assert!(item.damage(item.as_ref(), f32::NAN, DamageType::GENERIC));
+    assert!(!item.get_entity().is_removed());
 }

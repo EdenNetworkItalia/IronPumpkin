@@ -1,5 +1,6 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
+use crate::plugin::api::events::living::DamageContainer;
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
@@ -755,6 +756,7 @@ impl EntityBase for ItemEntity {
             return false;
         }
 
+        let damage_at_start = DamageContainer::new(amount).new_damage();
         let damage = match world.plugin_event(|| {
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
                 world.clone(),
@@ -764,8 +766,10 @@ impl EntityBase for ItemEntity {
             )
         }) {
             Some(event) if event.cancelled => return false,
-            Some(event) => event.damage(),
-            None => amount,
+            // A damage that the container changed to a finite one is not the damage of the hit
+            // unless a handler set it: same rule as `LivingEntity::damage_with_context`.
+            Some(event) if event.damage().to_bits() != damage_at_start.to_bits() => event.damage(),
+            Some(_) | None => amount,
         };
 
         // Vanilla `markHurt`: resend the motion.

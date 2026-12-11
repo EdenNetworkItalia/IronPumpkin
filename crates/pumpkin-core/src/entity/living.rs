@@ -4477,6 +4477,10 @@ impl LivingEntity {
 
         let event_world = self.entity.world.load_full();
         let server = event_world.server.upgrade();
+        // The container shows handlers a damage that is a number below the largest float. The
+        // hit takes it back only from a handler that changed it, so that the outcome of a damage
+        // that is not finite does not depend on whether a handler listens.
+        let damage_at_start = container.new_damage();
         if let Some(server) = &server
             && let Some(damage_event) = server.plugin_manager.fire_blocking_with(server, || {
                 // The source and the amount are for the handlers: no handler, no cost.
@@ -4502,7 +4506,9 @@ impl LivingEntity {
                 return false;
             }
             container = damage_event.container;
-            amount = container.new_damage();
+            if container.new_damage().to_bits() != damage_at_start.to_bits() {
+                amount = container.new_damage();
+            }
         }
 
         if let Some(damager) = source.or(cause) {
