@@ -31,15 +31,17 @@ impl ViewerCountTracker {
         self.current.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Closes the container for a viewer that causes no close event cause.
     pub fn close_container(&self) {
-        self.current.fetch_sub(1, Ordering::Relaxed);
+        self.close_container_by(None);
     }
 
-    /// Closes the container for the entity `closer`, which is the cause of the close event.
+    /// Closes the container for the entity `closer`, which is the cause of the close event. The
+    /// last viewer to close names the cause, so a close without one clears an earlier closer.
     pub fn close_container_by(&self, closer: Option<i32>) {
         self.last_closer
             .store(closer.unwrap_or(Self::NO_CLOSER), Ordering::Relaxed);
-        self.close_container();
+        self.current.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// The entity that closed the container last, taken once.

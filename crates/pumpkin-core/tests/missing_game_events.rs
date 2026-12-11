@@ -19,6 +19,7 @@ use std::{
 
 use pumpkin_core::{
     block::blocks::redstone::sculk_sensor::SculkSensorBlock,
+    entity::passive::copper_golem::CopperGolemEntity,
     entity::{EntityBase, r#type::from_type},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
@@ -608,4 +609,78 @@ fn a_landing_entity_that_is_not_alive_emits_hit_ground() {
 
     tnt.check_fall_damage(tnt.as_ref(), 0.0, true);
     assert!(taken(&seen).is_empty(), "no fall distance, no landing");
+}
+
+/// A viewer that closes through `Inventory::on_close` names no cause, and does not inherit the
+/// cause of an earlier viewer (vanilla `decrementOpeners(entity)` names the entity that closes
+/// last).
+#[test]
+fn a_close_without_a_cause_does_not_inherit_the_earlier_closer() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("StaleCloser");
+    let player_id = player.living_entity.entity.entity_id;
+    let x = 34_300;
+    let pos = BlockPos::new(x, 100, 0);
+    place(&world, pos, &Block::CHEST);
+    let container = world.get_block_entity(&pos).unwrap();
+    let inventory = container.clone().get_inventory().unwrap();
+    let seen = watch(f64::from(x) + 0.5);
+
+    inventory.on_open();
+    inventory.on_open();
+    container.tick(&world);
+    inventory.on_close_by(Some(player_id));
+    container.tick(&world);
+    assert!(
+        taken(&seen).is_empty(),
+        "a viewer is still open, so nothing closed"
+    );
+    inventory.on_close();
+    container.tick(&world);
+
+    assert_eq!(
+        taken(&seen),
+        [("container_close".to_owned(), None, None)],
+        "the last viewer names the cause, and a close without one has none"
+    );
+}
+
+/// The copper golem closes a chest with the golem as the cause (`CopperGolemAi` ->
+/// `ChestBlockEntity.stopOpen(golem)`), also after a player closed the chest before.
+#[test]
+fn a_copper_golem_that_closes_a_chest_is_the_cause_of_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("GolemChestViewer");
+    let player_id = player.living_entity.entity.entity_id;
+    let x = 34_350;
+    let pos = BlockPos::new(x, 100, 0);
+    place(&world, pos, &Block::CHEST);
+    let container = world.get_block_entity(&pos).unwrap();
+    let inventory = container.clone().get_inventory().unwrap();
+    let golem = spawn(
+        &world,
+        &EntityType::COPPER_GOLEM,
+        Vector3::new(f64::from(x) + 6.0, 100.0, 0.5),
+    );
+    let golem_id = golem.get_entity().entity_id;
+    let golem_entity = golem
+        .cast_any()
+        .downcast_ref::<CopperGolemEntity>()
+        .unwrap();
+    let seen = watch(f64::from(x) + 0.5);
+
+    inventory.on_open();
+    golem_entity.open_chest(pos, inventory.clone());
+    container.tick(&world);
+    inventory.on_close_by(Some(player_id));
+    container.tick(&world);
+    golem_entity.close_opened_chest();
+    container.tick(&world);
+
+    assert_eq!(
+        taken(&seen),
+        [("container_close".to_owned(), Some(golem_id), None)]
+    );
 }
