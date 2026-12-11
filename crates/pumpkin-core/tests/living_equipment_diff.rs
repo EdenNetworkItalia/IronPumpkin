@@ -367,3 +367,19 @@ fn a_viewer_that_pairs_while_the_equipment_is_unavailable_gets_the_equipment() {
     let (equipment, _) = read_equipment_packets(peer, id);
     assert_eq!(equipment, [vec![EquipmentSlot::HEAD.discriminant()]]);
 }
+
+/// Vanilla `ItemStack.matches` reads the count through `getCount`, which is 0 for every empty
+/// stack: an air stack of count 1 in a slot is no change.
+#[test]
+fn an_air_stack_of_count_one_is_no_equipment_change() {
+    let _serial = support::serial();
+    let entity = zombie(72.5);
+    let log = log_changes(entity.get_entity().entity_id);
+    tick(&entity);
+    drain(&log);
+
+    equip(&entity, &EquipmentSlot::HEAD, &Item::AIR, 1);
+    tick(&entity);
+
+    assert!(drain(&log).is_empty());
+}
