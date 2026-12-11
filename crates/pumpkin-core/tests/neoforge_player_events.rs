@@ -2579,3 +2579,41 @@ fn a_death_empties_the_inventory_before_the_respawn() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// A trigger that grants one criterion of an advancement with more criteria (`balanced_diet`)
+/// fires the progress event at once, as `PlayerAdvancements.award`.
+#[test]
+fn a_partial_trigger_award_fires_the_progress_event() {
+    let _serial = support::serial();
+    let player = support::player("PartialAward");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let diet = pumpkin_data::advancement::Advancement::HUSBANDRY_BALANCED_DIET;
+    let target = {
+        let advancements = player.advancements.lock().unwrap();
+        advancements.active_listeners["minecraft:consume_item"]
+            .iter()
+            .find(|listener| listener.advancement.id == diet.id)
+            .unwrap_or_else(|| panic!("a balanced diet listener"))
+            .conditions
+            .clone()
+    };
+    let seen = log();
+    let sink = seen.clone();
+    on::<AdvancementEventAdvancementProgressEvent, _>(move |event| {
+        if named(&event.player, "PartialAward") {
+            push(
+                &sink,
+                format!(
+                    "{:?} {} {}",
+                    event.progress_type, event.advancement_id, event.criterion_name
+                ),
+            );
+        }
+    });
+
+    player.trigger_criterion_event("minecraft:consume_item", |conditions| {
+        std::ptr::eq(conditions, target.as_ref())
+    });
+
+    assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
+}
