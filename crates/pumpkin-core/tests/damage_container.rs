@@ -974,3 +974,73 @@ fn a_closed_shulker_fires_no_incoming_event_for_a_negative_damage() {
     assert!(!shulker.damage(shulker.as_ref(), -3.0, DamageType::MOB_ATTACK));
     assert_eq!(fired.load(Ordering::SeqCst), 0, "no incoming event");
 }
+
+/// `CommonHooks.onEntityIncomingDamage` stops a hit whose handler killed the entity. The handlers
+/// of the two events that fire after it, `EntityDamageByEntityEvent` and `EntityDamageByBlockEvent`,
+/// get the same check: the entity dies once.
+#[test]
+fn a_by_entity_handler_that_kills_the_entity_gives_one_death_event() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 712.5);
+    let attacker = spawn(&EntityType::ZOMBIE, 714.5);
+    let zombie_id = id(&zombie);
+    let killer = zombie.clone();
+    let once = AtomicBool::new(false);
+    on::<EntityDamageByEntityEvent, _>(move |event| {
+        if event.entity_id == zombie_id && !once.swap(true, Ordering::SeqCst) {
+            living(&killer).damage(killer.as_ref(), 25.0, DamageType::MAGIC);
+        }
+    });
+    let deaths = Arc::new(AtomicUsize::new(0));
+    let count = deaths.clone();
+    on::<EntityDeathEvent, _>(move |event| {
+        if event.entity_id == zombie_id {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let hurt = living(&zombie).damage_with_context(
+        zombie.as_ref(),
+        30.0,
+        DamageType::MOB_ATTACK,
+        None,
+        Some(attacker.as_ref()),
+        Some(attacker.as_ref()),
+    );
+
+    assert_eq!(deaths.load(Ordering::SeqCst), 1, "one death event");
+    assert!(!hurt, "the outer hit of a dead entity is cancelled");
+}
+
+#[test]
+fn a_by_block_handler_that_kills_the_entity_gives_one_death_event() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 716.5);
+    let zombie_id = id(&zombie);
+    let killer = zombie.clone();
+    let once = AtomicBool::new(false);
+    on::<EntityDamageByBlockEvent, _>(move |event| {
+        if event.entity_id == zombie_id && !once.swap(true, Ordering::SeqCst) {
+            living(&killer).damage(killer.as_ref(), 25.0, DamageType::MAGIC);
+        }
+    });
+    let deaths = Arc::new(AtomicUsize::new(0));
+    let count = deaths.clone();
+    on::<EntityDeathEvent, _>(move |event| {
+        if event.entity_id == zombie_id {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let hurt = living(&zombie).damage_with_context(
+        zombie.as_ref(),
+        30.0,
+        DamageType::CACTUS,
+        Some(Vector3::new(716.5, 120.0, 41.5)),
+        None,
+        None,
+    );
+
+    assert_eq!(deaths.load(Ordering::SeqCst), 1, "one death event");
+    assert!(!hurt, "the outer hit of a dead entity is cancelled");
+}

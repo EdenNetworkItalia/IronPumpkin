@@ -4532,7 +4532,8 @@ impl LivingEntity {
                     }
                 })
             {
-                if by_entity_event.cancelled {
+                // As after the incoming event: a handler that killed the entity stops the hit.
+                if by_entity_event.cancelled || self.is_dead_or_dying() {
                     return false;
                 }
                 amount = by_entity_event.damage;
@@ -4566,7 +4567,8 @@ impl LivingEntity {
                     }
                 })
             {
-                if by_block_event.cancelled {
+                // As after the incoming event: a handler that killed the entity stops the hit.
+                if by_block_event.cancelled || self.is_dead_or_dying() {
                     return false;
                 }
                 amount = by_block_event.damage;
