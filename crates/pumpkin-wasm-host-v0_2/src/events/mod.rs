@@ -163,15 +163,24 @@ fn get_event_inner<E: Payload + ToFromWasmEvent + 'static>(
     result
 }
 
-/// The WIT record of the old state of a `PlayerEvent.Clone`.
-#[must_use]
+/// The WIT record of the old state of a `PlayerEvent.Clone`. The guest owns the item stack
+/// resources of the record.
 pub fn clone_snapshot_to_wasm(
+    state: &mut PluginHostState,
     snapshot: &pumpkin_core::plugin::api::events::player::player_clone::PlayerCloneSnapshot,
 ) -> pumpkin::plugin::neoforge_events::PlayerCloneSnapshot {
     pumpkin::plugin::neoforge_events::PlayerCloneSnapshot {
         experience_level: snapshot.experience_level,
         experience_progress: snapshot.experience_progress,
         total_experience: snapshot.total_experience,
+        inventory: snapshot
+            .inventory
+            .iter()
+            .map(|(slot, stack)| pumpkin::plugin::neoforge_events::CloneInventorySlot {
+                slot: *slot as u32,
+                item: neoforge::add_item_stack(state, stack),
+            })
+            .collect(),
     }
 }
 
@@ -260,11 +269,12 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         &mut self,
         event: Resource<WasmEvent>,
     ) -> wasmtime::Result<Result<pumpkin::plugin::neoforge_events::PlayerCloneSnapshot, ()>> {
-        read_event_inner::<pumpkin_core::plugin::player::PlayerEventClone, _>(
+        let snapshot = read_event_inner::<pumpkin_core::plugin::player::PlayerEventClone, _>(
             self,
             &event,
-            |clone| clone_snapshot_to_wasm(&clone.original_state),
-        )
+            |clone| clone.original_state.clone(),
+        )?;
+        Ok(snapshot.map(|snapshot| clone_snapshot_to_wasm(self, &snapshot)))
     }
 
     impl_event_getter_setter!(

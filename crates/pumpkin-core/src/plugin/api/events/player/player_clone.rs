@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_world::attachments::Attachments;
 
 use pumpkin_macros::Event;
@@ -25,9 +26,10 @@ use crate::entity::player::Player;
 /// the player starts from empty slots, as that of a new vanilla player does, so the next tick
 /// fires `LivingEquipmentChangeEvent` for each worn stack. It has no cancel and no result.
 ///
-/// The death drops the main inventory, the armor and the off hand before the respawn, so the
-/// inventory is empty at this point and the snapshot has none. With `keepInventory` the new
-/// player still holds it.
+/// The death drops the main inventory. The armor and the off hand stay on the player until the
+/// respawn reset clears them (the living death path drops each of them with the default drop
+/// chance of a mob only), so [`PlayerCloneSnapshot::inventory`] holds what the reset cleared. With
+/// `keepInventory` the reset keeps the inventory and the snapshot repeats it.
 ///
 /// The exit of the End fires it at the exit portal, before the credits and the teleport, and
 /// fires no `PlayerRespawnEvent`: the exit does not go through `respawn_player`.
@@ -43,13 +45,16 @@ pub struct PlayerEventClone {
 }
 
 /// What a handler of [`PlayerEventClone`] cannot read from the player any more: the experience
-/// that the respawn reset, and the attachments that the death dropped.
+/// and the inventory that the respawn reset, and the attachments that the death dropped.
 #[derive(Clone, Default)]
 pub struct PlayerCloneSnapshot {
     pub experience_level: i32,
     /// The progress to the next level, `0.0` to `1.0`.
     pub experience_progress: f32,
     pub total_experience: i32,
+    /// The stacks of the inventory before the respawn reset, as slot index and stack. The slots
+    /// are those of `PlayerInventory`: the main inventory, the armor and the off hand.
+    pub inventory: Vec<(usize, ItemStack)>,
     /// The attachments that the death dropped: the types without `copyOnDeath`. Empty on the
     /// exit of the End. A mod reads it through `ironpumpkin-mods`.
     pub dropped_attachments: Arc<Attachments>,

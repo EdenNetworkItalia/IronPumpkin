@@ -12,7 +12,10 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pumpkin_data::{BlockState, item_stack::ItemStack};
-use pumpkin_inventory::{anvil::AnvilScreenHandler, screen_handler::ScreenHandler};
+use pumpkin_inventory::{
+    anvil::AnvilScreenHandler, player::player_inventory::PlayerInventory,
+    screen_handler::ScreenHandler,
+};
 use pumpkin_protocol::java::client::play::MerchantOffer;
 use pumpkin_util::{Hand, math::position::BlockPos, math::vector3::Vector3, text::TextComponent};
 use uuid::Uuid;
@@ -682,8 +685,9 @@ pub fn cloned(player: &Arc<Player>, was_death: bool, experience: Option<PlayerCl
     });
 }
 
-/// The experience of `player` for [`cloned`], when a handler of [`PlayerEventClone`] listens.
-/// Call it before the respawn reset: a handler cannot read the old experience afterwards.
+/// The experience and the inventory of `player` for [`cloned`], when a handler of
+/// [`PlayerEventClone`] listens. Call it before the respawn reset: a handler cannot read them
+/// afterwards.
 #[must_use]
 pub fn clone_snapshot(player: &Player) -> Option<PlayerCloneSnapshot> {
     listening::<PlayerEventClone>(player)?;
@@ -693,6 +697,10 @@ pub fn clone_snapshot(player: &Player) -> Option<PlayerCloneSnapshot> {
         total_experience: player
             .experience_points
             .load(std::sync::atomic::Ordering::Relaxed),
+        inventory: (0..=PlayerInventory::OFF_HAND_SLOT)
+            .map(|slot| (slot, player.inventory.get_slot(slot)))
+            .filter(|(_, stack)| !stack.is_empty())
+            .collect(),
         dropped_attachments: Arc::default(),
     })
 }

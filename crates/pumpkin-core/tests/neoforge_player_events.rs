@@ -2224,6 +2224,8 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
             push(&sink, format!("clone death {}", event.was_death));
         }
     });
+    // The world starts tasks on the runtime.
+    let _runtime = support::RUNTIME.enter();
     let end = support::server().create_world("clone_end_exit".to_owned(), Dimension::THE_END);
     end.players.rcu(|players| {
         let mut players = (**players).clone();
@@ -2555,12 +2557,12 @@ fn a_clone_handler_reads_the_old_experience_from_the_snapshot() {
     assert_eq!(entries(&seen), ["old 12 0.5 400"]);
 }
 
-/// The death drops the whole inventory before the respawn, so there is no inventory to
-/// snapshot: the stacks of the main inventory, the armor and the off hand are gone.
+/// The death drops the main inventory, and the armor and the off hand stay until the respawn
+/// reset clears them, so a handler reads those stacks from the snapshot.
 #[test]
-fn a_death_empties_the_inventory_before_the_respawn() {
+fn a_clone_handler_reads_the_inventory_that_the_respawn_reset_cleared() {
     let _serial = support::serial();
-    let player = support::player_with_writer("DeathInventory");
+    let player = support::player_with_writer("CloneInventory");
     let mut stack = ItemStack::new(1, &Item::DIAMOND);
     player.inventory.insert_stack_anywhere(&mut stack);
     player
@@ -2569,15 +2571,27 @@ fn a_death_empties_the_inventory_before_the_respawn() {
     player
         .inventory
         .set_slot(39, ItemStack::new(1, &Item::IRON_HELMET));
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneInventory") {
+            let slots: Vec<String> = event
+                .original_state
+                .inventory
+                .iter()
+                .map(|(slot, stack)| format!("{slot} {}", stack.item.registry_key))
+                .collect();
+            push(&sink, slots.join(","));
+        }
+    });
 
     player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
+    respawn_after_death(&player);
 
-    let left: Vec<_> = (0..=PlayerInventory::OFF_HAND_SLOT)
-        .map(|slot| player.inventory.get_slot(slot))
-        .filter(|stack| !stack.is_empty())
-        .map(|stack| stack.item.registry_key)
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(entries(&seen), ["39 iron_helmet,40 shield"]);
+    assert!(
+        (0..=PlayerInventory::OFF_HAND_SLOT).all(|slot| player.inventory.get_slot(slot).is_empty())
+    );
 }
 
 /// A trigger that grants one criterion of an advancement with more criteria (`balanced_diet`)

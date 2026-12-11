@@ -1087,14 +1087,22 @@ interface neoforge-events {
         was-death: bool,
     }
 
-    /// The experience of the old player at the start of the respawn, before the respawn reset
-    /// took it. `PlayerEvent.Clone` fires after the reset, so a handler cannot read it from
-    /// `original`. Read it with `player-event-clone-original-state` of the event.
+    /// A stack of the inventory of the old player, with its slot of the player inventory.
+    record clone-inventory-slot {
+        slot: u32,
+        item: item-stack,
+    }
+
+    /// The experience and the inventory of the old player at the start of the respawn, before
+    /// the respawn reset took them. `PlayerEvent.Clone` fires after the reset, so a handler
+    /// cannot read them from `original`. Read it with `player-event-clone-original-state` of the
+    /// event. `inventory` lists the non-empty slots.
     record player-clone-snapshot {
         experience-level: s32,
         /// The progress to the next level, `0.0` to `1.0`.
         experience-progress: f32,
         total-experience: s32,
+        inventory: list<clone-inventory-slot>,
     }
 
     /// NeoForge `AdvancementEvent.AdvancementProgressEvent.ProgressType`.
