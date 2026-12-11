@@ -2366,6 +2366,31 @@ fn chorus_flower_pre_carries_the_block_above() {
     assert_eq!(entries(&pre).len(), 1);
 }
 
+/// `NeoForge` posts the cactus `Pre` before it counts the column: the top of a full column of
+/// age 15 fires it too.
+#[test]
+fn a_full_cactus_column_still_fires_pre() {
+    let _serial = support::serial();
+    let pos = spot(132);
+    plant_at(pos, &Block::SAND, &Block::CACTUS);
+    let top = pos.up().up();
+    set(pos.up(), Block::CACTUS.default_state.id);
+    set(
+        top,
+        CactusLikeProperties { age: 15 }.to_state_id(&Block::CACTUS),
+    );
+    let (pre_above, _) = crop_pre_watch(top.up(), top, CropGrowResult::Default);
+    let (pre_self, _) = crop_pre_watch(top, top, CropGrowResult::Default);
+    random_tick_at(top);
+    assert_eq!(
+        entries(&pre_above).len() + entries(&pre_self).len(),
+        1,
+        "above {:?} self {:?}",
+        entries(&pre_above),
+        entries(&pre_self)
+    );
+}
+
 /// `NeoForge` posts the bamboo `Pre` only below the height of 16.
 #[test]
 fn a_bamboo_of_height_16_does_not_fire_pre() {
