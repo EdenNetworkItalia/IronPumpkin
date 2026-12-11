@@ -11,7 +11,16 @@
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
 
-use std::{any::Any, collections::BTreeMap, num::NonZero, sync::Arc, time::Duration};
+use std::{
+    any::Any,
+    collections::BTreeMap,
+    num::NonZero,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use ironpumpkin_mods::{
     pumpkin_core::{
@@ -21,7 +30,7 @@ use ironpumpkin_mods::{
             api::events::network::ConnectionProtocol,
             network_events::{ADVANCED_ADD_ENTITY_CHANNEL, send_to_player},
         },
-        world::entity_tracker::TrackedEntity,
+        world::{World, entity_tracker::TrackedEntity},
     },
     pumpkin_data::{entity::EntityType, packet::CURRENT_MC_VERSION},
     pumpkin_util::math::{vector2::Vector2, vector3::Vector3},
@@ -30,7 +39,7 @@ use ironpumpkin_mods::{
 use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
-        client::play::{CCustomPayload, CSetEntityMetadata, CSpawnEntity},
+        client::play::{CCustomPayload, CRemoveEntities, CSetEntityMetadata, CSpawnEntity},
         neoforge::{NetworkChannel, NetworkPayloadSetup},
         packet_decoder::TCPNetworkDecoder,
     },
@@ -324,4 +333,154 @@ fn a_spawn_data_writer_that_changes_the_tracker_does_not_deadlock_the_pairing() 
         !world.entity_tracker.has_entity_with_id(id),
         "the spawn data ran and removed the entity"
     );
+}
+
+/// What the entities of `Disturber` do to the others when the first of them writes its spawn data.
+struct Disturbance {
+    armed: AtomicBool,
+    respawn: bool,
+    others: Mutex<Vec<Arc<dyn EntityBase>>>,
+}
+
+/// A mod entity whose spawn data removes (or respawns) the other entities of the pairing.
+struct Disturber {
+    entity: Entity,
+    disturbance: Arc<Disturbance>,
+}
+
+impl EntityBase for Disturber {
+    fn get_entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    fn get_living_entity(&self) -> Option<&LivingEntity> {
+        None
+    }
+
+    fn cast_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn write_spawn_data(&self, _buffer: &mut Vec<u8>) -> bool {
+        if self.disturbance.armed.swap(false, Ordering::SeqCst) {
+            let world = self.entity.world.load_full();
+            let own_id = self.entity.entity_id;
+            let others = self.disturbance.others.lock().unwrap().clone();
+            for other in others
+                .iter()
+                .filter(|other| other.get_entity().entity_id != own_id)
+            {
+                if self.disturbance.respawn {
+                    world.entity_tracker.respawn_entity(other, &world);
+                } else {
+                    world.entity_tracker.remove_entity(other.as_ref(), &world);
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The spawns and removals that reach the client before the marker, in order: `true` is a spawn.
+fn spawns_and_removals(player: &Player, peer: tokio::net::TcpStream) -> Vec<(bool, i32)> {
+    send_to_player_unchecked(player);
+    support::RUNTIME.block_on(async {
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let mut found = Vec::new();
+        loop {
+            let packet = tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut body = &packet.payload[..];
+            if packet.id == CCustomPayload::to_id(CURRENT_MC_VERSION) {
+                if &*body.get_str().unwrap() == "minecraft:brand" {
+                    return found;
+                }
+            } else if packet.id == CSpawnEntity::to_id(CURRENT_MC_VERSION) {
+                found.push((true, body.get_var_int().unwrap().0));
+            } else if packet.id == CRemoveEntities::to_id(CURRENT_MC_VERSION) {
+                let count = body.get_var_int().unwrap().0;
+                for _ in 0..count {
+                    found.push((false, body.get_var_int().unwrap().0));
+                }
+            }
+        }
+    })
+}
+
+/// Tracks 33 entities, repairs the viewer while the first writer of spawn data removes or
+/// respawns the others, and returns the packets the client got with the ids of the 32 others.
+fn pair_while_others_change(respawn: bool) -> (Vec<(bool, i32)>, Vec<i32>, Arc<World>) {
+    let world = support::world();
+    let (viewer, peer) = support::player_with_peer("GhostViewer", neoforge_client());
+    let chunk = Vector2::new(0, 0);
+    viewer
+        .watched_section
+        .store(Cylindrical::new(chunk, NonZero::new(8).unwrap()));
+    viewer
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(chunk);
+    let disturbance = Arc::new(Disturbance {
+        armed: AtomicBool::new(false),
+        respawn,
+        others: Mutex::new(Vec::new()),
+    });
+    let mut entities: Vec<Arc<dyn EntityBase>> = Vec::new();
+    for i in 0..33 {
+        let entity: Arc<dyn EntityBase> = Arc::new(Disturber {
+            entity: Entity::new(
+                world.clone(),
+                Vector3::new(8.0 + f64::from(i) * 0.1, 120.0, 8.0),
+                &EntityType::SNOWBALL,
+            ),
+            disturbance: disturbance.clone(),
+        });
+        world.entity_tracker.add_entity(&entity, &world);
+        entities.push(entity);
+    }
+    let ids = entities.iter().map(|e| e.get_entity().entity_id).collect();
+    *disturbance.others.lock().unwrap() = entities;
+    disturbance.armed.store(true, Ordering::SeqCst);
+
+    // The viewer is a player of the world, so `add_entity` paired it already: a respawn forgets
+    // and pairs again.
+    world
+        .entity_tracker
+        .repair_respawned_player(&viewer, &world);
+    (spawns_and_removals(&viewer, peer), ids, world)
+}
+
+/// An entity that leaves the tracker after the copy of the map and before its pairing must not
+/// stay on the client: no spawn without a later removal.
+#[test]
+fn an_entity_removed_during_the_pairing_leaves_no_ghost_on_the_client() {
+    let _serial = support::serial();
+    let (seen, ids, world) = pair_while_others_change(false);
+    let ghosts: Vec<i32> = ids
+        .into_iter()
+        .filter(|id| {
+            !world.entity_tracker.has_entity_with_id(*id)
+                && seen.iter().rfind(|(_, seen_id)| seen_id == id) == Some(&(true, *id))
+        })
+        .collect();
+    assert!(ghosts.is_empty(), "spawned after their removal: {ghosts:?}");
+}
+
+/// A respawn during the pairing replaces the tracked entity under the same id: the client ends
+/// with the entity spawned, whatever the order of the spawn and removal packets of the old one.
+#[test]
+fn an_entity_respawned_during_the_pairing_stays_on_the_client() {
+    let _serial = support::serial();
+    let (seen, ids, world) = pair_while_others_change(true);
+    let missing: Vec<i32> = ids
+        .into_iter()
+        .filter(|id| {
+            world.entity_tracker.has_entity_with_id(*id)
+                && seen.iter().rfind(|(_, seen_id)| seen_id == id) != Some(&(true, *id))
+        })
+        .collect();
+    assert!(missing.is_empty(), "removed after their spawn: {missing:?}");
 }
