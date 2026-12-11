@@ -261,6 +261,7 @@ fn entity_chunk(pos: BlockPos, records: Vec<NbtCompound>) -> Arc<ChunkEntityData
         z: chunk.y,
         data: Mutex::new(records),
         live: AtomicBool::new(false),
+        evicted: AtomicBool::new(false),
         activation: AtomicU64::new(0),
         dirty: AtomicBool::new(false),
     })

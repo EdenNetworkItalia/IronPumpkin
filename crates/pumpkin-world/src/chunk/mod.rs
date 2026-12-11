@@ -181,6 +181,8 @@ pub struct ChunkEntityData {
     /// Whether the live entity list is authoritative. Activation consumes `data`, and
     /// unloading restores the saved records and clears this flag.
     pub live: AtomicBool,
+    /// Set under `data` when the chunk leaves the cache, so an activation leaves its records.
+    pub evicted: AtomicBool,
     /// The claim of the activation that fires the events of the saved entities outside `data`,
     /// 0 for none. A claimed chunk counts as live, and an unload revokes the claim.
     pub activation: std::sync::atomic::AtomicU64,

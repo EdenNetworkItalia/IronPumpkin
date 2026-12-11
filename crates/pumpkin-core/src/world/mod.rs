@@ -5968,7 +5968,10 @@ impl World {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // An evicted chunk keeps its records: they match the disk, and the next load reads
+            // them.
             if self.closing.load(Ordering::Acquire)
+                || chunk.evicted.load(Ordering::Relaxed)
                 || self.is_entity_chunk_unloading(Vector2::new(chunk.x, chunk.z))
             {
                 return None;
@@ -6038,6 +6041,8 @@ impl World {
                     entities.push(entity);
                 }
             }
+            #[cfg(test)]
+            tests::activation_window(chunk);
             chunk.live.store(true, Ordering::Release);
             drop(data);
             return Some(entities);
@@ -10274,6 +10279,132 @@ mod tests {
         NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
         merge_entity_records, spawn_candidate_chunks, spawn_list_for_tick,
     };
+
+    type ActivationPause = Box<dyn FnOnce() + Send>;
+
+    static ACTIVATION_PAUSES: std::sync::Mutex<Vec<(usize, ActivationPause)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Runs the pause a test registered for `chunk`, before its entities go live.
+    pub(super) fn activation_window(chunk: &pumpkin_world::level::SyncEntityChunk) {
+        let key = std::sync::Arc::as_ptr(chunk) as usize;
+        let pause = {
+            let mut pauses = ACTIVATION_PAUSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pauses
+                .iter()
+                .position(|(chunk, _)| *chunk == key)
+                .map(|index| pauses.swap_remove(index).1)
+        };
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
+    /// Caches an entity chunk at `pos` whose saved records, on disk too, hold one cow.
+    async fn cached_chunk_with_saved_cow(
+        world: &std::sync::Arc<super::World>,
+        pos: Vector2<i32>,
+    ) -> pumpkin_world::level::SyncEntityChunk {
+        use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let cow = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let mut record = NbtCompound::new();
+        cow.write_nbt(&mut record);
+        chunk.data.lock().unwrap().push(record);
+        chunk.mark_dirty(true);
+        world
+            .level
+            .write_entity_chunks(vec![(pos, chunk.clone())])
+            .await;
+        assert!(!chunk.is_dirty());
+        chunk
+    }
+
+    #[tokio::test]
+    async fn entity_chunk_cleanup_waits_for_an_activation_in_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = cached_chunk_with_saved_cow(&world, pos).await;
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        ACTIVATION_PAUSES.lock().unwrap().push((
+            Arc::as_ptr(&chunk) as usize,
+            Box::new(move || {
+                let _ = entered_tx.send(());
+                let _ = resume_rx.recv();
+            }),
+        ));
+        let activation = {
+            let (world, chunk) = (world.clone(), chunk.clone());
+            tokio::task::spawn_blocking(move || {
+                world.activate_entity_chunk(&chunk).map(|e| e.len())
+            })
+        };
+        entered_rx.await?;
+
+        // The cleanup task holds a clone of the chunk until it has decided on it.
+        let held = Arc::strong_count(&chunk);
+        world.level.clean_entity_chunks([pos]);
+        while Arc::strong_count(&chunk) > held {
+            tokio::task::yield_now().await;
+        }
+        resume_tx.send(())?;
+        assert_eq!(activation.await?, Some(1));
+
+        // The cow dies while live; the unload must not bring it back from the old records.
+        let cow = world
+            .entities
+            .load()
+            .first()
+            .cloned()
+            .ok_or("cow not live")?;
+        world.remove_entity(cow.as_ref());
+        world.remove_entities_in_chunks([pos]).await;
+        world.level.shutdown().await;
+
+        let reopened = test_world(&folder);
+        let saved = reopened.level.get_entity_chunk(pos).await;
+        let records = saved.data.lock().unwrap().len();
+        reopened.level.shutdown().await;
+        assert_eq!(records, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn activation_leaves_an_evicted_entity_chunk_to_its_records()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = cached_chunk_with_saved_cow(&world, pos).await;
+
+        world.level.clean_entity_chunks([pos]);
+        while world.level.get_entity_chunk_sync(&pos).is_some() {
+            tokio::task::yield_now().await;
+        }
+        assert!(world.activate_entity_chunk(&chunk).is_none());
+        assert_eq!(chunk.data.lock().unwrap().len(), 1);
+        assert!(world.entities.load().is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     fn force_test_chunk(world: &super::World) {
         let chunk = Vector2::new(0, 0);
