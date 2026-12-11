@@ -37,7 +37,7 @@ impl NoteBlock {
                 props.note,
             );
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
             }
             if event.cancelled {
                 return;
@@ -46,9 +46,7 @@ impl NoteBlock {
             world.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::NoteBlockPlay.name(),
                 pos.to_centered_f64(),
-                &GameEventContext {
-                    source_entity: source,
-                },
+                &GameEventContext::of_entity(source),
             );
         }
     }

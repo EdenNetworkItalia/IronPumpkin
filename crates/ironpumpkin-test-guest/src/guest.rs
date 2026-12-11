@@ -25,52 +25,82 @@ use bindings::{
 use bindings::pumpkin::plugin::{
     common::BlockPos,
     entity_types::EntityType,
+    event::{EventPriority, EventType, RawPacket},
     item_stack::ItemStack,
-    event::{EventPriority, EventType},
     gametest::{
         AsyncTestCallbackId, BlockPermutation, BlockPredicateCallbackId, EntityPredicateCallbackId,
         Test, TestCallbackId, VoidCallbackId,
     },
+    game_rules::{GameRule, GameRuleValue},
     neoforge_events::MobEffectEventApplicableResult,
+    player::{
+        BanPlayerOptions, JavaKickOptions, KnownServerLink, ServerLink, ServerLinkLabel,
+        SocketTeardownPolicy,
+    },
     sounds::{Sound, SoundCategory},
-    world::EquipmentSlot,
+    statistics::{CustomStatistic, StatisticCategory},
+    status_effect::StatusEffectType,
+    world::{BlockDirection, EquipmentSlot, MobData, ShulkerData},
+};
+use bindings::pumpkin::plugin::{
+    block_entity::BlockEntityType, command::Command, text::TextComponent,
 };
 
 /// The events of the table "Mutators and their events" of
-/// `openspec/changes/neoforge-shaped-plugin-api/design.md`.
-const EVENTS: [EventType; 32] = [
-    EventType::CommandEvent,
-    EventType::BlockBreakEvent,
-    EventType::BlockPlaceEvent,
-    EventType::BlockEventEntityPlaceEvent,
-    EventType::EntitySpawnEvent,
-    EventType::CreatureSpawnEvent,
-    EventType::ItemSpawnEvent,
-    EventType::LightningStrikeEvent,
-    EventType::EntityExplodeEvent,
-    EventType::ExplosionEventDetonate,
-    EventType::ExplosionKnockbackEvent,
-    EventType::EntityInvulnerabilityCheckEvent,
-    EventType::EntityDamageEvent,
-    EventType::EntityDamageByEntityEvent,
-    EventType::EntityDamageByBlockEvent,
-    EventType::LivingShieldBlockEvent,
-    EventType::LivingKnockBackEvent,
-    EventType::LivingDamageEventPre,
-    EventType::LivingDamageEventPost,
-    EventType::EntityDeathEvent,
-    EventType::PlayerDeathEvent,
-    EventType::LivingExperienceDropEvent,
-    EventType::EntityRegainHealthEvent,
-    EventType::EntityLeaveLevelEvent,
-    EventType::LivingEntityUseItemEventStart,
-    EventType::LivingEntityUseItemEventStop,
-    EventType::ArrowLooseEvent,
-    EventType::MobEffectEventApplicable,
-    EventType::EntityPotionEffectEvent,
-    EventType::PlayLevelSoundEventAtPosition,
-    EventType::ItemAttributeModifierEvent,
-    EventType::GetEnchantmentLevelEvent,
+/// `openspec/changes/neoforge-shaped-plugin-api/design.md`, with the name that the log shows.
+
+const EVENTS: [(EventType, &str); 32] = [
+    (EventType::BlockBreak, "BlockBreakEvent"),
+    (EventType::Command, "CommandEvent"),
+    (EventType::BlockPlace, "BlockPlaceEvent"),
+    (EventType::BlockEventEntityPlace, "BlockEventEntityPlaceEvent"),
+    (EventType::EntitySpawn, "EntitySpawnEvent"),
+    (EventType::CreatureSpawn, "CreatureSpawnEvent"),
+    (EventType::ItemSpawn, "ItemSpawnEvent"),
+    (EventType::LightningStrike, "LightningStrikeEvent"),
+    (EventType::ExplosionEventStart, "ExplosionEventStart"),
+    (EventType::ExplosionEventDetonate, "ExplosionEventDetonate"),
+    (EventType::ExplosionKnockback, "ExplosionKnockbackEvent"),
+    (EventType::EntityInvulnerabilityCheck, "EntityInvulnerabilityCheckEvent"),
+    (EventType::EntityDamage, "EntityDamageEvent"),
+    (EventType::EntityDamageByEntity, "EntityDamageByEntityEvent"),
+    (EventType::EntityDamageByBlock, "EntityDamageByBlockEvent"),
+    (EventType::LivingShieldBlock, "LivingShieldBlockEvent"),
+    (EventType::LivingKnockBack, "LivingKnockBackEvent"),
+    (EventType::LivingDamageEventPre, "LivingDamageEventPre"),
+    (EventType::LivingDamageEventPost, "LivingDamageEventPost"),
+    (EventType::EntityDeath, "EntityDeathEvent"),
+    (EventType::PlayerDeath, "PlayerDeathEvent"),
+    (EventType::LivingExperienceDrop, "LivingExperienceDropEvent"),
+    (EventType::EntityRegainHealth, "EntityRegainHealthEvent"),
+    (EventType::EntityLeaveLevel, "EntityLeaveLevelEvent"),
+    (EventType::LivingEntityUseItemEventStart, "LivingEntityUseItemEventStart"),
+    (EventType::LivingEntityUseItemEventStop, "LivingEntityUseItemEventStop"),
+    (EventType::ArrowLoose, "ArrowLooseEvent"),
+    (EventType::MobEffectEventApplicable, "MobEffectEventApplicable"),
+    (EventType::EntityPotionEffect, "EntityPotionEffectEvent"),
+    (EventType::PlayLevelSoundEventAtPosition, "PlayLevelSoundEventAtPosition"),
+    (EventType::ItemAttributeModifier, "ItemAttributeModifierEvent"),
+    (EventType::GetEnchantmentLevel, "GetEnchantmentLevelEvent"),
+];
+
+/// The events that synchronous imports fire, through the queue of the host. Only the first
+/// handler listens, and it logs only while the test arms it: other tests also fire these events.
+
+const IMPORT_EVENTS: [(EventType, &str); 13] = [
+    (EventType::PlayerOpenSign, "PlayerOpenSignEvent"),
+    (EventType::PlayerVelocity, "PlayerVelocityEvent"),
+    (EventType::EntityKnockback, "EntityKnockbackEvent"),
+    (EventType::PlayerLinksSend, "PlayerLinksSendEvent"),
+    (EventType::PlayerStatisticIncrement, "PlayerStatisticIncrementEvent"),
+    (EventType::GameRuleChanged, "GameRuleChangedEvent"),
+    (EventType::GenericGame, "GenericGameEvent"),
+    (EventType::ChunkLoad, "ChunkLoadEvent"),
+    (EventType::EffectParticleModification, "EffectParticleModificationEvent"),
+    (EventType::PacketSent, "PacketSentEvent"),
+    (EventType::PlayerEventHarvestCheck, "PlayerEventHarvestCheck"),
+    (EventType::PlayerEventTabListNameFormat, "PlayerEventTabListNameFormat"),
+    (EventType::PlayerPermissionCheck, "PlayerPermissionCheckEvent"),
 ];
 
 /// A field that the test reads and sets as text, the same text as the native side.
@@ -157,126 +187,102 @@ impl Field for MobEffectEventApplicableResult {
     }
 }
 
-/// The name of an event, the field that the test changes, and the cancel flag.
-type View<'a> = (&'static str, Option<&'a mut dyn Field>, Option<&'a mut bool>);
+/// A field that the test changes, and the cancel flag.
+type View<'a> = (Option<&'a mut dyn Field>, Option<&'a mut bool>);
 
-#[expect(clippy::too_many_lines, reason = "one arm for each event of the table")]
-fn view(event: &mut Event) -> Option<View<'_>> {
-    Some(match event {
-        Event::BlockBreakEvent(data) => (
-            "BlockBreakEvent",
-            Some(&mut data.exp),
-            Some(&mut data.cancelled),
-        ),
-        Event::CommandEvent(data) => ("CommandEvent", None, Some(&mut data.cancelled)),
-        Event::BlockPlaceEvent(data) => ("BlockPlaceEvent", None, Some(&mut data.cancelled)),
-        Event::BlockEventEntityPlaceEvent(data) => (
-            "BlockEventEntityPlaceEvent",
-            None,
-            Some(&mut data.cancelled),
-        ),
-        Event::EntitySpawnEvent(data) => ("EntitySpawnEvent", None, Some(&mut data.cancelled)),
-        Event::CreatureSpawnEvent(data) => {
-            ("CreatureSpawnEvent", None, Some(&mut data.cancelled))
-        }
-        Event::ItemSpawnEvent(data) => ("ItemSpawnEvent", None, Some(&mut data.cancelled)),
-        Event::LightningStrikeEvent(data) => {
-            ("LightningStrikeEvent", None, Some(&mut data.cancelled))
-        }
-        Event::EntityExplodeEvent(data) => (
-            "EntityExplodeEvent",
-            Some(&mut data.yield_rate),
-            Some(&mut data.cancelled),
-        ),
-        Event::ExplosionEventDetonate(data) => (
-            "ExplosionEventDetonate",
-            Some(&mut data.affected_blocks),
-            None,
-        ),
-        Event::ExplosionKnockbackEvent(data) => {
-            ("ExplosionKnockbackEvent", Some(&mut data.knockback), None)
-        }
-        Event::EntityInvulnerabilityCheckEvent(data) => (
-            "EntityInvulnerabilityCheckEvent",
-            Some(&mut data.invulnerable),
-            None,
-        ),
-        Event::EntityDamageEvent(data) => (
-            "EntityDamageEvent",
-            Some(&mut data.damage),
-            Some(&mut data.cancelled),
-        ),
-        Event::EntityDamageByEntityEvent(data) => (
-            "EntityDamageByEntityEvent",
-            Some(&mut data.damage),
-            Some(&mut data.cancelled),
-        ),
-        Event::EntityDamageByBlockEvent(data) => (
-            "EntityDamageByBlockEvent",
-            Some(&mut data.damage),
-            Some(&mut data.cancelled),
-        ),
-        Event::LivingShieldBlockEvent(data) => {
-            ("LivingShieldBlockEvent", Some(&mut data.blocked_damage), None)
-        }
-        Event::LivingKnockBackEvent(data) => (
-            "LivingKnockBackEvent",
-            Some(&mut data.strength),
-            Some(&mut data.cancelled),
-        ),
-        Event::LivingDamageEventPre(data) => {
-            ("LivingDamageEventPre", Some(&mut data.new_damage), None)
-        }
-        Event::LivingDamageEventPost(_) => ("LivingDamageEventPost", None, None),
-        Event::EntityDeathEvent(data) => ("EntityDeathEvent", Some(&mut data.dropped_exp), None),
-        Event::PlayerDeathEvent(data) => (
-            "PlayerDeathEvent",
-            Some(&mut data.dropped_exp),
-            Some(&mut data.cancelled),
-        ),
-        Event::LivingExperienceDropEvent(data) => (
-            "LivingExperienceDropEvent",
-            Some(&mut data.dropped_experience),
-            Some(&mut data.cancelled),
-        ),
-        Event::EntityRegainHealthEvent(data) => (
-            "EntityRegainHealthEvent",
-            Some(&mut data.amount),
-            Some(&mut data.cancelled),
-        ),
-        Event::EntityLeaveLevelEvent(_) => ("EntityLeaveLevelEvent", None, None),
-        Event::LivingEntityUseItemEventStart(data) => (
-            "LivingEntityUseItemEventStart",
-            Some(&mut data.duration),
-            Some(&mut data.cancelled),
-        ),
-        Event::LivingEntityUseItemEventStop(data) => (
-            "LivingEntityUseItemEventStop",
-            None,
-            Some(&mut data.cancelled),
-        ),
-        Event::ArrowLooseEvent(data) => (
-            "ArrowLooseEvent",
-            Some(&mut data.charge),
-            Some(&mut data.cancelled),
-        ),
-        Event::MobEffectEventApplicable(data) => {
-            ("MobEffectEventApplicable", Some(&mut data.result), None)
-        }
-        Event::EntityPotionEffectEvent(data) => (
-            "EntityPotionEffectEvent",
-            Some(&mut data.amplifier),
-            Some(&mut data.cancelled),
-        ),
-        Event::PlayLevelSoundEventAtPosition(data) => (
-            "PlayLevelSoundEventAtPosition",
-            Some(&mut data.sound),
-            Some(&mut data.cancelled),
-        ),
-        Event::ItemAttributeModifierEvent(_) => ("ItemAttributeModifierEvent", None, None),
-        Event::GetEnchantmentLevelEvent(_) => ("GetEnchantmentLevelEvent", None, None),
-        _ => return None,
-    })
+/// Reads the record of `event`, runs `run` on the view of it and hands the record back. `None`
+/// when `kind` has no arm or the host has no record of that type.
+#[expect(clippy::too_many_lines, reason = "one arm for each event of the tables")]
+fn with_view<R>(kind: EventType, event: &Event, run: impl FnOnce(View<'_>) -> R) -> Option<R> {
+    macro_rules! arm {
+        ($get:ident, $set:ident, ref, |$data:ident| ($field:expr, $cancel:expr)) => {{
+            #[allow(unused_mut)]
+            let mut $data = event.$get().ok()?;
+            let result = run(($field, $cancel));
+            let _ = event.$set(&$data);
+            Some(result)
+        }};
+        ($get:ident, $set:ident, val, |$data:ident| ($field:expr, $cancel:expr)) => {{
+            #[allow(unused_mut)]
+            let mut $data = event.$get().ok()?;
+            let result = run(($field, $cancel));
+            let _ = event.$set($data);
+            Some(result)
+        }};
+    }
+    match kind {
+        EventType::BlockBreak => arm!(get_block_break, set_block_break, val, |data| (Some(&mut data.exp), Some(&mut data.cancelled))),
+        EventType::Command => arm!(get_command, set_command, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::BlockPlace => arm!(get_block_place, set_block_place, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::BlockEventEntityPlace => arm!(get_block_event_entity_place, set_block_event_entity_place, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::EntitySpawn => arm!(get_entity_spawn, set_entity_spawn, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::CreatureSpawn => arm!(get_creature_spawn, set_creature_spawn, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::ItemSpawn => arm!(get_item_spawn, set_item_spawn, ref, |data| (None, Some(&mut data.cancelled))),
+        EventType::LightningStrike => arm!(get_lightning_strike, set_lightning_strike, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::ExplosionEventStart => arm!(get_explosion_event_start, set_explosion_event_start, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::ExplosionEventDetonate => arm!(get_explosion_event_detonate, set_explosion_event_detonate, val, |data| (Some(&mut data.affected_blocks), None)),
+        EventType::ExplosionKnockback => arm!(get_explosion_knockback, set_explosion_knockback, val, |data| (Some(&mut data.knockback), None)),
+        EventType::EntityInvulnerabilityCheck => arm!(get_entity_invulnerability_check, set_entity_invulnerability_check, val, |data| (Some(&mut data.invulnerable), None)),
+        EventType::EntityDamage => arm!(get_entity_damage, set_entity_damage, val, |data| (Some(&mut data.damage), Some(&mut data.cancelled))),
+        EventType::EntityDamageByEntity => arm!(get_entity_damage_by_entity, set_entity_damage_by_entity, val, |data| (Some(&mut data.damage), Some(&mut data.cancelled))),
+        EventType::EntityDamageByBlock => arm!(get_entity_damage_by_block, set_entity_damage_by_block, val, |data| (Some(&mut data.damage), Some(&mut data.cancelled))),
+        EventType::LivingShieldBlock => arm!(get_living_shield_block, set_living_shield_block, val, |data| (Some(&mut data.blocked_damage), None)),
+        EventType::LivingKnockBack => arm!(get_living_knock_back, set_living_knock_back, val, |data| (Some(&mut data.strength), Some(&mut data.cancelled))),
+        EventType::LivingDamageEventPre => arm!(get_living_damage_event_pre, set_living_damage_event_pre, val, |data| (Some(&mut data.new_damage), None)),
+        EventType::LivingDamageEventPost => arm!(get_living_damage_event_post, set_living_damage_event_post, val, |data| (None, None)),
+        EventType::EntityDeath => arm!(get_entity_death, set_entity_death, val, |data| (Some(&mut data.dropped_exp), None)),
+        EventType::PlayerDeath => arm!(get_player_death, set_player_death, val, |data| (Some(&mut data.dropped_exp), Some(&mut data.cancelled))),
+        EventType::LivingExperienceDrop => arm!(get_living_experience_drop, set_living_experience_drop, val, |data| (Some(&mut data.dropped_experience), Some(&mut data.cancelled))),
+        EventType::EntityRegainHealth => arm!(get_entity_regain_health, set_entity_regain_health, val, |data| (Some(&mut data.amount), Some(&mut data.cancelled))),
+        EventType::EntityLeaveLevel => arm!(get_entity_leave_level, set_entity_leave_level, val, |data| (None, None)),
+        EventType::LivingEntityUseItemEventStart => arm!(get_living_entity_use_item_event_start, set_living_entity_use_item_event_start, val, |data| (Some(&mut data.duration), Some(&mut data.cancelled))),
+        EventType::LivingEntityUseItemEventStop => arm!(get_living_entity_use_item_event_stop, set_living_entity_use_item_event_stop, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::ArrowLoose => arm!(get_arrow_loose, set_arrow_loose, val, |data| (Some(&mut data.charge), Some(&mut data.cancelled))),
+        EventType::MobEffectEventApplicable => arm!(get_mob_effect_event_applicable, set_mob_effect_event_applicable, val, |data| (Some(&mut data.result), None)),
+        EventType::EntityPotionEffect => arm!(get_entity_potion_effect, set_entity_potion_effect, ref, |data| (Some(&mut data.amplifier), Some(&mut data.cancelled))),
+        EventType::PlayLevelSoundEventAtPosition => arm!(get_play_level_sound_event_at_position, set_play_level_sound_event_at_position, val, |data| (Some(&mut data.sound), Some(&mut data.cancelled))),
+        EventType::ItemAttributeModifier => arm!(get_item_attribute_modifier, set_item_attribute_modifier, val, |data| (None, None)),
+        EventType::GetEnchantmentLevel => arm!(get_get_enchantment_level, set_get_enchantment_level, val, |data| (None, None)),
+        EventType::PlayerOpenSign => arm!(get_player_open_sign, set_player_open_sign, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::PlayerVelocity => arm!(get_player_velocity, set_player_velocity, val, |data| (Some(&mut data.velocity), Some(&mut data.cancelled))),
+        EventType::EntityKnockback => arm!(get_entity_knockback, set_entity_knockback, val, |data| (Some(&mut data.knockback), Some(&mut data.cancelled))),
+        EventType::PlayerLinksSend => arm!(get_player_links_send, set_player_links_send, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::PlayerStatisticIncrement => arm!(get_player_statistic_increment, set_player_statistic_increment, val, |data| (Some(&mut data.amount), Some(&mut data.cancelled))),
+        EventType::GameRuleChanged => arm!(get_game_rule_changed, set_game_rule_changed, val, |data| (None, None)),
+        EventType::GenericGame => arm!(get_generic_game, set_generic_game, ref, |data| (None, Some(&mut data.cancelled))),
+        EventType::ChunkLoad => arm!(get_chunk_load, set_chunk_load, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::EffectParticleModification => arm!(get_effect_particle_modification, set_effect_particle_modification, val, |data| (None, None)),
+        EventType::PacketSent => arm!(get_packet_sent, set_packet_sent, val, |data| (Some(&mut data.packet_id), Some(&mut data.cancelled))),
+        EventType::PlayerEventHarvestCheck => arm!(get_player_event_harvest_check, set_player_event_harvest_check, val, |data| (Some(&mut data.can_harvest), None)),
+        EventType::PlayerEventTabListNameFormat => arm!(get_player_event_tab_list_name_format, set_player_event_tab_list_name_format, val, |data| (None, None)),
+        EventType::PlayerPermissionCheck => arm!(get_player_permission_check, set_player_permission_check, val, |data| (None, None)),
+        _ => None,
+    }
+}
+
+/// Reads the record of a packet sent event, runs `run` on it and hands it back.
+fn with_packet(event: &Event, run: impl FnOnce(&mut bindings::pumpkin::plugin::event::PacketSentEvent)) {
+    if let Ok(mut data) = event.get_packet_sent() {
+        run(&mut data);
+        let _ = event.set_packet_sent(data);
+    }
+}
+
+/// The table entry of handler index `index`: the type, the log name and whether it is an import
+/// event. The handler id of slot `slot` of an entry is `2 * index + slot`.
+fn entry(index: usize) -> Option<(EventType, &'static str, bool)> {
+    EVENTS
+        .get(index)
+        .map(|(kind, name)| (*kind, *name, false))
+        .or_else(|| {
+            IMPORT_EVENTS
+                .get(index.checked_sub(EVENTS.len())?)
+                .map(|(kind, name)| (*kind, *name, true))
+        })
+}
+
+fn handler_id(index: usize, slot: u32) -> u32 {
+    u32::try_from(index).map_or(u32::MAX, |index| index * 2 + slot)
 }
 
 /// What one handler does with one event: on its fire number `nth` only, or on every fire.
@@ -298,6 +304,17 @@ struct State {
     actions: HashMap<(String, u32), Action>,
     /// Whether a handler of the sound event plays one more sound.
     replay: bool,
+    /// Whether the handler of [`IMPORT_EVENTS`] logs.
+    armed: bool,
+    /// `(id, extra)`: the handler of `PacketSentEvent` cancels the packets with the id `id` and
+    /// adds a packet with the id `extra` after each.
+    packet_rule: Option<(i32, i32)>,
+    /// Whether the handler of `PacketSentEvent` answers a packet with the text `reply-me` with a
+    /// title.
+    packet_reply: bool,
+    /// `(on, reply)`: the handler of `PacketSentEvent` answers a packet with the text `on` with a
+    /// message `reply`.
+    relay: Option<(String, String)>,
     fires: HashMap<(String, u32), u32>,
     log: Vec<String>,
 }
@@ -307,37 +324,86 @@ thread_local! {
 }
 
 /// Logs what handler `slot` sees, then runs its action.
-fn handle(slot: u32, event: &mut Event) -> Result<(bool, bool), String> {
-    let Some((name, mut field, mut cancelled)) = view(event) else {
+fn handle(
+    kind: EventType,
+    name: &str,
+    import: bool,
+    slot: u32,
+    event: &Event,
+) -> Result<(bool, bool), String> {
+    let (armed, packet_rule, packet_reply, relay) = STATE.with_borrow(|state| {
+        (
+            state.armed,
+            state.packet_rule,
+            state.packet_reply,
+            state.relay.clone(),
+        )
+    });
+    if kind == EventType::PacketSent
+        && let Some((on, reply)) = &relay
+    {
+        with_packet(event, |data| {
+            if data
+                .raw_payload
+                .windows(on.len())
+                .any(|window| window == on.as_bytes())
+            {
+                data.player
+                    .send_system_message(TextComponent::text(reply), false);
+            }
+        });
+    }
+    if !armed && import {
+        return Ok((false, false));
+    }
+    if kind == EventType::PacketSent {
+        with_packet(event, |data| {
+            if packet_reply && data.raw_payload.windows(8).any(|window| window == b"reply-me") {
+                data.player.show_title(TextComponent::text("replied"));
+            }
+            if let Some((id, extra)) = packet_rule
+                && data.packet_id == id
+            {
+                data.cancelled = true;
+                data.extra_packets.push(RawPacket {
+                    packet_id: extra,
+                    payload: vec![7],
+                });
+            }
+        });
+    }
+    let Some(action) = with_view(kind, event, |(mut field, mut cancelled)| {
+        STATE.with_borrow_mut(|state| {
+            let key = (name.to_owned(), slot);
+            let fire = state.fires.entry(key.clone()).or_default();
+            *fire += 1;
+            let fire = *fire;
+            state.log.push(format!(
+                "{name} W{} {} {}",
+                slot + 1,
+                field.as_ref().map_or_else(|| "-".to_owned(), |field| field.show()),
+                cancelled
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), ToString::to_string),
+            ));
+            let Some(action) = state.actions.get(&key) else {
+                return Ok((false, false));
+            };
+            if action.nth.is_some_and(|nth| nth != fire) {
+                return Ok((false, false));
+            }
+            if let (Some(value), Some(field)) = (&action.value, field.as_mut()) {
+                field.assign(value)?;
+            }
+            if let (Some(cancel), Some(cancelled)) = (action.cancel, cancelled.as_mut()) {
+                **cancelled = cancel;
+            }
+            Ok((action.damage, action.sounds))
+        })
+    }) else {
         return Ok((false, false));
     };
-    STATE.with_borrow_mut(|state| {
-        let key = (name.to_owned(), slot);
-        let fire = state.fires.entry(key.clone()).or_default();
-        *fire += 1;
-        let fire = *fire;
-        state.log.push(format!(
-            "{name} W{} {} {}",
-            slot + 1,
-            field.as_ref().map_or_else(|| "-".to_owned(), |field| field.show()),
-            cancelled
-                .as_ref()
-                .map_or_else(|| "-".to_owned(), ToString::to_string),
-        ));
-        let Some(action) = state.actions.get(&key) else {
-            return Ok((false, false));
-        };
-        if action.nth.is_some_and(|nth| nth != fire) {
-            return Ok((false, false));
-        }
-        if let (Some(value), Some(field)) = (&action.value, field.as_mut()) {
-            field.assign(value)?;
-        }
-        if let (Some(cancel), Some(cancelled)) = (action.cancel, cancelled.as_mut()) {
-            **cancelled = cancel;
-        }
-        Ok((action.damage, action.sounds))
-    })
+    action
 }
 
 /// `on <event> <slot> [nth=<n>] [value=<v>] [cancel=<bool>]`: the action of handler `slot`.
@@ -475,15 +541,332 @@ async fn equip(words: &[&str]) -> Result<String, String> {
     Ok(pig.get_id().to_string())
 }
 
+/// `ordered <case> <name>`: synchronous and asynchronous imports that send packets to player
+/// `name` in one guest call. The packets must reach the client in call order.
+async fn ordered(words: &[&str]) -> Result<String, String> {
+    let [case, name, ..] = words else {
+        return Err("ordered <case> <name>".to_owned());
+    };
+    let server = STATE
+        .with_borrow(|state| state.context.as_ref().map(Context::get_server))
+        .ok_or("no context")?;
+    let player = server
+        .get_player_by_name(name)
+        .ok_or_else(|| format!("no player {name}"))?;
+    let say = |text: &str| player.send_system_message(TextComponent::text(text), false);
+    match *case {
+        // A message, then a ban that kicks the player: the message arrives before the kick.
+        "ban" => {
+            say("ordered-banned");
+            player
+                .ban(BanPlayerOptions {
+                    reason: Some(TextComponent::text("ordered-ban-reason")),
+                    source: None,
+                    expires_at_utc: None,
+                    duration_seconds: None,
+                    kick_if_online: true,
+                    log_to_console: false,
+                })
+                .await;
+        }
+        // A synchronous message, an asynchronous broadcast, a synchronous message.
+        "broadcast" => {
+            say("ordered-one");
+            server
+                .broadcast_message(
+                    TextComponent::text("ordered-two"),
+                    TextComponent::text("Server"),
+                )
+                .await;
+            say("ordered-three");
+        }
+        // A kick of the player, then a game rule change `value`: the change does not wait for
+        // the flush of the disconnect packet.
+        "kick" => {
+            let value = words.get(2) == Some(&"true");
+            let java = player.as_java().ok_or("not a java player")?;
+            java.kick(JavaKickOptions {
+                reason: TextComponent::text("ordered-kick"),
+                log_to_console: false,
+                teardown_policy: SocketTeardownPolicy::Graceful,
+            })
+            .await;
+            let world = server
+                .get_all_worlds()
+                .into_iter()
+                .next()
+                .ok_or("no world")?;
+            world.set_game_rule(GameRule::SpawnPhantoms, GameRuleValue::Bool(value));
+        }
+        // `count` messages `bulk-0` to `bulk-<count - 1>`.
+        "bulk" => {
+            let count: u32 = words
+                .get(2)
+                .and_then(|count| count.parse().ok())
+                .ok_or("bulk <name> <count>")?;
+            for index in 0..count {
+                say(&format!("bulk-{index};"));
+            }
+        }
+        // The message `text`.
+        "say" => say(words.get(2).ok_or("say <name> <text>")?),
+        // A message, then a kick that drops the connection without a disconnect packet.
+        "drop-kick" => {
+            say("drop-kick-message");
+            let java = player.as_java().ok_or("not a java player")?;
+            java.kick(JavaKickOptions {
+                reason: TextComponent::text("drop-kick"),
+                log_to_console: false,
+                teardown_policy: SocketTeardownPolicy::DropConnection,
+            })
+            .await;
+        }
+        // A message that the handler of `PacketSentEvent` answers with a title, after `packet-reply`.
+        "reply" => say("reply-me"),
+        // `container <x> <y> <z>`: a clear, then a stack in slot 0, of the container at the
+        // position.
+        "container" => {
+            let number = |index: usize| {
+                words
+                    .get(index)
+                    .and_then(|text| text.parse::<i32>().ok())
+                    .ok_or("container <name> <x> <y> <z>")
+            };
+            let pos = BlockPos {
+                x: number(2)?,
+                y: number(3)?,
+                z: number(4)?,
+            };
+            let world = server
+                .get_all_worlds()
+                .into_iter()
+                .next()
+                .ok_or("no world")?;
+            let container = match world.get_block_entity(pos) {
+                Some(BlockEntityType::ChestBlockEntity(chest)) => chest.get_container(),
+                Some(BlockEntityType::JukeboxBlockEntity(jukebox)) => {
+                    // A stop, then a start: the jukebox plays at the end.
+                    jukebox.stop_playing();
+                    jukebox.start_playing(1000);
+                    return Ok(String::new());
+                }
+                _ => return Err("no container".to_owned()),
+            };
+            container.clear();
+            container
+                .set_stack(0, Some(ItemStack::new("minecraft:stone", 1)))
+                .await;
+        }
+        _ => return Err(format!("not an ordered case: {case}")),
+    }
+    Ok(String::new())
+}
+
+/// `import <name> <args...>`: calls one group of synchronous imports in one guest call. Each
+/// import fires an event that a Wasm handler listens to, so the call hangs unless the host defers
+/// the work until the guest call ends.
+async fn import(words: &[&str]) -> Result<String, String> {
+    let number = |text: &str| text.parse::<i32>().map_err(|_| format!("not a number: {text}"));
+    let server = STATE
+        .with_borrow(|state| state.context.as_ref().map(Context::get_server))
+        .ok_or("no context")?;
+    let world = server
+        .get_all_worlds()
+        .into_iter()
+        .next()
+        .ok_or("no world")?;
+    let player = |name: &str| {
+        server
+            .get_player_by_name(name)
+            .ok_or_else(|| format!("no player {name}"))
+    };
+    let links = || {
+        vec![ServerLink {
+            label: ServerLinkLabel::Known(KnownServerLink::Support),
+            url: "https://example.org".to_owned(),
+        }]
+    };
+    match words {
+        ["sign", name, x, y, z] => player(name)?.open_sign_editor(
+            BlockPos {
+                x: number(x)?,
+                y: number(y)?,
+                z: number(z)?,
+            },
+            true,
+        ),
+        // One guest call sends three packets: a message, a title and a message.
+        ["messages", name] => {
+            let player = player(name)?;
+            player.send_system_message(TextComponent::text("one"), false);
+            player.show_title(TextComponent::text("two"));
+            player.send_system_message(TextComponent::text("three"), false);
+        }
+        // A raw packet with the id `id` between two messages, in one guest call.
+        ["raw-between", name, id] => {
+            let player = player(name)?;
+            let java = player.as_java().ok_or("not a java player")?;
+            player.send_system_message(TextComponent::text("one"), false);
+            java.send_raw_packet(number(id)?, &[9]);
+            player.send_system_message(TextComponent::text("three"), false);
+        }
+        ["harvest", name, x, y, z] => {
+            let pos = BlockPos {
+                x: number(x)?,
+                y: number(y)?,
+                z: number(z)?,
+            };
+            return Ok(player(name)?.can_harvest_block(pos).to_string());
+        }
+        ["tab-name", name] => {
+            return Ok(player(name)?
+                .get_tab_list_name()
+                .map_or_else(|| "none".to_owned(), |name| name.get_text()));
+        }
+        ["remove-effect", name] => {
+            let living = player(name)?.as_entity().as_living().ok_or("not living")?;
+            return Ok(living.remove_effect(StatusEffectType::Speed).to_string());
+        }
+        ["remove-stack", x, y, z] => {
+            let pos = BlockPos {
+                x: number(x)?,
+                y: number(y)?,
+                z: number(z)?,
+            };
+            let Some(BlockEntityType::JukeboxBlockEntity(jukebox)) = world.get_block_entity(pos)
+            else {
+                return Err("no jukebox".to_owned());
+            };
+            let removed = jukebox.get_container().remove_stack(0);
+            return Ok(if removed.is_some() { "some" } else { "none" }.to_owned());
+        }
+        // A peek of a shulker from 0 plays the open sound.
+        ["mob-data", id] => {
+            let mob = world
+                .get_entity_by_id(number(id)?)
+                .ok_or("no entity")?
+                .as_mob()
+                .ok_or("not a mob")?;
+            return Ok(mob
+                .set_mob_data(MobData::Shulker(ShulkerData {
+                    attached_face: BlockDirection::Down,
+                    peek_amount: 100,
+                    color: None,
+                }))
+                .to_string());
+        }
+        ["remove", id] => world
+            .get_entity_by_id(number(id)?)
+            .ok_or("no entity")?
+            .remove(),
+        ["clear", x, y, z] => {
+            let pos = BlockPos {
+                x: number(x)?,
+                y: number(y)?,
+                z: number(z)?,
+            };
+            let Some(BlockEntityType::JukeboxBlockEntity(jukebox)) = world.get_block_entity(pos)
+            else {
+                return Err("no jukebox".to_owned());
+            };
+            jukebox.get_container().clear();
+        }
+        ["mining", name, x, y, z] => {
+            let pos = BlockPos {
+                x: number(x)?,
+                y: number(y)?,
+                z: number(z)?,
+            };
+            return Ok(player(name)?.get_mining_speed(pos).to_string());
+        }
+        // A command that needs a permission, registered while a player is online.
+        ["register-command", name] => {
+            let command = Command::new(&[(*name).to_owned()], "a test command");
+            // The import is asynchronous: the context leaves the state while the call runs.
+            let context = STATE
+                .with_borrow_mut(|state| state.context.take())
+                .ok_or("no context")?;
+            context
+                .register_command(command, "test.command".to_owned())
+                .await;
+            STATE.with_borrow_mut(|state| state.context = Some(context));
+        }
+        // The resend of the commands runs the permission check of each command for the player.
+        ["reload-commands"] => {
+            let context = STATE
+                .with_borrow_mut(|state| state.context.take())
+                .ok_or("no context")?;
+            context.reload_commands_for_everyone().await;
+            STATE.with_borrow_mut(|state| state.context = Some(context));
+        }
+        ["clear-equipment", id] => world
+            .get_entity_by_id(number(id)?)
+            .ok_or("no entity")?
+            .as_living()
+            .ok_or("not living")?
+            .clear_equipment(),
+        ["velocity", name] => player(name)?.set_velocity((0.0, 0.5, 0.0)),
+        ["knockback", name] => player(name)?.apply_knockback(0.4, 1.0, 0.0),
+        ["links", name] => player(name)?.set_server_links(links()),
+        // The set and the increment of each statistic fire in call order: 5, then 2.
+        ["statistics", name] => {
+            let player = player(name)?;
+            player.set_statistic(StatisticCategory::Mined, 1, 5);
+            player.increment_statistic(StatisticCategory::Mined, 1, 2);
+            player.set_custom_statistic(CustomStatistic::Jump, 5);
+            player.increment_custom_statistic(CustomStatistic::Jump, 2);
+        }
+        // The sleep sets the pose and the `TimeSinceRest` statistic.
+        ["sleep", name, x, y, z] => player(name)?.sleep(BlockPos {
+            x: number(x)?,
+            y: number(y)?,
+            z: number(z)?,
+        }),
+        ["game-rule", value] => world.set_game_rule(
+            GameRule::SpawnPhantoms,
+            GameRuleValue::Bool(*value == "true"),
+        ),
+        ["jukebox", x, y, z] => {
+            let pos = BlockPos {
+                x: number(x)?,
+                y: number(y)?,
+                z: number(z)?,
+            };
+            let Some(BlockEntityType::JukeboxBlockEntity(jukebox)) = world.get_block_entity(pos)
+            else {
+                return Err("no jukebox".to_owned());
+            };
+            jukebox.stop_playing();
+        }
+        ["force", x, z] => world.set_chunk_force_loaded(number(x)?, number(z)?, true),
+        ["effects", name] => {
+            let player = player(name)?;
+            player.remove_effect(StatusEffectType::Speed);
+            player.clear_effects();
+            player
+                .as_entity()
+                .as_living()
+                .ok_or("not living")?
+                .reset_all_attributes();
+        }
+        _ => return Err(format!("not an import: {words:?}")),
+    }
+    Ok(String::new())
+}
+
 struct Component;
 
 impl Guest for Component {
     fn init_plugin() {}
 
     async fn on_load(context: Context) -> Result<(), String> {
-        for event in EVENTS {
-            context.register_event(0, event, EventPriority::High, true);
-            context.register_event(1, event, EventPriority::Normal, true);
+        for (index, (kind, _)) in EVENTS.iter().enumerate() {
+            context.register_event(handler_id(index, 0), *kind, EventPriority::High, true);
+            context.register_event(handler_id(index, 1), *kind, EventPriority::Normal, true);
+        }
+        for (index, (kind, _)) in IMPORT_EVENTS.iter().enumerate() {
+            let id = handler_id(EVENTS.len() + index, 0);
+            context.register_event(id, *kind, EventPriority::High, true);
         }
         STATE.with_borrow_mut(|state| state.context = Some(context));
         Ok(())
@@ -493,8 +876,13 @@ impl Guest for Component {
         Ok(())
     }
 
-    async fn handle_event(event_id: u32, _server: ServerInstance, mut event: Event) -> Event {
-        match handle(event_id, &mut event) {
+    async fn handle_event(event_id: u32, _server: ServerInstance, event: &Event) {
+        let slot = event_id % 2;
+        let Some((kind, name, import)) = entry((event_id / 2) as usize) else {
+            STATE.with_borrow_mut(|state| state.log.push(format!("error no handler {event_id}")));
+            return;
+        };
+        match handle(kind, name, import, slot, event) {
             Ok((damage, sounds)) => {
                 if damage {
                     ItemStack::new("minecraft:golden_sword", 1).damage_item(1).await;
@@ -512,16 +900,18 @@ impl Guest for Component {
             Err(error) => STATE.with_borrow_mut(|state| state.log.push(format!("error {error}"))),
         }
         // Only the first handler replays, so each sound causes one more sound.
-        if event_id == 0
-            && let Event::PlayLevelSoundEventAtPosition(data) = &event
+        if slot == 0
+            && kind == EventType::PlayLevelSoundEventAtPosition
             && STATE.with_borrow(|state| state.replay)
             && let Some(server) = STATE
                 .with_borrow(|state| state.context.as_ref().map(Context::get_server))
             && let Some(world) = server.get_all_worlds().into_iter().next()
+            && let Ok(data) = event.get_play_level_sound_event_at_position()
         {
-            world.play_sound(Sound::BlockStoneBreak, SoundCategory::Players, data.position, 1.0, 1.0);
+            let position = data.position;
+            let _ = event.set_play_level_sound_event_at_position(data);
+            world.play_sound(Sound::BlockStoneBreak, SoundCategory::Players, position, 1.0, 1.0);
         }
-        event
     }
 
     async fn handle_command(
@@ -560,6 +950,10 @@ impl Guest for Component {
                     state.actions.clear();
                     state.fires.clear();
                     state.log.clear();
+                    state.armed = false;
+                    state.packet_rule = None;
+                    state.packet_reply = false;
+                    state.relay = None;
                 });
                 String::new()
             }
@@ -572,11 +966,36 @@ impl Guest for Component {
             ["perform", rest @ ..] => perform(rest).await?,
             ["sound", rest @ ..] => sound(rest).await?,
             ["order", rest @ ..] => order(rest).await?,
+            ["import", rest @ ..] => import(rest).await?,
+            ["arm"] => {
+                STATE.with_borrow_mut(|state| state.armed = true);
+                String::new()
+            }
+            ["packet-rule", id, extra] => {
+                let parse = |text: &str| text.parse::<i32>().map_err(|_| format!("not a number: {text}"));
+                let rule = (parse(id)?, parse(extra)?);
+                STATE.with_borrow_mut(|state| state.packet_rule = Some(rule));
+                String::new()
+            }
             ["replay", flag] => {
                 STATE.with_borrow_mut(|state| state.replay = *flag == "on");
                 String::new()
             }
             ["equip", rest @ ..] => equip(rest).await?,
+            ["ordered", rest @ ..] => ordered(rest).await?,
+            ["relay", on, reply] => {
+                let relay = Some(((*on).to_owned(), (*reply).to_owned()));
+                STATE.with_borrow_mut(|state| state.relay = relay);
+                String::new()
+            }
+            ["relay-off"] => {
+                STATE.with_borrow_mut(|state| state.relay = None);
+                String::new()
+            }
+            ["packet-reply"] => {
+                STATE.with_borrow_mut(|state| state.packet_reply = true);
+                String::new()
+            }
             _ => return Err(format!("unknown message: {message}")),
         };
         Ok(reply.into_bytes())

@@ -1,6 +1,6 @@
 use super::run_blocking;
-use crate::LockIgnorePoison;
 use crate::pumpkin::plugin::world::HostMobWithStore;
+use crate::{DeferHost, LockIgnorePoison};
 
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -222,14 +222,7 @@ impl CustomWasmGoal {
         let plugin = self.plugin.clone();
         let goal_id = self.goal_id;
         let run = async move {
-            let function = {
-                let instance = plugin.instance::<crate::Plugin>();
-                match call {
-                    GoalCall::Start => instance.func_handle_ai_goal_start(),
-                    GoalCall::Tick => instance.func_handle_ai_goal_tick(),
-                    GoalCall::Stop => instance.func_handle_ai_goal_stop(),
-                }
-            };
+            let plugin_for_call = Arc::clone(&plugin);
             if let Err(error) = plugin
                 .store
                 .call_guest(move |mut guest| {
@@ -251,9 +244,39 @@ impl CustomWasmGoal {
                             };
                             Ok::<_, wasmtime::Error>((server_resource, entity_resource))
                         })?;
-                        guest
-                            .call(function, (goal_id, server_resource, entity_resource))
-                            .await
+                        let instance = plugin_for_call.instance::<crate::Plugin>();
+                        match call {
+                            GoalCall::Start => {
+                                instance
+                                    .call_handle_ai_goal_start(
+                                        &mut guest,
+                                        goal_id,
+                                        server_resource,
+                                        entity_resource,
+                                    )
+                                    .await
+                            }
+                            GoalCall::Tick => {
+                                instance
+                                    .call_handle_ai_goal_tick(
+                                        &mut guest,
+                                        goal_id,
+                                        server_resource,
+                                        entity_resource,
+                                    )
+                                    .await
+                            }
+                            GoalCall::Stop => {
+                                instance
+                                    .call_handle_ai_goal_stop(
+                                        &mut guest,
+                                        goal_id,
+                                        server_resource,
+                                        entity_resource,
+                                    )
+                                    .await
+                            }
+                        }
                     })
                 })
                 .await
@@ -707,7 +730,7 @@ impl HostMob for PluginHostState {
 
     #[allow(clippy::too_many_lines)]
     fn set_mob_data(&mut self, this: Resource<WitMob>, data: WitMobData) -> wasmtime::Result<bool> {
-        let entity = self.get(&this)?;
+        let entity = self.get(&this)?.clone();
         let any = entity.cast_any();
 
         match data {
@@ -815,12 +838,25 @@ impl HostMob for PluginHostState {
                 }
             }
             WitMobData::Shulker(shulker_data) => {
-                if let Some(shulker) =
-                    any.downcast_ref::<pumpkin_core::entity::mob::shulker::ShulkerEntity>()
+                if any
+                    .downcast_ref::<pumpkin_core::entity::mob::shulker::ShulkerEntity>()
+                    .is_some()
                 {
-                    shulker.set_attach_face(from_wit_block_direction(shulker_data.attached_face));
-                    shulker.set_raw_peek(shulker_data.peek_amount);
-                    shulker.set_color(shulker_data.color.map(from_wit_dye_color));
+                    let face = from_wit_block_direction(shulker_data.attached_face);
+                    let peek = shulker_data.peek_amount;
+                    let color = shulker_data.color.map(from_wit_dye_color);
+                    // `set_raw_peek` plays the peek sound, which fires `PlayLevelSoundEvent`.
+                    let entity = entity.clone();
+                    self.defer("mob set-mob-data", move || {
+                        if let Some(shulker) = entity
+                            .cast_any()
+                            .downcast_ref::<pumpkin_core::entity::mob::shulker::ShulkerEntity>(
+                        ) {
+                            shulker.set_attach_face(face);
+                            shulker.set_raw_peek(peek);
+                            shulker.set_color(color);
+                        }
+                    })?;
                     return Ok(true);
                 }
             }

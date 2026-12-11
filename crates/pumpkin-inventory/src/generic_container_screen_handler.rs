@@ -113,6 +113,9 @@ pub struct GenericContainerScreenHandler {
     pub columns: u8,
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
+    viewer_registered: bool,
+    /// Whether a spectator holds the screen open and has not closed it yet.
+    spectator_open: bool,
     /// Core screen handler behavior (slots, sync ID, listeners).
     behaviour: ScreenHandlerBehaviour,
 }
@@ -142,6 +145,8 @@ impl GenericContainerScreenHandler {
             rows,
             columns,
             is_spectator,
+            viewer_registered: !is_spectator,
+            spectator_open: is_spectator,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
         };
 
@@ -188,8 +193,10 @@ impl ScreenHandler for GenericContainerScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
-        if !self.is_spectator && !player.is_spectator() {
-            self.inventory.on_close();
+        if std::mem::take(&mut self.viewer_registered) {
+            self.inventory.on_close_by(player.entity_id());
+        } else if std::mem::take(&mut self.spectator_open) {
+            self.inventory.on_spectator_close(player.entity_id());
         }
     }
 

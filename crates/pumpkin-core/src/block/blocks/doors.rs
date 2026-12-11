@@ -1,3 +1,4 @@
+use crate::entity::Entity;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::Axis;
@@ -177,7 +178,7 @@ impl DoorBlock {
         door_props.open
     }
 
-    pub fn set_open(world: &Arc<World>, block_pos: &BlockPos, open: bool) {
+    pub fn set_open(world: &Arc<World>, block_pos: &BlockPos, open: bool, source: Option<&Entity>) {
         let (block, block_state) = world.get_block_and_state_id(block_pos);
         if !block.has_tag(&tag::Block::MINECRAFT_DOORS) {
             return;
@@ -203,7 +204,7 @@ impl DoorBlock {
         } else {
             pumpkin_data::game_event::GameEvent::BlockClose
         };
-        world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
+        world.emit_game_event_by(game_event.name(), block_pos.to_centered_f64(), source);
 
         world.set_block_state(
             block_pos,
@@ -317,6 +318,23 @@ impl BlockBehaviour for DoorBlock {
             || block_receives_redstone_power(args.world, &other_pos);
 
         if door_props.powered != powered {
+            let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+                args.world,
+                *args.position,
+                block_state.id,
+                door_props.powered,
+                powered,
+            ) else {
+                return;
+            };
+            if door_props.powered == powered {
+                return;
+            }
+            if args.world.get_block_state_id(args.position) != block_state.id
+                || args.world.get_block_state_id(&other_pos) != other_state_id
+            {
+                return;
+            }
             let sound_half = if door_props.open {
                 DoubleBlockHalf::Lower
             } else {

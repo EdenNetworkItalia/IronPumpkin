@@ -69,7 +69,7 @@ impl TNTBlock {
         let Some(tnt) = Self::prepare(world, location, source) else {
             return false;
         };
-        Self::ignite(world, location, tnt);
+        Self::ignite(world, location, tnt, source);
         true
     }
 
@@ -87,7 +87,7 @@ impl TNTBlock {
             "REDSTONE".to_string(),
         );
         if let Some(server) = world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
             return None;
@@ -101,9 +101,7 @@ impl TNTBlock {
                 false,
             );
         if let Some(server) = world.server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut prime_event);
+            prime_event = server.plugin_manager.fire_blocking(&server, prime_event);
         }
         if prime_event.cancelled {
             return None;
@@ -112,7 +110,12 @@ impl TNTBlock {
         Some(tnt)
     }
 
-    fn ignite(world: &Arc<World>, location: &BlockPos, tnt: Arc<TNTEntity>) {
+    fn ignite(
+        world: &Arc<World>,
+        location: &BlockPos,
+        tnt: Arc<TNTEntity>,
+        source: Option<&Entity>,
+    ) {
         let pos = tnt.get_entity().pos.load();
         world.spawn_entity(tnt);
         world.play_sound(
@@ -120,7 +123,11 @@ impl TNTBlock {
             SoundCategory::Blocks,
             &pos,
         );
-        world.emit_game_event(GameEvent::PrimeFuse.name(), location.to_centered_f64());
+        world.emit_game_event_by(
+            GameEvent::PrimeFuse.name(),
+            location.to_centered_f64(),
+            source,
+        );
     }
 }
 
@@ -176,8 +183,7 @@ impl BlockBehaviour for TNTBlock {
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
-        if args.projectile.get_entity().is_on_fire()
-            && may_interact(args.projectile, args.world, args.position)
+        if args.projectile.is_on_fire() && may_interact(args.projectile, args.world, args.position)
         {
             let owner = args
                 .projectile

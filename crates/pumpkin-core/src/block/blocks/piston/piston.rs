@@ -137,15 +137,25 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
+            let mut preview = PistonHandler::new(world, *pos, dir, true);
+            if !preview.calculate_push() {
+                return false;
+            }
+            let mut affected =
+                Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+            affected.extend_from_slice(&preview.moved_blocks);
+            affected.extend_from_slice(&preview.broken_blocks);
             let mut event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
+                    world.clone(),
                     *pos,
                     format!("{dir:?}"),
+                    affected,
                 );
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
             }
-            if event.cancelled {
+            if event.cancelled || world.get_block_state_id(pos) != state.id {
                 return false;
             }
 
@@ -153,9 +163,10 @@ impl PistonBlock {
                 return false;
             }
             props.extended = true;
+            let extended_state = props.to_state_id(block);
             world.set_block_state(
                 pos,
-                props.to_state_id(block),
+                extended_state,
                 BlockFlags::NOTIFY_ALL | BlockFlags::MOVED,
             );
             // Play piston extend sound
@@ -167,24 +178,75 @@ impl PistonBlock {
                 0.5,
                 pitch,
             );
-            world.emit_game_event(
+            world.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::BlockActivate.name(),
                 pos.to_centered_f64(),
+                &crate::world::game_event::GameEventContext::of_state(extended_state),
             );
             level_events::piston_post(world, pos, dir, PistonMoveType::Extend);
             return true;
         }
         // Reduce Piston
+        let pulled_blocks = if sticky && r#type == 1 {
+            let pull_pos = pos.offset_dir(dir.to_offset(), 2);
+            let mut preview = PistonHandler::new(world, *pos, dir, false);
+            let mut affected = if preview.calculate_push() {
+                let mut affected =
+                    Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+                affected.extend_from_slice(&preview.moved_blocks);
+                affected.extend_from_slice(&preview.broken_blocks);
+                affected
+            } else {
+                Vec::new()
+            };
+            // A retracting sticky piston finishes an extending `MOVING_PISTON` at `pull_pos`
+            // (with `last_progress >= 0.5`) before pulling it; preview with that restored state
+            // so slime/honey attachments are included without mutating the world pre-event.
+            if affected.is_empty()
+                && world.get_block(&pull_pos) == &Block::MOVING_PISTON
+                && let Some(entity) = world.get_block_entity(&pull_pos)
+                && let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>()
+                && piston.facing == dir
+                && piston.extending
+                && piston.last_progress.load() >= 0.5
+            {
+                let pushed_state = piston.pushed_block_state;
+                let pushed_block = Block::from_state_id(pushed_state.id);
+                if !pushed_state.is_air()
+                    && Self::is_movable(pushed_block, pushed_state, dir.opposite(), false, dir)
+                    && (pushed_state.piston_behavior == PistonBehavior::Normal
+                        || pushed_block == &Block::PISTON
+                        || pushed_block == &Block::STICKY_PISTON)
+                {
+                    let mut restored_preview = PistonHandler::new_with_override(
+                        world,
+                        *pos,
+                        dir,
+                        false,
+                        Some((pull_pos, pushed_block, pushed_state)),
+                    );
+                    if restored_preview.calculate_push() {
+                        affected.extend_from_slice(&restored_preview.moved_blocks);
+                        affected.extend_from_slice(&restored_preview.broken_blocks);
+                    }
+                }
+            }
+            affected
+        } else {
+            Vec::new()
+        };
 
         let mut event =
             crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+                world.clone(),
                 *pos,
                 format!("{dir:?}"),
+                pulled_blocks,
             );
         if let Some(server) = world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        if event.cancelled || world.get_block_state_id(pos) != state.id {
             return false;
         }
 
@@ -204,9 +266,10 @@ impl PistonBlock {
             PistonType::Normal
         };
 
+        let moving_piston_state = props.to_state_id(&Block::MOVING_PISTON);
         world.set_block_state(
             pos,
-            props.to_state_id(&Block::MOVING_PISTON),
+            moving_piston_state,
             BlockFlags::NOTIFY_ALL | BlockFlags::FORCE_STATE,
         );
 
@@ -277,9 +340,10 @@ impl PistonBlock {
             0.5,
             pitch,
         );
-        world.emit_game_event(
+        world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::BlockDeactivate.name(),
             pos.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::of_state(moving_piston_state),
         );
         level_events::piston_post(world, pos, dir, PistonMoveType::Retract);
         true

@@ -497,7 +497,7 @@ impl SulfurCubeEntity {
         }
 
         let entity = self.get_entity();
-        entity.remove_leash();
+        entity.drop_leash();
         self.mob_entity
             .living_entity
             .dead
@@ -561,10 +561,7 @@ impl SulfurCubeEntity {
         self.fuse.store(fuse, Ordering::Relaxed);
         entity.set_synced_data(tracked_data::sulfur_cube::MAX_FUSE, fuse);
         self.play_sound(Sound::EntityTntPrimed);
-        world.emit_game_event(
-            GameEvent::PrimeFuse.name(),
-            entity.block_pos.load().to_centered_f64(),
-        );
+        world.emit_game_event_by(GameEvent::PrimeFuse.name(), entity.pos.load(), entity);
         true
     }
 
@@ -800,6 +797,10 @@ impl Shearable for SulfurCubeEntity {
 }
 
 impl Mob for SulfurCubeEntity {
+    fn get_light_level_dependent_magic_value(&self) -> f32 {
+        1.0
+    }
+
     fn as_shearable(&self) -> Option<&dyn Shearable> {
         Some(self)
     }
@@ -1103,9 +1104,7 @@ impl Mob for SulfurCubeEntity {
                 self.play_eating_sound();
                 return true;
             }
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         if self.is_primed() {
@@ -1125,7 +1124,7 @@ impl Mob for SulfurCubeEntity {
                         hand: 0,
                         cancelled: false,
                     };
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     if event.cancelled {
                         return false;
                     }
@@ -1134,7 +1133,11 @@ impl Mob for SulfurCubeEntity {
                 let Some(sheared_item) = Self::shear(self) else {
                     return false;
                 };
-                world.emit_game_event(GameEvent::Shear.name(), entity.pos.load());
+                world.emit_game_event_by(
+                    GameEvent::Shear.name(),
+                    entity.pos.load(),
+                    &player.living_entity.entity,
+                );
                 let _ = player.damage_item_stack(item_stack, 1);
                 player.trigger_advancement(AdvancementTrigger::PlayerShearedEquipment {
                     entity_type: "minecraft:sulfur_cube".to_string(),
@@ -1147,17 +1150,16 @@ impl Mob for SulfurCubeEntity {
                 let equipped = self.equip_item(item_stack);
                 if equipped {
                     item_stack.decrement_unless_creative(player.gamemode.load(), 1);
-                    self.get_entity().world.load().emit_game_event(
+                    self.get_entity().world.load().emit_game_event_by(
                         GameEvent::EntityInteract.name(),
-                        self.get_entity().block_pos.load().to_centered_f64(),
+                        self.get_entity().pos.load(),
+                        self.get_entity(),
                     );
                 }
                 return equipped;
             }
 
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         let world = self.get_entity().world.load();
@@ -1289,6 +1291,13 @@ impl Mob for SulfurCubeEntity {
     fn on_removed(&self) {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
+        if entity
+            .removal_reason
+            .load()
+            .is_some_and(|reason| !reason.should_destroy())
+        {
+            return;
+        }
         let size = CubeMob::get_size(self);
         if size <= 1 || living.health.load() > 0.0 {
             return;

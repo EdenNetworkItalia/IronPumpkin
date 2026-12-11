@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 513 | 513 | 0 | 0 | 0 | 419 | 97 |
-| Inventory, planned | 434 | 429 | 3 | 2 | 0 | 284 | 15 |
+| Inventory, supported | 517 | 517 | 0 | 0 | 0 | 422 | 97 |
+| Inventory, planned | 430 | 425 | 3 | 2 | 0 | 281 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -155,7 +155,7 @@ How to read it:
 | `PlayerXpEvent.PickupXp` | 6 | event class | `pumpkin_core::plugin::player::PlayerXpEventPickupXp` | supported |
 | `BlockEvent.NeighborNotifyEvent` | 6 | event class | `event-bus.event::block-event-neighbor-notify-event` | supported |
 | `ChunkWatchEvent.Sent` | 6 | event class | `event-bus.event::chunk-watch-event-sent` | supported |
-| `ExplosionEvent.Start` | 6 | event class | `pumpkin_core::plugin::entity::EntityExplodeEvent` | supported |
+| `ExplosionEvent.Start` | 6 | event class | `pumpkin_core::plugin::level::ExplosionEventStart` | supported |
 | `ModConfigEvent.Unloading` | 6 | event class | `NativeMod::config_unloading` | supported |
 | `PermissionGatherEvent` | 6 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PermissionGatherEvent.Nodes` | 6 | event class | `event-bus.event::permission-gather-event-nodes` | supported |
@@ -183,7 +183,7 @@ How to read it:
 | `PlayerEvent.ItemSmeltedEvent` | 4 | event class | `event-bus.event::player-event-item-smelted-event` | supported |
 | `UseItemOnBlockEvent` | 4 | event class | `pumpkin_core::plugin::player::UseItemOnBlockEvent` | supported |
 | `BlockEvent.EntityMultiPlaceEvent` | 4 | event class | `pumpkin_core::plugin::block::BlockMultiPlaceEvent` | supported |
-| `BlockEvent.FarmlandTrampleEvent` | 4 | event class | `event-bus.event::block-event-farmland-trample-event` | planned |
+| `BlockEvent.FarmlandTrampleEvent` | 4 | event class | `event-bus.event::block-event-farmland-trample-event` | supported |
 | `ChunkDataEvent.Save` | 4 | event class | `event-bus.event::chunk-data-event-save` | planned |
 | `FMLConstructModEvent` | 4 | event class | `NativeMod::init` (`ModInit`) | supported |
 | `DataMapsUpdatedEvent` | 4 | event class | `pumpkin_core::plugin::data_maps::DataMapsUpdatedEvent` (re-exported by `ironpumpkin_mods::data_maps`) | supported |
@@ -210,7 +210,7 @@ How to read it:
 | `PlayLevelSoundEvent.AtEntity` | 2 | event class | `event-bus.event::play-level-sound-event-at-entity` | supported |
 | `PlayLevelSoundEvent.AtPosition` | 2 | event class | `event-bus.event::play-level-sound-event-at-position` | supported |
 | `GetEnchantmentLevelEvent` | 2 | event class | `event-bus.event::get-enchantment-level-event` | supported |
-| `EntityEvent.EntityConstructing` | 2 | event class | `event-bus.event::entity-event-entity-constructing` | planned |
+| `EntityEvent.EntityConstructing` | 2 | event class | `event-bus.event::entity-event-entity-constructing` | supported |
 | `EntityStruckByLightningEvent` | 2 | event class | `pumpkin_core::plugin::level::EntityStruckByLightningEvent` | supported |
 | `EntityTeleportEvent.SpreadPlayersCommand` | 2 | event class | `pumpkin_core::plugin::level::EntityTeleportEventSpreadPlayersCommand` | supported |
 | `ItemExpireEvent` | 2 | event class | `event-bus.event::item-expire-event` | supported |
@@ -235,7 +235,7 @@ How to read it:
 | `ModifyRegistriesEvent` | 2 | event class | `event-bus` doc, not supported | planned |
 | `RegisterGameTestsEvent` | 1 | event class | `event-bus` doc, not supported | not supported |
 | `StatAwardEvent` | 1 | event class | `pumpkin_core::plugin::player::PlayerStatisticIncrementEvent` (`value` is the new total; fires on `increment_stat` and `set_stat`) | supported |
-| `EntityEvent.EnteringSection` | 1 | event class | `event-bus.event::entity-event-entering-section` | planned |
+| `EntityEvent.EnteringSection` | 1 | event class | `event-bus.event::entity-event-entering-section` | supported |
 | `ItemEvent` | 1 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `LivingUseTotemEvent` | 1 | event class | `event-bus.event::living-use-totem-event` | supported |
 | `MobSplitEvent` | 1 | event class | `pumpkin_core::plugin::level::MobSplitEvent` | supported |
@@ -301,7 +301,7 @@ How to read it:
 | `SweepAttackEvent` | 0 | event class | `pumpkin_core::plugin::player::SweepAttackEvent` | supported |
 | `AlterGroundEvent` | 0 | event class | `event-bus` doc, not supported | planned |
 | `GameRuleChangedEvent` | 0 | event class | `pumpkin_core::plugin::level::GameRuleChangedEvent` | supported |
-| `LevelEvent.CreateSpawnPosition` | 0 | event class | `event-bus.event::level-event-create-spawn-position` | planned |
+| `LevelEvent.CreateSpawnPosition` | 0 | event class | `event-bus.event::level-event-create-spawn-position` | supported |
 | `NoteBlockEvent.Change` | 0 | event class | `pumpkin_core::plugin::level::NoteBlockEventChange` | supported |
 | `PistonEvent.Post` | 0 | event class | `pumpkin_core::plugin::level::PistonEventPost` | supported |
 | `CreateFluidSourceEvent` | 0 | event class | `pumpkin_core::plugin::level::CreateFluidSourceEvent` | supported |
@@ -1491,7 +1491,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 |:--|--:|:--|:--|
 | `net.minecraft.core.component.DataComponentType` | 232 | same | `data_components::DataComponentType<T>`; registered with `DataComponentTypeBuilder` |
 | `net.minecraft.core.component.DataComponents` | 153 | same | `pumpkin_data::data_component::DataComponent` and the typed components of `ItemStack`; mod types through `data_components` |
-| `net.minecraft.core.component.DataComponentType$Builder` | 148 | same | `data_components::DataComponentTypeBuilder` (`persistent`; the stream codec is the NBT form of the codec) |
+| `net.minecraft.core.component.DataComponentType$Builder` | 148 | same | `data_components::DataComponentTypeBuilder` (`persistent`; the stream codec is the NBT form of the codec, or the bytes of `stream_codec`) |
 | `net.minecraft.core.component.DataComponentMap` | 103 | same | the components of `ItemStack` (`patch` for vanilla types, `custom_components` for mod types) |
 | `net.minecraft.core.component.TypedDataComponent` | 27 | same | `types.component-value`; `pumpkin:plugin/item-stack` components |
 

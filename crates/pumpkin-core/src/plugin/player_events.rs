@@ -69,7 +69,7 @@ where
     let server = listening::<E>(player)?;
     let player = shared(player)?;
     let mut event = make(player);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     Some(event)
 }
 
@@ -81,7 +81,7 @@ where
 {
     let server = listening::<E>(player)?;
     let mut event = make(player.clone());
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     Some(event)
 }
 
@@ -100,8 +100,8 @@ pub fn brewed_potion(player: &Player, stack: &ItemStack) {
 }
 
 /// Fires `event`, whose changes nobody reads.
-fn fire_event<E: Payload + Send + Sync + 'static>(server: &Arc<Server>, mut event: E) {
-    server.plugin_manager.fire_blocking(server, &mut event);
+fn fire_event<E: Payload + Send + Sync + 'static>(server: &Arc<Server>, event: E) {
+    let _ = server.plugin_manager.fire_blocking(server, event);
 }
 
 /// The events that the active [`Deferral`] of a thread holds back.
@@ -649,10 +649,10 @@ pub fn client_information_updated(
 }
 
 /// Fires [`PlayerFlyableFallEvent`] when `caller` is a player.
-pub fn flyable_fall(caller: &dyn EntityBase, distance: f32, multiplier: f32) {
+pub fn flyable_fall(caller: &dyn EntityBase, distance: f64, multiplier: f32) {
     if let Some(player) = caller.get_player() {
         let _ = fire(player, |player| {
-            PlayerFlyableFallEvent::new(player, distance, multiplier)
+            PlayerFlyableFallEvent::new(player, distance as f32, multiplier)
         });
     }
 }

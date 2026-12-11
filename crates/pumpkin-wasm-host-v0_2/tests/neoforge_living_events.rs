@@ -4,7 +4,6 @@
 //! fields that `NeoForge` cannot set. The guest helper checks that each round trip releases its
 //! resources.
 #![expect(
-    clippy::panic,
     clippy::expect_used,
     reason = "a test fails on the first unexpected record"
 )]
@@ -40,7 +39,7 @@ use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
 };
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
-    common::Hand as WitHand, damage_types::DamageType as WitDamageType, event::Event,
+    common::Hand as WitHand, damage_types::DamageType as WitDamageType,
     item_stack::ItemStack as WitItemStack,
     neoforge_events::MobEffectEventApplicableResult as WitResult,
 };
@@ -96,22 +95,16 @@ fn item_id(
 fn a_plugin_reads_and_writes_the_damage_through_the_container() {
     let zombie = mob(&EntityType::ZOMBIE);
     let skeleton = mob(&EntityType::SKELETON);
-    let incoming = plugin::<EntityDamageEvent, _>(|event, _state| {
-        let Event::EntityDamageEvent(data) = event else {
-            panic!("expected entity damage");
-        };
+    let incoming = plugin::<EntityDamageEvent, _>(|data, _state| {
         assert_eq!(data.damage, 3.0, "the plugin reads the container");
         data.damage = 1.5;
     });
-    let mut event = EntityDamageEvent::new(id(&zombie), DamageType::GENERIC, 6.0);
+    let mut event = EntityDamageEvent::new(support::world(), id(&zombie), DamageType::GENERIC, 6.0);
     event.container.set_new_damage(3.0);
     let event = fire(&incoming, event);
     assert_eq!(event.container.new_damage(), 1.5);
 
-    let pre = plugin::<LivingDamageEventPre, _>(|event, _state| {
-        let Event::LivingDamageEventPre(data) = event else {
-            panic!("expected living damage pre");
-        };
+    let pre = plugin::<LivingDamageEventPre, _>(|data, _state| {
         assert_eq!(data.new_damage, 3.0, "the plugin reads the container");
         data.new_damage = 1.5;
     });
@@ -131,10 +124,7 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
     let zombie = mob(&EntityType::ZOMBIE);
     let skeleton = mob(&EntityType::SKELETON);
     let (zombie_id, skeleton_id) = (id(&zombie), id(&skeleton));
-    let pre = plugin::<LivingDamageEventPre, _>(move |event, state| {
-        let Event::LivingDamageEventPre(data) = event else {
-            panic!("expected living damage pre");
-        };
+    let pre = plugin::<LivingDamageEventPre, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.entity).get_entity().entity_id,
             zombie_id
@@ -162,10 +152,7 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
         "the original damage is not settable"
     );
 
-    let post = plugin::<LivingDamageEventPost, _>(|event, _state| {
-        let Event::LivingDamageEventPost(data) = event else {
-            panic!("expected living damage post");
-        };
+    let post = plugin::<LivingDamageEventPost, _>(|data, _state| {
         assert_eq!(
             (
                 data.inflicted_damage,
@@ -208,10 +195,7 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
 fn a_plugin_unblocks_a_shield_and_sets_its_durability_loss() {
     let zombie = mob(&EntityType::ZOMBIE);
     let skeleton = mob(&EntityType::SKELETON);
-    let manager = plugin::<LivingShieldBlockEvent, _>(|event, _state| {
-        let Event::LivingShieldBlockEvent(data) = event else {
-            panic!("expected living shield block");
-        };
+    let manager = plugin::<LivingShieldBlockEvent, _>(|data, _state| {
         assert_eq!(
             (data.damage, data.blocked_damage, data.shield_damage),
             (4.0, 4.0, -1)
@@ -236,10 +220,7 @@ fn a_plugin_unblocks_a_shield_and_sets_its_durability_loss() {
 #[test]
 fn a_plugin_sets_the_durations_of_the_item_use_events_and_cancels_them() {
     let zombie = mob(&EntityType::ZOMBIE);
-    let start = plugin::<LivingEntityUseItemEventStart, _>(|event, state| {
-        let Event::LivingEntityUseItemEventStart(data) = event else {
-            panic!("expected use item start");
-        };
+    let start = plugin::<LivingEntityUseItemEventStart, _>(|data, state| {
         assert_eq!(item_id(state, &data.item), Item::BREAD.id);
         assert_eq!(data.hand, WitHand::Left);
         assert_eq!(data.duration, 32);
@@ -257,10 +238,7 @@ fn a_plugin_sets_the_durations_of_the_item_use_events_and_cancels_them() {
     assert_eq!(event.duration, 8);
     assert!(!event.cancelled);
 
-    let tick = plugin::<LivingEntityUseItemEventTick, _>(|event, _state| {
-        let Event::LivingEntityUseItemEventTick(data) = event else {
-            panic!("expected use item tick");
-        };
+    let tick = plugin::<LivingEntityUseItemEventTick, _>(|data, _state| {
         assert_eq!(data.duration, 7);
         data.duration = 0;
         data.cancelled = true;
@@ -277,10 +255,7 @@ fn a_plugin_sets_the_durations_of_the_item_use_events_and_cancels_them() {
     assert!(event.cancelled);
     assert_eq!(event.duration, 0);
 
-    let stop = plugin::<LivingEntityUseItemEventStop, _>(|event, _state| {
-        let Event::LivingEntityUseItemEventStop(data) = event else {
-            panic!("expected use item stop");
-        };
+    let stop = plugin::<LivingEntityUseItemEventStop, _>(|data, _state| {
         assert_eq!(data.duration, 5);
         data.duration = 1;
         data.cancelled = true;
@@ -297,10 +272,7 @@ fn a_plugin_sets_the_durations_of_the_item_use_events_and_cancels_them() {
 fn a_plugin_changes_a_knockback_a_fall_and_a_drown() {
     let zombie = mob(&EntityType::ZOMBIE);
     let player = support::player("WasmDiver");
-    let knockback = plugin::<LivingKnockBackEvent, _>(|event, _state| {
-        let Event::LivingKnockBackEvent(data) = event else {
-            panic!("expected knockback");
-        };
+    let knockback = plugin::<LivingKnockBackEvent, _>(|data, _state| {
         assert_eq!(
             (data.strength, data.ratio_x, data.ratio_z),
             (0.4, 1.0, -1.0)
@@ -321,10 +293,7 @@ fn a_plugin_changes_a_knockback_a_fall_and_a_drown() {
     assert_eq!(event.original_strength, 0.4);
     assert!(event.cancelled);
 
-    let fall = plugin::<LivingFallEvent, _>(|event, _state| {
-        let Event::LivingFallEvent(data) = event else {
-            panic!("expected fall");
-        };
+    let fall = plugin::<LivingFallEvent, _>(|data, _state| {
         assert_eq!((data.distance, data.damage_multiplier), (10.0, 1.0));
         data.distance = 2.0;
         data.damage_multiplier = 0.5;
@@ -332,10 +301,7 @@ fn a_plugin_changes_a_knockback_a_fall_and_a_drown() {
     let event = fire(&fall, LivingFallEvent::new(zombie, 10.0, 1.0));
     assert_eq!((event.distance, event.damage_multiplier), (2.0, 0.5));
 
-    let drown = plugin::<LivingDrownEvent, _>(|event, state| {
-        let Event::LivingDrownEvent(data) = event else {
-            panic!("expected drown");
-        };
+    let drown = plugin::<LivingDrownEvent, _>(|data, state| {
         assert!(resource(state, &data.entity).get_player().is_some());
         assert!(data.drowning);
         assert_eq!((data.damage_amount, data.bubble_count), (2.0, 8));
@@ -352,10 +318,7 @@ fn a_plugin_changes_a_knockback_a_fall_and_a_drown() {
 fn a_plugin_cancels_an_experience_drop_and_replaces_a_projectile() {
     let zombie = mob(&EntityType::ZOMBIE);
     let player = support::player("WasmHunter");
-    let drop = plugin::<LivingExperienceDropEvent, _>(|event, state| {
-        let Event::LivingExperienceDropEvent(data) = event else {
-            panic!("expected experience drop");
-        };
+    let drop = plugin::<LivingExperienceDropEvent, _>(|data, state| {
         let attacker = data.attacking_player.as_ref().expect("attacking player");
         assert_eq!(resource(state, attacker).gameprofile.name, "WasmHunter");
         assert_eq!((data.original_experience, data.dropped_experience), (5, 5));
@@ -373,10 +336,7 @@ fn a_plugin_cancels_an_experience_drop_and_replaces_a_projectile() {
     );
     assert!(event.cancelled);
 
-    let projectile = plugin::<LivingGetProjectileEvent, _>(|event, state| {
-        let Event::LivingGetProjectileEvent(data) = event else {
-            panic!("expected get projectile");
-        };
+    let projectile = plugin::<LivingGetProjectileEvent, _>(|data, state| {
         assert_eq!(item_id(state, &data.projectile_weapon), Item::BOW.id);
         assert_eq!(item_id(state, &data.projectile), Item::ARROW.id);
         // The guest drops its handle and hands back a stack of its own.
@@ -405,10 +365,7 @@ fn a_plugin_receives_a_jump_and_changes_a_visibility() {
     let zombie = mob(&EntityType::ZOMBIE);
     let looking = mob(&EntityType::SKELETON);
     let (zombie_id, looking_id) = (id(&zombie), id(&looking));
-    let jump = plugin::<LivingEventLivingJumpEvent, _>(move |event, state| {
-        let Event::LivingEventLivingJumpEvent(data) = event else {
-            panic!("expected jump");
-        };
+    let jump = plugin::<LivingEventLivingJumpEvent, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.entity).get_entity().entity_id,
             zombie_id
@@ -416,10 +373,7 @@ fn a_plugin_receives_a_jump_and_changes_a_visibility() {
     });
     fire(&jump, LivingEventLivingJumpEvent::new(zombie.clone()));
 
-    let visibility = plugin::<LivingEventLivingVisibilityEvent, _>(move |event, state| {
-        let Event::LivingEventLivingVisibilityEvent(data) = event else {
-            panic!("expected visibility");
-        };
+    let visibility = plugin::<LivingEventLivingVisibilityEvent, _>(move |data, state| {
         let looking = data.looking_entity.as_ref().expect("looking entity");
         assert_eq!(resource(state, looking).get_entity().entity_id, looking_id);
         assert_eq!(data.visibility_modifier, 0.8);
@@ -439,10 +393,7 @@ fn a_plugin_cancels_a_destroy_block_and_receives_a_conversion() {
     let zoglin = mob(&EntityType::ZOGLIN);
     let zoglin_id = id(&zoglin);
     let stone = Block::STONE.default_state;
-    let destroy = plugin::<LivingDestroyBlockEvent, _>(move |event, _state| {
-        let Event::LivingDestroyBlockEvent(data) = event else {
-            panic!("expected destroy block");
-        };
+    let destroy = plugin::<LivingDestroyBlockEvent, _>(move |data, _state| {
         assert_eq!(
             (data.block_pos.x, data.block_pos.y, data.block_pos.z),
             (1, 2, 3)
@@ -456,10 +407,7 @@ fn a_plugin_cancels_a_destroy_block_and_receives_a_conversion() {
     );
     assert!(event.cancelled);
 
-    let conversion = plugin::<LivingConversionEventPost, _>(move |event, state| {
-        let Event::LivingConversionEventPost(data) = event else {
-            panic!("expected conversion post");
-        };
+    let conversion = plugin::<LivingConversionEventPost, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.outcome).get_entity().entity_id,
             zoglin_id
@@ -471,10 +419,7 @@ fn a_plugin_cancels_a_destroy_block_and_receives_a_conversion() {
 #[test]
 fn a_plugin_hides_an_effect_particle_and_refuses_an_effect() {
     let zombie = mob(&EntityType::ZOMBIE);
-    let particle = plugin::<EffectParticleModificationEvent, _>(|event, _state| {
-        let Event::EffectParticleModificationEvent(data) = event else {
-            panic!("expected effect particle");
-        };
+    let particle = plugin::<EffectParticleModificationEvent, _>(|data, _state| {
         assert_eq!(data.effect.effect_id, StatusEffect::SPEED.minecraft_name);
         assert_eq!((data.effect.duration, data.effect.amplifier), (200, 1));
         assert_eq!(data.original_particle_color, 0x0012_3456);
@@ -493,10 +438,7 @@ fn a_plugin_hides_an_effect_particle_and_refuses_an_effect() {
     );
     assert!(!event.visible);
 
-    let applicable = plugin::<MobEffectEventApplicable, _>(|event, _state| {
-        let Event::MobEffectEventApplicable(data) = event else {
-            panic!("expected applicable");
-        };
+    let applicable = plugin::<MobEffectEventApplicable, _>(|data, _state| {
         assert!(data.effect_source.is_none());
         assert_eq!(data.result, WitResult::Default);
         data.result = WitResult::DoNotApply;
@@ -530,10 +472,7 @@ fn a_plugin_that_writes_back_a_nan_knockback_keeps_the_vanilla_knockback() {
     support::server()
         .plugin_manager
         .register_with::<LivingKnockBackEvent, _>(
-            Arc::new(Guest::new(move |event: &mut Event, state: &mut _| {
-                let Event::LivingKnockBackEvent(data) = event else {
-                    panic!("expected knockback");
-                };
+            Arc::new(Guest::<LivingKnockBackEvent, _>::new(move |data, state| {
                 if resource(state, &data.entity).get_entity().entity_id == zombie_id {
                     data.strength = f32::NAN;
                     data.ratio_z = f64::NAN;

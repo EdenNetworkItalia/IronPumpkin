@@ -21,9 +21,11 @@ pub mod viewer;
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::server::Server;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
 use pumpkin_protocol::java::server::play::SUseItemOn;
@@ -60,12 +62,32 @@ pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplie
     if base_entity.is_sneaking() {
         velocity.y = 0.0;
     } else if velocity.y < 0.0 {
+        // `Entity.restituteMovementAfterCollisions` bounces only a fall faster than gravity, and
+        // `bounced` is what emits the game event.
+        let gravity = entity.get_living_entity().map_or_else(
+            || {
+                if base_entity.has_no_gravity() {
+                    0.0
+                } else {
+                    entity.get_gravity()
+                }
+            },
+            |living| living.get_effective_gravity(entity),
+        );
+        let bounced = -velocity.y > gravity;
         let entity_factor = if entity.get_living_entity().is_some() {
             1.0
         } else {
             0.8
         };
         velocity.y = -velocity.y * bounce_multiplier * entity_factor;
+        if bounced {
+            base_entity.world.load().emit_game_event_with_context(
+                GameEvent::Bounce.name(),
+                base_entity.pos.load(),
+                &GameEventContext::of_entity(Some(entity)),
+            );
+        }
     }
 
     base_entity.velocity.store(velocity);
@@ -138,11 +160,10 @@ pub trait BlockBehaviour: Send + Sync {
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
-            let reduced_fall_distance =
-                args.fall_distance * (1.0 - args.block.fall_distance_reduction);
-            living.handle_fall_damage(args.entity, reduced_fall_distance, 1.0);
-        }
+        let reduced_fall_distance =
+            args.fall_distance * f64::from(1.0 - args.block.fall_distance_reduction);
+        args.entity
+            .cause_fall_damage(args.entity, reduced_fall_distance, 1.0);
     }
 
     fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
@@ -214,9 +235,8 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn is_pathfindable(&self, state: &BlockState, computation_type: PathComputationType) -> bool {
         match computation_type {
-            PathComputationType::Water => {
-                World::get_fluid_from_state_id(state.id).has_tag(&tag::Fluid::MINECRAFT_WATER)
-            }
+            PathComputationType::Water => pumpkin_data::fluid::Fluid::of_block_state(state.id)
+                .has_tag(&tag::Fluid::MINECRAFT_WATER),
             PathComputationType::Land | PathComputationType::Air => !state.is_full_cube(),
         }
     }
@@ -401,7 +421,7 @@ pub struct PlayerPlacedArgs<'a> {
 pub struct OnLandedUponArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
-    pub fall_distance: f32,
+    pub fall_distance: f64,
     pub entity: &'a dyn EntityBase,
 }
 
@@ -583,7 +603,7 @@ pub fn collect_loot(
         cancelled: false,
     };
     if let Some(server) = world.server.upgrade() {
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
     }
     if event.cancelled {
         return Vec::new();
@@ -635,7 +655,7 @@ pub fn drop_experience(world: &Arc<World>, pos: &BlockPos, amount: u32) {
             exp: i32::try_from(amount).unwrap_or(i32::MAX),
         };
         if let Some(server) = world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.exp > 0 {
             ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);

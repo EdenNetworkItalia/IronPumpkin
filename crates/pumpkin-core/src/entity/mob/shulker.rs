@@ -151,6 +151,11 @@ impl ShulkerEntity {
                 1.0,
                 1.0,
             );
+            world.emit_game_event_by(
+                pumpkin_data::game_event::GameEvent::ContainerClose.name(),
+                pos,
+                entity,
+            );
         } else if self.peek_amount.load(Ordering::Relaxed) == 0 {
             world.play_sound_fine(
                 Sound::EntityShulkerOpen,
@@ -305,6 +310,14 @@ impl ShulkerEntity {
 }
 
 impl Mob for ShulkerEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
+    fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
+        self.mob_entity.living_entity.entity.is_alive()
+    }
+
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_byte("AttachFace", self.attach_face.load(Ordering::Relaxed) as i8);
         nbt.put_byte("PeekAmount", self.peek_amount.load(Ordering::Relaxed) as i8);

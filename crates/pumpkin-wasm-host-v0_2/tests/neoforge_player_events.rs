@@ -4,7 +4,6 @@
 //! fields and cancels it, and the host keeps the fields that `NeoForge` cannot set. The guest
 //! helper checks that each round trip releases its resources.
 #![expect(
-    clippy::panic,
     clippy::expect_used,
     reason = "a test fails on the first unexpected record"
 )]
@@ -54,7 +53,6 @@ use pumpkin_util::{
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::Hand as WitHand,
     enchantments::Enchantment as WitEnchantment,
-    event::Event,
     item_stack::ItemStack as WitItemStack,
     neoforge_events::{
         ChatMode as WitChatMode, InteractionResult as WitInteractionResult,
@@ -105,10 +103,7 @@ fn stack(item: &'static Item) -> ItemStack {
 #[test]
 fn a_plugin_cancels_an_anvil_take_and_reads_the_post() {
     let player = support::player("WasmAnvil");
-    let pre = plugin::<AnvilCraftEventPre, _>(|event, state| {
-        let Event::AnvilCraftEventPre(data) = event else {
-            panic!("expected anvil craft pre");
-        };
+    let pre = plugin::<AnvilCraftEventPre, _>(|data, state| {
         assert_eq!(item_id(state, &data.left), Item::IRON_SWORD.id);
         assert_eq!(item_id(state, &data.right), Item::IRON_INGOT.id);
         assert_eq!(item_id(state, &data.output), Item::IRON_SWORD.id);
@@ -126,10 +121,7 @@ fn a_plugin_cancels_an_anvil_take_and_reads_the_post() {
     );
     assert!(event.cancelled);
 
-    let post = plugin::<AnvilCraftEventPost, _>(|event, state| {
-        let Event::AnvilCraftEventPost(data) = event else {
-            panic!("expected anvil craft post");
-        };
+    let post = plugin::<AnvilCraftEventPost, _>(|data, state| {
         assert_eq!(item_id(state, &data.output), Item::IRON_SWORD.id);
     });
     fire(
@@ -146,10 +138,7 @@ fn a_plugin_cancels_an_anvil_take_and_reads_the_post() {
 #[test]
 fn a_plugin_sets_the_action_of_a_nock_and_the_charge_of_a_loose() {
     let player = support::player("WasmArrow");
-    let nock = plugin::<ArrowNockEvent, _>(|event, state| {
-        let Event::ArrowNockEvent(data) = event else {
-            panic!("expected arrow nock");
-        };
+    let nock = plugin::<ArrowNockEvent, _>(|data, state| {
         assert_eq!(item_id(state, &data.bow), Item::BOW.id);
         assert_eq!(data.hand, WitHand::Left);
         assert!(is_shared_world(state, &data.target_world));
@@ -173,10 +162,7 @@ fn a_plugin_sets_the_action_of_a_nock_and_the_charge_of_a_loose() {
     assert!(event.has_ammo);
     assert!(event.cancelled);
 
-    let loose = plugin::<ArrowLooseEvent, _>(|event, _state| {
-        let Event::ArrowLooseEvent(data) = event else {
-            panic!("expected arrow loose");
-        };
+    let loose = plugin::<ArrowLooseEvent, _>(|data, _state| {
         assert_eq!(data.charge, 20);
         assert!(!data.has_ammo);
         data.charge = 3;
@@ -195,10 +181,7 @@ fn a_plugin_changes_a_critical_hit_and_stops_a_sweep() {
     let player = support::player("WasmAttack");
     let zombie = mob(&EntityType::ZOMBIE);
     let zombie_id = id(&zombie);
-    let critical = plugin::<CriticalHitEvent, _>(move |event, state| {
-        let Event::CriticalHitEvent(data) = event else {
-            panic!("expected critical hit");
-        };
+    let critical = plugin::<CriticalHitEvent, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.target).get_entity().entity_id,
             zombie_id
@@ -225,10 +208,7 @@ fn a_plugin_changes_a_critical_hit_and_stops_a_sweep() {
     assert!(event.vanilla_critical);
     assert!(!event.critical_hit && !event.disable_sweep);
 
-    let sweep = plugin::<SweepAttackEvent, _>(|event, _state| {
-        let Event::SweepAttackEvent(data) = event else {
-            panic!("expected sweep attack");
-        };
+    let sweep = plugin::<SweepAttackEvent, _>(|data, _state| {
         assert!(data.vanilla_sweep && data.sweeping);
         data.vanilla_sweep = false;
         data.sweeping = false;
@@ -243,10 +223,7 @@ fn a_plugin_changes_a_critical_hit_and_stops_a_sweep() {
 fn a_plugin_slows_the_mining_and_refuses_the_harvest_of_a_block() {
     let player = support::player("WasmMining");
     let stone = Block::STONE.default_state;
-    let speed = plugin::<PlayerEventBreakSpeed, _>(move |event, _state| {
-        let Event::PlayerEventBreakSpeed(data) = event else {
-            panic!("expected break speed");
-        };
+    let speed = plugin::<PlayerEventBreakSpeed, _>(move |data, _state| {
         assert_eq!(data.state_id, stone.id.as_u16());
         assert_eq!((data.original_speed, data.new_speed), (4.0, 4.0));
         let pos = data.block_pos.expect("position");
@@ -262,10 +239,7 @@ fn a_plugin_slows_the_mining_and_refuses_the_harvest_of_a_block() {
     assert_eq!((event.original_speed, event.new_speed), (4.0, 0.5));
     assert!(event.cancelled);
 
-    let harvest = plugin::<PlayerEventHarvestCheck, _>(|event, _state| {
-        let Event::PlayerEventHarvestCheck(data) = event else {
-            panic!("expected harvest check");
-        };
+    let harvest = plugin::<PlayerEventHarvestCheck, _>(|data, _state| {
         assert!(data.can_harvest);
         data.can_harvest = false;
     });
@@ -279,10 +253,7 @@ fn a_plugin_slows_the_mining_and_refuses_the_harvest_of_a_block() {
 #[test]
 fn a_plugin_renames_a_player_in_the_chat_and_in_the_tab_list() {
     let player = support::player("WasmNames");
-    let name = plugin::<PlayerEventNameFormat, _>(|event, state| {
-        let Event::PlayerEventNameFormat(data) = event else {
-            panic!("expected name format");
-        };
+    let name = plugin::<PlayerEventNameFormat, _>(|data, state| {
         assert_eq!(resource(state, &data.username).get_text(), "WasmNames");
         assert_eq!(resource(state, &data.display_name).get_text(), "WasmNames");
         drop_resource(state, &data.display_name);
@@ -297,10 +268,7 @@ fn a_plugin_renames_a_player_in_the_chat_and_in_the_tab_list() {
     assert_eq!(event.display_name.get_text(), "Sir WasmNames");
     assert_eq!(event.username.get_text(), "WasmNames");
 
-    let tab = plugin::<PlayerEventTabListNameFormat, _>(|event, state| {
-        let Event::PlayerEventTabListNameFormat(data) = event else {
-            panic!("expected tab list name format");
-        };
+    let tab = plugin::<PlayerEventTabListNameFormat, _>(|data, state| {
         assert!(data.display_name.is_none());
         data.display_name = Some(
             state
@@ -315,10 +283,7 @@ fn a_plugin_renames_a_player_in_the_chat_and_in_the_tab_list() {
     );
 
     // A handler that clears the name shows the player name again.
-    let clear = plugin::<PlayerEventTabListNameFormat, _>(|event, state| {
-        let Event::PlayerEventTabListNameFormat(data) = event else {
-            panic!("expected tab list name format");
-        };
+    let clear = plugin::<PlayerEventTabListNameFormat, _>(|data, state| {
         let name = data
             .display_name
             .take()
@@ -336,10 +301,7 @@ fn a_plugin_receives_the_tracking_and_the_player_file_events() {
     let player = support::player("WasmTracking");
     let zombie = mob(&EntityType::ZOMBIE);
     let zombie_id = id(&zombie);
-    let start = plugin::<PlayerEventStartTracking, _>(move |event, state| {
-        let Event::PlayerEventStartTracking(data) = event else {
-            panic!("expected start tracking");
-        };
+    let start = plugin::<PlayerEventStartTracking, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.target).get_entity().entity_id,
             zombie_id
@@ -349,10 +311,7 @@ fn a_plugin_receives_the_tracking_and_the_player_file_events() {
         &start,
         PlayerEventStartTracking::new(player.clone(), zombie.clone()),
     );
-    let stop = plugin::<PlayerEventStopTracking, _>(move |event, state| {
-        let Event::PlayerEventStopTracking(data) = event else {
-            panic!("expected stop tracking");
-        };
+    let stop = plugin::<PlayerEventStopTracking, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.target).get_entity().entity_id,
             zombie_id
@@ -362,10 +321,7 @@ fn a_plugin_receives_the_tracking_and_the_player_file_events() {
 
     let uuid = player.gameprofile.id.to_string();
     let expected = uuid.clone();
-    let load = plugin::<PlayerEventLoadFromFile, _>(move |event, _state| {
-        let Event::PlayerEventLoadFromFile(data) = event else {
-            panic!("expected load from file");
-        };
+    let load = plugin::<PlayerEventLoadFromFile, _>(move |data, _state| {
         assert_eq!(data.player_directory, "world/playerdata");
         assert_eq!(data.player_uuid, expected);
         data.player_uuid = String::from("changed");
@@ -380,10 +336,7 @@ fn a_plugin_receives_the_tracking_and_the_player_file_events() {
     );
     assert_eq!(event.player_uuid, uuid);
 
-    let save = plugin::<PlayerEventSaveToFile, _>(|event, _state| {
-        let Event::PlayerEventSaveToFile(data) = event else {
-            panic!("expected save to file");
-        };
+    let save = plugin::<PlayerEventSaveToFile, _>(|data, _state| {
         assert_eq!(data.player_directory, "world/playerdata");
     });
     fire(
@@ -395,10 +348,7 @@ fn a_plugin_receives_the_tracking_and_the_player_file_events() {
 #[test]
 fn a_plugin_receives_a_flyable_fall_and_a_hotbar_switch() {
     let player = support::player("WasmFall");
-    let fall = plugin::<PlayerFlyableFallEvent, _>(|event, _state| {
-        let Event::PlayerFlyableFallEvent(data) = event else {
-            panic!("expected flyable fall");
-        };
+    let fall = plugin::<PlayerFlyableFallEvent, _>(|data, _state| {
         assert_eq!((data.distance, data.multiplier), (12.0, 1.0));
         data.distance = 0.0;
     });
@@ -408,10 +358,7 @@ fn a_plugin_receives_a_flyable_fall_and_a_hotbar_switch() {
     );
     assert_eq!(event.distance, 12.0);
 
-    let hotbar = plugin::<PlayerSwitchHotbarSlotEventPost, _>(|event, _state| {
-        let Event::PlayerSwitchHotbarSlotEventPost(data) = event else {
-            panic!("expected hotbar switch");
-        };
+    let hotbar = plugin::<PlayerSwitchHotbarSlotEventPost, _>(|data, _state| {
         assert_eq!((data.old_slot_index, data.new_slot_index), (2, 7));
     });
     fire(&hotbar, PlayerSwitchHotbarSlotEventPost::new(player, 2, 7));
@@ -422,10 +369,7 @@ fn a_plugin_cancels_an_orb_pickup_and_forces_an_item_pickup() {
     let player = support::player("WasmPickup");
     let orb = mob(&EntityType::EXPERIENCE_ORB);
     let orb_id = id(&orb);
-    let xp = plugin::<PlayerXpEventPickupXp, _>(move |event, state| {
-        let Event::PlayerXpEventPickupXp(data) = event else {
-            panic!("expected pickup xp");
-        };
+    let xp = plugin::<PlayerXpEventPickupXp, _>(move |data, state| {
         assert_eq!(resource(state, &data.orb).get_entity().entity_id, orb_id);
         assert_eq!(data.amount, 7);
         data.amount = 100;
@@ -436,10 +380,7 @@ fn a_plugin_cancels_an_orb_pickup_and_forces_an_item_pickup() {
     assert!(event.cancelled);
 
     let item = mob(&EntityType::ITEM);
-    let pre = plugin::<ItemEntityPickupEventPre, _>(|event, _state| {
-        let Event::ItemEntityPickupEventPre(data) = event else {
-            panic!("expected item pickup pre");
-        };
+    let pre = plugin::<ItemEntityPickupEventPre, _>(|data, _state| {
         assert_eq!(data.can_pickup, WitTriState::Default);
         data.can_pickup = WitTriState::True;
     });
@@ -449,10 +390,7 @@ fn a_plugin_cancels_an_orb_pickup_and_forces_an_item_pickup() {
     );
     assert_eq!(event.can_pickup, TriState::True);
 
-    let post = plugin::<ItemEntityPickupEventPost, _>(|event, state| {
-        let Event::ItemEntityPickupEventPost(data) = event else {
-            panic!("expected item pickup post");
-        };
+    let post = plugin::<ItemEntityPickupEventPost, _>(|data, state| {
         assert_eq!(item_id(state, &data.original_stack), Item::APPLE.id);
         assert_eq!(item_id(state, &data.current_stack), Item::AIR.id);
     });
@@ -467,10 +405,7 @@ fn a_plugin_reads_a_trade_and_the_client_information() {
     let player = support::player("WasmTrade");
     let villager = mob(&EntityType::VILLAGER);
     let villager_id = id(&villager);
-    let trade = plugin::<TradeWithVillagerEvent, _>(move |event, state| {
-        let Event::TradeWithVillagerEvent(data) = event else {
-            panic!("expected trade");
-        };
+    let trade = plugin::<TradeWithVillagerEvent, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.villager).get_entity().entity_id,
             villager_id
@@ -505,10 +440,7 @@ fn a_plugin_reads_a_trade_and_the_client_information() {
         TradeWithVillagerEvent::new(player.clone(), offer, villager),
     );
 
-    let client = plugin::<ClientInformationUpdatedEvent, _>(|event, _state| {
-        let Event::ClientInformationUpdatedEvent(data) = event else {
-            panic!("expected client information");
-        };
+    let client = plugin::<ClientInformationUpdatedEvent, _>(|data, _state| {
         assert_eq!(data.old_information.locale, "en_us");
         assert_eq!(data.old_information.chat_mode, WitChatMode::Enabled);
         assert_eq!(data.old_information.main_hand, WitHand::Right);
@@ -545,10 +477,7 @@ fn a_plugin_reads_a_trade_and_the_client_information() {
 
 #[test]
 fn a_plugin_changes_the_stacks_of_a_brew_and_the_item_of_an_enchant() {
-    let brew = plugin::<PotionBrewEventPost, _>(|event, state| {
-        let Event::PotionBrewEventPost(data) = event else {
-            panic!("expected brew post");
-        };
+    let brew = plugin::<PotionBrewEventPost, _>(|data, state| {
         assert_eq!(
             (data.block_pos.x, data.block_pos.y, data.block_pos.z),
             (4, 5, 6)
@@ -588,10 +517,7 @@ fn a_plugin_changes_the_stacks_of_a_brew_and_the_item_of_an_enchant() {
         ]
     );
 
-    let enchant = plugin::<PlayerEnchantItemEvent, _>(|event, state| {
-        let Event::PlayerEnchantItemEvent(data) = event else {
-            panic!("expected enchant item");
-        };
+    let enchant = plugin::<PlayerEnchantItemEvent, _>(|data, state| {
         assert_eq!(item_id(state, &data.enchanted_item), Item::DIAMOND_SWORD.id);
         assert_eq!(data.enchantments.len(), 1);
         assert_eq!(data.enchantments[0].enchantment, WitEnchantment::Sharpness);
@@ -611,10 +537,7 @@ fn a_plugin_changes_the_stacks_of_a_brew_and_the_item_of_an_enchant() {
 
 #[test]
 fn a_plugin_changes_the_inputs_and_the_experience_of_a_grindstone_take() {
-    let grindstone = plugin::<GrindstoneEventOnTakeItem, _>(|event, state| {
-        let Event::GrindstoneEventOnTakeItem(data) = event else {
-            panic!("expected grindstone take");
-        };
+    let grindstone = plugin::<GrindstoneEventOnTakeItem, _>(|data, state| {
         assert_eq!(item_id(state, &data.top), Item::DIAMOND_SWORD.id);
         assert_eq!(item_id(state, &data.bottom), Item::AIR.id);
         assert_eq!(item_id(state, &data.new_top), Item::AIR.id);
@@ -643,19 +566,13 @@ fn a_plugin_changes_the_inputs_and_the_experience_of_a_grindstone_take() {
 
 #[test]
 fn a_plugin_receives_the_level_tick_events() {
-    let pre = plugin::<LevelTickEventPre, _>(|event, state| {
-        let Event::LevelTickEventPre(data) = event else {
-            panic!("expected level tick pre");
-        };
+    let pre = plugin::<LevelTickEventPre, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
     });
     let event = fire(&pre, LevelTickEventPre::new(support::world()));
     assert!(Arc::ptr_eq(&event.world, &support::world()));
 
-    let post = plugin::<LevelTickEventPost, _>(|event, state| {
-        let Event::LevelTickEventPost(data) = event else {
-            panic!("expected level tick post");
-        };
+    let post = plugin::<LevelTickEventPost, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
     });
     fire(&post, LevelTickEventPost::new(support::world()));

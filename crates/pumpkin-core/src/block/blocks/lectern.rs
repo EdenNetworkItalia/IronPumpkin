@@ -11,6 +11,7 @@ use crate::block::{
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::world::WorldEvent;
@@ -62,11 +63,35 @@ impl LecternController for LecternPageController {
         LecternBlock::pulse(&self.world, &self.position);
     }
 
+    fn on_take_book(&self, player: &dyn InventoryPlayer, book: &ItemStack) -> bool {
+        let Some(player) = player
+            .as_any()
+            .downcast_ref::<crate::entity::player::Player>()
+        else {
+            return true;
+        };
+        let Some(server) = self.world.server.upgrade() else {
+            return true;
+        };
+        let Some(player_arc) = self.world.get_player_by_uuid(player.gameprofile.id) else {
+            return true;
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::player::player_take_lectern_book::PlayerTakeLecternBookEvent::new(
+                player_arc,
+                self.position,
+                book.clone(),
+            ),
+        );
+        !event.cancelled
+    }
+
     fn on_book_taken(&self) {
         if let Some(entity) = self.entity() {
             entity.page.store(0, Ordering::Relaxed);
         }
-        LecternBlock::set_has_book(&self.world, &self.position, false);
+        LecternBlock::set_has_book(&self.world, &self.position, false, None);
     }
 }
 
@@ -128,7 +153,12 @@ impl LecternBlock {
     }
 
     /// Sets `has_book`, dropping any pending pulse like vanilla `resetBookState`.
-    pub(crate) fn set_has_book(world: &Arc<World>, position: &BlockPos, has_book: bool) {
+    pub(crate) fn set_has_book(
+        world: &Arc<World>,
+        position: &BlockPos,
+        has_book: bool,
+        source: Option<&crate::entity::Entity>,
+    ) {
         let (block, state_id) = world.get_block_and_state_id(position);
         if block != &Block::LECTERN {
             return;
@@ -136,8 +166,17 @@ impl LecternBlock {
         let mut props = LecternLikeProperties::from_state_id(state_id);
         props.powered = false;
         props.has_book = has_book;
-        world.set_block_state(position, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
-        world.emit_game_event(GameEvent::BlockChange.name(), position.to_centered_f64());
+        let new_state = props.to_state_id(block);
+        world.set_block_state(position, new_state, BlockFlags::NOTIFY_ALL);
+        let listed = source.and_then(|entity| world.get_entity_by_id(entity.entity_id));
+        world.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
+            position.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::of_entity_state(
+                listed.as_deref(),
+                new_state,
+            ),
+        );
         Self::update_neighbors_below(world, position);
     }
 }
@@ -230,7 +269,12 @@ impl BlockBehaviour for LecternBlock {
         let book = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
         lectern.set_stack(0, book);
 
-        Self::set_has_book(args.world, args.position, true);
+        Self::set_has_book(
+            args.world,
+            args.position,
+            true,
+            Some(&args.player.living_entity.entity),
+        );
         args.world
             .play_block_sound(Sound::ItemBookPut, SoundCategory::Blocks, *args.position);
 

@@ -112,14 +112,8 @@ impl ToFromWasmEvent for EntityDamageEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageEvent(data) => {
-                let mut event = Self::new(
-                    data.entity_id,
-                    from_wit_damage_type(data.damage_type),
-                    data.damage,
-                );
-                event.cancelled = data.cancelled;
-                event
+            Event::EntityDamageEvent(_) => {
+                panic!("Cannot construct EntityDamageEvent from WASM")
             }
             _ => panic!("unexpected event type"),
         }
@@ -844,13 +838,9 @@ impl ToFromWasmEvent for EntityDamageByBlockEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageByBlockEvent(data) => Self {
-                entity_id: data.entity_id,
-                damager_pos: data.damager_pos.map(from_wasm_block_position),
-                damage: data.damage,
-                cause: data.cause,
-                cancelled: data.cancelled,
-            },
+            Event::EntityDamageByBlockEvent(_) => {
+                panic!("Cannot construct EntityDamageByBlockEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -877,13 +867,9 @@ impl ToFromWasmEvent for EntityDamageByEntityEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageByEntityEvent(data) => Self {
-                entity_id: data.entity_id,
-                damager_id: data.damager_id,
-                damage: data.damage,
-                cause: data.cause,
-                cancelled: data.cancelled,
-            },
+            Event::EntityDamageByEntityEvent(_) => {
+                panic!("Cannot construct EntityDamageByEntityEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }

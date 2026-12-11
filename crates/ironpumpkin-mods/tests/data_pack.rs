@@ -82,10 +82,10 @@ fn load(world_pack: Option<&str>) -> DatapackManager {
     let mod_data = tempfile::tempdir().unwrap();
     let mut enabled = Vec::new();
     if let Some(loot_table) = world_pack {
-        let dir = world
-            .path()
-            .join("datapacks/world_pack/data/sample/loot_table/blocks");
+        let pack = world.path().join("datapacks/world_pack");
+        let dir = pack.join("data/sample/loot_table/blocks");
         fs::create_dir_all(&dir).unwrap();
+        fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
         fs::write(dir.join("ruby_ore.json"), loot_table).unwrap();
         enabled.push("file/world_pack".to_owned());
     }

@@ -416,12 +416,15 @@ interface %world {
         get-head-yaw: func() -> f32;
 
         teleport: async func(pos: position, world-ref: %world);
+        teleport-with-rotation: async func(pos: position, yaw: f32, pitch: f32, world-ref: %world);
         set-velocity: func(velocity: position);
         get-velocity: func() -> position;
 
         get-pose: func() -> entity-pose;
+        set-pose: async func(pose: entity-pose);
         get-name: func() -> text-component;
         set-custom-name: func(name: text-component);
+        clear-custom-name: func();
         get-custom-name: func() -> option<text-component>;
         set-custom-name-visible: func(visible: bool);
         is-custom-name-visible: func() -> bool;
@@ -515,6 +518,9 @@ interface %world {
         /// Returns whether this entity carries the specified scoreboard tag.
         has-scoreboard-tag: func(tag: string) -> bool;
 
+        /// Removes this entity from its world. The removal can apply after the guest call returns,
+        /// so that a handler of `entity-leave-level-event` can run. A read in the same guest call
+        /// may see the old or the new value: work that reaches no Wasm handler runs at once.
         remove: func();
 
         /// Performs a raycast from the entity's eye position in its looking direction.
@@ -600,17 +606,25 @@ interface %world {
         remove-attribute-modifier: func(attr: attribute, id: string);
         get-attribute-modifiers: func(attr: attribute) -> list<attribute-modifier>;
         reset-attribute: func(attr: attribute);
+        /// The reset applies after the guest call returns, so that a handler of
+        /// `effect-particle-modification-event` can run. A read in the same guest call may see the
+        /// old or the new value: work that reaches no Wasm handler runs at once.
         reset-all-attributes: func();
 
         // Equipment
         get-equipment: func(slot: equipment-slot) -> option<item-stack>;
         set-equipment: async func(slot: equipment-slot, stack: option<item-stack>);
+        /// The clear applies after the guest call returns, so that a handler of
+        /// `item-attribute-modifier-event` can run. A read in the same guest call may see the old
+        /// or the new value: work that reaches no Wasm handler runs at once.
         clear-equipment: func();
 
         // Status Effects
         /// Gives a status effect to this living entity.
         add-effect: async func(effect: status-effect-instance);
         /// Removes a status effect from this living entity. Returns true if an effect was removed.
+        /// Inside a guest call, every event fired during this call reaches native handlers only: a
+        /// Wasm handler does not get it.
         remove-effect: func(effect: status-effect-type) -> bool;
         /// Checks if this living entity currently has the specified status effect.
         has-effect: func(effect: status-effect-type) -> bool;
@@ -672,8 +686,11 @@ interface %world {
         /// Returns the specialized mob-specific data for this mob.
         get-mob-data: func() -> mob-data;
 
-        /// Sets the specialized mob-specific data for this mob.
-        /// Returns false if the provided data variant is incompatible with this mob.
+        /// Sets the specialized mob-specific data for this mob. Returns false if the provided data
+        /// variant is incompatible with this mob. For a shulker, the change can apply after the
+        /// guest call returns, so that a handler of `play-level-sound-event-at-position` for the
+        /// peek sound can run. A read in the same guest call may see the old or the new value: work
+        /// that reaches no Wasm handler runs at once.
         set-mob-data: func(data: mob-data) -> bool;
 
         /// Sets the number of freeze ticks on this entity (0 to 140).
@@ -727,6 +744,8 @@ interface %world {
         is-force-loaded: func() -> bool;
 
         /// Sets whether this chunk is marked as force-loaded.
+        /// The chunk loads after the guest call returns, so that a handler of `chunk-load-event`
+        /// can run.
         set-force-loaded: func(forced: bool);
 
         /// Returns all entities (including players) currently inside this chunk.
@@ -852,8 +871,28 @@ interface %world {
         /// Returns whether the specified position is within the border.
         contains-pos: func(pos: position) -> bool;
 
+        /// Gets the portal teleport boundary / max center coordinate of the border.
+        get-max-center-coordinate: func() -> s32;
+        /// Sets the portal teleport boundary / max center coordinate of the border.
+        set-max-center-coordinate: func(max: s32);
+
         /// Resets the world border to vanilla default settings.
         reset: func();
+    }
+
+    /// World difficulty level.
+    enum world-difficulty {
+        peaceful,
+        easy,
+        normal,
+        hard,
+    }
+
+    /// Heightmap type for querying column surface heights.
+    enum heightmap-type {
+        world-surface,
+        motion-blocking,
+        motion-blocking-no-leaves,
     }
 
     /// Represents an axis-aligned bounding box.
@@ -929,6 +968,8 @@ interface %world {
         is-chunk-force-loaded: func(x: s32, z: s32) -> bool;
 
         /// Sets whether the chunk at the specified chunk coordinates is force-loaded.
+        /// The chunk loads after the guest call returns, so that a handler of `chunk-load-event`
+        /// can run.
         set-chunk-force-loaded: func(x: s32, z: s32, forced: bool);
 
         /// Returns the coordinates `(x, z)` of all force-loaded chunks in this world.
@@ -985,7 +1026,7 @@ interface %world {
         set-time-of-day: func(time: u64);
 
         /// Returns the total age of the world in ticks.
-        get-world-age: func() -> u64;
+        get-world-age: func() -> s64;
 
         /// Returns the dimension type (e.g., \"minecraft:overworld\").
         get-dimension: func() -> string;
@@ -1157,8 +1198,41 @@ interface %world {
 
         /// Gets the value of a game rule in this world.
         get-game-rule: func(rule: game-rule) -> game-rule-value;
-        /// Sets the value of a game rule in this world.
+        /// Sets the value of a game rule in this world. The change applies after the guest call
+        /// returns, so that a handler of `game-rule-changed-event` can run. A read in the same
+        /// guest call may see the old or the new value: work that reaches no Wasm handler runs at
+        /// once.
         set-game-rule: func(rule: game-rule, value: game-rule-value);
+
+        /// Sets the total age of the world in ticks.
+        set-world-age: func(age: s64);
+
+        /// Returns this world's difficulty level.
+        get-difficulty: func() -> world-difficulty;
+
+        /// Sets this world's difficulty level.
+        set-difficulty: func(difficulty: world-difficulty);
+
+        /// Gets the heightmap Y coordinate at `(x, z)` for the requested heightmap type.
+        get-heightmap-height: func(heightmap: heightmap-type, x: s32, z: s32) -> s32;
+
+        /// Removes the block entity at the specified position, if any.
+        remove-block-entity: func(pos: block-pos);
+
+        /// Plays a sound with an explicit random seed for audible players in the world (Java Edition only).
+        play-sound-with-seed: func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32, seed: s64);
+
+        /// Spawns particles with Java `CParticle` extra data bytes and long-distance force flag (Java Edition only).
+        spawn-particle-raw: func(particle: particle, force: bool, pos: position, offset: position, max-speed: f32, count: s32, data: list<u8>);
+
+        /// Spawns an entity of the specified type at the given position and rotation using an explicit UUID.
+        spawn-entity-with-uuid: async func(entity-type: entity-type, pos: position, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+
+        /// Spawns a dropped item entity with an explicit UUID, position, and rotation.
+        spawn-item-with-uuid: async func(pos: position, item: item-stack, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+
+        /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
+        spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
     }
 
     /// Generation phase for custom chunk generation.

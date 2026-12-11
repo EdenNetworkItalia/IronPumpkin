@@ -36,7 +36,10 @@ use pumpkin_util::math::{boundingbox::BoundingBox, vector3::Vector3};
 #[cfg(feature = "item")]
 use pumpkin_util::text::hover::HoverEvent;
 
-use crate::block_properties::{BlockProperties, BlockProperty, COLLISION_SHAPES, Property};
+use crate::block_properties::{
+    BlockProperties, BlockProperty, COLLISION_SHAPES, Property, PropertyKey,
+};
+use crate::blocks::PropertySlot;
 #[cfg(feature = "entity_type")]
 use crate::entity_type::EntityType;
 #[cfg(feature = "item")]
@@ -956,7 +959,8 @@ impl ContentBuilder {
                     ),
                 };
                 states.push(BlockState {
-                    id: BlockStateId::new_unchecked(id),
+                    // SAFETY: `id` is the custom state this loop builds.
+                    id: unsafe { BlockStateId::new_unchecked(id) },
                     state_flags: (flags.state_flags & !crate::block_state::IS_WATERLOGGED)
                         | if waterlogged {
                             crate::block_state::IS_WATERLOGGED
@@ -996,6 +1000,7 @@ impl ContentBuilder {
                     item_id,
                     default_state: &block_states[block.default_index],
                     states: block_states,
+                    property_slots: typed_property_slots(&block.properties),
                     ..block.display.to_block().clone()
                 }
             })
@@ -1223,6 +1228,36 @@ fn state_has_value(
         rest /= len;
     }
     false
+}
+
+/// The typed slots of a custom block, laid out like its own states. A property without a
+/// [`Property`] variant for each value gets no slot, so the typed paths leave it alone.
+fn typed_property_slots(properties: &[BlockPropertyDefinition]) -> &'static [PropertySlot] {
+    let mut slots = Vec::new();
+    let mut stride: usize = 1;
+    for property in properties.iter().rev() {
+        let typed = PropertyKey::from_str(&property.name).and_then(|key| {
+            let values: Option<Vec<Property>> = property
+                .values
+                .iter()
+                .map(|value| Property::from_key_value_str(key, value))
+                .collect();
+            let values = values?;
+            let distinct = (1..values.len())
+                .all(|i| !values[..i].iter().any(|v| v.matches_property(values[i])));
+            Some((key, values)).filter(|_| distinct)
+        });
+        if let (Some((key, values)), Ok(stride)) = (typed, u16::try_from(stride)) {
+            slots.push(PropertySlot {
+                key,
+                stride,
+                values: Box::leak(values.into_boxed_slice()),
+            });
+        }
+        stride = stride.saturating_mul(property.values.len());
+    }
+    slots.reverse();
+    Box::leak(slots.into_boxed_slice())
 }
 
 fn leak_properties(properties: Vec<BlockPropertyDefinition>) -> &'static [BlockProperty] {
@@ -2185,8 +2220,10 @@ fn tag_tables_of(key: RegistryKey) -> Option<&'static TagTables> {
     }
 }
 
-/// The item tags that only a data pack of the world defines, by namespaced name. A world data
-/// pack loads at runtime, after the tag tables freeze, so these tags live in their own table.
+/// The item tags that a data pack of the world defines or changes, by namespaced name, with
+/// their members as recipes see them. A world data pack loads at runtime, after the tag tables
+/// freeze, so these tags live in their own table. A tag here replaces the generated or mod tag
+/// with that name.
 static DATA_PACK_ITEM_TAGS: LazyLock<RwLock<HashMap<String, Arc<[u16]>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -2201,16 +2238,19 @@ pub fn set_data_pack_item_tags(tags: HashMap<String, Vec<u16>>) {
         .collect();
 }
 
-/// The item ids of a tag that only a data pack defines. A leading `#` is optional and a name
-/// without a namespace uses `minecraft`.
+/// The item ids of a tag that a data pack defines or changes: the members that a recipe sees.
+/// `None` when no data pack touches the tag, so the generated or mod tag applies. A leading `#`
+/// is optional and a name without a namespace uses `minecraft`.
 #[must_use]
 pub fn data_pack_item_tag(tag: &str) -> Option<Arc<[u16]>> {
-    let tag = tag.strip_prefix('#').unwrap_or(tag);
-    DATA_PACK_ITEM_TAGS
+    let tags = DATA_PACK_ITEM_TAGS
         .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(&*namespaced_name(tag))
-        .cloned()
+        .unwrap_or_else(PoisonError::into_inner);
+    if tags.is_empty() {
+        return None;
+    }
+    let tag = tag.strip_prefix('#').unwrap_or(tag);
+    tags.get(&*namespaced_name(tag)).cloned()
 }
 
 /// The custom ids in a generated or mod tag, by tag name.

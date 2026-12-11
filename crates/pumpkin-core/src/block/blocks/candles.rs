@@ -55,9 +55,10 @@ impl BlockBehaviour for CandleBlock {
                 SoundCategory::Blocks,
                 &args.position.to_centered_f64(),
             );
-            args.world.emit_game_event(
+            args.world.emit_game_event_by(
                 GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),
+                &args.player.living_entity.entity,
             );
             return BlockActionResult::Success;
         }
@@ -67,7 +68,7 @@ impl BlockBehaviour for CandleBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let mut properties = CandleLikeProperties::from_state_id(args.state.id);
-        if args.projectile.get_entity().is_on_fire() && !properties.waterlogged && !properties.lit {
+        if args.projectile.is_on_fire() && !properties.waterlogged && !properties.lit {
             properties.lit = true;
             args.world.set_block_state(
                 args.position,
@@ -122,7 +123,7 @@ impl BlockBehaviour for CandleBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }

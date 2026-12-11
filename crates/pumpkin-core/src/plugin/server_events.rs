@@ -156,7 +156,7 @@ pub fn load_loot_tables(server: &Arc<Server>, loaded: &mut LootTables) {
 
     for (name, table) in tables {
         let mut event = LootTableLoadEvent::new(name.clone(), table.clone());
-        server.plugin_manager.fire_blocking(server, &mut event);
+        event = server.plugin_manager.fire_blocking(server, event);
         if event.cancelled {
             loaded.insert(name, Arc::new(DynamicLootTable::default()));
         } else if !Arc::ptr_eq(&event.table, &table) {

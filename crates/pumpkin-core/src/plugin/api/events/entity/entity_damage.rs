@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use pumpkin_data::damage::DamageType;
 use pumpkin_macros::{Event, cancellable};
 
 use crate::plugin::api::events::living::DamageContainer;
+use crate::world::World;
 
 /// An event that occurs when an entity takes damage.
 ///
@@ -15,6 +18,8 @@ use crate::plugin::api::events::living::DamageContainer;
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityDamageEvent {
+    pub world: Arc<World>,
+
     /// The ID of the entity taking damage.
     pub entity_id: i32,
 
@@ -27,18 +32,30 @@ pub struct EntityDamageEvent {
 
 impl EntityDamageEvent {
     #[must_use]
-    pub fn new(entity_id: i32, damage_type: DamageType, damage_amount: f32) -> Self {
-        Self::with_container(entity_id, damage_type, DamageContainer::new(damage_amount))
+    pub fn new(
+        world: Arc<World>,
+        entity_id: i32,
+        damage_type: DamageType,
+        damage_amount: f32,
+    ) -> Self {
+        Self::with_container(
+            world,
+            entity_id,
+            damage_type,
+            DamageContainer::new(damage_amount),
+        )
     }
 
     /// An event for a hit with the damage container `container`.
     #[must_use]
     pub const fn with_container(
+        world: Arc<World>,
         entity_id: i32,
         damage_type: DamageType,
         container: DamageContainer,
     ) -> Self {
         Self {
+            world,
             entity_id,
             damage_type,
             container,

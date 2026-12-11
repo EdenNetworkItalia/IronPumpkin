@@ -43,6 +43,17 @@ pub trait Inventory: Send + Sync + Clearable {
     fn on_open(&self) {}
     fn on_close(&self) {}
 
+    /// Closes the inventory for the entity with the id `closer`, the cause of a container close
+    /// game event. The default drops the cause.
+    fn on_close_by(&self, _closer: Option<i32>) {
+        self.on_close();
+    }
+
+    /// A spectator closes the inventory. A spectator is no viewer of a container block, so the
+    /// default does nothing. A container vehicle emits its close game event for every user
+    /// (`MinecartChest.stopOpen`).
+    fn on_spectator_close(&self, _closer: Option<i32>) {}
+
     fn count(&self, item: &Item) -> u8 {
         let mut count = 0;
 

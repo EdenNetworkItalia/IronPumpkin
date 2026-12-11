@@ -334,7 +334,7 @@ impl PendingConnection {
             packet_id.0,
             payload,
         );
-        server.plugin_manager.fire(&server, &mut event).await;
+        event = server.plugin_manager.fire(&server, event).await;
         let extras = event
             .extra_packets
             .iter()
@@ -374,7 +374,7 @@ impl PendingConnection {
             packet.id,
             packet.payload.clone(),
         );
-        server.plugin_manager.fire(&server, &mut event).await;
+        event = server.plugin_manager.fire(&server, event).await;
         (!event.cancelled).then(|| RawPacket {
             id: event.packet_id,
             payload: event.payload,
@@ -848,7 +848,7 @@ impl PendingConnection {
             data: Bytes::copy_from_slice(plugin_message.data),
             responses: Vec::new(),
         };
-        server.plugin_manager.fire(server, &mut event).await;
+        event = server.plugin_manager.fire(server, event).await;
         for (channel, data) in event.responses {
             if self.is_closed() {
                 break;

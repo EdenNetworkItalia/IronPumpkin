@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{
     Context, DynEventHandler, EventHandler, EventPriority, ParentEventHandler, ParentHandler,
-    Payload, TypedEventHandler, dispatch::insert_handler,
+    Payload, TypedEventHandler,
 };
 
 impl Context {
@@ -29,7 +29,7 @@ impl Context {
             source: Some(self.get_metadata().name.clone()),
             _phantom: std::marker::PhantomData,
         });
-        insert_handler(&self.handlers, E::get_name_static(), &typed_handler);
+        self.register_event_dyn(E::get_name_static(), &typed_handler);
     }
 
     /// Registers a handler for the concrete parent event `P` and for every event that names `P`
@@ -50,6 +50,6 @@ impl Context {
             receive_canceled,
             source: Some(self.get_metadata().name.clone()),
         });
-        insert_handler(&self.handlers, P::get_name_static(), &parent_handler);
+        self.register_event_dyn(P::get_name_static(), &parent_handler);
     }
 }

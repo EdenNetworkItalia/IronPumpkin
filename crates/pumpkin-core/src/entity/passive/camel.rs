@@ -396,10 +396,11 @@ crate::impl_abstract_horse!(
                 self.play_varied_sound(sound);
             }
             let entity = self.get_entity();
-            entity
-                .world
-                .load()
-                .emit_game_event(GameEvent::Eat.name(), entity.pos.load());
+            entity.world.load().emit_game_event_by(
+                GameEvent::Eat.name(),
+                entity.pos.load(),
+                entity,
+            );
             true
         }
     },
@@ -426,6 +427,10 @@ impl Animal for CamelEntity {
 
 impl Mob for CamelEntity {
     crate::abstract_horse_mob_hooks!(always_tamed);
+
+    fn mob_max_passengers(&self) -> usize {
+        MAX_PASSENGERS
+    }
 
     fn charge_speed_modifier(&self) -> f32 {
         if self.get_entity().entity_type == &EntityType::CAMEL_HUSK {

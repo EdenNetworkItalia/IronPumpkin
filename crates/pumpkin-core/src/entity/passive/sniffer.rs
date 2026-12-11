@@ -206,9 +206,8 @@ impl SnifferEntity {
     pub fn get_head_position(&self) -> Vector3<f64> {
         let entity = self.get_entity();
         let pos = entity.pos.load();
-        let yaw = f64::from(entity.yaw.load());
-        let yaw_rad = yaw.to_radians();
-        let forward = Vector3::new(-yaw_rad.sin(), 0.0, yaw_rad.cos());
+        let forward =
+            Vector3::rotation_vector(f64::from(entity.pitch.load()), f64::from(entity.yaw.load()));
         pos + forward * 2.25
     }
 
@@ -466,9 +465,7 @@ impl Mob for SnifferEntity {
                 world.emit_game_event_with_context(
                     GameEvent::EntityAction.name(),
                     head_block.to_centered_f64(),
-                    &GameEventContext {
-                        source_entity: Some(source),
-                    },
+                    &GameEventContext::of_entity(Some(source)),
                 );
             }
             self.drop_seed();

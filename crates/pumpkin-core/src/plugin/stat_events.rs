@@ -68,7 +68,7 @@ fn award(
     };
     let (amount, value) = change(total);
     let mut event = PlayerStatisticIncrementEvent::new(player_arc, category, stat, amount, value);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     if !event.cancelled
         && let Ok(mut stats) = player.stats.try_lock()
     {
