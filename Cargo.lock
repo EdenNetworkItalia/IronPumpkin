@@ -3564,6 +3564,7 @@ name = "pumpkin-wasm-host-v0_1"
 version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
+ "ironpumpkin-test-support",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",

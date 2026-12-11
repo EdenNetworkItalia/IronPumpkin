@@ -121,14 +121,11 @@ impl ToFromWasmEvent for EntityDamageEvent {
 
     /// Keeps the damage container of the event: it has no WIT counterpart.
     fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
-        match event {
-            Event::EntityDamageEvent(data) => {
-                // The container holds the damage: a native handler at another priority sees it.
-                self.set_damage(data.damage);
-                self.damage_type = from_wit_damage_type(data.damage_type);
-                self.cancelled = data.cancelled;
-            }
-            _ => panic!("unexpected event type"),
+        if let Event::EntityDamageEvent(data) = event {
+            // The container holds the damage: a native handler at another priority sees it.
+            self.set_damage(data.damage);
+            self.damage_type = from_wit_damage_type(data.damage_type);
+            self.cancelled = data.cancelled;
         }
     }
 }
