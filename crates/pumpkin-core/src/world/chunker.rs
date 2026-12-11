@@ -5,22 +5,33 @@ use pumpkin_protocol::{
     bedrock::client::network_chunk_publisher_update::CNetworkChunkPublisherUpdate,
     java::client::play::CCenterChunk,
 };
-use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+use pumpkin_world::{chunk_system::ChunkLoading, cylindrical_chunk_iterator::Cylindrical};
 
 use crate::{
-    entity::{EntityBase, player::Player},
+    entity::{
+        EntityBase,
+        player::{HeldChunkTicket, Player},
+    },
     net::ClientPlatform,
 };
 
-pub fn get_view_distance(player: &Player) -> NonZero<u8> {
-    let fallback = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
-    let Some(server) = player.world().server.upgrade() else {
-        return fallback;
-    };
-    let max_view_distance = match player.client.as_ref() {
+/// The view distance of the server for the platform of `player` (vanilla
+/// `ChunkMap.serverViewDistance`). The chunks of every player load at this distance.
+fn get_server_view_distance(player: &Player) -> Option<NonZero<u8>> {
+    let server = player.world().server.upgrade()?;
+    Some(match player.client.as_ref() {
         ClientPlatform::Java(_) => server.advanced_config.networking.java.view_distance,
         ClientPlatform::Bedrock(_) => server.advanced_config.networking.bedrock.view_distance,
-        ClientPlatform::SimulatedPlayer(_) => fallback,
+        ClientPlatform::SimulatedPlayer(_) => return None,
+    })
+}
+
+/// The view distance of the client clamped to the server view distance (vanilla
+/// `ChunkMap.getPlayerViewDistance`): the server sends the chunks within it.
+pub fn get_view_distance(player: &Player) -> NonZero<u8> {
+    let fallback = NonZero::new(2).unwrap_or(NonZero::<u8>::MIN);
+    let Some(max_view_distance) = get_server_view_distance(player) else {
+        return fallback;
     };
     player
         .config
@@ -61,6 +72,10 @@ pub fn update_position(player: &Arc<Player>) {
     let view_distance = get_view_distance(player);
     let new_cylindrical = Cylindrical::new(new_chunk_center, view_distance);
 
+    // Vanilla `ChunkMap.move` also updates the tickets when only `skipPlayer` changes: a
+    // gamemode change or a change of the `spectatorsGenerateChunks` game rule.
+    update_load_ticket(player);
+
     if old_cylindrical == new_cylindrical {
         return;
     }
@@ -87,59 +102,6 @@ pub fn update_position(player: &Arc<Player>) {
     let loading_chunks: Vec<_> = loading_iter.collect();
     let unloading_chunks: Vec<_> = unloading_iter.collect();
 
-    let level = &world.level;
-    let mut held_tickets = player
-        .held_chunk_tickets
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-    let is_spectator = player.is_spectator();
-    let spectators_generate_chunks = world
-        .level_info
-        .load()
-        .game_rules
-        .spectators_generate_chunks;
-
-    let new_view_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        pumpkin_world::chunk_system::ChunkLoading::get_level_from_view_distance(
-            u8::from(view_distance) + 1,
-        )
-    });
-
-    let new_sim_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        let sim_dist = world.server.upgrade().map_or(16, |s| {
-            s.advanced_config.networking.java.simulation_distance.get()
-        });
-        pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(sim_dist)
-    });
-
-    {
-        let mut lock = level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        if let Some(view) = new_view_level {
-            lock.add_ticket(new_chunk_center, view);
-        }
-        if let Some(sim) = new_sim_level {
-            lock.add_ticket(new_chunk_center, sim);
-        }
-
-        if let Some((held_center, held_view, held_sim)) =
-            held_tickets.replace((new_chunk_center, new_view_level, new_sim_level))
-        {
-            if let Some(view) = held_view {
-                lock.remove_ticket(held_center, view);
-            }
-            if let Some(sim) = held_sim {
-                lock.remove_ticket(held_center, sim);
-            }
-        }
-        lock.send_change();
-    };
-    drop(held_tickets);
-
     {
         let mut sender = player
             .chunk_sender
@@ -155,31 +117,131 @@ pub fn update_position(player: &Arc<Player>) {
     crate::plugin::level_events::chunk_unwatch(player, &world, unloading_chunks.iter().copied());
     player.watched_section.store(new_cylindrical);
 
-    // Make sure the watched section and the chunk watcher updates are async atomic. We want to
-    // ensure what we unload when the player disconnects is correct.
+    // The watcher counts change here, in the order of the moves. One task per move could run
+    // after the task of the next move, or after the disconnect, and leave a chunk watched.
     if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
-        let level = world.level.clone();
-        let world_clone = world.clone();
-        let loading_chunks_clone = loading_chunks.clone();
-        let unloading_chunks_clone = unloading_chunks;
-
-        if let Some(server) = world.server.upgrade() {
+        world.level.mark_chunks_as_newly_watched(&loading_chunks);
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
+        if !chunks_to_clean.is_empty()
+            && let Some(server) = world.server.upgrade()
+        {
+            let world_clone = world.clone();
             server.spawn_task(async move {
-                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
-                let mut chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
-                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
-
-                if !chunks_to_clean.is_empty() {
-                    world_clone
-                        .remove_entities_in_chunks(&chunks_to_clean)
-                        .await;
-                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
-                }
+                world_clone
+                    .remove_entities_in_chunks(&chunks_to_clean)
+                    .await;
+                world_clone.level.clean_entity_chunks(&chunks_to_clean);
             });
         }
     }
 
     if !loading_chunks.is_empty() {
         world.spawn_world_entity_chunks(player.clone(), loading_chunks);
+    }
+}
+
+/// Updates the loading tickets of the spectators after a change of `spectatorsGenerateChunks`.
+pub fn update_spectator_tickets(server: &crate::server::Server) {
+    for world in server.worlds.load().iter() {
+        for player in world.players.load().iter() {
+            if player.is_spectator() {
+                player.update_chunk_tickets_for_gamemode();
+            }
+        }
+    }
+}
+
+/// Vanilla `DistanceManager.updatePlayerTickets`: a player that loads chunks holds one
+/// `PLAYER_LOADING` ticket.
+///
+/// Vanilla puts it at level 31 on every chunk within the server view distance, so the chunks
+/// are entity ticking to the view distance, block ticking one chunk further and full two chunks
+/// further. One ticket at the player chunk gives the same levels. The simulation ticket of
+/// vanilla has no loading flag, so the simulation distance is only in `ActiveChunkTracker`.
+pub fn update_load_ticket(player: &Arc<Player>) {
+    if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+        return;
+    }
+    let world = player.world();
+    let center = player.get_entity().chunk_pos.load();
+    let spectators_generate_chunks = world
+        .level_info
+        .load()
+        .game_rules
+        .spectators_generate_chunks;
+    let loads_chunks = !player.is_spectator() || spectators_generate_chunks;
+    let load_distance =
+        get_server_view_distance(player).unwrap_or_else(|| get_view_distance(player));
+    let ticket_level = ChunkLoading::get_level_from_view_distance(u8::from(load_distance) + 2);
+    let mut held_ticket = player
+        .held_chunk_ticket
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A player outside the list of its world has left it, or has not joined it yet. Its
+    // cleanup may have run already, so a ticket added now would never be removed. The check
+    // runs under the ticket lock, after which the cleanup runs.
+    let in_world = world
+        .players
+        .load()
+        .iter()
+        .any(|other| Arc::ptr_eq(other, player));
+    let new_ticket = (in_world && loads_chunks).then_some((center, ticket_level));
+    let unchanged = match (held_ticket.as_ref(), new_ticket) {
+        (Some(held), Some((center, ticket_level))) => {
+            held.is_in(&world.level) && held.center == center && held.ticket_level == ticket_level
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    if unchanged {
+        return;
+    }
+    let old_ticket = held_ticket.take();
+    let (same_level, other_level): (Option<HeldChunkTicket>, Option<HeldChunkTicket>) =
+        match old_ticket {
+            Some(old) if old.is_in(&world.level) => (Some(old), None),
+            other => (None, other),
+        };
+    let mut loading = world
+        .level
+        .chunk_loading
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Add first, so the chunks that both tickets cover keep their level.
+    if let Some((center, level)) = new_ticket {
+        loading.add_ticket(center, level);
+    }
+    if let Some(old) = &same_level {
+        loading.remove_ticket(old.center, old.ticket_level);
+    }
+    loading.send_change();
+    drop(loading);
+    if let Some(old) = other_level
+        && let Some(level) = old.level.upgrade()
+    {
+        let mut loading = level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.remove_ticket(old.center, old.ticket_level);
+        loading.send_change();
+        drop(loading);
+        level
+            .should_unload
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        level.level_channel.notify();
+    }
+    *held_ticket = new_ticket.map(|(center, ticket_level)| HeldChunkTicket {
+        level: Arc::downgrade(&world.level),
+        center,
+        ticket_level,
+    });
+    drop(held_ticket);
+    if new_ticket.is_none() {
+        world
+            .level
+            .should_unload
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        world.level.level_channel.notify();
     }
 }

@@ -225,12 +225,6 @@ pub async fn capture_structure(
     for &chunk in &tickets.chunks {
         world.level.get_or_fetch_chunk(chunk, |_| ()).await;
     }
-    if include_entities {
-        for &chunk in &tickets.chunks {
-            let entities = world.level.get_entity_chunk(chunk).await;
-            world.activate_entity_chunk(&entities);
-        }
-    }
 
     let mut palette_ids: HashMap<BlockStateId, i32> = HashMap::new();
     let mut palette = Vec::new();
@@ -279,6 +273,7 @@ pub async fn capture_structure(
 
     let mut entities = Vec::new();
     if include_entities {
+        // Vanilla `StructureTemplate.fillEntityList` reads only the loaded entities.
         for entity in world.entities.load().iter() {
             if entity.get_player().is_some() {
                 continue;
