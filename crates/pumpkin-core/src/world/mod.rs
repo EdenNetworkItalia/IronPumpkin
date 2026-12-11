@@ -389,6 +389,8 @@ pub struct World {
     /// The chunks whose entities an unload takes now, with the number of unloads. No
     /// activation makes them live meanwhile.
     unloading_entity_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
+    /// Set when the world starts to close: no entity chunk goes live after the final save.
+    closing: std::sync::atomic::AtomicBool,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -612,6 +614,7 @@ impl World {
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
             full_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             unloading_entity_chunks: std::sync::Mutex::new(FxHashMap::default()),
+            closing: std::sync::atomic::AtomicBool::new(false),
             active_chunks: RwLock::new(Arc::default()),
             block_ticking_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
@@ -1098,6 +1101,10 @@ impl World {
     }
 
     pub async fn shutdown(&self) {
+        // The entity loaders and unloaders run on the level: let them finish before the save,
+        // and make no entity chunk live after it.
+        self.closing.store(true, Ordering::Release);
+        self.level.wait_for_tasks().await;
         self.save_raids().await;
         let entities = self.entities.load_full();
         self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
@@ -5756,7 +5763,7 @@ impl World {
                 world.level.clean_entity_chunks(&chunks_to_clean);
             });
         }
-        if loaded.is_empty() {
+        if loaded.is_empty() || self.closing.load(Ordering::Acquire) {
             return;
         }
         let mut entity_receiver = self.level.receive_entity_chunks(loaded);
@@ -5901,7 +5908,9 @@ impl World {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.is_entity_chunk_unloading(Vector2::new(chunk.x, chunk.z)) {
+            if self.closing.load(Ordering::Acquire)
+                || self.is_entity_chunk_unloading(Vector2::new(chunk.x, chunk.z))
+            {
                 return None;
             }
             let activation = chunk.activation.load(Ordering::Acquire);
@@ -11555,6 +11564,39 @@ mod tests {
             "the entity is live in a chunk that is not"
         );
         assert!(entity_live || saved, "the entity is neither live nor saved");
+        Ok(())
+    }
+
+    /// No entity goes live after the world started to close: the final save already ran.
+    #[tokio::test]
+    async fn an_activation_after_the_world_started_to_close_keeps_the_records()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(record);
+
+        world.shutdown().await;
+        let loaded = world.activate_entity_chunk(&chunk);
+
+        assert!(loaded.is_none(), "an entity went live after the final save");
+        assert!(!is_live(&world, uuid));
+        assert_eq!(
+            chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .len(),
+            1
+        );
         Ok(())
     }
 }

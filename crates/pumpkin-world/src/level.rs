@@ -472,6 +472,12 @@ impl Level {
         }
     }
 
+    /// Waits for the tasks of this level, also those that they spawn meanwhile.
+    pub async fn wait_for_tasks(&self) {
+        self.tasks.close();
+        self.tasks.wait().await;
+    }
+
     pub async fn shutdown(&self) {
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
