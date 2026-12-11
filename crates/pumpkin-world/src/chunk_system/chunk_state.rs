@@ -277,6 +277,7 @@ impl Chunk {
         heightmaps
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn upgrade_to_level_chunk(
         &mut self,
         dimension: &Dimension,
