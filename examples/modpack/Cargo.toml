@@ -37,14 +37,5 @@ codegen-units = 16
 [profile.release.package.pumpkin-wasm-host]
 codegen-units = 16
 
-[profile.release.package.pumpkin-wasm-host-common]
-codegen-units = 16
-
-[profile.release.package.pumpkin-wasm-host-v0_1]
-codegen-units = 16
-
-[profile.release.package.pumpkin-wasm-host-v0_2]
-codegen-units = 16
-
 [profile.dev]
 debug = false

@@ -470,7 +470,7 @@ mod tests {
         use rustc_hash::FxHashMap;
         use std::sync::{
             Mutex,
-            atomic::{AtomicBool, AtomicU64},
+            atomic::{AtomicBool, AtomicU32, AtomicU64},
         };
 
         let dir = TempDir::new().unwrap();
@@ -503,6 +503,7 @@ mod tests {
             attachments: crate::attachments::Attachments::default(),
             structures: NbtCompound::default(),
             post_processing: Mutex::default(),
+            sky_light_height_cache: AtomicU32::new(0),
             preserved_tags: Mutex::new(NbtCompound::default()),
             structure_spawn_bounds: std::sync::OnceLock::new(),
         };
