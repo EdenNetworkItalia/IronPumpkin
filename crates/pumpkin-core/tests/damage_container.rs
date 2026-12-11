@@ -11,6 +11,7 @@ mod support;
 
 use std::{
     marker::PhantomData,
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
 };
 
@@ -626,4 +627,55 @@ fn the_incoming_event_does_not_fire_for_fire_damage_that_fire_resistance_ignores
         "no event for the resistant zombie"
     );
     assert!(fired.contains(&id(&plain)), "an event for the plain zombie");
+}
+
+/// Makes `entity` raise a shield.
+fn raise_shield(entity: &Arc<dyn EntityBase>) {
+    *living(entity).item_in_use.lock().unwrap() = Some(ItemStack::new(1, &Item::SHIELD));
+    assert!(living(entity).is_blocking());
+}
+
+/// Vanilla `hurtServer` keeps a NaN damage until `Float.MAX_VALUE`, and `applyItemBlocking` clamps
+/// it with `Mth.clamp`, which does not throw. `f32::clamp` panics on a NaN maximum, so a damage
+/// that is not a number must not reach it.
+#[test]
+fn a_nan_damage_to_an_entity_that_blocks_with_a_shield_does_not_panic() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 600.5);
+    raise_shield(&zombie);
+
+    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        living(&zombie).damage(zombie.as_ref(), f32::NAN, DamageType::MOB_ATTACK)
+    }));
+
+    assert!(outcome.is_ok(), "a NaN damage panicked in the shield block");
+    assert_eq!(
+        living(&zombie).health.load(),
+        0.0,
+        "the largest float kills"
+    );
+}
+
+/// A shield that blocks an infinite damage whole leaves `inf - inf`, which vanilla turns into the
+/// largest float. The hit is not blocked whole.
+#[test]
+fn an_infinite_damage_that_a_shield_blocks_whole_kills_with_the_largest_float() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 602.5);
+    raise_shield(&zombie);
+    // The shield blocks the damage that comes from the front, the +z side of a zombie that looks
+    // at yaw 0.
+    let front = Vector3::new(602.5, 120.0, 45.5);
+
+    let hurt = living(&zombie).damage_with_context(
+        zombie.as_ref(),
+        f32::INFINITY,
+        DamageType::MOB_ATTACK,
+        Some(front),
+        None,
+        None,
+    );
+
+    assert!(hurt);
+    assert_eq!(living(&zombie).health.load(), 0.0);
 }

@@ -113,7 +113,7 @@ pub fn shield_block(
 ) -> Option<(f32, i32)> {
     let vanilla = (original_blocked && blocked_damage > 0.0).then_some((blocked_damage, -1));
     // Vanilla `applyItemBlocking` returns before the event for a damage of 0.
-    if damage <= 0.0 {
+    if damage.is_nan() || damage <= 0.0 {
         return vanilla;
     }
     let Some(event) = fire(&living.entity, |entity| {

@@ -3622,7 +3622,9 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> (f32, i32) {
-        if amount <= 0.0 || !self.is_blocking() {
+        // A damage that is not a number blocks nothing: vanilla clamps it without a check, and
+        // `f32::clamp` panics on it.
+        if amount.is_nan() || amount <= 0.0 || !self.is_blocking() {
             return (0.0, 0);
         }
         if source.is_some_and(|src| {
@@ -4587,7 +4589,9 @@ impl LivingEntity {
         let was_blocked = damage_blocked > 0.0;
         if was_blocked {
             container.set_blocked_damage(damage_blocked, shield_damage as f32);
-            amount = (amount - damage_blocked).max(0.0);
+            // An infinite damage that the shield blocks whole leaves NaN, which becomes the
+            // largest float below, as in vanilla.
+            amount -= damage_blocked;
             if amount <= 0.0 {
                 if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
                     attacker_player.trigger_advancement(
