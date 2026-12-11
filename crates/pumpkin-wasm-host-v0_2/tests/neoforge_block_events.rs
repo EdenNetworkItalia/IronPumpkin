@@ -26,8 +26,8 @@ use pumpkin_core::{
         },
         level::{
             BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
-            CreateFluidSourceEvent, CropGrowEventPost, FIRESTARTER_LIGHT, NoteBlockEventChange,
-            PistonEventPost, PistonMoveType,
+            CreateFluidSourceEvent, CropGrowEventPost, CropGrowEventPre, CropGrowResult,
+            FIRESTARTER_LIGHT, NoteBlockEventChange, PistonEventPost, PistonMoveType,
         },
         player::{
             player_interact_event::{LeftClickBlockAction, PlayerInteractEvent},
@@ -49,8 +49,9 @@ use pumpkin_wasm_host_common::state::PluginHostState;
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::{BlockPos as WitBlockPos, Hand as WitHand},
     neoforge_events::{
-        InteractionResult as WitInteractionResult, LeftClickBlockAction as WitLeftClickAction,
-        PistonMoveType as WitPistonMoveType, TriState as WitTriState, UsePhase as WitUsePhase,
+        CropGrowResult as WitCropGrowResult, InteractionResult as WitInteractionResult,
+        LeftClickBlockAction as WitLeftClickAction, PistonMoveType as WitPistonMoveType,
+        TriState as WitTriState, UsePhase as WitUsePhase,
     },
     world::BlockDirection as WitBlockDirection,
 };
@@ -393,6 +394,35 @@ fn a_plugin_receives_a_crop_grow_post() {
         *seen.lock().unwrap_or_else(PoisonError::into_inner),
         Some((true, pos, original.id.as_u16(), grown.id.as_u16()))
     );
+}
+
+#[test]
+fn a_plugin_sets_the_result_of_a_crop_grow_pre() {
+    let pos = BlockPos::new(10, 64, 12);
+    let state = Block::WHEAT.default_state;
+    let seen = Arc::new(Mutex::new(None));
+    let record = seen.clone();
+    let manager = plugin::<CropGrowEventPre, _>(move |data, table| {
+        let target = resource(table, &data.target_world);
+        *record.lock().unwrap_or_else(PoisonError::into_inner) = Some((
+            Arc::ptr_eq(&target, &support::world()),
+            native(&data.block_pos),
+            data.state_id,
+            data.result == WitCropGrowResult::Default,
+        ));
+        data.result = WitCropGrowResult::DoNotGrow;
+    });
+
+    let event = fire(
+        &manager,
+        CropGrowEventPre::new(support::world(), pos, state),
+    );
+
+    assert_eq!(
+        *seen.lock().unwrap_or_else(PoisonError::into_inner),
+        Some((true, pos, state.id.as_u16(), true))
+    );
+    assert_eq!(event.result, CropGrowResult::DoNotGrow);
 }
 
 #[test]

@@ -344,6 +344,7 @@ event_kinds! {
         BlockEventFarmlandTrampleEventData => BlockEventFarmlandTrample, get_block_event_farmland_trample, set_block_event_farmland_trample;
         EntityEventEnteringSectionData => EntityEventEnteringSection, get_entity_event_entering_section, set_entity_event_entering_section;
         LevelEventCreateSpawnPositionData => LevelEventCreateSpawnPosition, get_level_event_create_spawn_position, set_level_event_create_spawn_position;
+        CropGrowEventPreData => CropGrowEventPre, get_crop_grow_event_pre, set_crop_grow_event_pre;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;

@@ -188,6 +188,9 @@ impl ExplosionDamageCalculator for SimpleExplosionDamageCalculator {
     }
 }
 
+/// The smallest radius for which `ServerExplosion.hurtEntities` looks for entities.
+const MIN_EXPLOSION_RADIUS: f32 = 1.0e-5;
+
 /// The loaded chunks around an explosion, looked up once. Its rays and exposure checks read
 /// blocks through them instead of finding the chunk in the level for every block.
 pub(crate) struct ExplosionChunks<'w> {
@@ -691,7 +694,7 @@ impl<'a> Explosion<'a> {
     /// The entities around the explosion that it may damage.
     fn entities_in_range(&self, world: &World) -> Vec<Arc<dyn EntityBase>> {
         // Explosion is too small
-        if self.power < 1.0e-5 {
+        if self.power < MIN_EXPLOSION_RADIUS {
             return Vec::new();
         }
 
@@ -986,7 +989,16 @@ impl<'a> Explosion<'a> {
             &crate::world::game_event::GameEventContext::of_entity(self.source),
         );
         let mut entities = self.entities_in_range(world);
-        level_events::explosion_detonate(world, self.pos, self.power, &mut blocks, &mut entities);
+        // Vanilla `hurtEntities` does nothing below this radius, so `ExplosionEvent.Detonate` never posts.
+        if self.power >= MIN_EXPLOSION_RADIUS {
+            level_events::explosion_detonate(
+                world,
+                self.pos,
+                self.power,
+                &mut blocks,
+                &mut entities,
+            );
+        }
         self.damage_entities(world, entities, &blocks, &chunks);
         drop(chunks);
 
