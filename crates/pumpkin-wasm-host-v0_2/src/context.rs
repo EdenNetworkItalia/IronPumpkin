@@ -716,6 +716,7 @@ pub fn event_type_to_name(event_type: EventType) -> &'static str {
         EventType::EntityEventEnteringSection => pumpkin_core::plugin::level::EntityEventEnteringSection::get_name_static(),
         EventType::EntityEventEntityConstructing => pumpkin_core::plugin::level::EntityEventEntityConstructing::get_name_static(),
         EventType::LevelEventCreateSpawnPosition => pumpkin_core::plugin::level::LevelEventCreateSpawnPosition::get_name_static(),
+        EventType::CropGrowEventPre => pumpkin_core::plugin::level::CropGrowEventPre::get_name_static(),
     }
 }
 

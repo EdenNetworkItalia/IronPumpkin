@@ -293,11 +293,19 @@ impl JavaClient {
                     let stack = player.inventory().held_item();
                     server.item_registry.on_spear_jab(&stack, player);
                 }
-                // Only the face changes; it is the data of the mining world events.
+                // `handleBlockBreakAction` also takes this action: `NeoForge` posts `LeftClickBlock`
+                // as `START` for it, before it changes the face. The face is the data of the mining
+                // world events, so a cancel leaves the stored face as it was.
                 Status::ChangeDestroyDirection => {
-                    player
-                        .mining_face
-                        .store(player_action.face, Ordering::Relaxed);
+                    if self
+                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Start)
+                        .is_some()
+                    {
+                        player
+                            .mining_face
+                            .store(player_action.face, Ordering::Relaxed);
+                    }
+                    self.update_sequence(player_action.sequence.0);
                 }
             },
             Err(_) => self.try_kick(&TextComponent::text("Invalid status")),

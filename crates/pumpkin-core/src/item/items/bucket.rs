@@ -27,7 +27,7 @@ use pumpkin_util::{
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use uuid::Uuid;
 
-use crate::world::World;
+use crate::world::{BlockCapture, World};
 
 pub struct EmptyBucketItem;
 pub struct FilledBucketItem;
@@ -711,17 +711,17 @@ impl ItemBehaviour for EmptyBucketItem {
     }
 }
 
-impl ItemBehaviour for FilledBucketItem {
-    fn normal_use(&self, item: &Item, player: &Player) {
-        let (yaw, pitch) = player.rotation();
-        self.normal_use_with_hand(item, player, yaw, pitch, Hand::Right);
-    }
-
-    fn normal_use_with_rotation(&self, item: &Item, player: &Player, yaw: f32, pitch: f32) {
-        self.normal_use_with_hand(item, player, yaw, pitch, Hand::Right);
-    }
-
-    fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+impl FilledBucketItem {
+    /// Empties the bucket of `hand` on what `player` looks at, as `normal_use` of a filled bucket
+    /// does. Returns the face that it hit when the bucket emptied.
+    fn empty_filled_bucket(
+        &self,
+        item: &Item,
+        player: &Player,
+        yaw: f32,
+        pitch: f32,
+        hand: Hand,
+    ) -> Option<BlockDirection> {
         let world = player.world();
         let (start_pos, end_pos) = self.get_start_and_end_pos_with_rotation(player, yaw, pitch);
         let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
@@ -731,18 +731,14 @@ impl ItemBehaviour for FilledBucketItem {
             pumpkin_world::clip::ClipFluid::None,
         ));
         if hit.is_miss {
-            return;
+            return None;
         }
 
         let pos = hit.block_pos;
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) =
-            try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))
-        else {
-            return;
-        };
+        let place_pos = try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))?;
 
         let bucket_stack = player.inventory.get_stack_in_hand(hand);
         finish_empty_filled_bucket(&world, &bucket_stack, place_pos, Some(player));
@@ -758,6 +754,50 @@ impl ItemBehaviour for FilledBucketItem {
                 false,
             );
             player.inventory.set_stack_in_hand(hand, updated_stack);
+        }
+
+        Some(direction)
+    }
+}
+
+impl ItemBehaviour for FilledBucketItem {
+    fn normal_use(&self, item: &Item, player: &Player) {
+        let (yaw, pitch) = player.rotation();
+        self.normal_use_with_hand(item, player, yaw, pitch, Hand::Right);
+    }
+
+    fn normal_use_with_rotation(&self, item: &Item, player: &Player, yaw: f32, pitch: f32) {
+        self.normal_use_with_hand(item, player, yaw, pitch, Hand::Right);
+    }
+
+    fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
+        // `CommonHooks.onPlaceItemIntoWorld` captures every item but a `BucketItem`. The powder
+        // snow bucket is a `SolidBucketItem`, a `BlockItem`: its placement posts the place event.
+        let world = player.world();
+        if item.id != Item::POWDER_SNOW_BUCKET.id
+            || !crate::plugin::level_events::item_place_events_listened(&world)
+        {
+            self.empty_filled_bucket(item, player, yaw, pitch, hand);
+            return;
+        }
+        let before = player.inventory.get_stack_in_hand(hand);
+        let capture = BlockCapture::start();
+        let face = self.empty_filled_bucket(item, player, yaw, pitch, hand);
+        let snapshots = capture.finish();
+        let (Some(face), false) = (face, snapshots.is_empty()) else {
+            return;
+        };
+        let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id) else {
+            return;
+        };
+        if !crate::plugin::level_events::finish_item_use_capture(
+            &world,
+            &player_arc,
+            face,
+            &snapshots,
+        ) {
+            player.inventory.set_stack_in_hand(hand, before);
+            player.resync_hand_slot(hand);
         }
     }
 

@@ -33,7 +33,10 @@ use pumpkin_core::{
         mob::enderman::EndermanEntity,
         player::Player,
     },
-    item::{ItemBehaviour, items::ignite::flint_and_steel::FlintAndSteelItem},
+    item::{
+        ItemBehaviour,
+        items::{ignite::flint_and_steel::FlintAndSteelItem, shears::ShearsItem},
+    },
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, Payload,
         block::{
@@ -43,11 +46,11 @@ use pumpkin_core::{
         entity::entity_explode::EntityExplodeEvent,
         level::{
             BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
-            ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost,
-            EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart,
-            ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
+            ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, CropGrowEventPre,
+            CropGrowResult, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
+            ExplosionEventStart, ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
             LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
-            PlayerTickEventPost, PlayerTickEventPre,
+            PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST, SHEARS_TRIM,
         },
         world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
     },
@@ -58,9 +61,11 @@ use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Property,
     biome::Spawner,
     block_properties::{
-        CampfireLikeProperties, DispenserLikeProperties, Facing, NoteBlockLikeProperties,
-        StickyPistonLikeProperties, WheatLikeProperties,
+        CactusLikeProperties, CampfireLikeProperties, DispenserLikeProperties, Facing,
+        KelpLikeProperties, NoteBlockLikeProperties, StickyPistonLikeProperties,
+        WheatLikeProperties,
     },
+    dimension::Dimension,
     entity::{EntityType, MobCategory},
     fluid::Fluid,
     game_rules::{GameRule, GameRuleValue},
@@ -405,6 +410,68 @@ fn cancel_entity_multi_place_event() {
     assert_eq!(entries(&seen), ["place", "multi true oak_door true"]);
     assert!(Block::from_state_id(state_at(lower)).is_air());
     assert!(Block::from_state_id(state_at(upper)).is_air());
+}
+
+/// `BlockMultiPlaceEvent` carries the second block of a bed (the head), of a tall plant and of a
+/// small dripleaf (the upper half), as their `setPlacedBy` sets it, and a cancel places neither.
+#[test]
+fn entity_multi_place_event_carries_the_second_block_of_each_kind() {
+    let _serial = support::serial();
+    let player = builder("KindPlacer");
+    let kinds: [(i32, &'static Block, &'static Block); 3] = [
+        (48, &Block::WHITE_BED, &Block::STONE),
+        (49, &Block::TALL_GRASS, &Block::GRASS_BLOCK),
+        (50, &Block::SMALL_DRIPLEAF, &Block::CLAY),
+    ];
+    let seen = log();
+    for (slot, block, floor_block) in kinds {
+        let floor = spot(slot);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let at = floor.offset(Vector3::new(dx, 0, dz));
+                set(at, floor_block.default_state.id);
+                set(at.up(), Block::AIR.default_state.id);
+                set(at.up().up(), Block::AIR.default_state.id);
+            }
+        }
+        let pos = floor.up();
+        stand_near(&player, pos);
+        let multi = seen.clone();
+        on::<BlockMultiPlaceEvent, _>(move |event| {
+            if event.placed_blocks.first().map(|(first, _)| *first) != Some(pos) {
+                return;
+            }
+            let (second_pos, second_state) = event.placed_blocks[1];
+            let relation = if second_pos == pos.up() {
+                "above"
+            } else {
+                "beside"
+            };
+            push(
+                &multi,
+                format!(
+                    "{} {} {} {}",
+                    event.placed_blocks.len(),
+                    Block::from_state_id(second_state).name,
+                    relation,
+                    event.replaced_blocks.len(),
+                ),
+            );
+            event.set_cancelled(true);
+        });
+
+        assert!(!place_on_top(&player, block, floor));
+        assert!(Block::from_state_id(state_at(pos)).is_air());
+    }
+
+    assert_eq!(
+        entries(&seen),
+        [
+            "2 white_bed beside 2",
+            "2 tall_grass above 2",
+            "2 small_dripleaf above 2"
+        ]
+    );
 }
 
 /// An enderman that places its carried block on a stone floor around `center`, as
@@ -801,6 +868,501 @@ fn one_event_per_fire_site_crop_grow_event_post() {
     assert_eq!(entries(&seen), ["0 1 true"]);
 }
 
+/// Logs `<original> <new>` of each `CropGrowEventPost` at `pos`.
+fn log_crop_grow_post(pos: BlockPos) -> Log {
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<CropGrowEventPost, _>(move |event| {
+        if event.pos == pos {
+            push(
+                &seen_by_handler,
+                format!(
+                    "{} {}",
+                    event.original_state.id.to_block().name,
+                    event.state.id.to_block().name
+                ),
+            );
+        }
+    });
+    seen
+}
+
+/// Random-ticks the block at `pos` until `seen` has an entry: the growth of most blocks has a
+/// chance of 1 in 3 to 1 in 26 or less per tick.
+fn tick_until_logged(pos: BlockPos, seen: &Log) {
+    let world = support::world();
+    let block = world.get_block(&pos);
+    let behaviour = support::server()
+        .block_registry
+        .get_pumpkin_block(block.id)
+        .unwrap();
+    for _ in 0..20_000 {
+        behaviour.random_tick(RandomTickArgs {
+            world: &world,
+            block,
+            position: &pos,
+        });
+        if !entries(seen).is_empty() {
+            return;
+        }
+    }
+}
+
+/// Air around `pos` and `floor` below it, for a plant that grows at `pos`.
+fn plant_at(pos: BlockPos, floor: &Block, plant: &Block) {
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            for dy in 0..=3 {
+                set(
+                    pos.offset(Vector3::new(dx, dy, dz)),
+                    Block::AIR.default_state.id,
+                );
+            }
+            set(pos.offset(Vector3::new(dx, -1, dz)), floor.default_state.id);
+        }
+    }
+    set(pos, plant.default_state.id);
+}
+
+/// `CropGrowEvent.Post` fires in the random tick of a stem, as `StemBlock.randomTick` posts it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_stem() {
+    let _serial = support::serial();
+    let pos = spot(52);
+    plant_at(pos, &Block::FARMLAND, &Block::PUMPKIN_STEM);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["pumpkin_stem pumpkin_stem"]);
+}
+
+/// A sweet berry bush grows with light above it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_sweet_berry_bush() {
+    let _serial = support::serial();
+    let pos = spot(53);
+    plant_at(pos, &Block::GRASS_BLOCK, &Block::SWEET_BERRY_BUSH);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["sweet_berry_bush sweet_berry_bush"]);
+}
+
+/// Sugar cane at its last age grows the block above it, and `NeoForge` posts the event for the
+/// new block with its default state.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_sugar_cane() {
+    let _serial = support::serial();
+    let pos = spot(54);
+    plant_at(pos, &Block::SAND, &Block::SUGAR_CANE);
+    set(
+        pos,
+        CactusLikeProperties { age: 15 }.to_state_id(&Block::SUGAR_CANE),
+    );
+    let seen = log_crop_grow_post(pos.up());
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["sugar_cane sugar_cane"]);
+    assert_eq!(support::world().get_block(&pos.up()), &Block::SUGAR_CANE);
+}
+
+/// A nether wart grows on soul sand.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_nether_wart() {
+    let _serial = support::serial();
+    let pos = spot(55);
+    plant_at(pos, &Block::SOUL_SAND, &Block::NETHER_WART);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["nether_wart nether_wart"]);
+}
+
+/// A growing plant head (kelp, weeping vines, twisting vines, cave vines) grows its next head,
+/// and `NeoForge` posts the event at the new head.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_growing_plant_head() {
+    let _serial = support::serial();
+    let cases: [(i32, &'static Block, BlockDirection); 4] = [
+        (56, &Block::KELP, BlockDirection::Up),
+        (57, &Block::WEEPING_VINES, BlockDirection::Down),
+        (58, &Block::TWISTING_VINES, BlockDirection::Up),
+        (59, &Block::CAVE_VINES, BlockDirection::Down),
+    ];
+    for (slot, head, growth) in cases {
+        let pos = spot(slot);
+        plant_at(pos, &Block::STONE, head);
+        let grown_into = pos.offset(growth.to_offset());
+        // Kelp grows into water, the others into air.
+        set(
+            grown_into,
+            if head == &Block::KELP {
+                Block::WATER.default_state.id
+            } else {
+                Block::AIR.default_state.id
+            },
+        );
+        let seen = log_crop_grow_post(grown_into);
+
+        tick_until_logged(pos, &seen);
+
+        assert_eq!(entries(&seen), [format!("{0} {0}", head.name)]);
+    }
+}
+
+/// A cactus grows its age with air above it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_cactus() {
+    let _serial = support::serial();
+    let pos = spot(60);
+    plant_at(pos, &Block::SAND, &Block::CACTUS);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["cactus cactus"]);
+}
+
+/// A bamboo grows with air and light above it.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_bamboo() {
+    let _serial = support::serial();
+    let pos = spot(61);
+    plant_at(pos, &Block::DIRT, &Block::BAMBOO);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["bamboo bamboo"]);
+}
+
+/// A chorus flower with free air around grows upwards: its block becomes a chorus plant.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_chorus_flower() {
+    let _serial = support::serial();
+    let pos = spot(62);
+    plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["chorus_flower chorus_plant"]);
+}
+
+/// A cocoa pod grows its age.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_post_of_a_cocoa() {
+    let _serial = support::serial();
+    let pos = spot(63);
+    plant_at(pos, &Block::JUNGLE_LOG, &Block::COCOA);
+    let seen = log_crop_grow_post(pos);
+
+    tick_until_logged(pos, &seen);
+
+    assert_eq!(entries(&seen), ["cocoa cocoa"]);
+}
+
+/// Random-ticks the block at `pos` once.
+fn random_tick_at(pos: BlockPos) {
+    let world = support::world();
+    let block = world.get_block(&pos);
+    support::server()
+        .block_registry
+        .get_pumpkin_block(block.id)
+        .unwrap()
+        .random_tick(RandomTickArgs {
+            world: &world,
+            block,
+            position: &pos,
+        });
+}
+
+/// Sets `result` in each `CropGrowEventPre` at `pre_at`. Returns the logs of the `CropGrowEventPre`
+/// at `pre_at` and of the `CropGrowEventPost` at `post_at`.
+fn crop_pre_watch(pre_at: BlockPos, post_at: BlockPos, result: CropGrowResult) -> (Log, Log) {
+    let pre = log();
+    let post = log();
+    let seen_pre = pre.clone();
+    on::<CropGrowEventPre, _>(move |event| {
+        if event.pos == pre_at {
+            push(&seen_pre, "pre");
+            event.result = result;
+        }
+    });
+    let seen_post = post.clone();
+    on::<CropGrowEventPost, _>(move |event| {
+        if event.pos == post_at {
+            push(&seen_post, "post");
+        }
+    });
+    (pre, post)
+}
+
+/// A block that fires `CropGrowEventPre`: how to set it up at `pos`, and the positions of its
+/// `CropGrowEventPre` and `CropGrowEventPost` for it.
+struct PreCase {
+    slot: i32,
+    setup: fn(BlockPos),
+    pre_at: fn(BlockPos) -> BlockPos,
+    post_at: fn(BlockPos) -> BlockPos,
+}
+
+/// The rounds in which `Grow` must grow the plant. A growth roll of 1 in 26 or less passes all of
+/// them with a chance below 1 in 10^40.
+const PRE_GROW_ROUNDS: usize = 30;
+/// The ticks in which `DoNotGrow` must stop the growth. A growth roll of 1 in 26 or more would pass
+/// in them with a chance of 1 in 10^30 or more.
+const PRE_STOP_TICKS: usize = 1000;
+
+/// `Grow` grows the plant in every tick, with the roll or without one.
+fn crop_pre_grows(case: &PreCase) {
+    let pos = spot(case.slot);
+    let (pre, post) = crop_pre_watch(
+        (case.pre_at)(pos),
+        (case.post_at)(pos),
+        CropGrowResult::Grow,
+    );
+    for _ in 0..PRE_GROW_ROUNDS {
+        (case.setup)(pos);
+        random_tick_at(pos);
+    }
+    assert_eq!(entries(&pre).len(), PRE_GROW_ROUNDS);
+    assert_eq!(entries(&post).len(), PRE_GROW_ROUNDS);
+}
+
+/// `DoNotGrow` stops the growth in every tick, also where the roll would pass.
+fn crop_pre_stops(case: &PreCase) {
+    let pos = spot(case.slot);
+    let (pre, post) = crop_pre_watch(
+        (case.pre_at)(pos),
+        (case.post_at)(pos),
+        CropGrowResult::DoNotGrow,
+    );
+    (case.setup)(pos);
+    let before = state_at(pos);
+    for _ in 0..PRE_STOP_TICKS {
+        random_tick_at(pos);
+    }
+    assert_eq!(entries(&pre).len(), PRE_STOP_TICKS);
+    assert!(entries(&post).is_empty());
+    assert_eq!(state_at(pos), before);
+}
+
+/// A test that `Grow` grows a block and a test that `DoNotGrow` stops it.
+macro_rules! crop_pre_tests {
+    ($grows:ident, $stops:ident, $case:expr) => {
+        #[test]
+        fn $grows() {
+            let _serial = support::serial();
+            crop_pre_grows(&$case);
+        }
+
+        #[test]
+        fn $stops() {
+            let _serial = support::serial();
+            crop_pre_stops(&$case);
+        }
+    };
+}
+
+const fn same_pos(pos: BlockPos) -> BlockPos {
+    pos
+}
+
+/// `CropGrowEvent.Pre` (`CropGrowEventPre`) fires in a random tick of a crop, with the state of the
+/// crop and the result `Default`.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_pre() {
+    let _serial = support::serial();
+    let pos = spot(100);
+    plant_at(pos, &Block::FARMLAND, &Block::WHEAT);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<CropGrowEventPre, _>(move |event| {
+        if event.pos == pos {
+            push(
+                &seen_by_handler,
+                format!(
+                    "{} {}",
+                    event.state.id.to_block().name,
+                    event.result == CropGrowResult::Default
+                ),
+            );
+        }
+    });
+
+    random_tick_at(pos);
+
+    assert_eq!(entries(&seen), ["wheat true"]);
+}
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_crop,
+    crop_grow_event_pre_stops_a_crop,
+    PreCase {
+        slot: 101,
+        setup: |pos| plant_at(pos, &Block::FARMLAND, &Block::WHEAT),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_stem,
+    crop_grow_event_pre_stops_a_stem,
+    PreCase {
+        slot: 102,
+        setup: |pos| plant_at(pos, &Block::FARMLAND, &Block::PUMPKIN_STEM),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_sweet_berry_bush,
+    crop_grow_event_pre_stops_a_sweet_berry_bush,
+    PreCase {
+        slot: 103,
+        setup: |pos| plant_at(pos, &Block::GRASS_BLOCK, &Block::SWEET_BERRY_BUSH),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_sugar_cane,
+    crop_grow_event_pre_stops_sugar_cane,
+    PreCase {
+        slot: 104,
+        setup: |pos| {
+            plant_at(pos, &Block::SAND, &Block::SUGAR_CANE);
+            set(
+                pos,
+                CactusLikeProperties { age: 15 }.to_state_id(&Block::SUGAR_CANE),
+            );
+        },
+        pre_at: same_pos,
+        post_at: |pos| pos.up(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_nether_wart,
+    crop_grow_event_pre_stops_a_nether_wart,
+    PreCase {
+        slot: 105,
+        setup: |pos| plant_at(pos, &Block::SOUL_SAND, &Block::NETHER_WART),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+/// The setup of a growing plant head that grows into `growth`: kelp grows into water, the others
+/// into air.
+fn plant_head_at(pos: BlockPos, head: &Block, growth: BlockDirection) {
+    plant_at(pos, &Block::STONE, head);
+    set(
+        pos.offset(growth.to_offset()),
+        if head == &Block::KELP {
+            Block::WATER.default_state.id
+        } else {
+            Block::AIR.default_state.id
+        },
+    );
+}
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_kelp,
+    crop_grow_event_pre_stops_kelp,
+    PreCase {
+        slot: 106,
+        setup: |pos| plant_head_at(pos, &Block::KELP, BlockDirection::Up),
+        pre_at: |pos| pos.up(),
+        post_at: |pos| pos.up(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_weeping_vines,
+    crop_grow_event_pre_stops_weeping_vines,
+    PreCase {
+        slot: 107,
+        setup: |pos| plant_head_at(pos, &Block::WEEPING_VINES, BlockDirection::Down),
+        pre_at: |pos| pos.down(),
+        post_at: |pos| pos.down(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_twisting_vines,
+    crop_grow_event_pre_stops_twisting_vines,
+    PreCase {
+        slot: 108,
+        setup: |pos| plant_head_at(pos, &Block::TWISTING_VINES, BlockDirection::Up),
+        pre_at: |pos| pos.up(),
+        post_at: |pos| pos.up(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_cave_vines,
+    crop_grow_event_pre_stops_cave_vines,
+    PreCase {
+        slot: 109,
+        setup: |pos| plant_head_at(pos, &Block::CAVE_VINES, BlockDirection::Down),
+        pre_at: |pos| pos.down(),
+        post_at: |pos| pos.down(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_cactus,
+    crop_grow_event_pre_stops_a_cactus,
+    PreCase {
+        slot: 110,
+        setup: |pos| plant_at(pos, &Block::SAND, &Block::CACTUS),
+        pre_at: |pos| pos.up(),
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_bamboo,
+    crop_grow_event_pre_stops_a_bamboo,
+    PreCase {
+        slot: 111,
+        setup: |pos| plant_at(pos, &Block::DIRT, &Block::BAMBOO),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_chorus_flower,
+    crop_grow_event_pre_stops_a_chorus_flower,
+    PreCase {
+        slot: 112,
+        setup: |pos| plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER),
+        pre_at: |pos| pos.up(),
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_cocoa,
+    crop_grow_event_pre_stops_a_cocoa,
+    PreCase {
+        slot: 113,
+        setup: |pos| plant_at(pos, &Block::JUNGLE_LOG, &Block::COCOA),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
 /// `PistonEvent.Post` (`PistonEventPost`) fires after a piston extended.
 #[test]
 fn one_event_per_fire_site_piston_event_post() {
@@ -840,6 +1402,51 @@ fn one_event_per_fire_site_piston_event_post() {
         [format!(
             "{:?} {:?} true",
             PistonMoveType::Extend,
+            BlockDirection::Up
+        )]
+    );
+}
+
+/// `PistonEvent.Post` (`PistonEventPost`) fires after a piston retracted, with the retract
+/// type and the state of the base after the move.
+#[test]
+fn one_event_per_fire_site_piston_event_post_of_a_retract() {
+    let _serial = support::serial();
+    let pos = spot(44);
+    let mut piston = StickyPistonLikeProperties::default(&Block::PISTON);
+    piston.facing = BlockDirection::Up.to_facing();
+    piston.extended = true;
+    set(pos, piston.to_state_id(&Block::PISTON));
+    set(pos.up(), Block::AIR.default_state.id);
+    set(pos.down(), Block::AIR.default_state.id);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<PistonEventPost, _>(move |event| {
+        if event.pos == pos {
+            push(
+                &seen_by_handler,
+                format!(
+                    "{:?} {:?} {}",
+                    event.move_type,
+                    event.direction,
+                    event.state.id.to_block().name,
+                ),
+            );
+        }
+    });
+
+    assert!(support::server().block_registry.on_synced_block_event(
+        &Block::PISTON,
+        &support::world(),
+        &pos,
+        1,
+        BlockDirection::Up as u8,
+    ));
+    assert_eq!(
+        entries(&seen),
+        [format!(
+            "{:?} {:?} moving_piston",
+            PistonMoveType::Retract,
             BlockDirection::Up
         )]
     );
@@ -1009,6 +1616,59 @@ fn change_a_settable_field_explosion_event_detonate() {
     assert_eq!(state_at(pos), Block::DIRT.default_state.id);
 }
 
+/// `ExplosionEvent.Detonate` posts only from `ServerExplosion.hurtEntities`, which does nothing
+/// for a radius below `1.0E-5`: an explosion of no power fires no `ExplosionEventDetonate`.
+#[test]
+fn explosion_event_detonate_does_not_fire_below_the_minimum_radius() {
+    let _serial = support::serial();
+    let pos = spot(40);
+    dirt_at(pos);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<ExplosionEventDetonate, _>(move |event| {
+        if event.center == center(pos) {
+            push(&seen_by_handler, format!("detonate {}", event.power));
+        }
+    });
+
+    support::world().explode(center(pos), 0.0, ExplosionInteraction::Tnt);
+    assert!(entries(&seen).is_empty());
+
+    support::world().explode(center(pos), 4.0, ExplosionInteraction::Tnt);
+    assert_eq!(entries(&seen), ["detonate 4"]);
+}
+
+/// The entity list of `ExplosionEventDetonate` is written back: an entity that the handler
+/// removes takes no push, and the entity that it leaves does.
+#[test]
+fn explosion_event_detonate_writes_back_the_entity_list() {
+    let _serial = support::serial();
+    let pos = spot(41);
+    dirt_at(pos);
+    let kept = item_at(pos.up().offset(Vector3::new(1, 0, 0)));
+    let removed = item_at(pos.up().offset(Vector3::new(-1, 0, 0)));
+    let (kept_id, removed_id) = (kept.get_entity().entity_id, removed.get_entity().entity_id);
+    on::<ExplosionEventDetonate, _>(move |event| {
+        if event.center == center(pos.up()) {
+            event
+                .affected_entities
+                .retain(|entity| entity.get_entity().entity_id != removed_id);
+        }
+    });
+    let pushed = log();
+    let pushed_by_handler = pushed.clone();
+    on::<ExplosionKnockbackEvent, _>(move |event| {
+        let id = event.entity.get_entity().entity_id;
+        if id == kept_id || id == removed_id {
+            push(&pushed_by_handler, id.to_string());
+        }
+    });
+
+    explode(pos.up());
+
+    assert_eq!(entries(&pushed), [kept_id.to_string()]);
+}
+
 /// `ExplosionKnockbackEvent` fires for an entity that the explosion pushes, and the entity takes
 /// the knockback of the last handler.
 #[test]
@@ -1092,6 +1752,55 @@ fn one_event_per_fire_site_chunk_watch_event_unwatch() {
     let second = player.watched_section.load().all_chunks_within().len();
     support::RUNTIME.block_on(player.remove(true));
     assert_eq!(entries(&dropped).len(), second);
+}
+
+/// A player that moves to another world no longer watches the chunks of the old one: each of
+/// them fires `ChunkWatchEventUnWatch` with the old world, as `ChunkMap.dropChunk` does.
+#[test]
+fn chunk_watch_event_unwatch_fires_when_the_player_changes_world() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("WorldChanger");
+    // The view change spawns the chunk watcher updates on the runtime of the server.
+    let _runtime = support::RUNTIME.enter();
+    let old_world = support::world();
+    let dropped = log();
+    let dropped_by_handler = dropped.clone();
+    on::<ChunkWatchEventUnWatch, _>(move |event| {
+        if event.player.gameprofile.name == "WorldChanger" {
+            push(
+                &dropped_by_handler,
+                format!(
+                    "{} {} {}",
+                    event.world.dimension.minecraft_name, event.pos.x, event.pos.y
+                ),
+            );
+        }
+    });
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(8.0, 100.0, 8.0));
+    chunker::update_position(&player);
+    let mut expected: Vec<String> = player
+        .watched_section
+        .load()
+        .all_chunks_within()
+        .map(|pos| format!("{} {} {}", old_world.dimension.minecraft_name, pos.x, pos.y))
+        .collect();
+    assert!(entries(&dropped).is_empty());
+
+    let nether = support::server().create_world("unwatch_nether".to_owned(), Dimension::THE_NETHER);
+    support::RUNTIME.block_on(player.teleport_world(
+        nether,
+        Vector3::new(8.0, 100.0, 8.0),
+        None,
+        None,
+    ));
+
+    let mut unwatched = entries(&dropped);
+    unwatched.sort();
+    expected.sort();
+    assert_eq!(unwatched, expected);
 }
 
 /// Logs `load` and `unload` for the chunk events of `chunk`.
@@ -1439,6 +2148,139 @@ fn dispensed_flint_and_steel_fires_the_tool_event_after_the_fire() {
     assert_eq!(state_at(tnt.up()), Block::GLOWSTONE.default_state.id);
 }
 
+/// A dispenser of shears at `pos` that faces up, with `target` above it.
+fn shears_dispenser_at(pos: BlockPos, target: BlockStateId) {
+    let mut dispenser = DispenserLikeProperties::default(&Block::DISPENSER);
+    dispenser.facing = Facing::Up;
+    set(pos, dispenser.to_state_id(&Block::DISPENSER));
+    set(pos.up(), target);
+    let entity = DispenserBlockEntity::new(pos);
+    entity.items.write().unwrap()[0] = ItemStack::new(1, &Item::SHEARS);
+    support::world().add_block_entity(Arc::new(entity));
+}
+
+/// `ShearsDispenseItemBehavior` runs `CommonHooks.tryDispenseShearsHarvestBlock` first, which
+/// posts `BlockToolModificationEvent` with `shears_harvest` for the block in front of the
+/// dispenser (the state of the event is the one of the dispenser, as `source.state()`); the
+/// final state of the last handler replaces the block, and a cancel changes nothing.
+#[test]
+fn dispensed_shears_fire_the_tool_event_with_shears_harvest() {
+    let _serial = support::serial();
+    let (set_to, cancelled) = (spot(42), spot(43));
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<BlockEventBlockToolModificationEvent, _>(move |event| {
+        if event.item_ability != SHEARS_HARVEST {
+            return;
+        }
+        if event.pos == set_to.up() {
+            push(
+                &seen_by_handler,
+                format!(
+                    "set {} {} {}",
+                    event.pos,
+                    event.state.id.to_block().name,
+                    event.held_item.item.registry_key
+                ),
+            );
+            event.final_state = Some(Block::GLOWSTONE.default_state);
+        } else if event.pos == cancelled.up() {
+            push(&seen_by_handler, "cancel");
+            event.set_cancelled(true);
+        }
+    });
+
+    shears_dispenser_at(set_to, Block::DIRT.default_state.id);
+    dispense(set_to);
+    assert_eq!(
+        entries(&seen),
+        [format!("set {} dispenser shears", set_to.up())]
+    );
+    assert_eq!(state_at(set_to.up()), Block::GLOWSTONE.default_state.id);
+
+    shears_dispenser_at(cancelled, Block::DIRT.default_state.id);
+    dispense(cancelled);
+    assert_eq!(entries(&seen).last().map(String::as_str), Some("cancel"));
+    assert_eq!(state_at(cancelled.up()), Block::DIRT.default_state.id);
+}
+
+/// A break with no player as the cause (a piston, a lost support, a machine) fires
+/// `BreakBlockEvent` with `player == None`, and the block breaks.
+#[test]
+fn break_block_event_of_a_break_without_a_player() {
+    let _serial = support::serial();
+    let pos = spot(45);
+    set(pos, Block::STONE.default_state.id);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<BlockBreakEvent, _>(move |event| {
+        if event.block_position == pos {
+            push(
+                &seen_by_handler,
+                format!("{} {}", event.player.is_none(), event.block.name),
+            );
+        }
+    });
+
+    assert!(
+        support::world()
+            .break_block(&pos, None, BlockFlags::NOTIFY_ALL)
+            .is_some()
+    );
+
+    assert_eq!(entries(&seen), ["true stone"]);
+    assert!(Block::from_state_id(state_at(pos)).is_air());
+}
+
+/// Shears on a growing plant fire `BlockToolModificationEvent` with `shears_trim` and the state
+/// of the plant, the plant takes the final state (age 25 as vanilla), and a cancel keeps it.
+#[test]
+fn shears_on_a_growing_plant_fire_the_tool_event_with_shears_trim() {
+    let _serial = support::serial();
+    let player = builder("Trimmer");
+    let (trimmed, kept) = (spot(46), spot(47));
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<BlockEventBlockToolModificationEvent, _>(move |event| {
+        if event.item_ability != SHEARS_TRIM {
+            return;
+        }
+        if event.pos == trimmed {
+            push(
+                &seen_by_handler,
+                format!(
+                    "trim {} {}",
+                    event.state.id.to_block().name,
+                    event.held_item.item.registry_key
+                ),
+            );
+        } else if event.pos == kept {
+            event.set_cancelled(true);
+        }
+    });
+    let trim = |pos: BlockPos| {
+        set(pos, Block::KELP.default_state.id);
+        let mut item = ItemStack::new(1, &Item::SHEARS);
+        ShearsItem.use_on_block(
+            &mut item,
+            &player,
+            pos,
+            BlockDirection::Up,
+            Vector3::new(0.5, 1.0, 0.5),
+            &Block::KELP,
+            support::server(),
+        );
+        (
+            KelpLikeProperties::from_state_id(state_at(pos)).age,
+            item.get_damage(),
+        )
+    };
+
+    assert_eq!(trim(trimmed), (25, 1));
+    assert_eq!(entries(&seen), ["trim kelp shears"]);
+    assert_eq!(trim(kept), (0, 0), "a cancel keeps the plant and the tool");
+}
+
 /// A spawn entry of the test, as a mod adds one.
 static TEST_SPAWNER: Spawner = Spawner {
     r#type: "minecraft:enderman",
@@ -1497,4 +2339,70 @@ fn cancel_level_event_potential_spawns() {
         natural_spawner::get_random_spawn_mob_at(&support::world(), &MobCategory::MONSTER, &pos);
 
     assert!(spawner.is_none());
+}
+
+/// `CactusBlock.randomTick` of `NeoForge` posts `CropGrowEvent.Pre` with `above`.
+#[test]
+fn cactus_pre_carries_the_block_above() {
+    let _serial = support::serial();
+    let pos = spot(130);
+    plant_at(pos, &Block::SAND, &Block::CACTUS);
+    let (pre, _post) = crop_pre_watch(pos.up(), pos, CropGrowResult::Default);
+    random_tick_at(pos);
+    assert_eq!(entries(&pre).len(), 1);
+}
+
+/// `ChorusFlowerBlock.randomTick` of `NeoForge` posts `CropGrowEvent.Pre` with `above`.
+#[test]
+fn chorus_flower_pre_carries_the_block_above() {
+    let _serial = support::serial();
+    let pos = spot(131);
+    plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER);
+    let (pre, _post) = crop_pre_watch(pos.up(), pos, CropGrowResult::Default);
+    random_tick_at(pos);
+    assert_eq!(entries(&pre).len(), 1);
+}
+
+/// `NeoForge` posts the cactus `Pre` before it counts the column: the top of a full column of
+/// age 15 fires it too.
+#[test]
+fn a_full_cactus_column_still_fires_pre() {
+    let _serial = support::serial();
+    let pos = spot(132);
+    plant_at(pos, &Block::SAND, &Block::CACTUS);
+    let top = pos.up().up();
+    set(pos.up(), Block::CACTUS.default_state.id);
+    set(
+        top,
+        CactusLikeProperties { age: 15 }.to_state_id(&Block::CACTUS),
+    );
+    let (pre_above, _) = crop_pre_watch(top.up(), top, CropGrowResult::Default);
+    let (pre_self, _) = crop_pre_watch(top, top, CropGrowResult::Default);
+    random_tick_at(top);
+    assert_eq!(
+        entries(&pre_above).len() + entries(&pre_self).len(),
+        1,
+        "above {:?} self {:?}",
+        entries(&pre_above),
+        entries(&pre_self)
+    );
+}
+
+/// `NeoForge` posts the bamboo `Pre` only below the height of 16.
+#[test]
+fn a_bamboo_of_height_16_does_not_fire_pre() {
+    let _serial = support::serial();
+    let pos = spot(133);
+    plant_at(pos, &Block::DIRT, &Block::BAMBOO);
+    for dy in 1..16 {
+        set(
+            pos.offset(Vector3::new(0, dy, 0)),
+            Block::BAMBOO.default_state.id,
+        );
+    }
+    let top = pos.offset(Vector3::new(0, 15, 0));
+    set(top.up(), Block::AIR.default_state.id);
+    let (pre, _) = crop_pre_watch(top, top, CropGrowResult::Default);
+    random_tick_at(top);
+    assert!(entries(&pre).is_empty(), "{:?}", entries(&pre));
 }

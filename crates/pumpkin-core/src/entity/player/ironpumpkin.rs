@@ -1,6 +1,9 @@
 use bytes::Bytes;
 use pumpkin_protocol::RawPacket;
 
+use pumpkin_inventory::player::player_inventory::PlayerInventory;
+use pumpkin_util::Hand;
+
 use super::{Attributes, ItemStack, Player};
 
 /// A task that a payload handler hands to the tick of the player.
@@ -12,6 +15,17 @@ pub type SyncedTask = Box<dyn FnOnce() + Send>;
 pub(super) const SYNCED_TASK_PACKET_ID: i32 = -1;
 
 impl Player {
+    /// Sends the stack of `hand` to the client again, as `CommonHooks.onPlaceItemIntoWorld` does
+    /// for a cancelled placement: the client predicted that the stack shrinks.
+    pub fn resync_hand_slot(&self, hand: Hand) {
+        let inventory = self.inventory();
+        let slot_index = match hand {
+            Hand::Right => inventory.get_selected_slot() as usize,
+            Hand::Left => PlayerInventory::OFF_HAND_SLOT,
+        };
+        self.sync_hand_slot(slot_index, inventory.get_stack_in_hand(hand));
+    }
+
     /// Whether the cooldown group of `stack` is on cooldown (`ItemCooldowns.isOnCooldown`): the
     /// group of its `use_cooldown` component, else its item.
     pub fn is_item_on_cooldown(&self, stack: &ItemStack) -> bool {
