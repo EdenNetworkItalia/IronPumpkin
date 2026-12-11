@@ -1237,9 +1237,10 @@ impl World {
     /// entity up - so this has to run before the chunk is dropped, or everything
     /// the entity did since it was loaded is lost.
     fn save_block_entities(&self, chunk_pos: Vector2<i32>) {
-        self.level.read_chunk_sync(&chunk_pos, |chunk| {
-            self.sync_block_entities_to_chunk(chunk, false);
-        });
+        // Mod attachment writers run in the sync: not under the shard guard of `loaded_chunks`.
+        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
+            self.sync_block_entities_to_chunk(&chunk, false);
+        }
     }
 
     /// Broadcasts an entity status update / event to all players tracking the specified entity,
@@ -8569,9 +8570,10 @@ impl World {
         if let Some(packet) = self.block_entity_data_packet(block_entity, state.id) {
             self.broadcast_to_chunk(chunk_pos, &packet);
         }
-        self.level.read_chunk_sync(&chunk_pos, |chunk| {
-            self.write_block_entities_to_chunk(chunk, &[block_entity]);
-        });
+        // Mod attachment writers run in the write: not under the shard guard of `loaded_chunks`.
+        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
+            self.write_block_entities_to_chunk(&chunk, &[block_entity]);
+        }
 
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
             .or_else(|| block_entity.bedrock_block_actor_data(state.id))
