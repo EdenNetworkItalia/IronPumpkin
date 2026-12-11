@@ -4,34 +4,23 @@
 //! A blocking handler writes back the sound, the category, the volume, the pitch and the cancel.
 //! The other fields keep the native values, as `NeoForge` has no setter for them.
 
-use std::sync::Arc;
-
 use pumpkin_core::{
-    plugin::{
-        Context, EventPriority,
-        world::{PlayLevelSoundEventAtEntity, PlayLevelSoundEventAtPosition},
-    },
+    plugin::world::{PlayLevelSoundEventAtEntity, PlayLevelSoundEventAtPosition},
     world::sound::{SoundHolder, sound_holder_from_name, sound_holder_name},
 };
 use pumpkin_protocol::IdOr;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 use crate::{
-    events::{
-        WasmPluginEventHandler,
-        neoforge::{add, discard},
-        to_wasm_position,
-    },
-    pumpkin::plugin::{
-        event::{Event, EventType},
-        neoforge_events::{PlayLevelSoundEventAtEntityData, PlayLevelSoundEventAtPositionData},
+    events::{neoforge::add, to_wasm_position},
+    pumpkin::plugin::neoforge_events::{
+        PlayLevelSoundEventAtEntityData, PlayLevelSoundEventAtPositionData,
     },
     world::{from_wit_sound_category, to_wit_sound_category},
 };
 
 macro_rules! sound_event {
     ($($event:tt)*) => {
-        neoforge_event!(cleanup_neoforge_sound_event; $($event)*);
+        neoforge_event!($($event)*);
     };
 }
 
@@ -53,7 +42,7 @@ fn apply_sound(sound: &mut Option<SoundHolder>, name: Option<&str>) {
 
 sound_event!(
     PlayLevelSoundEventAtPosition,
-    PlayLevelSoundEventAtPosition,
+    PlayLevelSoundEventAtPositionData,
     |this, state| PlayLevelSoundEventAtPositionData {
         target_world: add(state, this.world.clone()),
         position: to_wasm_position(this.position),
@@ -76,7 +65,7 @@ sound_event!(
 
 sound_event!(
     PlayLevelSoundEventAtEntity,
-    PlayLevelSoundEventAtEntity,
+    PlayLevelSoundEventAtEntityData,
     |this, state| PlayLevelSoundEventAtEntityData {
         entity: add(state, this.entity.clone()),
         target_world: add(state, this.world.clone()),
@@ -97,43 +86,8 @@ sound_event!(
     }
 );
 
-/// Releases the resources of a record that the host built for a handler.
-pub(super) fn cleanup_neoforge_sound_event(event: &Event, state: &mut PluginHostState) {
-    match event {
-        Event::PlayLevelSoundEventAtPosition(data) => discard(state, &data.target_world),
-        Event::PlayLevelSoundEventAtEntity(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.target_world);
-        }
-        _ => {}
-    }
-}
-
-/// Registers the handler of a Wasm plugin for a sound event.
-pub fn register_neoforge_sound_event(
-    ctx: &Context,
-    handler: &Arc<WasmPluginEventHandler>,
-    priority: EventPriority,
-    blocking: bool,
-    event_type: EventType,
-) {
-    match event_type {
-        EventType::PlayLevelSoundEventAtPosition => {
-            ctx.register_event::<PlayLevelSoundEventAtPosition, _>(
-                Arc::clone(handler),
-                priority,
-                blocking,
-            );
-        }
-        EventType::PlayLevelSoundEventAtEntity => {
-            ctx.register_event::<PlayLevelSoundEventAtEntity, _>(
-                Arc::clone(handler),
-                priority,
-                blocking,
-            );
-        }
-        _ => tracing::error!(
-            "non-sound NeoForge event should not be routed to register_neoforge_sound_event"
-        ),
-    }
-}
+neoforge_cleanup!(PlayLevelSoundEventAtPositionData { target_world });
+neoforge_cleanup!(PlayLevelSoundEventAtEntityData {
+    entity,
+    target_world
+});

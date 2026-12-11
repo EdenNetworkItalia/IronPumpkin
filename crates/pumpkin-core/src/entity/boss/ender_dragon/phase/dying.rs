@@ -142,7 +142,8 @@ impl super::Phase for DyingPhase {
             for part in &dragon.parts {
                 part.entity.remove();
             }
-            entity.remove();
+            // `EnderDragon.tickDeath`: removes the dragon, then emits `entity_die`.
+            entity.kill_and_emit_die(None);
         }
     }
 }

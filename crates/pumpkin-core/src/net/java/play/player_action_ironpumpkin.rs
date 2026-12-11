@@ -1,6 +1,5 @@
 use super::{
-    Arc, CBlockUpdate, JavaClient, LeftClickBlockAction, Player, SPlayerAction, TriState, VarInt,
-    interact_events,
+    Arc, JavaClient, LeftClickBlockAction, Player, SPlayerAction, TriState, interact_events,
 };
 
 impl JavaClient {
@@ -9,6 +8,7 @@ impl JavaClient {
     /// dig start). Returns `None` when a handler cancelled it: the action does not run and the
     /// client gets the block back. Otherwise returns `use_block`.
     pub(super) fn fire_left_click_block(
+        &self,
         player: &Arc<Player>,
         player_action: &SPlayerAction,
         action: LeftClickBlockAction,
@@ -17,11 +17,7 @@ impl JavaClient {
         let use_block =
             interact_events::left_click_block(player, position, player_action.face, action);
         if use_block.is_none() {
-            let state_id = player.world().get_block_state_id(&position);
-            player.try_send_client_packet(&CBlockUpdate::new(
-                position,
-                VarInt(i32::from(state_id.as_u16())),
-            ));
+            self.sync_block_state_to_client(&player.world(), position);
         }
         use_block
     }

@@ -22,6 +22,7 @@ fn get_server_view_distance(player: &Player) -> Option<NonZero<u8>> {
     Some(match player.client.as_ref() {
         ClientPlatform::Java(_) => server.advanced_config.networking.java.view_distance,
         ClientPlatform::Bedrock(_) => server.advanced_config.networking.bedrock.view_distance,
+        ClientPlatform::SimulatedPlayer(_) => return None,
     })
 }
 
@@ -52,6 +53,9 @@ pub fn is_within_chebyshev_distance(
 
 #[allow(clippy::too_many_lines)]
 pub fn update_position(player: &Arc<Player>) {
+    if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+        return;
+    }
     let entity = &player.get_entity();
     let new_chunk_center = entity.chunk_pos.load();
     let old_cylindrical = player.watched_section.load();
@@ -91,6 +95,7 @@ pub fn update_position(player: &Arc<Player>) {
                 bedrock_client.try_enqueue_packet(data);
             }
         }
+        ClientPlatform::SimulatedPlayer(_) => {}
     }
     let (loading_iter, unloading_iter) =
         Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
@@ -116,16 +121,19 @@ pub fn update_position(player: &Arc<Player>) {
     // after the task of the next move, or after the disconnect, and leave a chunk watched.
     if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
         world.level.mark_chunks_as_newly_watched(&loading_chunks);
-        let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
+        let mut chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
         if !chunks_to_clean.is_empty()
             && let Some(server) = world.server.upgrade()
         {
             let world_clone = world.clone();
             server.spawn_task(async move {
-                world_clone
-                    .remove_entities_in_chunks(&chunks_to_clean)
-                    .await;
-                world_clone.level.clean_entity_chunks(&chunks_to_clean);
+                world_clone.retain_active_raid_entity_chunks(&mut chunks_to_clean);
+                if !chunks_to_clean.is_empty() {
+                    world_clone
+                        .remove_entities_in_chunks(&chunks_to_clean)
+                        .await;
+                    world_clone.level.clean_entity_chunks(&chunks_to_clean);
+                }
             });
         }
     }
@@ -154,6 +162,9 @@ pub fn update_spectator_tickets(server: &crate::server::Server) {
 /// further. One ticket at the player chunk gives the same levels. The simulation ticket of
 /// vanilla has no loading flag, so the simulation distance is only in `ActiveChunkTracker`.
 pub fn update_load_ticket(player: &Arc<Player>) {
+    if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+        return;
+    }
     let world = player.world();
     let center = player.get_entity().chunk_pos.load();
     let spectators_generate_chunks = world

@@ -110,7 +110,7 @@ pub fn fire_anvil<'a>(
         inputs.xp_cost.max(0).cast_unsigned(),
         inputs.material_cost,
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     let update = if event.cancelled {
         AnvilUpdate::Cancelled
     } else {
@@ -153,7 +153,7 @@ fn fire_grindstone<'a>(
         inputs.top.clone(),
         inputs.bottom.clone(),
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     let place = if event.cancelled {
         Some(GrindstonePlace::Cancelled)
     } else if event.output.is_empty() {
@@ -193,7 +193,7 @@ fn fire_grindstone_take<'a>(
         take.bottom,
         take.xp,
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     let cancelled = event.cancelled;
     let (top, bottom) = if cancelled {
         (event.top, event.bottom)
@@ -262,7 +262,7 @@ fn fire_prepare_item_enchant<'a>(
             bookshelf_count,
             player.open_container_pos.load().unwrap_or(BlockPos::ZERO),
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         let result = (!event.cancelled).then(|| EnchantingRows {
             item: event.item,
             level_requirements: event.level_requirements,
@@ -313,7 +313,7 @@ pub fn on_button_click<'a>(
             request.level_requirement,
             request.enchantments.clone(),
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         guard = lock(handler);
         let unchanged = as_table(&mut guard)
             .and_then(|table| table.enchant_request(player.as_ref(), id))
@@ -336,7 +336,7 @@ pub fn on_button_click<'a>(
             enchanted.clone(),
             request.enchantments.clone(),
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         guard = lock(handler);
         if let Some(table) = as_table(&mut guard)
             && table.inventory.get_stack(0).are_equal(&enchanted)

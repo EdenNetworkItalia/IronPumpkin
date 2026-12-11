@@ -12,6 +12,7 @@ use pumpkin_data::{
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
+    HeightMap,
     math::{position::BlockPos, vector3::Vector3},
     random::{RandomGenerator, RandomImpl},
 };
@@ -205,6 +206,10 @@ impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
             return;
         };
         GenerationCache::add_block_entity(self.chunk, &Vector3::new(x, y, z), nbt);
+    }
+
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
+        Some(GenerationCache::get_top_y(self.chunk, &heightmap, x, z))
     }
 }
 
@@ -428,9 +433,9 @@ fn potent_sulfur_state<T: GenerationCache>(
     let below_block = Block::from_state_id(GenerationCache::get_block_state(chunk, &below));
     let (below_fluid, below_fluid_state) =
         GenerationCache::get_fluid_and_fluid_state(chunk, &below);
-    let below_is_source_if_fluid = below_fluid == Fluid::EMPTY || below_fluid_state.is_source;
+    let below_is_source_if_fluid = *below_fluid == Fluid::EMPTY || below_fluid_state.is_source;
     properties.potent_sulfur_state =
-        if !(above_fluid == Fluid::WATER && above_fluid_state.is_source) {
+        if !(*above_fluid == Fluid::WATER && above_fluid_state.is_source) {
             PotentSulfurState::Dry
         } else if below_block
             .id

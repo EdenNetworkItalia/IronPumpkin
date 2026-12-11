@@ -314,7 +314,7 @@ fn interact(event: &PlayerInteractEvent) {
                             .left_click_action
                             .map_or(Value::Text("none".to_owned()), lower),
                     ),
-                    ("face", face(event.face)),
+                    ("face", face(event.clicked_face)),
                     ("hand", hand(event.hand)),
                 ];
                 fields.extend(pos(state));
@@ -324,7 +324,7 @@ fn interact(event: &PlayerInteractEvent) {
         InteractAction::RightClickBlock => {
             trace_play("PlayerInteractEvent.RightClickBlock", |state| {
                 let mut fields = vec![
-                    ("face", face(event.face)),
+                    ("face", face(event.clicked_face)),
                     ("hand", hand(event.hand)),
                     ("item", item(&event.item_stack())),
                 ];

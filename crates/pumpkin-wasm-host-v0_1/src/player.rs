@@ -168,7 +168,9 @@ const fn to_wasm_bedrock_version(
 ) -> pumpkin::plugin::player::BedrockMinecraftVersion {
     match version {
         BedrockMinecraftVersion::V_1_21 => pumpkin::plugin::player::BedrockMinecraftVersion::V121,
-        BedrockMinecraftVersion::V_1_26_51 | BedrockMinecraftVersion::V_1_26_60 => {
+        BedrockMinecraftVersion::V_1_26_51
+        | BedrockMinecraftVersion::V_1_26_60
+        | BedrockMinecraftVersion::V_1_26_70 => {
             // The v0.1 ABI does not define this Bedrock version.
             pumpkin::plugin::player::BedrockMinecraftVersion::Unknown
         }
@@ -1518,7 +1520,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pitch: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_data = pumpkin_data::sound::Sound::slice()[sound as usize];
+        let sound_data = super::world::from_wit_sound(sound)?;
         let internal_category = super::world::from_wit_sound_category(category);
         let pos = player.position();
         player.play_sound(
@@ -1542,7 +1544,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pitch: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_data = pumpkin_data::sound::Sound::slice()[sound as usize];
+        let sound_data = super::world::from_wit_sound(sound)?;
         let internal_category = super::world::from_wit_sound_category(category);
         player.play_sound(
             sound_data as u16,
@@ -1562,11 +1564,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         category: Option<pumpkin::plugin::sounds::SoundCategory>,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_rl = sound.map(|s| {
-            pumpkin_data::sound::Sound::slice()[s as usize]
-                .to_name()
-                .into()
-        });
+        let sound_rl = sound
+            .map(super::world::from_wit_sound)
+            .transpose()?
+            .map(|s| s.to_name().into());
         let cat = category.map(super::world::from_wit_sound_category);
         player.stop_sound(sound_rl, cat);
         Ok(())
@@ -2949,7 +2950,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
 
         plugin
             .store
-            .pump_blocking(&mut host, move || player.add_effect(effect))
+            .pump_blocking(&mut host, move || {
+                player.add_effect(effect);
+            })
             .await
     }
 
@@ -3651,7 +3654,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                         player.clone(),
                         protocol_dialog.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -3708,7 +3711,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                     pumpkin_core::plugin::api::events::dialog::dialog_clear::DialogClearEvent::new(
                         player.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -3771,7 +3774,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                         player_arc,
                         reason.clone().to_pretty_console(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -4182,7 +4185,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                         player_arc,
                         options.message.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }

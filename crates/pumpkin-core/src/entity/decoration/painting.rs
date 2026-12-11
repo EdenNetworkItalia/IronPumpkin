@@ -78,10 +78,15 @@ impl PaintingEntity {
         self.sync_variant();
     }
 
+    /// Painting variant is a Holder with an inline form: 0 = inline data, registry id is sent +1.
+    fn variant_holder_id(&self) -> VarInt {
+        VarInt(self.variant_id.load(Ordering::Relaxed) as i32 + 1)
+    }
+
     pub fn sync_variant(&self) {
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::painting::DATA_PAINTING_VARIANT_ID,
-            VarInt(self.variant_id.load(Ordering::Relaxed) as i32),
+            self.variant_holder_id(),
         );
     }
 
@@ -187,9 +192,15 @@ impl PaintingEntity {
         fitting_variants.choose(&mut rng).copied()
     }
 
-    fn drop_and_remove(&self, caused_by: Option<&dyn EntityBase>) {
+    fn drop_and_remove(
+        &self,
+        caused_by: Option<&dyn EntityBase>,
+        attributed_to: Option<&dyn EntityBase>,
+    ) {
         let entity = &self.entity;
         let world = entity.world.load();
+        // `BlockAttachedEntity.hurtServer` kills first, then drops.
+        entity.kill_and_emit_die(attributed_to);
         world.play_sound(
             Sound::EntityPaintingBreak,
             SoundCategory::Blocks,
@@ -205,8 +216,6 @@ impl PaintingEntity {
         if !is_creative {
             world.drop_stack(&entity.block_pos.load(), ItemStack::new(1, &Item::PAINTING));
         }
-
-        entity.remove();
     }
 }
 
@@ -259,7 +268,7 @@ impl EntityBase for PaintingEntity {
         let mut metadata = Vec::new();
         Metadata::new(
             pumpkin_data::tracked_data::painting::DATA_PAINTING_VARIANT_ID,
-            VarInt(self.variant_id.load(Ordering::Relaxed) as i32),
+            self.variant_holder_id(),
         )
         .write(&mut metadata, &version)
         .ok()?;
@@ -293,7 +302,7 @@ impl EntityBase for PaintingEntity {
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
-        self.drop_and_remove(Some(caller));
+        self.drop_and_remove(Some(caller), cause);
         true
     }
 

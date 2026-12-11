@@ -326,8 +326,7 @@ impl EntityBase for ArmorStandEntity {
     }
 
     fn kill(&self, _caller: &dyn EntityBase) {
-        self.get_entity().remove();
-        // TODO: emit GameEvent::ENTITY_DIE
+        self.get_entity().kill_and_emit_die(None);
     }
 
     fn damage_with_context(
@@ -356,8 +355,11 @@ impl EntityBase for ArmorStandEntity {
             return false;
         }
 
+        // `ArmorStand.kill(level, source.getEntity())`: the causing entity only. A direct entity
+        // without an owner leaves the stand as the cause of `entity_die`.
+        let attacker = cause.or(source);
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY) {
-            entity.remove();
+            entity.kill_and_emit_die(cause);
             return false;
         }
 
@@ -368,7 +370,7 @@ impl EntityBase for ArmorStandEntity {
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
             Self::on_break(entity);
-            entity.remove();
+            entity.kill_and_emit_die(cause);
             return false;
         }
 
@@ -383,7 +385,6 @@ impl EntityBase for ArmorStandEntity {
             return false;
         }
 
-        let attacker = cause.or(source);
         if let Some(attacker) = attacker
             && let Some(player) = attacker.get_player()
         {
@@ -395,7 +396,7 @@ impl EntityBase for ArmorStandEntity {
                 return false;
             } else if player.is_creative() {
                 Self::spawn_break_particles(entity);
-                entity.remove();
+                entity.kill_and_emit_die(cause);
                 return true;
             }
         }
@@ -422,7 +423,7 @@ impl EntityBase for ArmorStandEntity {
                 &entity.block_pos.load().to_f64(),
             );
             self.break_and_drop_items();
-            entity.remove();
+            entity.kill_and_emit_die(cause);
         }
 
         true

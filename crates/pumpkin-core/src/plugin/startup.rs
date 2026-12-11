@@ -139,7 +139,6 @@ pub fn create_context(server: &Arc<Server>, metadata: PluginMetadata) -> Context
     Context::new(
         metadata,
         server.clone(),
-        Arc::clone(&server.plugin_manager.handlers),
         server.plugin_manager.clone(),
         Arc::clone(&LOGGER_IMPL),
     )

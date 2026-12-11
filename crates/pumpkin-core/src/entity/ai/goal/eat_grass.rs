@@ -3,6 +3,7 @@ use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use pumpkin_data::Block;
 use pumpkin_data::entity::EntityStatus;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::world::WorldEvent;
 use pumpkin_protocol::bedrock::server::ActorEventID;
@@ -25,6 +26,16 @@ impl Default for EatGrassGoal {
             timer: 0,
         }
     }
+}
+
+/// Vanilla `Mob.ate`: the `eat` game event, then the mob's own reaction (`Sheep.ate`).
+fn ate(mob: &dyn Mob) {
+    let entity = &mob.get_mob_entity().living_entity.entity;
+    entity
+        .world
+        .load()
+        .emit_game_event_by(GameEvent::Eat.name(), entity.pos.load(), entity);
+    mob.on_eating_grass();
 }
 
 impl EatGrassGoal {
@@ -97,7 +108,7 @@ impl Goal for EatGrassGoal {
                     // Break effects, no drops.
                     world.break_block(&block_pos, None, BlockFlags::SKIP_DROPS);
                 }
-                mob.on_eating_grass();
+                ate(mob);
             } else {
                 let below_pos = block_pos.down();
                 let block_below = world.get_block(&below_pos);
@@ -114,7 +125,7 @@ impl Goal for EatGrassGoal {
                             BlockFlags::NOTIFY_LISTENERS,
                         );
                     }
-                    mob.on_eating_grass();
+                    ate(mob);
                 }
             }
         }

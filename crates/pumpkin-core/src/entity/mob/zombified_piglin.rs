@@ -17,6 +17,7 @@ use crate::entity::ai::goal::zombie_attack::ZombieAttackGoal;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::ai::util::goal_utils;
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::behavior::neutral::apply_targets,
@@ -145,7 +146,7 @@ impl NeutralMob for ZombifiedPiglinEntity {
         };
         let mut event =
             PigZombieAngerEvent::new(entity.entity_id, Some(target.get_entity().entity_id), ticks);
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         (!event.cancelled).then_some(event.new_anger)
     }
 
@@ -181,9 +182,9 @@ impl Mob for ZombifiedPiglinEntity {
         self.is_angry_at(player, &self.get_entity().world.load())
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
-            && !world.contains_any_liquid(self.get_entity().bounding_box.load())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
+            && !level.contains_any_liquid(self.get_entity().bounding_box.load())
     }
 
     fn finalize_spawn(

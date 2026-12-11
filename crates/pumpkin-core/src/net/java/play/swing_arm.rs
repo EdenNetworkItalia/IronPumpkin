@@ -21,7 +21,7 @@ impl JavaClient {
                 Hand::Right => crate::plugin::api::events::player::player_animation::PlayerAnimationType::ArmSwingMain,
             },
         );
-        server.plugin_manager.fire_blocking(server, &mut anim_event);
+        anim_event = server.plugin_manager.fire_blocking(server, anim_event);
         if anim_event.cancelled {
             return;
         }
@@ -39,8 +39,14 @@ impl JavaClient {
         // A swing that hits a block fires nothing: `LeftClickBlock` fires at the dig start in
         // `handle_player_action`, as in `NeoForge` and Bukkit.
         if hit.is_miss {
-            let event =
-                PlayerInteractEvent::new(player, InteractAction::LeftClickAir, &Block::AIR, None);
+            let event = PlayerInteractEvent::new(
+                player,
+                InteractAction::LeftClickAir,
+                &Block::AIR,
+                None,
+                None,
+                hand,
+            );
             send_cancellable_blocking! {{
                 &server;
                 event;

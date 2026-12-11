@@ -300,7 +300,7 @@ The packages `event.level`, `event.level.block` and `event.tick` map to Pumpkin 
 | `BlockEvent.EntityMultiPlaceEvent` | `block::BlockMultiPlaceEvent` | Fires after `BlockPlaceEvent` for a bed, a door, a tall plant or a small dripleaf. A cancel of either event places no block. |
 | `BlockEvent.BlockToolModificationEvent` | `level::BlockEventBlockToolModificationEvent` | Fires for a fire starter and for shears, as in NeoForge 26.3. Axes, hoes and shovels fire nothing. `final_state` is settable, and `None` is no change. |
 | `CropGrowEvent.Post`, `NoteBlockEvent.Change`, `PistonEvent.Post`, `CreateFluidSourceEvent` | `level::CropGrowEventPost`, `NoteBlockEventChange`, `PistonEventPost`, `CreateFluidSourceEvent` | `note` and `can_convert` are settable. A cancel of the note change keeps the note. The crop events (`CropGrowEventPost` and `block::BlockGrowEvent` for `CropGrowEvent.Pre`) fire only for wheat, carrots, potatoes, beetroots and the torchflower, and `BlockGrowEvent` fires only after a successful growth roll. |
-| `ExplosionEvent.Start` | `entity::EntityExplodeEvent` | A cancel stops the explosion. |
+| `ExplosionEvent.Start` | `level::ExplosionEventStart` | Fires for every explosion. A cancel stops the explosion. |
 | `ExplosionEvent.Detonate`, `ExplosionKnockbackEvent` | `level::ExplosionEventDetonate`, `ExplosionKnockbackEvent` | The lists of blocks and entities and the knockback are settable. |
 | `ChunkEvent.Load`, `ChunkEvent.Unload` | `world::ChunkLoad`, `world::ChunkUnloadEvent` | Fire in the world tick after the change. A cancel has no effect. |
 | `ChunkWatchEvent.UnWatch` | `level::ChunkWatchEventUnWatch` | Once per chunk, also when the player changes world or leaves. |

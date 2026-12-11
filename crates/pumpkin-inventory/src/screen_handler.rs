@@ -134,6 +134,12 @@ impl ScreenProperty {
 /// Implementors are typically player entities that can open containers.
 pub trait InventoryPlayer: Send + Sync {
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The entity id of the player, `None` for a player that is no entity.
+    fn entity_id(&self) -> Option<i32> {
+        None
+    }
+
     /// Drops an item into the world.
     ///
     /// # Arguments

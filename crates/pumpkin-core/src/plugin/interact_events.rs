@@ -48,7 +48,7 @@ pub fn left_click_block(
     let face = BlockDirection::try_from(i32::from(face)).ok();
     let block = player.world().get_block(&pos);
     let mut event = PlayerInteractEvent::left_click_block(player, block, pos, face, action);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     (!event.cancelled).then_some(event.use_block)
 }
 
@@ -65,7 +65,7 @@ pub fn right_click_block(
     let server = listening::<PlayerInteractEvent>(player)?;
     let hit = hit_vector(pos, cursor);
     let mut event = PlayerInteractEvent::right_click_block(player, hand, block, pos, face, hit);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     Some(event)
 }
 
@@ -74,7 +74,7 @@ pub fn right_click_block(
 pub fn right_click_item(player: &Arc<Player>, hand: Hand) -> Option<InteractionResult> {
     let server = listening::<PlayerInteractEvent>(player)?;
     let mut event = PlayerInteractEvent::right_click_item(player, hand);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     event.cancelled.then_some(event.cancellation_result)
 }
 
@@ -93,7 +93,7 @@ pub fn use_item_on_block(
     let hit = hit_vector(pos, cursor);
     let mut event =
         UseItemOnBlockEvent::new(player.clone(), hand, item.clone(), pos, face, hit, phase);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     event.cancelled.then_some(event.cancellation_result)
 }
 
