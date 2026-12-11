@@ -374,7 +374,7 @@ impl Mob for ShulkerEntity {
         if self.is_closed() && !crate::entity::living::bypasses_armor_durability(&damage_type) {
             const ARMOR: f32 = 20.0;
             let f1 = (ARMOR - amount * 0.5f32).clamp(ARMOR * 0.2f32, 20.0f32);
-            (amount * (1.0f32 - f1 / 25.0f32)).max(0.0)
+            amount * (1.0f32 - f1 / 25.0f32)
         } else {
             amount
         }

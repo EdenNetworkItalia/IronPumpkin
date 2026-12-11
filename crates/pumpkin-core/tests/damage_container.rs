@@ -19,7 +19,13 @@ use std::{
 };
 
 use pumpkin_core::{
-    entity::{Entity, EntityBase, item::ItemEntity, living::LivingEntity, r#type::from_type},
+    entity::{
+        Entity, EntityBase,
+        item::ItemEntity,
+        living::LivingEntity,
+        passive::armadillo::{ArmadilloEntity, ArmadilloState},
+        r#type::from_type,
+    },
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         entity::{
@@ -921,4 +927,50 @@ fn a_nan_damage_does_not_destroy_an_item_when_a_handler_changes_nothing() {
 
     assert!(item.damage(item.as_ref(), f32::NAN, DamageType::GENERIC));
     assert!(!item.get_entity().is_removed());
+}
+
+/// Vanilla `Armadillo.hurtServer` turns the damage of a rolled up armadillo into
+/// `(damage - 1) / 2`, which is negative below 1. `NeoForge` `LivingEntity.hurtServer` ("Avoid
+/// negative base damage being passed through due to entity-specific damage calculations like
+/// rolled-up Armadillos") returns false for it before the damage container and the incoming
+/// event; vanilla clamps it to 0 later and goes on.
+#[test]
+fn a_rolled_up_armadillo_fires_no_incoming_event_for_a_hit_below_one() {
+    let _serial = support::serial();
+    let armadillo = spawn(&EntityType::ARMADILLO, 708.5);
+    armadillo
+        .cast_any()
+        .downcast_ref::<ArmadilloEntity>()
+        .unwrap()
+        .switch_to_state(ArmadilloState::Scared);
+    let armadillo_id = id(&armadillo);
+    let fired = Arc::new(AtomicUsize::new(0));
+    let count = fired.clone();
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == armadillo_id {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    assert!(!armadillo.damage(armadillo.as_ref(), 0.0, DamageType::GENERIC));
+    assert_eq!(fired.load(Ordering::SeqCst), 0, "no incoming event");
+}
+
+/// A closed shulker reduces the damage in `modify_incoming_damage`: a negative damage stays
+/// negative there, and `NeoForge` ends the hit before the event, as for any negative damage.
+#[test]
+fn a_closed_shulker_fires_no_incoming_event_for_a_negative_damage() {
+    let _serial = support::serial();
+    let shulker = spawn(&EntityType::SHULKER, 710.5);
+    let shulker_id = id(&shulker);
+    let fired = Arc::new(AtomicUsize::new(0));
+    let count = fired.clone();
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == shulker_id {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    assert!(!shulker.damage(shulker.as_ref(), -3.0, DamageType::MOB_ATTACK));
+    assert_eq!(fired.load(Ordering::SeqCst), 0, "no incoming event");
 }
