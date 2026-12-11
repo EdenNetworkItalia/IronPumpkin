@@ -2,28 +2,35 @@
 //! `neoforge-event-bus`, requirement "Wasm plugins see the same events", #178): a v0.2 handler
 //! gets each event with its fields, writes back the settable fields and cancels it, and the
 //! host keeps the fields that `NeoForge` cannot set.
-#![expect(clippy::panic, reason = "a test fails on the first unexpected record")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
 
 mod guest;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{
+    Arc, Mutex, PoisonError,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use guest::{fire, plugin, resource};
 use pumpkin_core::{
     command::CommandSender,
     plugin::{
+        BoxFuture, DynEventHandler, EventPriority, PluginManager, QueuedEvent,
         player::PermissionsChangedEvent,
         server::{
             CommandEvent, GameShuttingDownEvent, LootTableLoadEvent, OnDatapackSyncEvent,
             TagsUpdatedEventServerDataLoad,
         },
     },
+    server::Server,
 };
 use pumpkin_util::{PermissionLvl, loot_table::DynamicLootTable};
-use pumpkin_wasm_host_v0_2::pumpkin::plugin::{event::Event, permission::PermissionLevel};
+use pumpkin_wasm_host_v0_2::{
+    context::event_type_to_name,
+    pumpkin::plugin::{event::EventType, permission::PermissionLevel},
+};
 
 /// A handler reads the sender, the command and the exception, replaces the command and cancels
 /// with a message. The host keeps the sender.
@@ -32,10 +39,7 @@ fn a_plugin_replaces_the_command_and_cancels_with_an_exception() {
     let player = support::player("WasmCommandPlayer");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<CommandEvent, _>(move |event, state| {
-        let Event::CommandEvent(data) = event else {
-            panic!("expected command");
-        };
+    let manager = plugin::<CommandEvent, _>(move |data, state| {
         let sender = data.player.as_ref().map(|player| resource(state, player));
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             sender.map(|player| player.gameprofile.name.clone()),
@@ -68,10 +72,7 @@ fn a_plugin_replaces_the_command_and_cancels_with_an_exception() {
 /// The console has no player resource.
 #[test]
 fn the_console_sender_of_a_command_has_no_player() {
-    let manager = plugin::<CommandEvent, _>(|event, _state| {
-        let Event::CommandEvent(data) = event else {
-            panic!("expected command");
-        };
+    let manager = plugin::<CommandEvent, _>(|data, _state| {
         assert!(data.player.is_none());
         assert_eq!(data.sender_name, "Server");
     });
@@ -86,10 +87,7 @@ fn the_console_sender_of_a_command_has_no_player() {
 #[test]
 fn a_plugin_reads_the_levels_of_a_permission_change_and_cancels_it() {
     let player = support::player("WasmPermissionPlayer");
-    let manager = plugin::<PermissionsChangedEvent, _>(|event, state| {
-        let Event::PermissionsChangedEvent(data) = event else {
-            panic!("expected permissions changed");
-        };
+    let manager = plugin::<PermissionsChangedEvent, _>(|data, state| {
         assert_eq!(
             resource(state, &data.player).gameprofile.name,
             "WasmPermissionPlayer"
@@ -115,10 +113,7 @@ fn a_plugin_receives_the_player_of_a_datapack_sync() {
     let player = support::player("WasmSyncPlayer");
     let names = Arc::new(Mutex::new(Vec::new()));
     let record = names.clone();
-    let manager = plugin::<OnDatapackSyncEvent, _>(move |event, state| {
-        let Event::OnDatapackSyncEvent(data) = event else {
-            panic!("expected datapack sync");
-        };
+    let manager = plugin::<OnDatapackSyncEvent, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push(
             data.player
                 .as_ref()
@@ -137,10 +132,7 @@ fn a_plugin_receives_the_player_of_a_datapack_sync() {
 
 #[test]
 fn a_plugin_cancels_a_loot_table_load_and_the_host_keeps_the_table() {
-    let manager = plugin::<LootTableLoadEvent, _>(|event, _state| {
-        let Event::LootTableLoadEvent(data) = event else {
-            panic!("expected loot table load");
-        };
+    let manager = plugin::<LootTableLoadEvent, _>(|data, _state| {
         assert_eq!(data.name, "events:gems");
         data.cancelled = true;
     });
@@ -155,17 +147,51 @@ fn a_plugin_cancels_a_loot_table_load_and_the_host_keeps_the_table() {
     assert!(Arc::ptr_eq(&event.table, &table));
 }
 
+/// A handler that the host registers for an event without a record: a Wasm handler reaches it
+/// through `handle_dyn` and has no getter to call, so the double only counts the calls.
+struct Counting(Arc<AtomicUsize>);
+
+impl DynEventHandler for Counting {
+    fn handle_dyn<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: QueuedEvent,
+    ) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {})
+    }
+
+    fn is_blocking(&self) -> bool {
+        true
+    }
+
+    fn get_priority(&self) -> &EventPriority {
+        &EventPriority::Normal
+    }
+}
+
+/// The events without a record have an `event-type` and no getter: a handler registered for the
+/// type by name receives the event, the same path a Wasm handler takes.
 #[test]
 fn a_plugin_receives_the_tags_update_and_the_shutdown() {
-    let tags = plugin::<TagsUpdatedEventServerDataLoad, _>(|event, _state| {
-        assert!(matches!(event, Event::TagsUpdatedEventServerDataLoad));
-    });
-    let shutdown = plugin::<GameShuttingDownEvent, _>(|event, _state| {
-        assert!(matches!(event, Event::GameShuttingDownEvent));
-    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler: Arc<dyn DynEventHandler> = Arc::new(Counting(Arc::clone(&calls)));
+    let tags = PluginManager::new(Vec::new());
+    tags.register_dyn(
+        event_type_to_name(EventType::TagsUpdatedEventServerDataLoad),
+        &handler,
+    );
+    let shutdown = PluginManager::new(Vec::new());
+    shutdown.register_dyn(event_type_to_name(EventType::GameShuttingDown), &handler);
 
     fire(&tags, TagsUpdatedEventServerDataLoad);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !tags.has_handlers::<GameShuttingDownEvent>(),
+        "the tags handler does not hear the shutdown"
+    );
     fire(&shutdown, GameShuttingDownEvent);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -175,10 +201,7 @@ fn a_plugin_sees_a_connection_that_negotiates() {
     };
 
     let uuid = uuid::Uuid::new_v4();
-    let negotiation = plugin::<PlayerNegotiationEvent, _>(move |event, _state| {
-        let Event::PlayerNegotiationEvent(data) = event else {
-            panic!("expected player negotiation");
-        };
+    let negotiation = plugin::<PlayerNegotiationEvent, _>(move |data, _state| {
         assert_eq!(data.player_name, "Negotiator");
         assert_eq!(data.player_uuid, uuid.to_string());
     });

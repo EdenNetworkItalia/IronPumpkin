@@ -185,7 +185,7 @@ impl CopperGolemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace((pos, container));
         if let Some((_, previous)) = previous {
-            previous.on_close();
+            previous.on_close_by(Some(self.get_entity().entity_id));
         }
     }
 
@@ -196,7 +196,7 @@ impl CopperGolemEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some((_, container)) = opened {
-            container.on_close();
+            container.on_close_by(Some(self.get_entity().entity_id));
         }
     }
 

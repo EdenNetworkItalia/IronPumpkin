@@ -138,7 +138,7 @@ pub async fn register_payload_handlers(server: &Arc<Server>) -> ModChannels {
             }
         }
         let mut event = RegisterPayloadHandlersEvent::new(taken);
-        server.plugin_manager.fire(server, &mut event).await;
+        event = server.plugin_manager.fire(server, event).await;
         event.close()
     } else {
         Vec::new()
@@ -487,12 +487,12 @@ pub(crate) async fn register_configuration_tasks(connection: &mut PendingConnect
         .plugin_manager
         .has_handlers::<RegisterConfigurationTasksEvent>()
     {
-        let mut event = RegisterConfigurationTasksEvent::new(
+        let event = RegisterConfigurationTasksEvent::new(
             player_name,
             player_uuid,
             configuring_channels(connection),
         );
-        server.plugin_manager.fire(&server, &mut event).await;
+        let mut event = server.plugin_manager.fire(&server, event).await;
         tasks.extend(event.take_tasks());
     }
     connection.configuration_tasks.add_mod_tasks(tasks);

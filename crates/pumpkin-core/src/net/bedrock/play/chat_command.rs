@@ -21,7 +21,7 @@ impl BedrockClient {
 
         send_cancellable! {{
             server;
-            PlayerCommandSendEvent {
+            PlayerCommandPreprocessEvent {
                 player: player.clone(),
                 command,
                 cancelled: false

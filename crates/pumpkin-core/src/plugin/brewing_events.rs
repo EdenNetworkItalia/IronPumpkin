@@ -58,7 +58,7 @@ pub fn fire_brew_pre(stand: &BrewingStandBlockEntity, world: &Arc<World>) -> boo
         stand.fuel.load(Ordering::Relaxed) as u8,
         before.clone(),
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     if !event.cancelled {
         return false;
     }
@@ -84,7 +84,7 @@ pub fn fire_brew_post<'a>(
         let before = items.clone();
         drop(items);
         let mut event = PotionBrewEventPost::new(stand.position, before.clone());
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         items = lock(stand);
         if take_changed(&mut items, &before, event.stacks) {
             stand.mark_dirty();

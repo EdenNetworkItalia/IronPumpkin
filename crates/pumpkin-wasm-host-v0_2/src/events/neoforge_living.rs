@@ -6,17 +6,14 @@
 
 use std::sync::Arc;
 
-use pumpkin_core::plugin::{
-    Context, EventPriority,
-    living::{
-        CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
-        LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
-        LivingDestroyBlockEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
-        LivingEntityUseItemEventStop, LivingEntityUseItemEventTick, LivingEquipmentChangeEvent,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable, MobEffectEventApplicableResult,
-    },
+use pumpkin_core::plugin::living::{
+    CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
+    LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
+    LivingDestroyBlockEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
+    LivingEntityUseItemEventStop, LivingEntityUseItemEventTick, LivingEquipmentChangeEvent,
+    LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
+    LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+    MobEffectEventApplicable, MobEffectEventApplicableResult,
 };
 use pumpkin_data::{item_stack::ItemStack, potion::Effect};
 use pumpkin_wasm_host_common::state::{FromResource, PluginHostState};
@@ -24,23 +21,20 @@ use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 
 use crate::{
-    events::{ToFromWasmEvent, WasmPluginEventHandler, to_wasm_block_position, to_wasm_hand},
+    events::{CleanupEvent, ToFromWasmEvent, to_wasm_block_position, to_wasm_hand},
     living_entity::{to_wit_damage_type, to_wit_equipment_slot},
-    pumpkin::plugin::{
-        event::{Event, EventType},
-        neoforge_events::{
-            BedSleepingProblem as WitBedSleepingProblem, CanContinueSleepingEventData,
-            DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,
-            EffectParticleModificationEventData, LivingConversionEventPostData,
-            LivingDamageEventPostData, LivingDamageEventPreData, LivingDestroyBlockEventData,
-            LivingDrownEventData, LivingEntityUseItemEventStartData,
-            LivingEntityUseItemEventStopData, LivingEntityUseItemEventTickData,
-            LivingEquipmentChangeEventData, LivingEventLivingJumpEventData,
-            LivingEventLivingVisibilityEventData, LivingExperienceDropEventData,
-            LivingFallEventData, LivingGetProjectileEventData, LivingKnockBackEventData,
-            LivingShieldBlockEventData, MobEffectData, MobEffectEventApplicableData,
-            MobEffectEventApplicableResult as WitMobEffectEventApplicableResult,
-        },
+    pumpkin::plugin::neoforge_events::{
+        BedSleepingProblem as WitBedSleepingProblem, CanContinueSleepingEventData,
+        DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,
+        EffectParticleModificationEventData, LivingConversionEventPostData,
+        LivingDamageEventPostData, LivingDamageEventPreData, LivingDestroyBlockEventData,
+        LivingDrownEventData, LivingEntityUseItemEventStartData, LivingEntityUseItemEventStopData,
+        LivingEntityUseItemEventTickData, LivingEquipmentChangeEventData,
+        LivingEventLivingJumpEventData, LivingEventLivingVisibilityEventData,
+        LivingExperienceDropEventData, LivingFallEventData, LivingGetProjectileEventData,
+        LivingKnockBackEventData, LivingShieldBlockEventData, MobEffectData,
+        MobEffectEventApplicableData,
+        MobEffectEventApplicableResult as WitMobEffectEventApplicableResult,
     },
 };
 
@@ -128,13 +122,13 @@ const fn from_wasm_applicable_result(
 
 macro_rules! living_event {
     ($($event:tt)*) => {
-        neoforge_event!(cleanup_neoforge_living_event; $($event)*);
+        neoforge_event!($($event)*);
     };
 }
 
 living_event!(
     LivingDamageEventPre,
-    LivingDamageEventPre,
+    LivingDamageEventPreData,
     |this, state| LivingDamageEventPreData {
         entity: add(state, this.entity.clone()),
         source: to_wasm_damage_source(state, &this.source),
@@ -148,7 +142,7 @@ living_event!(
 
 living_event!(
     LivingDamageEventPost,
-    LivingDamageEventPost,
+    LivingDamageEventPostData,
     |this, state| LivingDamageEventPostData {
         entity: add(state, this.entity.clone()),
         source: to_wasm_damage_source(state, &this.source),
@@ -166,7 +160,7 @@ living_event!(
 
 living_event!(
     LivingEntityUseItemEventStart,
-    LivingEntityUseItemEventStart,
+    LivingEntityUseItemEventStartData,
     |this, state| LivingEntityUseItemEventStartData {
         entity: add(state, this.entity.clone()),
         item: add_item_stack(state, &this.item),
@@ -182,7 +176,7 @@ living_event!(
 
 living_event!(
     LivingEntityUseItemEventTick,
-    LivingEntityUseItemEventTick,
+    LivingEntityUseItemEventTickData,
     |this, state| LivingEntityUseItemEventTickData {
         entity: add(state, this.entity.clone()),
         item: add_item_stack(state, &this.item),
@@ -198,7 +192,7 @@ living_event!(
 
 living_event!(
     LivingEntityUseItemEventStop,
-    LivingEntityUseItemEventStop,
+    LivingEntityUseItemEventStopData,
     |this, state| LivingEntityUseItemEventStopData {
         entity: add(state, this.entity.clone()),
         item: add_item_stack(state, &this.item),
@@ -213,7 +207,7 @@ living_event!(
 
 living_event!(
     LivingKnockBackEvent,
-    LivingKnockBackEvent,
+    LivingKnockBackEventData,
     |this, state| LivingKnockBackEventData {
         entity: add(state, this.entity.clone()),
         strength: this.strength,
@@ -234,7 +228,7 @@ living_event!(
 
 living_event!(
     LivingFallEvent,
-    LivingFallEvent,
+    LivingFallEventData,
     |this, state| LivingFallEventData {
         entity: add(state, this.entity.clone()),
         distance: this.distance,
@@ -250,7 +244,7 @@ living_event!(
 
 living_event!(
     LivingDrownEvent,
-    LivingDrownEvent,
+    LivingDrownEventData,
     |this, state| LivingDrownEventData {
         entity: add(state, this.entity.clone()),
         drowning: this.drowning,
@@ -268,7 +262,7 @@ living_event!(
 
 living_event!(
     LivingExperienceDropEvent,
-    LivingExperienceDropEvent,
+    LivingExperienceDropEventData,
     |this, state| LivingExperienceDropEventData {
         entity: add(state, this.entity.clone()),
         attacking_player: this
@@ -287,7 +281,7 @@ living_event!(
 
 living_event!(
     LivingShieldBlockEvent,
-    LivingShieldBlockEvent,
+    LivingShieldBlockEventData,
     |this, state| LivingShieldBlockEventData {
         entity: add(state, this.entity.clone()),
         source: to_wasm_damage_source(state, &this.source),
@@ -306,19 +300,21 @@ living_event!(
 );
 
 impl ToFromWasmEvent for LivingGetProjectileEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::LivingGetProjectileEvent(LivingGetProjectileEventData {
+    type Wit = LivingGetProjectileEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> LivingGetProjectileEventData {
+        LivingGetProjectileEventData {
             entity: add(state, self.entity.clone()),
             projectile_weapon: add_item_stack(state, &self.projectile_weapon),
             projectile: add_item_stack(state, &self.projectile),
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        let Event::LivingGetProjectileEvent(data) = event else {
-            cleanup_neoforge_living_event(&event, state);
-            return;
-        };
+    fn apply_wasm_event(
+        &mut self,
+        data: LivingGetProjectileEventData,
+        state: &mut PluginHostState,
+    ) {
         discard(state, &data.entity);
         discard(state, &data.projectile_weapon);
         // The guest hands back the stack of `projectile`, its own or a new one.
@@ -329,14 +325,14 @@ impl ToFromWasmEvent for LivingGetProjectileEvent {
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(_data: LivingGetProjectileEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct LivingGetProjectileEvent from WASM")
     }
 }
 
 living_event!(
     LivingEventLivingJumpEvent,
-    LivingEventLivingJumpEvent,
+    LivingEventLivingJumpEventData,
     |this, state| LivingEventLivingJumpEventData {
         entity: add(state, this.entity.clone()),
     },
@@ -345,7 +341,7 @@ living_event!(
 
 living_event!(
     LivingEventLivingVisibilityEvent,
-    LivingEventLivingVisibilityEvent,
+    LivingEventLivingVisibilityEventData,
     |this, state| LivingEventLivingVisibilityEventData {
         entity: add(state, this.entity.clone()),
         looking_entity: this.looking_entity.clone().map(|entity| add(state, entity)),
@@ -358,7 +354,7 @@ living_event!(
 
 living_event!(
     LivingDestroyBlockEvent,
-    LivingDestroyBlockEvent,
+    LivingDestroyBlockEventData,
     |this, state| LivingDestroyBlockEventData {
         entity: add(state, this.entity.clone()),
         block_pos: to_wasm_block_position(this.pos),
@@ -372,7 +368,7 @@ living_event!(
 
 living_event!(
     LivingConversionEventPost,
-    LivingConversionEventPost,
+    LivingConversionEventPostData,
     |this, state| LivingConversionEventPostData {
         entity: add(state, this.entity.clone()),
         outcome: add(state, this.outcome.clone()),
@@ -382,7 +378,7 @@ living_event!(
 
 living_event!(
     LivingEquipmentChangeEvent,
-    LivingEquipmentChangeEvent,
+    LivingEquipmentChangeEventData,
     |this, state| LivingEquipmentChangeEventData {
         entity: add(state, this.entity.clone()),
         slot: to_wit_equipment_slot(&this.slot),
@@ -394,7 +390,7 @@ living_event!(
 
 living_event!(
     CanContinueSleepingEvent,
-    CanContinueSleepingEvent,
+    CanContinueSleepingEventData,
     |this, state| CanContinueSleepingEventData {
         entity: add(state, this.entity.clone()),
         problem: this.problem.as_ref().map(|problem| WitBedSleepingProblem {
@@ -409,7 +405,7 @@ living_event!(
 
 living_event!(
     EffectParticleModificationEvent,
-    EffectParticleModificationEvent,
+    EffectParticleModificationEventData,
     |this, state| EffectParticleModificationEventData {
         entity: add(state, this.entity.clone()),
         effect: to_wasm_effect(&this.effect),
@@ -425,7 +421,7 @@ living_event!(
 
 living_event!(
     MobEffectEventApplicable,
-    MobEffectEventApplicable,
+    MobEffectEventApplicableData,
     |this, state| MobEffectEventApplicableData {
         entity: add(state, this.entity.clone()),
         effect: to_wasm_effect(&this.effect),
@@ -437,161 +433,61 @@ living_event!(
     }
 );
 
-/// Discards the resources of a returned event of this module.
-pub(super) fn cleanup_neoforge_living_event(event: &Event, state: &mut PluginHostState) {
-    match event {
-        Event::LivingDamageEventPre(LivingDamageEventPreData { entity, source, .. })
-        | Event::LivingDamageEventPost(LivingDamageEventPostData { entity, source, .. })
-        | Event::LivingShieldBlockEvent(LivingShieldBlockEventData { entity, source, .. }) => {
-            discard(state, entity);
-            discard_damage_source(state, source);
+neoforge_cleanup!(LivingEntityUseItemEventStartData { entity, item });
+neoforge_cleanup!(LivingEntityUseItemEventTickData { entity, item });
+neoforge_cleanup!(LivingEntityUseItemEventStopData { entity, item });
+neoforge_cleanup!(LivingKnockBackEventData { entity });
+neoforge_cleanup!(LivingFallEventData { entity });
+neoforge_cleanup!(LivingDrownEventData { entity });
+neoforge_cleanup!(LivingExperienceDropEventData {
+    entity,
+    attacking_player
+});
+neoforge_cleanup!(LivingGetProjectileEventData {
+    entity,
+    projectile_weapon,
+    projectile
+});
+neoforge_cleanup!(LivingEventLivingJumpEventData { entity });
+neoforge_cleanup!(LivingEventLivingVisibilityEventData {
+    entity,
+    looking_entity
+});
+neoforge_cleanup!(LivingDestroyBlockEventData { entity });
+neoforge_cleanup!(LivingConversionEventPostData { entity, outcome });
+neoforge_cleanup!(LivingEquipmentChangeEventData { entity, from, to });
+neoforge_cleanup!(EffectParticleModificationEventData { entity });
+neoforge_cleanup!(MobEffectEventApplicableData {
+    entity,
+    effect_source
+});
+
+impl CleanupEvent for CanContinueSleepingEventData {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        discard(state, &self.entity);
+        if let Some(message) = self
+            .problem
+            .as_ref()
+            .and_then(|problem| problem.message.as_ref())
+        {
+            discard(state, message);
         }
-        Event::LivingEntityUseItemEventStart(LivingEntityUseItemEventStartData {
-            entity,
-            item,
-            ..
-        })
-        | Event::LivingEntityUseItemEventTick(LivingEntityUseItemEventTickData {
-            entity,
-            item,
-            ..
-        })
-        | Event::LivingEntityUseItemEventStop(LivingEntityUseItemEventStopData {
-            entity,
-            item,
-            ..
-        }) => {
-            discard(state, entity);
-            discard(state, item);
-        }
-        Event::LivingExperienceDropEvent(data) => {
-            discard(state, &data.entity);
-            if let Some(player) = &data.attacking_player {
-                discard(state, player);
-            }
-        }
-        Event::LivingGetProjectileEvent(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.projectile_weapon);
-            discard(state, &data.projectile);
-        }
-        Event::LivingEventLivingVisibilityEvent(data) => {
-            discard(state, &data.entity);
-            if let Some(entity) = &data.looking_entity {
-                discard(state, entity);
-            }
-        }
-        Event::LivingConversionEventPost(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.outcome);
-        }
-        Event::CanContinueSleepingEvent(data) => {
-            discard(state, &data.entity);
-            if let Some(message) = data
-                .problem
-                .as_ref()
-                .and_then(|problem| problem.message.as_ref())
-            {
-                discard(state, message);
-            }
-        }
-        Event::LivingEquipmentChangeEvent(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.from);
-            discard(state, &data.to);
-        }
-        Event::MobEffectEventApplicable(data) => {
-            discard(state, &data.entity);
-            if let Some(entity) = &data.effect_source {
-                discard(state, entity);
-            }
-        }
-        Event::LivingKnockBackEvent(LivingKnockBackEventData { entity, .. })
-        | Event::LivingFallEvent(LivingFallEventData { entity, .. })
-        | Event::LivingDrownEvent(LivingDrownEventData { entity, .. })
-        | Event::LivingEventLivingJumpEvent(LivingEventLivingJumpEventData { entity })
-        | Event::LivingDestroyBlockEvent(LivingDestroyBlockEventData { entity, .. })
-        | Event::EffectParticleModificationEvent(EffectParticleModificationEventData {
-            entity,
-            ..
-        }) => discard(state, entity),
-        _ => {}
     }
 }
 
-/// Registers a Wasm handler for an event of this module.
-pub fn register_neoforge_living_event(
-    ctx: &Context,
-    handler: &Arc<WasmPluginEventHandler>,
-    priority: EventPriority,
-    blocking: bool,
-    event_type: EventType,
-) {
-    fn on<E: pumpkin_core::plugin::Payload + ToFromWasmEvent + Clone + 'static>(
-        ctx: &Context,
-        handler: &Arc<WasmPluginEventHandler>,
-        priority: EventPriority,
-        blocking: bool,
-    ) {
-        ctx.register_event::<E, _>(Arc::clone(handler), priority, blocking);
-    }
-
-    match event_type {
-        EventType::LivingDamageEventPre => {
-            on::<LivingDamageEventPre>(ctx, handler, priority, blocking);
+macro_rules! damage_source_cleanup {
+    ($($record:ty),+) => {$(
+        impl CleanupEvent for $record {
+            fn cleanup_event(&self, state: &mut PluginHostState) {
+                discard(state, &self.entity);
+                discard_damage_source(state, &self.source);
+            }
         }
-        EventType::LivingDamageEventPost => {
-            on::<LivingDamageEventPost>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingEntityUseItemEventStart => {
-            on::<LivingEntityUseItemEventStart>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingEntityUseItemEventTick => {
-            on::<LivingEntityUseItemEventTick>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingEntityUseItemEventStop => {
-            on::<LivingEntityUseItemEventStop>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingKnockBackEvent => {
-            on::<LivingKnockBackEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingFallEvent => on::<LivingFallEvent>(ctx, handler, priority, blocking),
-        EventType::LivingDrownEvent => on::<LivingDrownEvent>(ctx, handler, priority, blocking),
-        EventType::LivingExperienceDropEvent => {
-            on::<LivingExperienceDropEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingShieldBlockEvent => {
-            on::<LivingShieldBlockEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingGetProjectileEvent => {
-            on::<LivingGetProjectileEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingEventLivingJumpEvent => {
-            on::<LivingEventLivingJumpEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingEventLivingVisibilityEvent => {
-            on::<LivingEventLivingVisibilityEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingDestroyBlockEvent => {
-            on::<LivingDestroyBlockEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingConversionEventPost => {
-            on::<LivingConversionEventPost>(ctx, handler, priority, blocking);
-        }
-        EventType::EffectParticleModificationEvent => {
-            on::<EffectParticleModificationEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::MobEffectEventApplicable => {
-            on::<MobEffectEventApplicable>(ctx, handler, priority, blocking);
-        }
-        EventType::CanContinueSleepingEvent => {
-            on::<CanContinueSleepingEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::LivingEquipmentChangeEvent => {
-            on::<LivingEquipmentChangeEvent>(ctx, handler, priority, blocking);
-        }
-        _ => tracing::error!(
-            "non-living NeoForge event should not be routed to register_neoforge_living_event"
-        ),
-    }
+    )+};
 }
+
+damage_source_cleanup!(
+    LivingDamageEventPreData,
+    LivingDamageEventPostData,
+    LivingShieldBlockEventData
+);

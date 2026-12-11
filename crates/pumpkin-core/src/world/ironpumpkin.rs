@@ -168,7 +168,7 @@ impl World {
                 } else {
                     0
                 };
-                BlockBreakEvent::new(player, block, state, *position, exp, drop)
+                BlockBreakEvent::new(self.clone(), player, block, state, *position, exp, drop)
             })
         });
         // Without a handler the experience is `None` and `drop_loot` rolls it.

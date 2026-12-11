@@ -5,13 +5,10 @@
 //! A blocking handler writes back only the settable fields; the other fields keep the native
 //! values, as `NeoForge` has no setter for them.
 
-use std::sync::Arc;
-
 use pumpkin_core::{
     entity::player::{ChatMode, ParticleStatus},
     net::PlayerConfig,
     plugin::{
-        Context, EventPriority,
         enchantment::PlayerEnchantItemEvent,
         inventory::grindstone_take::GrindstoneEventOnTakeItem,
         player::{
@@ -32,7 +29,7 @@ use wasmtime::component::Resource;
 
 use crate::{
     events::{
-        ToFromWasmEvent, WasmPluginEventHandler,
+        CleanupEvent, ToFromWasmEvent,
         neoforge::{
             add, add_item_stack, discard, from_wasm_interaction_result, from_wasm_tri_state,
             take_item_stack, to_wasm_interaction_result, to_wasm_tri_state,
@@ -41,7 +38,6 @@ use crate::{
     },
     item_stack::to_wit_enchantment,
     pumpkin::plugin::{
-        event::{Event, EventType},
         item_stack::EnchantmentValue,
         neoforge_events::{
             AdvancementEventAdvancementProgressEventData,
@@ -120,13 +116,13 @@ fn to_wasm_client_information(config: &PlayerConfig) -> ClientInformation {
 
 macro_rules! player_event {
     ($($event:tt)*) => {
-        neoforge_event!(cleanup_neoforge_player_event; $($event)*);
+        neoforge_event!($($event)*);
     };
 }
 
 player_event!(
     AnvilCraftEventPre,
-    AnvilCraftEventPre,
+    AnvilCraftEventPreData,
     |this, state| AnvilCraftEventPreData {
         player: add(state, this.player.clone()),
         left: add_item_stack(state, &this.left),
@@ -141,7 +137,7 @@ player_event!(
 
 player_event!(
     AnvilCraftEventPost,
-    AnvilCraftEventPost,
+    AnvilCraftEventPostData,
     |this, state| AnvilCraftEventPostData {
         player: add(state, this.player.clone()),
         left: add_item_stack(state, &this.left),
@@ -153,7 +149,7 @@ player_event!(
 
 player_event!(
     ArrowNockEvent,
-    ArrowNockEvent,
+    ArrowNockEventData,
     |this, state| ArrowNockEventData {
         player: add(state, this.player.clone()),
         bow: add_item_stack(state, &this.bow),
@@ -171,7 +167,7 @@ player_event!(
 
 player_event!(
     ArrowLooseEvent,
-    ArrowLooseEvent,
+    ArrowLooseEventData,
     |this, state| ArrowLooseEventData {
         player: add(state, this.player.clone()),
         bow: add_item_stack(state, &this.bow),
@@ -188,7 +184,7 @@ player_event!(
 
 player_event!(
     CriticalHitEvent,
-    CriticalHitEvent,
+    CriticalHitEventData,
     |this, state| CriticalHitEventData {
         player: add(state, this.player.clone()),
         target: add(state, this.target.clone()),
@@ -207,7 +203,7 @@ player_event!(
 
 player_event!(
     SweepAttackEvent,
-    SweepAttackEvent,
+    SweepAttackEventData,
     |this, state| SweepAttackEventData {
         player: add(state, this.player.clone()),
         target: add(state, this.target.clone()),
@@ -223,7 +219,7 @@ player_event!(
 
 player_event!(
     PlayerEventBreakSpeed,
-    PlayerEventBreakSpeed,
+    PlayerEventBreakSpeedData,
     |this, state| PlayerEventBreakSpeedData {
         player: add(state, this.player.clone()),
         state_id: this.state.id.as_u16(),
@@ -240,7 +236,7 @@ player_event!(
 
 player_event!(
     PlayerEventHarvestCheck,
-    PlayerEventHarvestCheck,
+    PlayerEventHarvestCheckData,
     |this, state| PlayerEventHarvestCheckData {
         player: add(state, this.player.clone()),
         state_id: this.state.id.as_u16(),
@@ -253,19 +249,17 @@ player_event!(
 );
 
 impl ToFromWasmEvent for PlayerEventNameFormat {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::PlayerEventNameFormat(PlayerEventNameFormatData {
+    type Wit = PlayerEventNameFormatData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> PlayerEventNameFormatData {
+        PlayerEventNameFormatData {
             player: add(state, self.player.clone()),
             username: add(state, self.username.clone()),
             display_name: add(state, self.display_name.clone()),
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        let Event::PlayerEventNameFormat(data) = event else {
-            cleanup_neoforge_player_event(&event, state);
-            return;
-        };
+    fn apply_wasm_event(&mut self, data: PlayerEventNameFormatData, state: &mut PluginHostState) {
         discard(state, &data.player);
         discard(state, &data.username);
         if let Some(name) = take_text(state, data.display_name) {
@@ -273,24 +267,26 @@ impl ToFromWasmEvent for PlayerEventNameFormat {
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(_data: PlayerEventNameFormatData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct PlayerEventNameFormat from WASM")
     }
 }
 
 impl ToFromWasmEvent for PlayerEventTabListNameFormat {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::PlayerEventTabListNameFormat(PlayerEventTabListNameFormatData {
+    type Wit = PlayerEventTabListNameFormatData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> PlayerEventTabListNameFormatData {
+        PlayerEventTabListNameFormatData {
             player: add(state, self.player.clone()),
             display_name: self.display_name.clone().map(|name| add(state, name)),
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        let Event::PlayerEventTabListNameFormat(data) = event else {
-            cleanup_neoforge_player_event(&event, state);
-            return;
-        };
+    fn apply_wasm_event(
+        &mut self,
+        data: PlayerEventTabListNameFormatData,
+        state: &mut PluginHostState,
+    ) {
         discard(state, &data.player);
         // A handle that is no text keeps the name of the handlers before.
         self.display_name = data
@@ -298,14 +294,17 @@ impl ToFromWasmEvent for PlayerEventTabListNameFormat {
             .and_then(|name| take_text(state, name).or_else(|| self.display_name.take()));
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(
+        _data: PlayerEventTabListNameFormatData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct PlayerEventTabListNameFormat from WASM")
     }
 }
 
 player_event!(
     PlayerEventStartTracking,
-    PlayerEventStartTracking,
+    PlayerEventStartTrackingData,
     |this, state| PlayerEventStartTrackingData {
         player: add(state, this.player.clone()),
         target: add(state, this.target.clone()),
@@ -315,7 +314,7 @@ player_event!(
 
 player_event!(
     PlayerEventStopTracking,
-    PlayerEventStopTracking,
+    PlayerEventStopTrackingData,
     |this, state| PlayerEventStopTrackingData {
         player: add(state, this.player.clone()),
         target: add(state, this.target.clone()),
@@ -324,8 +323,30 @@ player_event!(
 );
 
 player_event!(
+    PlayerEventLoadFromFile,
+    PlayerEventLoadFromFileData,
+    |this, state| PlayerEventLoadFromFileData {
+        player: add(state, this.player.clone()),
+        player_directory: this.player_directory.to_string_lossy().into_owned(),
+        player_uuid: this.player_uuid.clone(),
+    },
+    |target, data| {}
+);
+
+player_event!(
+    PlayerEventSaveToFile,
+    PlayerEventSaveToFileData,
+    |this, state| PlayerEventSaveToFileData {
+        player: add(state, this.player.clone()),
+        player_directory: this.player_directory.to_string_lossy().into_owned(),
+        player_uuid: this.player_uuid.clone(),
+    },
+    |target, data| {}
+);
+
+player_event!(
     AdvancementEventAdvancementProgressEvent,
-    AdvancementEventAdvancementProgressEvent,
+    AdvancementEventAdvancementProgressEventData,
     |this, state| AdvancementEventAdvancementProgressEventData {
         player: add(state, this.player.clone()),
         advancement_id: this.advancement_id.clone(),
@@ -345,7 +366,7 @@ player_event!(
 
 player_event!(
     PlayerEventClone,
-    PlayerEventClone,
+    PlayerEventCloneData,
     |this, state| PlayerEventCloneData {
         player: add(state, this.player.clone()),
         original: add(state, this.original.clone()),
@@ -355,30 +376,8 @@ player_event!(
 );
 
 player_event!(
-    PlayerEventLoadFromFile,
-    PlayerEventLoadFromFile,
-    |this, state| PlayerEventLoadFromFileData {
-        player: add(state, this.player.clone()),
-        player_directory: this.player_directory.to_string_lossy().into_owned(),
-        player_uuid: this.player_uuid.clone(),
-    },
-    |target, data| {}
-);
-
-player_event!(
-    PlayerEventSaveToFile,
-    PlayerEventSaveToFile,
-    |this, state| PlayerEventSaveToFileData {
-        player: add(state, this.player.clone()),
-        player_directory: this.player_directory.to_string_lossy().into_owned(),
-        player_uuid: this.player_uuid.clone(),
-    },
-    |target, data| {}
-);
-
-player_event!(
     PlayerFlyableFallEvent,
-    PlayerFlyableFallEvent,
+    PlayerFlyableFallEventData,
     |this, state| PlayerFlyableFallEventData {
         player: add(state, this.player.clone()),
         distance: this.distance,
@@ -389,7 +388,7 @@ player_event!(
 
 player_event!(
     PlayerXpEventPickupXp,
-    PlayerXpEventPickupXp,
+    PlayerXpEventPickupXpData,
     |this, state| PlayerXpEventPickupXpData {
         player: add(state, this.player.clone()),
         orb: add(state, this.orb.clone()),
@@ -403,7 +402,7 @@ player_event!(
 
 player_event!(
     ItemEntityPickupEventPre,
-    ItemEntityPickupEventPre,
+    ItemEntityPickupEventPreData,
     |this, state| ItemEntityPickupEventPreData {
         player: add(state, this.player.clone()),
         item_entity: add(state, this.item_entity.clone()),
@@ -416,7 +415,7 @@ player_event!(
 
 player_event!(
     ItemEntityPickupEventPost,
-    ItemEntityPickupEventPost,
+    ItemEntityPickupEventPostData,
     |this, state| ItemEntityPickupEventPostData {
         player: add(state, this.player.clone()),
         item_entity: add(state, this.item_entity.clone()),
@@ -428,7 +427,7 @@ player_event!(
 
 player_event!(
     PlayerSwitchHotbarSlotEventPost,
-    PlayerSwitchHotbarSlotEventPost,
+    PlayerSwitchHotbarSlotEventPostData,
     |this, state| PlayerSwitchHotbarSlotEventPostData {
         player: add(state, this.player.clone()),
         old_slot_index: this.old_slot_index,
@@ -439,7 +438,7 @@ player_event!(
 
 player_event!(
     TradeWithVillagerEvent,
-    TradeWithVillagerEvent,
+    TradeWithVillagerEventData,
     |this, state| TradeWithVillagerEventData {
         player: add(state, this.player.clone()),
         offer: to_wasm_offer(state, &this.offer),
@@ -450,7 +449,7 @@ player_event!(
 
 player_event!(
     ClientInformationUpdatedEvent,
-    ClientInformationUpdatedEvent,
+    ClientInformationUpdatedEventData,
     |this, state| ClientInformationUpdatedEventData {
         player: add(state, this.player.clone()),
         old_information: to_wasm_client_information(&this.old_information),
@@ -460,8 +459,10 @@ player_event!(
 );
 
 impl ToFromWasmEvent for PlayerEnchantItemEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::PlayerEnchantItemEvent(PlayerEnchantItemEventData {
+    type Wit = PlayerEnchantItemEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> PlayerEnchantItemEventData {
+        PlayerEnchantItemEventData {
             player: add(state, self.player.clone()),
             enchanted_item: add_item_stack(state, &self.enchanted_item),
             enchantments: self
@@ -472,14 +473,10 @@ impl ToFromWasmEvent for PlayerEnchantItemEvent {
                     level: level.cast_unsigned(),
                 })
                 .collect(),
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        let Event::PlayerEnchantItemEvent(data) = event else {
-            cleanup_neoforge_player_event(&event, state);
-            return;
-        };
+    fn apply_wasm_event(&mut self, data: PlayerEnchantItemEventData, state: &mut PluginHostState) {
         discard(state, &data.player);
         // NeoForge `getEnchantedItem` returns the live stack: a guest edit reaches the table.
         if let Some(stack) = take_item_stack(state, data.enchanted_item) {
@@ -487,14 +484,16 @@ impl ToFromWasmEvent for PlayerEnchantItemEvent {
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(_data: PlayerEnchantItemEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct PlayerEnchantItemEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for GrindstoneEventOnTakeItem {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::GrindstoneEventOnTakeItem(GrindstoneEventOnTakeItemData {
+    type Wit = GrindstoneEventOnTakeItemData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> GrindstoneEventOnTakeItemData {
+        GrindstoneEventOnTakeItemData {
             player: add(state, self.player.clone()),
             block_pos: to_wasm_block_position(self.pos),
             top: add_item_stack(state, &self.top),
@@ -503,14 +502,14 @@ impl ToFromWasmEvent for GrindstoneEventOnTakeItem {
             new_top: add_item_stack(state, &self.new_top),
             new_bottom: add_item_stack(state, &self.new_bottom),
             cancelled: self.cancelled,
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        let Event::GrindstoneEventOnTakeItem(data) = event else {
-            cleanup_neoforge_player_event(&event, state);
-            return;
-        };
+    fn apply_wasm_event(
+        &mut self,
+        data: GrindstoneEventOnTakeItemData,
+        state: &mut PluginHostState,
+    ) {
         discard(state, &data.player);
         discard(state, &data.top);
         discard(state, &data.bottom);
@@ -524,212 +523,86 @@ impl ToFromWasmEvent for GrindstoneEventOnTakeItem {
         self.cancelled = data.cancelled;
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(_data: GrindstoneEventOnTakeItemData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct GrindstoneEventOnTakeItem from WASM")
     }
 }
 
-/// Discards the resources of a returned event of this module.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one arm for each record of the module"
-)]
-pub(super) fn cleanup_neoforge_player_event(event: &Event, state: &mut PluginHostState) {
-    match event {
-        Event::AnvilCraftEventPre(AnvilCraftEventPreData {
-            player,
-            left,
-            right,
-            output,
-            ..
-        })
-        | Event::AnvilCraftEventPost(AnvilCraftEventPostData {
-            player,
-            left,
-            right,
-            output,
-        }) => {
-            discard(state, player);
-            discard(state, left);
-            discard(state, right);
-            discard(state, output);
-        }
-        Event::ArrowNockEvent(ArrowNockEventData {
-            player,
-            bow,
-            target_world,
-            ..
-        })
-        | Event::ArrowLooseEvent(ArrowLooseEventData {
-            player,
-            bow,
-            target_world,
-            ..
-        }) => {
-            discard(state, player);
-            discard(state, bow);
-            discard(state, target_world);
-        }
-        Event::CriticalHitEvent(CriticalHitEventData { player, target, .. })
-        | Event::SweepAttackEvent(SweepAttackEventData { player, target, .. })
-        | Event::PlayerEventStartTracking(PlayerEventStartTrackingData { player, target })
-        | Event::PlayerEventStopTracking(PlayerEventStopTrackingData { player, target })
-        | Event::PlayerXpEventPickupXp(PlayerXpEventPickupXpData {
-            player,
-            orb: target,
-            ..
-        })
-        | Event::ItemEntityPickupEventPre(ItemEntityPickupEventPreData {
-            player,
-            item_entity: target,
-            ..
-        }) => {
-            discard(state, player);
-            discard(state, target);
-        }
-        Event::PlayerEventBreakSpeed(PlayerEventBreakSpeedData { player, .. })
-        | Event::PlayerEventHarvestCheck(PlayerEventHarvestCheckData { player, .. })
-        | Event::PlayerEventLoadFromFile(PlayerEventLoadFromFileData { player, .. })
-        | Event::PlayerEventSaveToFile(PlayerEventSaveToFileData { player, .. })
-        | Event::PlayerFlyableFallEvent(PlayerFlyableFallEventData { player, .. })
-        | Event::PlayerSwitchHotbarSlotEventPost(PlayerSwitchHotbarSlotEventPostData {
-            player,
-            ..
-        })
-        | Event::ClientInformationUpdatedEvent(ClientInformationUpdatedEventData {
-            player, ..
-        }) => discard(state, player),
-        Event::AdvancementEventAdvancementProgressEvent(data) => discard(state, &data.player),
-        Event::PlayerEventClone(data) => {
-            discard(state, &data.player);
-            discard(state, &data.original);
-        }
-        Event::PlayerEventNameFormat(data) => {
-            discard(state, &data.player);
-            discard(state, &data.username);
-            discard(state, &data.display_name);
-        }
-        Event::PlayerEventTabListNameFormat(data) => {
-            discard(state, &data.player);
-            if let Some(name) = &data.display_name {
-                discard(state, name);
-            }
-        }
-        Event::ItemEntityPickupEventPost(data) => {
-            discard(state, &data.player);
-            discard(state, &data.item_entity);
-            discard(state, &data.original_stack);
-            discard(state, &data.current_stack);
-        }
-        Event::TradeWithVillagerEvent(data) => {
-            discard(state, &data.player);
-            discard(state, &data.villager);
-            discard(state, &data.offer.base_cost_a);
-            if let Some(cost) = &data.offer.cost_b {
-                discard(state, cost);
-            }
-            discard(state, &data.offer.output);
-        }
-        Event::PlayerEnchantItemEvent(data) => {
-            discard(state, &data.player);
-            discard(state, &data.enchanted_item);
-        }
-        Event::GrindstoneEventOnTakeItem(data) => {
-            discard(state, &data.player);
-            discard(state, &data.top);
-            discard(state, &data.bottom);
-            discard(state, &data.new_top);
-            discard(state, &data.new_bottom);
-        }
-        _ => {}
-    }
-}
+neoforge_cleanup!(AnvilCraftEventPreData {
+    player,
+    left,
+    right,
+    output
+});
+neoforge_cleanup!(AnvilCraftEventPostData {
+    player,
+    left,
+    right,
+    output
+});
+neoforge_cleanup!(ArrowNockEventData {
+    player,
+    bow,
+    target_world
+});
+neoforge_cleanup!(ArrowLooseEventData {
+    player,
+    bow,
+    target_world
+});
+neoforge_cleanup!(CriticalHitEventData { player, target });
+neoforge_cleanup!(SweepAttackEventData { player, target });
+neoforge_cleanup!(PlayerEventStartTrackingData { player, target });
+neoforge_cleanup!(PlayerEventStopTrackingData { player, target });
+neoforge_cleanup!(PlayerXpEventPickupXpData { player, orb });
+neoforge_cleanup!(ItemEntityPickupEventPreData {
+    player,
+    item_entity
+});
+neoforge_cleanup!(AdvancementEventAdvancementProgressEventData { player });
+neoforge_cleanup!(PlayerEventCloneData { player, original });
+neoforge_cleanup!(PlayerEventBreakSpeedData { player });
+neoforge_cleanup!(PlayerEventHarvestCheckData { player });
+neoforge_cleanup!(PlayerEventLoadFromFileData { player });
+neoforge_cleanup!(PlayerEventSaveToFileData { player });
+neoforge_cleanup!(PlayerFlyableFallEventData { player });
+neoforge_cleanup!(PlayerSwitchHotbarSlotEventPostData { player });
+neoforge_cleanup!(ClientInformationUpdatedEventData { player });
+neoforge_cleanup!(PlayerEventNameFormatData {
+    player,
+    username,
+    display_name
+});
+neoforge_cleanup!(PlayerEventTabListNameFormatData {
+    player,
+    display_name
+});
+neoforge_cleanup!(ItemEntityPickupEventPostData {
+    player,
+    item_entity,
+    original_stack,
+    current_stack
+});
+neoforge_cleanup!(PlayerEnchantItemEventData {
+    player,
+    enchanted_item
+});
+neoforge_cleanup!(GrindstoneEventOnTakeItemData {
+    player,
+    top,
+    bottom,
+    new_top,
+    new_bottom
+});
 
-/// Registers a Wasm handler for an event of this module.
-pub fn register_neoforge_player_event(
-    ctx: &Context,
-    handler: &Arc<WasmPluginEventHandler>,
-    priority: EventPriority,
-    blocking: bool,
-    event_type: EventType,
-) {
-    fn on<E: pumpkin_core::plugin::Payload + ToFromWasmEvent + Clone + 'static>(
-        ctx: &Context,
-        handler: &Arc<WasmPluginEventHandler>,
-        priority: EventPriority,
-        blocking: bool,
-    ) {
-        ctx.register_event::<E, _>(Arc::clone(handler), priority, blocking);
-    }
-
-    match event_type {
-        EventType::AnvilCraftEventPre => on::<AnvilCraftEventPre>(ctx, handler, priority, blocking),
-        EventType::AnvilCraftEventPost => {
-            on::<AnvilCraftEventPost>(ctx, handler, priority, blocking);
+impl CleanupEvent for TradeWithVillagerEventData {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        discard(state, &self.player);
+        discard(state, &self.villager);
+        discard(state, &self.offer.base_cost_a);
+        if let Some(cost) = &self.offer.cost_b {
+            discard(state, cost);
         }
-        EventType::ArrowNockEvent => on::<ArrowNockEvent>(ctx, handler, priority, blocking),
-        EventType::ArrowLooseEvent => on::<ArrowLooseEvent>(ctx, handler, priority, blocking),
-        EventType::CriticalHitEvent => on::<CriticalHitEvent>(ctx, handler, priority, blocking),
-        EventType::SweepAttackEvent => on::<SweepAttackEvent>(ctx, handler, priority, blocking),
-        EventType::PlayerEventBreakSpeed => {
-            on::<PlayerEventBreakSpeed>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventHarvestCheck => {
-            on::<PlayerEventHarvestCheck>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventNameFormat => {
-            on::<PlayerEventNameFormat>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventTabListNameFormat => {
-            on::<PlayerEventTabListNameFormat>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventStartTracking => {
-            on::<PlayerEventStartTracking>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventStopTracking => {
-            on::<PlayerEventStopTracking>(ctx, handler, priority, blocking);
-        }
-        EventType::AdvancementEventAdvancementProgressEvent => {
-            on::<AdvancementEventAdvancementProgressEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventClone => {
-            on::<PlayerEventClone>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventLoadFromFile => {
-            on::<PlayerEventLoadFromFile>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEventSaveToFile => {
-            on::<PlayerEventSaveToFile>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerFlyableFallEvent => {
-            on::<PlayerFlyableFallEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerXpEventPickupXp => {
-            on::<PlayerXpEventPickupXp>(ctx, handler, priority, blocking);
-        }
-        EventType::ItemEntityPickupEventPre => {
-            on::<ItemEntityPickupEventPre>(ctx, handler, priority, blocking);
-        }
-        EventType::ItemEntityPickupEventPost => {
-            on::<ItemEntityPickupEventPost>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerSwitchHotbarSlotEventPost => {
-            on::<PlayerSwitchHotbarSlotEventPost>(ctx, handler, priority, blocking);
-        }
-        EventType::TradeWithVillagerEvent => {
-            on::<TradeWithVillagerEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::ClientInformationUpdatedEvent => {
-            on::<ClientInformationUpdatedEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::PlayerEnchantItemEvent => {
-            on::<PlayerEnchantItemEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::GrindstoneEventOnTakeItem => {
-            on::<GrindstoneEventOnTakeItem>(ctx, handler, priority, blocking);
-        }
-        _ => tracing::error!(
-            "non-player NeoForge event should not be routed to register_neoforge_player_event"
-        ),
+        discard(state, &self.offer.output);
     }
 }

@@ -320,7 +320,7 @@ pub fn xp_orb_target(
     let Some(xp_orb) = live(&world, orb) else {
         return nearest();
     };
-    let mut event = XpOrbTargetingEvent::new(xp_orb, scan_distance);
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    let event = XpOrbTargetingEvent::new(xp_orb, scan_distance);
+    let event = server.plugin_manager.fire_blocking(&server, event);
     event.following_player.unwrap_or_else(nearest)
 }

@@ -170,7 +170,6 @@ impl ViewerCountListener for ShulkerBoxBlockEntity {
 
     fn on_container_close(&self, world: &Arc<World>, position: &BlockPos) {
         Self::play_sound(world, position, 0);
-        // TODO: this.world.emitGameEvent(player, GameEvent.CONTAINER_CLOSE, this.pos);
     }
 
     fn on_viewer_count_update(&self, world: &Arc<World>, position: &BlockPos, _old: u16, new: u16) {
@@ -294,6 +293,10 @@ impl Inventory for ShulkerBoxBlockEntity {
 
     fn on_close(&self) {
         self.viewers.close_container();
+    }
+
+    fn on_close_by(&self, closer: Option<i32>) {
+        self.viewers.close_container_by(closer);
     }
 
     fn mark_dirty(&self) {

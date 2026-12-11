@@ -18,10 +18,7 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_wasm_host_common::state::{FromResource, PluginHostState};
-use pumpkin_wasm_host_v0_2::{
-    events::{ToFromWasmEvent, cleanup_event},
-    pumpkin::plugin::event::Event,
-};
+use pumpkin_wasm_host_v0_2::events::{CleanupEvent, ToFromWasmEvent};
 use wasmtime::component::Resource;
 
 pub struct Guest<E, F> {
@@ -30,7 +27,11 @@ pub struct Guest<E, F> {
     _event: PhantomData<fn() -> E>,
 }
 
-impl<E, F> Guest<E, F> {
+impl<E, F> Guest<E, F>
+where
+    E: ToFromWasmEvent,
+    F: Fn(&mut E::Wit, &mut PluginHostState),
+{
     pub fn new(guest: F) -> Self {
         Self {
             state: Mutex::new(PluginHostState::new()),
@@ -43,13 +44,13 @@ impl<E, F> Guest<E, F> {
 impl<E, F> EventHandler<E> for Guest<E, F>
 where
     E: Payload + ToFromWasmEvent + Send + Sync + 'static,
-    F: Fn(&mut Event, &mut PluginHostState) + Send + Sync,
+    F: Fn(&mut E::Wit, &mut PluginHostState) + Send + Sync,
 {
     fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a E) -> BoxFuture<'a, ()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut wasm = event.to_wasm_event(&mut state);
         (self.edit)(&mut wasm, &mut state);
-        cleanup_event(&wasm, &mut state);
+        wasm.cleanup_event(&mut state);
         assert_released(&state);
         Box::pin(async {})
     }
@@ -82,7 +83,7 @@ fn assert_released(state: &PluginHostState) {
 pub fn plugin<E, F>(guest: F) -> PluginManager
 where
     E: Payload + ToFromWasmEvent + Send + Sync + 'static,
-    F: Fn(&mut Event, &mut PluginHostState) + Send + Sync + 'static,
+    F: Fn(&mut E::Wit, &mut PluginHostState) + Send + Sync + 'static,
 {
     let manager = PluginManager::new(Vec::new());
     manager.register_with::<E, _>(

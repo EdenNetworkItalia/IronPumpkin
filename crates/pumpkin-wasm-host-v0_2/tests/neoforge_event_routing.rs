@@ -1,7 +1,6 @@
-//! `register_neoforge_event`, `register_neoforge_living_event`, `register_neoforge_entity_event`
-//! and `register_neoforge_player_event` register a v0.2 handler for the native event that each
-//! `EventType` names, and for no other (#131, #136, #137, #138). This file is its own test binary,
-//! so no other test registers handlers on the shared server.
+//! A v0.2 handler that is registered for an `EventType` by name listens to the native event that
+//! the type names, and to no other (#131, #136, #137, #138). This file is its own test binary, so
+//! no other test registers handlers on the shared server.
 #![expect(clippy::expect_used, reason = "a test fails on the first setup error")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
@@ -10,7 +9,7 @@ mod support;
 use std::sync::Arc;
 
 use pumpkin_core::plugin::{
-    Context, EventPriority, Payload, PluginManager, PluginMetadata,
+    Context, DynEventHandler, EventPriority, Payload, PluginManager, PluginMetadata,
     enchantment::PlayerEnchantItemEvent,
     enchantment::{EnchantedBlockLootEvent, EnchantedEntityLootEvent, GetEnchantmentLevelEvent},
     inventory::{ItemAttributeModifierEvent, ItemStackedOnOtherEvent, PlayerBrewedPotionEvent},
@@ -20,7 +19,7 @@ use pumpkin_core::plugin::{
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
         CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
         LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PlayerTickEventPost,
         PlayerTickEventPre,
     },
@@ -67,21 +66,12 @@ use pumpkin_wasm_host_common::{
     state::PluginHostState,
 };
 use pumpkin_wasm_host_v0_2::{
-    events::{
-        WasmPluginEventHandler, neoforge::register_neoforge_event,
-        neoforge_entity::register_neoforge_entity_event,
-        neoforge_item::register_neoforge_item_event,
-        neoforge_living::register_neoforge_living_event,
-        neoforge_player::register_neoforge_player_event,
-        neoforge_server::register_neoforge_server_event,
-        neoforge_sound::register_neoforge_sound_event,
-    },
-    pumpkin::plugin::event::EventType,
+    context::event_type_to_name, events::WasmPluginEventHandler, pumpkin::plugin::event::EventType,
 };
 use wasmtime::{Config, Engine, Store};
 
 /// A v0.2 plugin with a store and no component: enough to register a handler.
-fn handler() -> Arc<WasmPluginEventHandler> {
+fn handler() -> Arc<dyn DynEventHandler> {
     let mut config = Config::new();
     config.wasm_component_model(true);
     config.wasm_component_model_async(true);
@@ -99,6 +89,10 @@ fn handler() -> Arc<WasmPluginEventHandler> {
     });
     Arc::new(WasmPluginEventHandler {
         handler_id: 0,
+        priority: EventPriority::Normal,
+        blocking: true,
+        source: "v0.2-routing-test".to_owned(),
+        item_hook_event: false,
         plugin: Arc::new(WasmPlugin {
             plugin_instance: Arc::new(()),
             api_version: PluginApiVersion::V0_2,
@@ -116,16 +110,14 @@ fn listens<E: Payload + 'static>(manager: &PluginManager) -> bool {
     manager.has_handlers::<E>()
 }
 
-/// A register function of a module of `NeoForge` events.
-type Register = fn(&Context, &Arc<WasmPluginEventHandler>, EventPriority, bool, EventType);
+/// Registers `handler` for `event_type` as the `register-event` import of the host does.
+fn register(context: &Context, handler: &Arc<dyn DynEventHandler>, event_type: EventType) {
+    context.register_event_dyn(event_type_to_name(event_type), handler);
+}
 
-/// Registers the event type of each case in turn with `register`, and checks after each one that
+/// Registers the event type of each case in turn, and checks after each one that
 /// exactly the events of the cases so far have a handler.
-fn assert_each_registers_its_own_event(
-    name: &str,
-    cases: &[(EventType, Listens)],
-    register: Register,
-) {
+fn assert_each_registers_its_own_event(name: &str, cases: &[(EventType, Listens)]) {
     let server = support::server();
     let context = create_context(
         server,
@@ -143,7 +135,7 @@ fn assert_each_registers_its_own_event(
     assert!(cases.iter().all(|(_, listens)| !listens(manager)));
 
     for (registered, (event_type, _)) in cases.iter().enumerate() {
-        register(&context, &handler, EventPriority::Normal, true, *event_type);
+        register(&context, &handler, *event_type);
         for (index, (other, listens)) in cases.iter().enumerate() {
             assert_eq!(
                 listens(manager),
@@ -156,22 +148,19 @@ fn assert_each_registers_its_own_event(
 
 #[test]
 fn each_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 19] = [
+    let cases: [(EventType, Listens); 20] = [
+        (EventType::UseItemOnBlock, listens::<UseItemOnBlockEvent>),
         (
-            EventType::UseItemOnBlockEvent,
-            listens::<UseItemOnBlockEvent>,
-        ),
-        (
-            EventType::BlockEventEntityPlaceEvent,
+            EventType::BlockEventEntityPlace,
             listens::<BlockEventEntityPlaceEvent>,
         ),
         (
-            EventType::BlockEventBlockToolModificationEvent,
+            EventType::BlockEventBlockToolModification,
             listens::<BlockEventBlockToolModificationEvent>,
         ),
         (EventType::CropGrowEventPost, listens::<CropGrowEventPost>),
         (
-            EventType::CreateFluidSourceEvent,
+            EventType::CreateFluidSource,
             listens::<CreateFluidSourceEvent>,
         ),
         (
@@ -184,17 +173,18 @@ fn each_event_type_registers_its_own_event() {
             listens::<ExplosionEventDetonate>,
         ),
         (
-            EventType::ExplosionKnockbackEvent,
+            EventType::ExplosionEventStart,
+            listens::<ExplosionEventStart>,
+        ),
+        (
+            EventType::ExplosionKnockback,
             listens::<ExplosionKnockbackEvent>,
         ),
         (
             EventType::ChunkWatchEventUnWatch,
             listens::<ChunkWatchEventUnWatch>,
         ),
-        (
-            EventType::GameRuleChangedEvent,
-            listens::<GameRuleChangedEvent>,
-        ),
+        (EventType::GameRuleChanged, listens::<GameRuleChangedEvent>),
         (
             EventType::LevelEventPotentialSpawns,
             listens::<LevelEventPotentialSpawns>,
@@ -216,11 +206,10 @@ fn each_event_type_registers_its_own_event() {
         (EventType::LevelTickEventPre, listens::<LevelTickEventPre>),
         (EventType::LevelTickEventPost, listens::<LevelTickEventPost>),
     ];
-    assert_each_registers_its_own_event("v0.2-routing-plugin", &cases, register_neoforge_event);
+    assert_each_registers_its_own_event("v0.2-routing-plugin", &cases);
 }
 
-/// The player, enchanting and grindstone events of #136 route through
-/// `register_neoforge_player_event` the same way.
+/// The player, enchanting and grindstone events of #136 route by name the same way.
 #[test]
 fn each_player_event_type_registers_its_own_event() {
     let cases: [(EventType, Listens); 25] = [
@@ -229,10 +218,10 @@ fn each_player_event_type_registers_its_own_event() {
             EventType::AnvilCraftEventPost,
             listens::<AnvilCraftEventPost>,
         ),
-        (EventType::ArrowNockEvent, listens::<ArrowNockEvent>),
-        (EventType::ArrowLooseEvent, listens::<ArrowLooseEvent>),
-        (EventType::CriticalHitEvent, listens::<CriticalHitEvent>),
-        (EventType::SweepAttackEvent, listens::<SweepAttackEvent>),
+        (EventType::ArrowNock, listens::<ArrowNockEvent>),
+        (EventType::ArrowLoose, listens::<ArrowLooseEvent>),
+        (EventType::CriticalHit, listens::<CriticalHitEvent>),
+        (EventType::SweepAttack, listens::<SweepAttackEvent>),
         (
             EventType::PlayerEventBreakSpeed,
             listens::<PlayerEventBreakSpeed>,
@@ -258,7 +247,7 @@ fn each_player_event_type_registers_its_own_event() {
             listens::<PlayerEventStopTracking>,
         ),
         (
-            EventType::AdvancementEventAdvancementProgressEvent,
+            EventType::AdvancementEventAdvancementProgress,
             listens::<AdvancementEventAdvancementProgressEvent>,
         ),
         (EventType::PlayerEventClone, listens::<PlayerEventClone>),
@@ -271,7 +260,7 @@ fn each_player_event_type_registers_its_own_event() {
             listens::<PlayerEventSaveToFile>,
         ),
         (
-            EventType::PlayerFlyableFallEvent,
+            EventType::PlayerFlyableFall,
             listens::<PlayerFlyableFallEvent>,
         ),
         (
@@ -291,15 +280,15 @@ fn each_player_event_type_registers_its_own_event() {
             listens::<PlayerSwitchHotbarSlotEventPost>,
         ),
         (
-            EventType::TradeWithVillagerEvent,
+            EventType::TradeWithVillager,
             listens::<TradeWithVillagerEvent>,
         ),
         (
-            EventType::ClientInformationUpdatedEvent,
+            EventType::ClientInformationUpdated,
             listens::<ClientInformationUpdatedEvent>,
         ),
         (
-            EventType::PlayerEnchantItemEvent,
+            EventType::PlayerEnchantItem,
             listens::<PlayerEnchantItemEvent>,
         ),
         (
@@ -307,11 +296,7 @@ fn each_player_event_type_registers_its_own_event() {
             listens::<GrindstoneEventOnTakeItem>,
         ),
     ];
-    assert_each_registers_its_own_event(
-        "v0.2-player-routing-plugin",
-        &cases,
-        register_neoforge_player_event,
-    );
+    assert_each_registers_its_own_event("v0.2-player-routing-plugin", &cases);
 }
 
 #[test]
@@ -337,34 +322,31 @@ fn each_living_event_type_registers_its_own_event() {
             EventType::LivingEntityUseItemEventStop,
             listens::<LivingEntityUseItemEventStop>,
         ),
+        (EventType::LivingKnockBack, listens::<LivingKnockBackEvent>),
+        (EventType::LivingFall, listens::<LivingFallEvent>),
+        (EventType::LivingDrown, listens::<LivingDrownEvent>),
         (
-            EventType::LivingKnockBackEvent,
-            listens::<LivingKnockBackEvent>,
-        ),
-        (EventType::LivingFallEvent, listens::<LivingFallEvent>),
-        (EventType::LivingDrownEvent, listens::<LivingDrownEvent>),
-        (
-            EventType::LivingExperienceDropEvent,
+            EventType::LivingExperienceDrop,
             listens::<LivingExperienceDropEvent>,
         ),
         (
-            EventType::LivingShieldBlockEvent,
+            EventType::LivingShieldBlock,
             listens::<LivingShieldBlockEvent>,
         ),
         (
-            EventType::LivingGetProjectileEvent,
+            EventType::LivingGetProjectile,
             listens::<LivingGetProjectileEvent>,
         ),
         (
-            EventType::LivingEventLivingJumpEvent,
+            EventType::LivingEventLivingJump,
             listens::<LivingEventLivingJumpEvent>,
         ),
         (
-            EventType::LivingEventLivingVisibilityEvent,
+            EventType::LivingEventLivingVisibility,
             listens::<LivingEventLivingVisibilityEvent>,
         ),
         (
-            EventType::LivingDestroyBlockEvent,
+            EventType::LivingDestroyBlock,
             listens::<LivingDestroyBlockEvent>,
         ),
         (
@@ -372,7 +354,7 @@ fn each_living_event_type_registers_its_own_event() {
             listens::<LivingConversionEventPost>,
         ),
         (
-            EventType::EffectParticleModificationEvent,
+            EventType::EffectParticleModification,
             listens::<EffectParticleModificationEvent>,
         ),
         (
@@ -380,22 +362,18 @@ fn each_living_event_type_registers_its_own_event() {
             listens::<MobEffectEventApplicable>,
         ),
         (
-            EventType::LivingEquipmentChangeEvent,
+            EventType::LivingEquipmentChange,
             listens::<LivingEquipmentChangeEvent>,
         ),
         (
-            EventType::CanContinueSleepingEvent,
+            EventType::CanContinueSleeping,
             listens::<CanContinueSleepingEvent>,
         ),
     ];
-    assert_each_registers_its_own_event(
-        "v0.2-living-routing-plugin",
-        &cases,
-        register_neoforge_living_event,
-    );
+    assert_each_registers_its_own_event("v0.2-living-routing-plugin", &cases);
 }
 
-/// The entity events of #138 route through `register_neoforge_entity_event` the same way.
+/// The entity events of #138 route by name the same way.
 #[test]
 fn each_entity_event_type_registers_its_own_event() {
     let server = support::server();
@@ -413,15 +391,15 @@ fn each_entity_event_type_registers_its_own_event() {
     let handler = handler();
     let cases: [(EventType, Listens); 13] = [
         (
-            EventType::EntityLeaveLevelEvent,
+            EventType::EntityLeaveLevel,
             listens::<EntityLeaveLevelEvent>,
         ),
         (
-            EventType::EntityMobGriefingEvent,
+            EventType::EntityMobGriefing,
             listens::<EntityMobGriefingEvent>,
         ),
         (
-            EventType::EntityStruckByLightningEvent,
+            EventType::EntityStruckByLightning,
             listens::<EntityStruckByLightningEvent>,
         ),
         (
@@ -429,11 +407,11 @@ fn each_entity_event_type_registers_its_own_event() {
             listens::<EntityTeleportEventSpreadPlayersCommand>,
         ),
         (
-            EventType::ProjectileImpactEvent,
+            EventType::ProjectileImpact,
             listens::<ProjectileImpactEvent>,
         ),
-        (EventType::EndermanAngerEvent, listens::<EndermanAngerEvent>),
-        (EventType::MobDespawnEvent, listens::<MobDespawnEvent>),
+        (EventType::EndermanAnger, listens::<EndermanAngerEvent>),
+        (EventType::MobDespawn, listens::<MobDespawnEvent>),
         (
             EventType::MobSpawnEventPositionCheck,
             listens::<MobSpawnEventPositionCheck>,
@@ -442,31 +420,22 @@ fn each_entity_event_type_registers_its_own_event() {
             EventType::MobSpawnEventSpawnPlacementCheck,
             listens::<MobSpawnEventSpawnPlacementCheck>,
         ),
-        (EventType::MobSplitEvent, listens::<MobSplitEvent>),
+        (EventType::MobSplit, listens::<MobSplitEvent>),
         (
-            EventType::SpawnClusterSizeEvent,
+            EventType::SpawnClusterSize,
             listens::<SpawnClusterSizeEvent>,
         ),
         (
-            EventType::EntityInvulnerabilityCheckEvent,
+            EventType::EntityInvulnerabilityCheck,
             listens::<EntityInvulnerabilityCheckEvent>,
         ),
-        (
-            EventType::XpOrbTargetingEvent,
-            listens::<XpOrbTargetingEvent>,
-        ),
+        (EventType::XpOrbTargeting, listens::<XpOrbTargetingEvent>),
     ];
     let manager = &server.plugin_manager;
     assert!(cases.iter().all(|(_, listens)| !listens(manager)));
 
     for (registered, (event_type, _)) in cases.iter().enumerate() {
-        register_neoforge_entity_event(
-            &context,
-            &handler,
-            EventPriority::Normal,
-            true,
-            *event_type,
-        );
+        register(&context, &handler, *event_type);
         for (index, (other, listens)) in cases.iter().enumerate() {
             assert_eq!(
                 listens(manager),
@@ -477,79 +446,66 @@ fn each_entity_event_type_registers_its_own_event() {
     }
 }
 
-/// The server, data pack and command events route through `register_neoforge_server_event` the
-/// same way.
+/// The server, data pack and command events route by name the same way.
 #[test]
 fn each_server_event_type_registers_its_own_event() {
     let cases: [(EventType, Listens); 7] = [
-        (EventType::CommandEvent, listens::<CommandEvent>),
+        (EventType::Command, listens::<CommandEvent>),
         (
-            EventType::PlayerNegotiationEvent,
+            EventType::PlayerNegotiation,
             listens::<PlayerNegotiationEvent>,
         ),
         (
-            EventType::PermissionsChangedEvent,
+            EventType::PermissionsChanged,
             listens::<PermissionsChangedEvent>,
         ),
         (
             EventType::TagsUpdatedEventServerDataLoad,
             listens::<TagsUpdatedEventServerDataLoad>,
         ),
+        (EventType::OnDatapackSync, listens::<OnDatapackSyncEvent>),
+        (EventType::LootTableLoad, listens::<LootTableLoadEvent>),
         (
-            EventType::OnDatapackSyncEvent,
-            listens::<OnDatapackSyncEvent>,
-        ),
-        (EventType::LootTableLoadEvent, listens::<LootTableLoadEvent>),
-        (
-            EventType::GameShuttingDownEvent,
+            EventType::GameShuttingDown,
             listens::<GameShuttingDownEvent>,
         ),
     ];
-    assert_each_registers_its_own_event(
-        "v0.2-server-routing-plugin",
-        &cases,
-        register_neoforge_server_event,
-    );
+    assert_each_registers_its_own_event("v0.2-server-routing-plugin", &cases);
 }
 
-/// The item, enchantment, loot level, slot stacking and brewing events route through
-/// `register_neoforge_item_event` the same way.
+/// The item, enchantment, loot level, slot stacking and brewing events route by name the same way.
 #[test]
 fn each_item_event_type_registers_its_own_event() {
     let cases: [(EventType, Listens); 6] = [
         (
-            EventType::ItemAttributeModifierEvent,
+            EventType::ItemAttributeModifier,
             listens::<ItemAttributeModifierEvent>,
         ),
         (
-            EventType::ItemStackedOnOtherEvent,
+            EventType::ItemStackedOnOther,
             listens::<ItemStackedOnOtherEvent>,
         ),
         (
-            EventType::GetEnchantmentLevelEvent,
+            EventType::GetEnchantmentLevel,
             listens::<GetEnchantmentLevelEvent>,
         ),
         (
-            EventType::EnchantedBlockLootEvent,
+            EventType::EnchantedBlockLoot,
             listens::<EnchantedBlockLootEvent>,
         ),
         (
-            EventType::EnchantedEntityLootEvent,
+            EventType::EnchantedEntityLoot,
             listens::<EnchantedEntityLootEvent>,
         ),
         (
-            EventType::PlayerBrewedPotionEvent,
+            EventType::PlayerBrewedPotion,
             listens::<PlayerBrewedPotionEvent>,
         ),
     ];
-    assert_each_registers_its_own_event(
-        "v0.2-item-routing-plugin",
-        &cases,
-        register_neoforge_item_event,
-    );
+    assert_each_registers_its_own_event("v0.2-item-routing-plugin", &cases);
 }
 
-/// The sound events route through `register_neoforge_sound_event` the same way.
+/// The sound events route by name the same way.
 #[test]
 fn each_sound_event_type_registers_its_own_event() {
     let cases: [(EventType, Listens); 2] = [
@@ -562,9 +518,5 @@ fn each_sound_event_type_registers_its_own_event() {
             listens::<PlayLevelSoundEventAtEntity>,
         ),
     ];
-    assert_each_registers_its_own_event(
-        "v0.2-sound-routing-plugin",
-        &cases,
-        register_neoforge_sound_event,
-    );
+    assert_each_registers_its_own_event("v0.2-sound-routing-plugin", &cases);
 }

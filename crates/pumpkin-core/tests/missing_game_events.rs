@@ -1,0 +1,993 @@
+//! The vanilla game events that Pumpkin did not emit (#220): entity death, hit ground, bounce,
+//! lightning strike, container close, eat and drink, mount and dismount, and the
+//! resonance of a sculk sensor. Each test records the events of a `GenericGameEvent` handler
+//! (what `VanillaGameEvent` delivers to a mod) at its own x position, with the key, the id of the
+//! cause and the affected block state. A test that needs an event at an exact position uses a
+//! whole-number x, so that the events of the blocks around it (at block centers) do not match.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails on the first missing value"
+)]
+
+mod support;
+
+use std::{
+    marker::PhantomData,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use pumpkin_core::{
+    block::blocks::redstone::sculk_sensor::SculkSensorBlock,
+    entity::passive::copper_golem::CopperGolemEntity,
+    entity::{EntityBase, r#type::from_type},
+    entity::{
+        ai::goal::{Goal, eat_grass::EatGrassGoal},
+        passive::{tamable::TamableAnimal, wolf::WolfEntity},
+    },
+    plugin::{
+        BoxFuture, EventHandler, EventPriority, Payload,
+        world::{GenericGameEvent, PlayLevelSoundEventAtPosition},
+    },
+    server::Server,
+    world::{World, sound::sound_holder_name},
+};
+use pumpkin_data::{
+    Block, BlockStateId, damage::DamageType, entity::EntityType, item::Item, item_stack::ItemStack,
+};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::{GameMode, Hand};
+use pumpkin_world::world::BlockFlags;
+
+struct Blocking<E, F>(F, PhantomData<fn() -> E>);
+
+impl<E, F> EventHandler<E> for Blocking<E, F>
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync,
+{
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut E,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+/// A game event as the handler sees it: the key, the id of the cause and the affected state.
+type Seen = (String, Option<i32>, Option<BlockStateId>);
+
+/// Records the game events at `x`, the position of the test.
+fn watch(x: f64) -> Arc<Mutex<Vec<Seen>>> {
+    let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+    let record = seen.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<GenericGameEvent, _>(
+            Arc::new(Blocking(
+                move |event: &mut GenericGameEvent| {
+                    if event.position().x == x {
+                        record.lock().unwrap().push((
+                            event.event_key().to_owned(),
+                            event
+                                .cause
+                                .as_ref()
+                                .map(|cause| cause.get_entity().entity_id),
+                            event.affected_state(),
+                        ));
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+    seen
+}
+
+fn taken(seen: &Mutex<Vec<Seen>>) -> Vec<Seen> {
+    std::mem::take(&mut *seen.lock().unwrap())
+}
+
+/// Loads the chunk of `pos` for the rest of the process and places `block` there.
+fn place(world: &Arc<World>, pos: BlockPos, block: &Block) {
+    let chunk = pos.chunk_position();
+    {
+        let mut loading = world.level.chunk_loading.lock().unwrap();
+        loading.add_force_ticket(chunk);
+        loading.send_change();
+    };
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+    assert_eq!(world.get_block(&pos).id, block.id);
+}
+
+/// Spawns `entity_type` at `position` in the shared world.
+fn spawn(
+    world: &Arc<World>,
+    entity_type: &'static EntityType,
+    position: Vector3<f64>,
+) -> Arc<dyn EntityBase> {
+    let entity = from_type(entity_type, position, world, uuid::Uuid::new_v4());
+    world.spawn_entity(entity.clone());
+    entity
+}
+
+/// `LightningBolt.tick` emits `lightning_strike` with the bolt as its cause, on the tick that
+/// plays the thunder (life 2), after the lightning rod and the copper.
+#[test]
+fn a_lightning_bolt_emits_lightning_strike() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_000.0;
+    place(&world, BlockPos::new(32_000, 99, 0), &Block::STONE);
+    let bolt = spawn(
+        &world,
+        &EntityType::LIGHTNING_BOLT,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let id = bolt.get_entity().entity_id;
+    let seen = watch(x);
+
+    bolt.tick(bolt.as_ref(), support::server());
+
+    assert_eq!(
+        taken(&seen),
+        [("lightning_strike".to_owned(), Some(id), None)]
+    );
+}
+
+/// A living entity that lands emits `hit_ground` with itself as the cause and the state of the
+/// block under it, as `Entity.checkFallDamage`.
+#[test]
+fn a_landing_entity_emits_hit_ground_with_the_state_below() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_100.0;
+    place(&world, BlockPos::new(32_100, 99, 0), &Block::STONE);
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let id = pig.get_entity().entity_id;
+    let living = pig.get_living_entity().unwrap();
+    let seen = watch(x);
+
+    living.fall(pig.as_ref(), -2.0, false);
+    assert!(
+        taken(&seen).is_empty(),
+        "a fall in the air is not a landing"
+    );
+    living.fall(pig.as_ref(), 0.0, true);
+
+    assert_eq!(
+        taken(&seen),
+        [(
+            "hit_ground".to_owned(),
+            Some(id),
+            Some(Block::STONE.default_state.id)
+        )]
+    );
+}
+
+/// An entity that a bouncing block throws back emits `bounce` with itself as the cause, and a
+/// fall slower than gravity does not.
+#[test]
+fn a_bouncing_entity_emits_bounce() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_200.0;
+    place(&world, BlockPos::new(32_200, 99, 0), &Block::SLIME_BLOCK);
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let id = pig.get_entity().entity_id;
+    let seen = watch(x);
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -1.0, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SLIME_BLOCK, pig.as_ref());
+    assert!(pig.get_entity().velocity.load().y > 0.0);
+    assert_eq!(taken(&seen), [("bounce".to_owned(), Some(id), None)]);
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -0.05, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SLIME_BLOCK, pig.as_ref());
+    assert!(
+        taken(&seen).is_empty(),
+        "a fall slower than gravity does not bounce"
+    );
+}
+
+/// The `entity_die` events of `seen`, with their cause.
+fn deaths(seen: &Mutex<Vec<Seen>>) -> Vec<Option<i32>> {
+    taken(seen)
+        .into_iter()
+        .filter(|(key, ..)| key == "entity_die")
+        .map(|(_, cause, _)| cause)
+        .collect()
+}
+
+/// A living entity that dies emits `entity_die` with itself as the cause (`LivingEntity.die`),
+/// and a player does too (`ServerPlayer.die`).
+#[test]
+fn a_dying_living_entity_emits_entity_die() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_300.0;
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let id = pig.get_entity().entity_id;
+    let seen = watch(x);
+
+    pig.damage(pig.as_ref(), f32::MAX, DamageType::GENERIC_KILL);
+    assert_eq!(deaths(&seen), [Some(id)]);
+
+    let x = 32_310.0;
+    let player = support::player("DieEmit");
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(x, 100.0, 0.5));
+    let id = player.living_entity.entity.entity_id;
+    let seen = watch(x);
+    player.kill();
+    assert_eq!(deaths(&seen), [Some(id)]);
+}
+
+/// `Entity.kill` of an entity that is not alive removes it, then emits `entity_die` with the
+/// removed entity as the cause. An armor stand killed by a player has the player as the cause
+/// (`ArmorStand.kill(level, attributedTo)`).
+#[test]
+fn a_killed_entity_that_is_not_alive_emits_entity_die() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_400.0;
+    let marker = spawn(&world, &EntityType::MARKER, Vector3::new(x, 100.0, 0.5));
+    let id = marker.get_entity().entity_id;
+    let seen = watch(x);
+    marker.kill(marker.as_ref());
+    assert!(world.get_entity_by_id(id).is_none());
+    assert_eq!(deaths(&seen), [Some(id)]);
+
+    let x = 32_410.0;
+    let stand = spawn(
+        &world,
+        &EntityType::ARMOR_STAND,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let player = support::player("StandBreaker");
+    let player_id = player.living_entity.entity.entity_id;
+    let seen = watch(x);
+    stand.damage_with_context(
+        stand.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        Some(player.as_ref()),
+        Some(player.as_ref()),
+    );
+    assert!(stand.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(player_id)]);
+}
+
+/// A container block whose last viewer closes emits `container_close` at the block center, with
+/// the viewer as the cause (`ContainerOpenersCounter.decrementOpeners`). The close shows on the
+/// tick of the block entity, as the sound of the close does.
+#[test]
+fn a_container_block_emits_container_close_with_the_viewer() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("ChestViewer");
+    let player_id = player.living_entity.entity.entity_id;
+
+    for (index, block) in [&Block::CHEST, &Block::BARREL, &Block::SHULKER_BOX]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 32_500 + 10 * index as i32;
+        let pos = BlockPos::new(x, 100, 0);
+        place(&world, pos, block);
+        let container = world.get_block_entity(&pos).unwrap();
+        let inventory = container.clone().get_inventory().unwrap();
+        let seen = watch(f64::from(x) + 0.5);
+
+        inventory.on_open();
+        container.tick(&world);
+        assert!(taken(&seen).is_empty(), "an open emits no close");
+        inventory.on_close_by(Some(player_id));
+        container.tick(&world);
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{}",
+            block.name
+        );
+    }
+}
+
+/// A shulker that closes emits `container_close` with itself as the cause (`Shulker.setRawPeekAmount`).
+#[test]
+fn a_shulker_that_closes_emits_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_600.0;
+    let shulker = spawn(&world, &EntityType::SHULKER, Vector3::new(x, 100.0, 0.5));
+    let id = shulker.get_entity().entity_id;
+    let shulker_entity = shulker
+        .cast_any()
+        .downcast_ref::<pumpkin_core::entity::mob::shulker::ShulkerEntity>()
+        .unwrap();
+    shulker_entity.set_raw_peek(100);
+    let seen = watch(x);
+
+    shulker_entity.set_raw_peek(0);
+
+    assert_eq!(
+        taken(&seen),
+        [("container_close".to_owned(), Some(id), None)]
+    );
+}
+
+/// A chest boat and a chest minecart emit `container_close` at the vehicle when a player closes
+/// their screen, with the player as the cause (`stopOpen`).
+#[test]
+fn a_chest_vehicle_emits_container_close_with_the_viewer() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("VehicleViewer");
+    let player_id = player.living_entity.entity.entity_id;
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 32_700.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 100.0, 2.0));
+        let seen = watch(x);
+
+        let opened = vehicle
+            .cast_any()
+            .downcast_ref::<pumpkin_core::entity::vehicle::boat::BoatEntity>()
+            .map_or_else(
+                || vehicle.interact(&player, &mut ItemStack::EMPTY.clone()),
+                |boat| boat.open_custom_inventory_screen(&player),
+            );
+        assert!(opened);
+        taken(&seen);
+        player.on_handled_screen_closed();
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{}",
+            entity_type.resource_name
+        );
+    }
+}
+
+/// A mob that finishes eating or drinking emits `eat` or `drink` with itself as the cause
+/// (`Consumable.onConsume`: `DRINK` for the drink animation, else `EAT`).
+#[test]
+fn a_consumed_item_emits_eat_or_drink() {
+    let _serial = support::serial();
+    let world = support::world();
+    place(&world, BlockPos::new(32_800, 99, 0), &Block::STONE);
+
+    for (index, (item, key)) in [(&Item::APPLE, "eat"), (&Item::POTION, "drink")]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 32_800.0 + 10.0 * index as f64;
+        let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+        let id = pig.get_entity().entity_id;
+        let living = pig.get_living_entity().unwrap();
+        living.set_active_hand(Hand::Right, ItemStack::new(1, item), 1);
+        let seen = watch(x);
+
+        pig.tick(pig.as_ref(), support::server());
+
+        let consumed: Vec<_> = taken(&seen)
+            .into_iter()
+            .filter(|(event, ..)| event == key)
+            .collect();
+        assert_eq!(consumed, [(key.to_owned(), Some(id), None)]);
+    }
+}
+
+/// A passenger that mounts a vehicle emits `entity_mount` at the vehicle, with the passenger as
+/// the cause (`startRiding`).
+#[test]
+fn a_rider_emits_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_900.0;
+    place(&world, BlockPos::new(32_900, 99, 0), &Block::STONE);
+    let boat = spawn(&world, &EntityType::OAK_BOAT, Vector3::new(x, 100.0, 0.5));
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let pig_id = pig.get_entity().entity_id;
+    let seen = watch(x);
+
+    boat.get_entity().add_passenger(boat.clone(), pig.clone());
+
+    assert_eq!(
+        taken(&seen),
+        [("entity_mount".to_owned(), Some(pig_id), None)]
+    );
+}
+
+/// A sculk sensor that activates with an amethyst block next to it emits `resonate_<frequency>`
+/// at the amethyst block, with the source entity and the state of the block, and plays the
+/// resonate sound with the pitch of the frequency (`SculkSensorBlock.tryResonateVibration`).
+#[test]
+fn an_activated_sculk_sensor_resonates_with_a_neighbouring_amethyst_block() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("Resonator");
+    let player_id = player.living_entity.entity.entity_id;
+    let x = 33_000;
+    let sensor = BlockPos::new(x, 100, 0);
+    let amethyst = BlockPos::new(x + 1, 100, 0);
+    place(&world, sensor, &Block::SCULK_SENSOR);
+    place(&world, amethyst, &Block::AMETHYST_BLOCK);
+    let seen = watch(f64::from(x) + 1.5);
+    let sounds = Arc::new(Mutex::new(Vec::new()));
+    let record = sounds.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<PlayLevelSoundEventAtPosition, _>(
+            Arc::new(Blocking(
+                move |event: &mut PlayLevelSoundEventAtPosition| {
+                    if event.position.x == f64::from(x) + 1.5 {
+                        record.lock().unwrap().push((
+                            sound_holder_name(event.sound.as_ref().unwrap()),
+                            event.original_pitch,
+                        ));
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+
+    SculkSensorBlock::trigger(
+        &world,
+        &sensor,
+        &Block::SCULK_SENSOR,
+        9,
+        7,
+        Some(&player.living_entity.entity),
+    );
+
+    assert_eq!(
+        taken(&seen),
+        [(
+            "resonate_7".to_owned(),
+            Some(player_id),
+            Some(Block::AMETHYST_BLOCK.default_state.id)
+        )]
+    );
+    // `RESONANCE_PITCH_BEND[7]`: note 10 of the tone map, 2^((10 - 12) / 12).
+    assert_eq!(
+        *sounds.lock().unwrap(),
+        [("block.amethyst_block.resonate".to_owned(), 0.890_898_7)]
+    );
+}
+
+/// Vanilla `Spider.finalizeSpawn` mounts the skeleton with `startRiding(this, false, false)`:
+/// `sendEventAndTriggers` is false, so a jockey that spawns emits no `entity_mount`.
+#[test]
+fn a_spawned_jockey_emits_no_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_100.0;
+    place(&world, BlockPos::new(34_100, 99, 0), &Block::STONE);
+    let spider = from_type(
+        &EntityType::SPIDER,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let skeleton = from_type(
+        &EntityType::SKELETON,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    spider
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .add_pending_rider(skeleton.clone());
+    let seen = watch(x);
+
+    world.spawn_entity(spider.clone());
+    assert!(skeleton.get_entity().has_vehicle(), "the jockey mounted");
+
+    assert!(taken(&seen).is_empty());
+}
+
+/// `SkeletonTrapGoal` mounts the skeleton of the other horses with `startRiding(horse)`, which
+/// sends the event.
+#[test]
+fn a_rider_that_vanilla_mounts_with_the_event_emits_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_150.0;
+    place(&world, BlockPos::new(34_150, 99, 0), &Block::STONE);
+    let horse = from_type(
+        &EntityType::SKELETON_HORSE,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let skeleton = from_type(
+        &EntityType::SKELETON,
+        Vector3::new(x, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let skeleton_id = skeleton.get_entity().entity_id;
+    horse
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .add_pending_rider_with_event(skeleton.clone());
+    let seen = watch(x);
+
+    world.spawn_entity(horse.clone());
+
+    assert_eq!(
+        taken(&seen),
+        [("entity_mount".to_owned(), Some(skeleton_id), None)]
+    );
+}
+
+/// `startRiding(vehicle, false, false)`, as a raid rider and the restored vehicle of a login,
+/// emits no `entity_mount`.
+#[test]
+fn a_mount_without_the_event_flag_emits_no_entity_mount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_160.0;
+    place(&world, BlockPos::new(34_160, 99, 0), &Block::STONE);
+    let boat = spawn(&world, &EntityType::OAK_BOAT, Vector3::new(x, 100.0, 0.5));
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let seen = watch(x);
+
+    assert!(
+        boat.get_entity()
+            .add_passenger_without_event(boat.clone(), pig.clone())
+    );
+
+    assert!(pig.get_entity().has_vehicle());
+    assert!(taken(&seen).is_empty());
+}
+
+/// Vanilla `Entity.checkFallDamage` emits `hit_ground` for every entity that lands with a fall
+/// distance, a primed TNT included, once per landing.
+#[test]
+fn a_landing_entity_that_is_not_alive_emits_hit_ground() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_200.0;
+    place(&world, BlockPos::new(34_200, 99, 0), &Block::STONE);
+    let tnt = spawn(&world, &EntityType::TNT, Vector3::new(x, 100.0, 0.5));
+    assert!(tnt.get_living_entity().is_none());
+    let id = tnt.get_entity().entity_id;
+    let seen = watch(x);
+
+    tnt.check_fall_damage(tnt.as_ref(), -2.0, false);
+    assert!(
+        taken(&seen).is_empty(),
+        "a fall in the air is not a landing"
+    );
+    tnt.check_fall_damage(tnt.as_ref(), 0.0, true);
+    assert_eq!(
+        taken(&seen),
+        [(
+            "hit_ground".to_owned(),
+            Some(id),
+            Some(Block::STONE.default_state.id)
+        )]
+    );
+
+    tnt.check_fall_damage(tnt.as_ref(), 0.0, true);
+    assert!(taken(&seen).is_empty(), "no fall distance, no landing");
+}
+
+/// A viewer that closes through `Inventory::on_close` names no cause, and does not inherit the
+/// cause of an earlier viewer (vanilla `decrementOpeners(entity)` names the entity that closes
+/// last).
+#[test]
+fn a_close_without_a_cause_does_not_inherit_the_earlier_closer() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("StaleCloser");
+    let player_id = player.living_entity.entity.entity_id;
+    let x = 34_300;
+    let pos = BlockPos::new(x, 100, 0);
+    place(&world, pos, &Block::CHEST);
+    let container = world.get_block_entity(&pos).unwrap();
+    let inventory = container.clone().get_inventory().unwrap();
+    let seen = watch(f64::from(x) + 0.5);
+
+    inventory.on_open();
+    inventory.on_open();
+    container.tick(&world);
+    inventory.on_close_by(Some(player_id));
+    container.tick(&world);
+    assert!(
+        taken(&seen).is_empty(),
+        "a viewer is still open, so nothing closed"
+    );
+    inventory.on_close();
+    container.tick(&world);
+
+    assert_eq!(
+        taken(&seen),
+        [("container_close".to_owned(), None, None)],
+        "the last viewer names the cause, and a close without one has none"
+    );
+}
+
+/// The copper golem closes a chest with the golem as the cause (`CopperGolemAi` ->
+/// `ChestBlockEntity.stopOpen(golem)`), also after a player closed the chest before.
+#[test]
+fn a_copper_golem_that_closes_a_chest_is_the_cause_of_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("GolemChestViewer");
+    let player_id = player.living_entity.entity.entity_id;
+    let x = 34_350;
+    let pos = BlockPos::new(x, 100, 0);
+    place(&world, pos, &Block::CHEST);
+    let container = world.get_block_entity(&pos).unwrap();
+    let inventory = container.clone().get_inventory().unwrap();
+    let golem = spawn(
+        &world,
+        &EntityType::COPPER_GOLEM,
+        Vector3::new(f64::from(x) + 6.0, 100.0, 0.5),
+    );
+    let golem_id = golem.get_entity().entity_id;
+    let golem_entity = golem
+        .cast_any()
+        .downcast_ref::<CopperGolemEntity>()
+        .unwrap();
+    let seen = watch(f64::from(x) + 0.5);
+
+    inventory.on_open();
+    golem_entity.open_chest(pos, inventory.clone());
+    container.tick(&world);
+    inventory.on_close_by(Some(player_id));
+    container.tick(&world);
+    golem_entity.close_opened_chest();
+    container.tick(&world);
+
+    assert_eq!(
+        taken(&seen),
+        [("container_close".to_owned(), Some(golem_id), None)]
+    );
+}
+
+/// The item entities within three blocks of `x`.
+fn items_near(world: &World, x: f64) -> usize {
+    world
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| {
+            entity.get_entity().entity_type == &EntityType::ITEM
+                && (entity.get_entity().pos.load().x - x).abs() < 3.0
+        })
+        .count()
+}
+
+/// The number of item entities near `x` each time `entity_die` fires at `x`.
+fn items_when_it_dies(x: f64) -> Arc<Mutex<Vec<usize>>> {
+    let counts: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let record = counts.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<GenericGameEvent, _>(
+            Arc::new(Blocking(
+                move |event: &mut GenericGameEvent| {
+                    if event.event_key() == "entity_die" && event.position().x == x {
+                        record.lock().unwrap().push(items_near(&event.world, x));
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+    counts
+}
+
+/// `ArmorStand.hurtServer` kills with `source.getEntity()`, the causing entity. A direct entity
+/// without an owner (an arrow nobody shot) leaves it null, so the cause is the stand itself.
+#[test]
+fn an_armor_stand_killed_by_an_ownerless_direct_entity_is_its_own_cause() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_400.0;
+    let stand = spawn(
+        &world,
+        &EntityType::ARMOR_STAND,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let stand_id = stand.get_entity().entity_id;
+    let arrow = spawn(
+        &world,
+        &EntityType::ARROW,
+        Vector3::new(x + 5.0, 100.0, 0.5),
+    );
+    let seen = watch(x);
+
+    stand.damage_with_context(
+        stand.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        Some(arrow.as_ref()),
+        None,
+    );
+    assert!(stand.get_entity().is_removed());
+
+    assert_eq!(deaths(&seen), [Some(stand_id)]);
+}
+
+/// `BlockAttachedEntity.hurtServer` kills with `source.getEntity()` (the causing entity only),
+/// and `kill` emits `entity_die` before `dropItem`: the item frame and the painting have no item
+/// entity yet when the event fires.
+#[test]
+fn a_block_attached_entity_emits_entity_die_with_its_own_cause_before_its_drop() {
+    let _serial = support::serial();
+    let world = support::world();
+    for (index, entity_type) in [&EntityType::ITEM_FRAME, &EntityType::PAINTING]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 34_450.0 + 20.0 * index as f64;
+        place(&world, BlockPos::new(x as i32, 99, 0), &Block::STONE);
+        let entity = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        let id = entity.get_entity().entity_id;
+        let arrow = spawn(
+            &world,
+            &EntityType::ARROW,
+            Vector3::new(x + 8.0, 100.0, 0.5),
+        );
+        let seen = watch(x);
+        let items = items_when_it_dies(x);
+
+        entity.damage_with_context(
+            entity.as_ref(),
+            1.0,
+            DamageType::GENERIC_KILL,
+            None,
+            Some(arrow.as_ref()),
+            None,
+        );
+        assert!(entity.get_entity().is_removed());
+
+        let name = entity_type.resource_name;
+        assert_eq!(
+            deaths(&seen),
+            [Some(id)],
+            "{name}: an arrow without an owner is no cause"
+        );
+        assert_eq!(
+            *items.lock().unwrap(),
+            [0],
+            "{name}: the event precedes the drop"
+        );
+        assert!(items_near(&world, x) > 0, "{name}: the drop followed");
+    }
+}
+
+/// `Entity.kill` of a minecart (`VehicleEntity.destroy`): the cause is the minecart, also after
+/// its removal.
+#[test]
+fn a_killed_vehicle_is_the_cause_of_entity_die() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_500.0;
+    let cart = spawn(&world, &EntityType::MINECART, Vector3::new(x, 100.0, 0.5));
+    let id = cart.get_entity().entity_id;
+    let seen = watch(x);
+
+    cart.kill(cart.as_ref());
+    assert!(cart.get_entity().is_removed());
+
+    assert_eq!(deaths(&seen), [Some(id)]);
+}
+
+/// A leash knot that an attacker breaks emits `entity_die` with the attacker as the cause
+/// (`BlockAttachedEntity.kill(level, source.getEntity())`), else with the knot itself.
+#[test]
+fn a_broken_leash_knot_emits_entity_die_with_the_attacker_or_itself() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("KnotBreaker");
+    let player_id = player.living_entity.entity.entity_id;
+
+    let x = 34_550.0;
+    let knot = spawn(&world, &EntityType::LEASH_KNOT, Vector3::new(x, 100.0, 0.5));
+    let seen = watch(x);
+    knot.damage_with_context(
+        knot.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        Some(player.as_ref()),
+        Some(player.as_ref()),
+    );
+    assert!(knot.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(player_id)]);
+
+    let x = 34_560.0;
+    let knot = spawn(&world, &EntityType::LEASH_KNOT, Vector3::new(x, 100.0, 0.5));
+    let knot_id = knot.get_entity().entity_id;
+    let seen = watch(x);
+    knot.damage_with_context(
+        knot.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        None,
+        None,
+    );
+    assert!(knot.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(knot_id)]);
+}
+
+/// A sheep that eats grass emits `eat` with itself as the cause (`EatBlockGoal` -> `Mob.ate`).
+#[test]
+fn a_sheep_that_eats_grass_emits_eat() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_900.0;
+    place(&world, BlockPos::new(34_900, 99, 0), &Block::GRASS_BLOCK);
+    let sheep = spawn(&world, &EntityType::SHEEP, Vector3::new(x, 100.0, 0.5));
+    let id = sheep.get_entity().entity_id;
+    let mob = sheep.get_mob().unwrap();
+    let seen = watch(x);
+
+    let mut goal = EatGrassGoal::default();
+    goal.start(mob);
+    for _ in 0..60 {
+        goal.tick(mob);
+    }
+
+    let eaten: Vec<_> = taken(&seen)
+        .into_iter()
+        .filter(|(event, ..)| event == "eat")
+        .collect();
+    assert_eq!(eaten, [("eat".to_owned(), Some(id), None)]);
+}
+
+/// `NeoForge` adds `EAT` to `TamableAnimal.feed`.
+#[test]
+fn feeding_a_tameable_animal_emits_eat() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_950.0;
+    let wolf = spawn(&world, &EntityType::WOLF, Vector3::new(x, 100.0, 0.5));
+    let id = wolf.get_entity().entity_id;
+    let player = support::player("WolfFeeder");
+    let wolf_entity = wolf.cast_any().downcast_ref::<WolfEntity>().unwrap();
+    let seen = watch(x);
+
+    wolf_entity.feed(&player, &mut ItemStack::new(1, &Item::BEEF), 1.0, 1.0);
+
+    let eaten: Vec<_> = taken(&seen)
+        .into_iter()
+        .filter(|(event, ..)| event == "eat")
+        .collect();
+    assert_eq!(eaten, [("eat".to_owned(), Some(id), None)]);
+}
+
+/// A spectator that closes a chest vehicle emits `container_close` too: `MinecartChest.stopOpen`
+/// and `AbstractChestBoat.stopOpen` have no spectator check.
+#[test]
+fn a_spectator_that_closes_a_chest_vehicle_emits_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("SpectatorViewer");
+    let player_id = player.living_entity.entity.entity_id;
+    player.gamemode.store(GameMode::Spectator);
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 35_100.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 100.0, 2.0));
+        let seen = watch(x);
+
+        let opened = vehicle
+            .cast_any()
+            .downcast_ref::<pumpkin_core::entity::vehicle::boat::BoatEntity>()
+            .map_or_else(
+                || vehicle.interact(&player, &mut ItemStack::EMPTY.clone()),
+                |boat| boat.open_custom_inventory_screen(&player),
+            );
+        assert!(opened, "{}", entity_type.resource_name);
+        taken(&seen);
+        player.on_handled_screen_closed();
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{}",
+            entity_type.resource_name
+        );
+    }
+}
+
+/// A player emits `entity_die` before every other event of its death (`ServerPlayer.die`).
+#[test]
+fn a_dying_player_emits_entity_die_first() {
+    let _serial = support::serial();
+    let x = 35_200.0;
+    let player = support::player("DieFirst");
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(x, 100.0, 0.5));
+    let seen = watch(x);
+
+    player.kill();
+
+    let keys: Vec<String> = taken(&seen).into_iter().map(|(key, ..)| key).collect();
+    assert_eq!(
+        keys.first().map(String::as_str),
+        Some("entity_die"),
+        "{keys:?}"
+    );
+}
+
+/// A passenger that leaves a vehicle emits `entity_dismount` at the vehicle with the passenger as
+/// the cause (`removeVehicle`). The mount of the setup posts no event, so the test does not
+/// depend on the mount check.
+#[test]
+fn a_rider_that_leaves_emits_entity_dismount() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_950.0;
+    place(&world, BlockPos::new(32_950, 99, 0), &Block::STONE);
+    let boat = spawn(&world, &EntityType::OAK_BOAT, Vector3::new(x, 100.0, 0.5));
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let pig_id = pig.get_entity().entity_id;
+    assert!(
+        boat.get_entity()
+            .add_passenger_without_event(boat.clone(), pig.clone())
+    );
+    let seen = watch(x);
+
+    boat.get_entity().remove_passenger(pig_id);
+
+    assert_eq!(
+        taken(&seen),
+        [("entity_dismount".to_owned(), Some(pig_id), None)]
+    );
+}

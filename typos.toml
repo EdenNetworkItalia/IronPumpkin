@@ -18,16 +18,18 @@ shs = "shs"
 # Vanilla method names
 areMergable = "areMergable"
 isMergable = "isMergable"
-# NeoForge method name of `GetEnchantmentLevelEvent`
-isTargetting = "isTargetting"
-is_targetting = "is_targetting"
 noCollission = "noCollission"
 # Vanilla class name (`net.minecraft.world.entity.player.ChatVisiblity`)
 ChatVisiblity = "ChatVisiblity"
+# NeoForge method name (`GetEnchantmentLevelEvent.isTargetting`)
+isTargetting = "isTargetting"
+is_targetting = "is_targetting"
 # Mod ids and jar names of the FTB StoneBlock 4 pack (modpack-usage.md)
 aci = "aci"
 compatability = "compatability"
 projecte = "projecte"
 Registrate = "Registrate"
 d1308ded19 = "d1308ded19"
+# Generated identifier for vanilla's `commands.test.error.non_existant_test` key.
+COMMANDS_TEST_ERROR_NON_EXISTANT_TEST = "COMMANDS_TEST_ERROR_NON_EXISTANT_TEST"
 combineWithNeigbour = "combineWithNeigbour"

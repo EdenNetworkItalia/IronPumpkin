@@ -192,6 +192,11 @@ impl CommandExecutor for EntityReplaceExecutor {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .put(&eq, item_stack.clone());
                     modified_count += 1;
+                } else if target
+                    .get_mob()
+                    .is_some_and(|mob| mob.set_inventory_slot(mojang_slot, item_stack.clone()))
+                {
+                    modified_count += 1;
                 }
             }
         }

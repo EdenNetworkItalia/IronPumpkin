@@ -1,8 +1,9 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_hopper};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
@@ -15,12 +16,17 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, player::Player};
+use crate::world::{World, game_event::GameEventContext};
 
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
     drops_claimed: AtomicBool,
+    /// The world and the id of the vehicle whose `container_close` game event a close emits, set
+    /// by a chest vehicle when a player opens it (`MinecartChest.stopOpen`,
+    /// `AbstractChestBoat.stopOpen`).
+    close_event: Mutex<Option<(Weak<World>, i32)>>,
 }
 
 impl MinecartInventory {
@@ -30,6 +36,7 @@ impl MinecartInventory {
             size,
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
+            close_event: Mutex::new(None),
         }
     }
 
@@ -61,9 +68,12 @@ impl MinecartInventory {
             *guard = loot_table;
         }
 
-        if !has_loot_table && let Ok(mut items) = self.items.try_write() {
+        // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
+        if let Ok(mut items) = self.items.try_write() {
             items.fill_with(|| ItemStack::EMPTY.clone());
-            self.read_data(nbt, &mut items);
+            if !has_loot_table {
+                self.read_data(nbt, &mut items);
+            }
         }
     }
 
@@ -88,6 +98,21 @@ impl MinecartInventory {
             }
             nbt.put("Items", pumpkin_nbt::tag::NbtTag::List(list));
         }
+    }
+
+    /// Vanilla `AbstractContainerMenu.getRedstoneSignalFromContainer`.
+    /// Over-stacked slots can push it past 15, as in vanilla.
+    pub fn redstone_signal(&self) -> i32 {
+        let items = self.read_items();
+        let fill: f32 = items
+            .iter()
+            .filter(|stack| !stack.is_empty())
+            .map(|stack| f32::from(stack.item_count) / f32::from(stack.get_max_stack_size()))
+            .sum();
+        if fill <= 0.0 {
+            return 0;
+        }
+        (fill / self.size as f32 * 14.0).floor() as i32 + 1
     }
 
     pub fn has_loot_table(&self) -> bool {
@@ -116,6 +141,32 @@ impl MinecartInventory {
 
         let inventory: Arc<dyn Inventory> = self.clone();
         crate::world::loot::fill_chest_inventory_handle(&inventory, &table, seed, params);
+    }
+
+    /// `MinecartChest.stopOpen`: `container_close` at the vehicle, caused by the closing entity.
+    fn emit_container_close(&self, closer: Option<i32>) {
+        let Some((world, vehicle_id)) = self
+            .close_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        else {
+            return;
+        };
+        let Some(world) = world.upgrade() else {
+            return;
+        };
+        let (Some(vehicle), closer) = (
+            world.get_entity_by_id(vehicle_id),
+            closer.and_then(|id| world.get_entity_by_id(id)),
+        ) else {
+            return;
+        };
+        world.emit_game_event_with_context(
+            GameEvent::ContainerClose.name(),
+            vehicle.get_entity().pos.load(),
+            &GameEventContext::of_entity(closer.as_deref()),
+        );
     }
 }
 
@@ -157,6 +208,14 @@ impl Inventory for MinecartInventory {
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
         pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+    }
+
+    fn on_close_by(&self, closer: Option<i32>) {
+        self.emit_container_close(closer);
+    }
+
+    fn on_spectator_close(&self, closer: Option<i32>) {
+        self.emit_container_close(closer);
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -225,7 +284,7 @@ pub fn open(
         });
     }
 
-    player
+    let opened = player
         .open_handled_screen(
             &MinecartScreenFactory {
                 inventory: inventory.clone(),
@@ -234,51 +293,33 @@ pub fn open(
             },
             None,
         )
-        .is_some()
+        .is_some();
+    // Set once the screen is open, so that a cancelled open closes without an event.
+    if opened && !hopper {
+        *inventory
+            .close_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((Arc::downgrade(&entity.world.load_full()), entity.entity_id));
+    }
+    opened
 }
 
-pub(super) fn velocity(
+/// Vanilla `AbstractMinecartContainer.applyNaturalSlowdown`: fuller carts roll further.
+pub(super) fn slowdown(
     entity: &Entity,
     inventory: &MinecartInventory,
     velocity: Vector3<f64>,
 ) -> Vector3<f64> {
-    let has_loot = inventory
-        .loot_table
-        .try_lock()
-        .is_ok_and(|guard| guard.is_some());
-    let signal = if has_loot {
-        0
-    } else if let Ok(items) = inventory.items.try_read() {
-        let mut total_fill = 0.0;
-        let mut has_items = false;
-        for stack in items.iter() {
-            if !stack.is_empty() {
-                let max_count = stack.get_max_stack_size();
-                total_fill += f64::from(stack.item_count) / f64::from(max_count);
-                has_items = true;
-            }
-        }
-        if has_items {
-            let factor = total_fill / inventory.size as f64;
-            (factor * 14.0).floor() as u8 + 1
-        } else {
-            0
-        }
-    } else {
-        0
-    };
-    let mut friction = if has_loot {
-        0.98
-    } else {
-        0.98 + f64::from(15 - signal) * 0.001
-    };
-    if entity
-        .touching_water
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        friction *= 0.95;
+    let mut keep = 0.98f32;
+    if !inventory.has_loot_table() {
+        keep += (15 - inventory.redstone_signal()) as f32 * 0.001;
     }
-    velocity.multiply(friction, 0.0, friction)
+    if entity.is_in_water() {
+        keep *= 0.95;
+    }
+    let keep = f64::from(keep);
+    velocity.multiply(keep, 0.0, keep)
 }
 
 #[cfg(test)]

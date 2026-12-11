@@ -293,12 +293,12 @@ fn forced_critical_hit_keeps_the_sprint_knockback_and_the_mace_smash() {
         .entity
         .on_ground
         .store(false, Ordering::Relaxed);
-    macer.living_entity.fall_distance.store(8.0);
+    macer.living_entity.entity.fall_distance.store(8.0);
     let before = health(&smashed);
     attack(&macer, &smashed);
     let dealt = before - health(&smashed);
     assert!(dealt >= 12.0, "{before} -> {}", health(&smashed));
-    assert!(macer.living_entity.fall_distance.load().abs() < 1e-6);
+    assert!(macer.living_entity.entity.fall_distance.load().abs() < 1e-6);
 }
 
 #[test]
@@ -686,7 +686,7 @@ fn left_click_block_fires_at_the_dig_start() {
                 format!(
                     "{:?} {:?} {:?} {}",
                     event.left_click_action.unwrap(),
-                    event.face.unwrap(),
+                    event.clicked_face.unwrap(),
                     event.hand,
                     event.clicked_pos.unwrap()
                 ),
@@ -840,7 +840,7 @@ fn right_click_block_and_use_item_on_block_fire_each_phase() {
                 format!(
                     "click {:?} {:?} {} {} {} {} {}",
                     event.hand,
-                    event.face.unwrap(),
+                    event.clicked_face.unwrap(),
                     event.item_stack().item.registry_key,
                     event.clicked_pos.unwrap(),
                     hit.x,
@@ -1704,21 +1704,27 @@ fn one_event_per_fire_site_player_flyable_fall_event() {
     assert!((health(&player) - before).abs() < f32::EPSILON);
 }
 
-/// A screen that opens nothing: `Player::open_handled_screen` fires the open event first.
-struct NoScreen;
+/// A single chest screen. `PlayerContainerEvent.Open` fires only for a menu that opens.
+struct ChestScreen;
 
-impl ScreenHandlerFactory for NoScreen {
+impl ScreenHandlerFactory for ChestScreen {
     fn create_screen_handler(
         &self,
-        _sync_id: u8,
-        _player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
-        _player: &dyn InventoryPlayer,
+        sync_id: u8,
+        player_inventory: &Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
+        player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        None
+        let handler = pumpkin_inventory::generic_container_screen_handler::create_generic_9x3(
+            sync_id,
+            player_inventory,
+            Arc::new(SimpleInventory::new(27)),
+            player,
+        );
+        Some(Arc::new(std::sync::Mutex::new(handler)))
     }
 
     fn get_display_name(&self) -> TextComponent {
-        TextComponent::text("none")
+        TextComponent::text("chest")
     }
 }
 
@@ -1761,7 +1767,7 @@ fn handler_on_a_parent_player_container_event() {
     assert!(manager.has_handlers::<InventoryOpenEvent>());
     assert!(manager.has_handlers::<InventoryCloseEvent>());
 
-    let _ = player.open_handled_screen(&NoScreen, None);
+    let _ = player.open_handled_screen(&ChestScreen, None);
     player.close_handled_screen();
 
     assert_eq!(

@@ -99,6 +99,11 @@ impl Inventory for DoubleInventory {
         self.second.on_close();
     }
 
+    fn on_close_by(&self, closer: Option<i32>) {
+        self.first.on_close_by(closer);
+        self.second.on_close_by(closer);
+    }
+
     fn get_max_count_per_stack(&self) -> u8 {
         self.first.get_max_count_per_stack()
     }

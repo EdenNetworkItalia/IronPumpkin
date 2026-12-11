@@ -418,7 +418,7 @@ fn collision_for_the_context_of_an_entity(world: &Arc<World>) {
         Vector3::new(104.5, 100.5, 104.5),
         &EntityType::ZOMBIE,
     ));
-    falling.fall_distance.store(3.0);
+    falling.entity.fall_distance.store(3.0);
     let inside = around(&snow, [0.2, 0.1, 0.2], [0.8, 0.8, 0.8]);
     // The empty context sees no collision shape; a falling zombie lands on 0.9.
     assert!(world.is_space_empty(inside));

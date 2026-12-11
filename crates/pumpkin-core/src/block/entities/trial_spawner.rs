@@ -1134,10 +1134,10 @@ impl TrialSpawner {
 
             if !crate::entity::r#type::check_spawn_rules(
                 entity_type,
-                world,
-                crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,
+                world.as_ref(),
                 &BlockPos::floored_v(spawn_pos),
                 world.is_thundering(),
+                crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,
             ) {
                 continue;
             }
@@ -1198,7 +1198,7 @@ impl TrialSpawner {
                 spawner_pos,
             );
         if let Some(server) = world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
             return None;

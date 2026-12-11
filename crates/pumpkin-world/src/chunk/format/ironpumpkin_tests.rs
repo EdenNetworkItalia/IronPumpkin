@@ -326,6 +326,7 @@ fn chunk_and_entity_writers_declare_the_26_3_data_version() {
         z: 0,
         data: std::sync::Mutex::new(vec![enderman]),
         live: AtomicBool::new(false),
+        activation: std::sync::atomic::AtomicU64::new(0),
         dirty: AtomicBool::new(false),
     }
     .to_bytes()

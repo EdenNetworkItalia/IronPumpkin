@@ -4,9 +4,8 @@ use std::{net::IpAddr, net::SocketAddr};
 use thiserror::Error;
 use tracing::warn;
 
-use crate::net::{GameProfile, management::auth::is_valid_secret};
+use crate::net::{GameProfile, management::auth::is_valid_secret, offline_uuid};
 use pumpkin_protocol::Property;
-use pumpkin_util::uuid::offline_player_uuid;
 
 /// The property name the `BungeeGuard` plugin uses to forward its shared
 /// secret inside the profile properties.
@@ -66,7 +65,7 @@ pub fn bungeecord_login(
         Some(uuid_str) if !uuid_str.is_empty() => uuid_str
             .parse()
             .map_err(|_| BungeeCordError::FailedParseUUID)?,
-        _ => offline_player_uuid(&name),
+        _ => offline_uuid(&name),
     };
 
     let mut properties: Vec<Property> = match parts.next() {
