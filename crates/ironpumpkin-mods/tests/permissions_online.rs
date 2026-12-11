@@ -117,3 +117,37 @@ fn a_denial_of_the_permission_check_event_wins_over_a_granting_attachment() {
     assert!(!player.has_permission(server, "denymod:denied"));
     assert_eq!(api.get_permission(&player, &node, &[]), Ok(false));
 }
+
+/// The same denial for a node whose default resolver grants: the denial still wins, because the
+/// resolver is the last fallback.
+#[test]
+fn a_denial_of_the_permission_check_event_wins_over_a_granting_attachment_and_a_granting_default() {
+    let _serial = support::serial();
+    let server = support::server();
+    let api = PermissionApi::of(&server.permission_manager);
+    let node = PermissionNode::<bool>::new("denydefaultmod", "denied", |_, _, _| true);
+    api.register(&node).unwrap();
+    let (player, _peer) =
+        support::player_with_peer("PermissionDenyDefault", NegotiatedState::default());
+    server
+        .permission_manager
+        .set_permission(player.gameprofile.id, "denydefaultmod:denied", true);
+    server
+        .plugin_manager
+        .register_with::<PlayerPermissionCheckEvent, _>(
+            Arc::new(Blocking(
+                |event: &mut PlayerPermissionCheckEvent| {
+                    if event.permission == "denydefaultmod:denied" {
+                        event.result = false;
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+
+    assert!(!player.has_permission(server, "denydefaultmod:denied"));
+    assert_eq!(api.get_permission(&player, &node, &[]), Ok(false));
+}
