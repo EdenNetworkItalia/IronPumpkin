@@ -80,10 +80,7 @@ const fn speed() -> Effect {
     }
 }
 
-fn item_id(
-    state: &pumpkin_wasm_host::state::PluginHostState,
-    res: &Resource<WitItemStack>,
-) -> u16 {
+fn item_id(state: &pumpkin_wasm_host::state::PluginHostState, res: &Resource<WitItemStack>) -> u16 {
     resource(state, res)
         .try_lock()
         .map(|item| item.item.id)

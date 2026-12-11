@@ -45,7 +45,6 @@ use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
 };
-use pumpkin_wasm_host::state::PluginHostState;
 use pumpkin_wasm_host::pumpkin::plugin::{
     common::{BlockPos as WitBlockPos, Hand as WitHand},
     neoforge_events::{
@@ -55,6 +54,7 @@ use pumpkin_wasm_host::pumpkin::plugin::{
     },
     world::BlockDirection as WitBlockDirection,
 };
+use pumpkin_wasm_host::state::PluginHostState;
 use pumpkin_world::world::BlockFlags;
 
 const fn native(pos: &WitBlockPos) -> BlockPos {

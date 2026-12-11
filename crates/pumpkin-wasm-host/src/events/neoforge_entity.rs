@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::state::PluginHostState;
 use pumpkin_core::{
     entity::projectile::ProjectileHit,
     plugin::level::{
@@ -17,7 +18,6 @@ use pumpkin_core::{
         SpawnClusterSizeEvent, XpOrbTargetingEvent,
     },
 };
-use crate::state::PluginHostState;
 
 use crate::{
     events::{

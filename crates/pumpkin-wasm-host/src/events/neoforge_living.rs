@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::state::{FromResource, PluginHostState};
 use pumpkin_core::plugin::living::{
     CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
     LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
@@ -16,7 +17,6 @@ use pumpkin_core::plugin::living::{
     MobEffectEventApplicable, MobEffectEventApplicableResult,
 };
 use pumpkin_data::{item_stack::ItemStack, potion::Effect};
-use crate::state::{FromResource, PluginHostState};
 use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 

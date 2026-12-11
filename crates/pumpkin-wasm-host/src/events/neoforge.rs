@@ -12,6 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::state::{FromResource, PluginHostState};
 use pumpkin_core::plugin::{
     api::events::results::{InteractionResult, TriState},
     inventory::potion_brew_post::PotionBrewEventPost,
@@ -33,7 +34,6 @@ use pumpkin_core::plugin::{
 use pumpkin_data::{
     BlockState, BlockStateId, biome::Spawner, entity::EntityType, entity::MobCategory,
 };
-use crate::state::{FromResource, PluginHostState};
 use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 

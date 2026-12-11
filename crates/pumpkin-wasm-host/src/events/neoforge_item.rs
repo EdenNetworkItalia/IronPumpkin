@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 
+use crate::state::PluginHostState;
 use pumpkin_core::plugin::{
     enchantment::{EnchantedBlockLootEvent, EnchantedEntityLootEvent, GetEnchantmentLevelEvent},
     inventory::{
@@ -16,7 +17,6 @@ use pumpkin_core::plugin::{
     },
 };
 use pumpkin_data::data_component_impl::Modifier;
-use crate::state::PluginHostState;
 
 use crate::{
     enchantment::{to_data_slot, to_wit_slot},

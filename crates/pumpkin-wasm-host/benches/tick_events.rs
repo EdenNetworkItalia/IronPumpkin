@@ -25,13 +25,13 @@ use pumpkin_core::{
 };
 use pumpkin_data::entity::EntityType;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_wasm_host::events::ToFromWasmEvent;
 use pumpkin_wasm_host::{
     concurrent_store::{
         LegacyStore, LegacySyncReentry, StoreMode, TokioSpawner, start_legacy_store,
     },
     state::PluginHostState,
 };
-use pumpkin_wasm_host::events::ToFromWasmEvent;
 use wasmtime::{Config, Engine, Store};
 
 /// A v0.2 handler whose guest returns the record unchanged, run through the plugin store.

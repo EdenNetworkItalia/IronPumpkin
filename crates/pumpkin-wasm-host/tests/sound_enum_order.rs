@@ -1,5 +1,5 @@
-//! The `sound` enum of the v0.1 and v0.2 WIT files has the cases of `Sound::NAMES` in the same
-//! order. The hosts map a case to a sound by its index, and the v0.1 file has no generator.
+//! The `sound` enum of the v0.2 WIT file has the cases of `Sound::NAMES` in the same order. The
+//! host maps a case to a sound by its index.
 
 #![expect(clippy::expect_used, reason = "a test fails on the first missing part")]
 
@@ -31,9 +31,4 @@ fn check(wit: &str) {
 #[test]
 fn the_v0_2_sound_enum_follows_the_sound_names() {
     check(include_str!("../../pumpkin-plugin-wit/v0.2/sounds.wit"));
-}
-
-#[test]
-fn the_v0_1_sound_enum_follows_the_sound_names() {
-    check(include_str!("../../pumpkin-plugin-wit/v0.1/sounds.wit"));
 }

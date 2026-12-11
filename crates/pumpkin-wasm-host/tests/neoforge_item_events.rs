@@ -49,9 +49,7 @@ use pumpkin_wasm_host::pumpkin::plugin::{
 
 fn item_id(
     state: &pumpkin_wasm_host::state::PluginHostState,
-    res: &wasmtime::component::Resource<
-        pumpkin_wasm_host::pumpkin::plugin::item_stack::ItemStack,
-    >,
+    res: &wasmtime::component::Resource<pumpkin_wasm_host::pumpkin::plugin::item_stack::ItemStack>,
 ) -> u16 {
     resource(state, res)
         .try_lock()

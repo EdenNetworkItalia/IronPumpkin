@@ -28,10 +28,7 @@ macro_rules! neoforge_event {
         impl $crate::events::ToFromWasmEvent for $event {
             type Wit = $wit;
 
-            fn to_wasm_event(
-                &self,
-                $state: &mut $crate::state::PluginHostState,
-            ) -> $wit {
+            fn to_wasm_event(&self, $state: &mut $crate::state::PluginHostState) -> $wit {
                 let $this = self;
                 $to
             }
@@ -47,10 +44,7 @@ macro_rules! neoforge_event {
                 $apply
             }
 
-            fn from_wasm_event(
-                _data: $wit,
-                _state: &mut $crate::state::PluginHostState,
-            ) -> Self {
+            fn from_wasm_event(_data: $wit, _state: &mut $crate::state::PluginHostState) -> Self {
                 panic!(concat!(
                     "Cannot construct ",
                     stringify!($event),

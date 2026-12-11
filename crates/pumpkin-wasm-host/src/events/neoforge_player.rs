@@ -5,6 +5,7 @@
 //! A blocking handler writes back only the settable fields; the other fields keep the native
 //! values, as `NeoForge` has no setter for them.
 
+use crate::state::PluginHostState;
 use pumpkin_core::{
     entity::player::{ChatMode, ParticleStatus},
     net::PlayerConfig,
@@ -24,7 +25,6 @@ use pumpkin_core::{
     },
 };
 use pumpkin_protocol::java::client::play::MerchantOffer;
-use crate::state::PluginHostState;
 use wasmtime::component::Resource;
 
 use crate::{

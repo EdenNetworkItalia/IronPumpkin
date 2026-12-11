@@ -27,7 +27,7 @@ use std::{
 use tracing::error;
 
 /// The depth at which the queue drops work: a handler that defers work that fires the same event
-/// again would loop forever. It is the limit of `MAX_SYNC_REENTRY_DEPTH` of the v0.1 host.
+/// again would loop forever. It is `MAX_SYNC_REENTRY_DEPTH` of `pumpkin-plugin-runtime`.
 pub const MAX_DEFERRED_DEPTH: usize = 64;
 
 struct Task {

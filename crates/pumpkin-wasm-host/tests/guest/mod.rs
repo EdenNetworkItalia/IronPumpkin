@@ -17,8 +17,8 @@ use pumpkin_core::{
     plugin::{BoxFuture, EventHandler, EventPriority, Payload, PluginManager},
     server::Server,
 };
-use pumpkin_wasm_host::state::{FromResource, PluginHostState};
 use pumpkin_wasm_host::events::{CleanupEvent, ToFromWasmEvent};
+use pumpkin_wasm_host::state::{FromResource, PluginHostState};
 use wasmtime::component::Resource;
 
 pub struct Guest<E, F> {
