@@ -28,6 +28,12 @@ impl BlockBehaviour for CactusBlock {
         let block_up = args.position.up();
         if args.world.get_block_state(&block_up).is_air() {
             let state = args.world.get_block_state(args.position);
+            // `CactusBlock.randomTick` (`NeoForge` patch): the event comes right after the empty
+            // above check, with the block above, so a full column at age 15 still fires it.
+            if !crate::plugin::level_events::crop_can_grow(args.world, &block_up, state.id, || true)
+            {
+                return;
+            }
             let mut props = CactusLikeProperties::from_state_id(state.id);
             let age = props.age;
             let mut i = 1;
@@ -69,6 +75,7 @@ impl BlockBehaviour for CactusBlock {
                     BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
                 );
             }
+            crate::plugin::level_events::crop_grow_post(args.world, args.position, state.id);
         }
     }
 
