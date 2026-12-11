@@ -69,6 +69,21 @@ pub type ChunkSaver = LevelFileIO<ChunkData>;
 
 pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
+/// The `pending_entity_loads` entries of one fetch that got no result yet. The drop removes
+/// them, so a fetch that is cancelled, or whose read fails without a result, ends its waiters.
+struct PendingEntityLoads<'a> {
+    loads: &'a DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>,
+    positions: FxHashSet<Vector2<i32>>,
+}
+
+impl Drop for PendingEntityLoads<'_> {
+    fn drop(&mut self) {
+        for pos in &self.positions {
+            self.loads.remove(pos);
+        }
+    }
+}
+
 /// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
 ///
 /// Key features include:
@@ -953,6 +968,10 @@ impl Level {
 
             let fetch_task = async {
                 let mut to_fetch = Vec::new();
+                let mut pending = PendingEntityLoads {
+                    loads: &level.pending_entity_loads,
+                    positions: FxHashSet::default(),
+                };
                 for pos in chunks {
                     if let Some(chunk) = level.loaded_entity_chunks.get(&pos) {
                         let _ = sender.try_send((Arc::downgrade(chunk.value()), false));
@@ -978,6 +997,7 @@ impl Level {
                                 continue;
                             }
                             entry.insert(Vec::new());
+                            pending.positions.insert(pos);
                             to_fetch.push(pos);
                         }
                     }
@@ -998,6 +1018,7 @@ impl Level {
                             LoadedData::Loaded(chunk) => {
                                 let pos = Vector2::new(chunk.x, chunk.z);
                                 let chunk = level.cache_entity_chunk(pos, chunk);
+                                pending.positions.remove(&pos);
                                 if let Some((_, waiters)) = level.pending_entity_loads.remove(&pos)
                                 {
                                     for waiter in waiters {
@@ -1008,6 +1029,7 @@ impl Level {
                             }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
+                                pending.positions.remove(&pos);
                                 let waiters = level
                                     .pending_entity_loads
                                     .remove(&pos)
@@ -1372,6 +1394,62 @@ mod tests {
         let saved = reopened.get_entity_chunk(pos).await;
         assert_eq!(saved.data.lock().unwrap().len(), 1);
         reopened.shutdown().await;
+    }
+
+    /// A fetch that waits for the disk read of another fetch ends when that read is cancelled,
+    /// so `Level::shutdown` reaches the final save.
+    #[tokio::test]
+    async fn shutdown_ends_when_a_cancelled_entity_read_had_waiters() {
+        let folder = TempDir::new().unwrap();
+        let config = LevelConfig {
+            chunk_io_threads: 1,
+            ..LevelConfig::default()
+        };
+        let level = Level::from_root_folder(
+            &config,
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        // Hold the only ChunkIO thread, so the region open of the first fetch waits.
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::spawn(crate::chunk::io::run_io(move || {
+            let _ = started_tx.send(());
+            let _ = release_rx.recv();
+        }));
+        while started_rx.try_recv().is_err() {
+            tokio::task::yield_now().await;
+        }
+
+        let pos = Vector2::new(0, 0);
+        let _first = level.receive_entity_chunks(vec![pos]);
+        while !level.pending_entity_loads.contains_key(&pos) {
+            tokio::task::yield_now().await;
+        }
+        let _second = level.receive_entity_chunks(vec![pos]);
+        while level
+            .pending_entity_loads
+            .get(&pos)
+            .is_none_or(|waiters| waiters.is_empty())
+        {
+            tokio::task::yield_now().await;
+        }
+
+        level.cancel_token.cancel();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        let leaked = level.pending_entity_loads.contains_key(&pos);
+        release_tx.send(()).unwrap();
+        blocker.await.unwrap().unwrap();
+
+        let finished =
+            tokio::time::timeout(std::time::Duration::from_secs(10), level.shutdown()).await;
+        assert!(
+            finished.is_ok(),
+            "Level::shutdown hangs on the waiter of a cancelled read (entry leaked: {leaked})"
+        );
     }
 
     #[tokio::test]
