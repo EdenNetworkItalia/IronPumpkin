@@ -417,7 +417,7 @@ The package `event.entity.living` maps to Pumpkin events. Where Pumpkin already 
 | NeoForge event | IronPumpkin event | Notes |
 | :--- | :--- | :--- |
 | `LivingDamageEvent.Pre` | `living::LivingDamageEventPre` | Fires after the armor, the effects and the hurt cooldown, before the absorption. `new_damage` is settable. A shield that blocks the whole damage ends the hurt before `Pre` and `Post`. `source` has the damage type, the direct and the causing entity and the position. There are no reduction modifiers. |
-| `LivingDamageEvent.Post` | `living::LivingDamageEventPost` | Fires after the health changed, also after the death. `reductions.magic` holds the enchantments and the mob effects together. |
+| `LivingDamageEvent.Post` | `living::LivingDamageEventPost` | Fires after the health changed, also after the death. `reductions.magic` holds the enchantments and the mob effects together, and `reductions.innate_resistance` the resistance of the entity to the damage by its own kind. |
 | `LivingShieldBlockEvent` | `living::LivingShieldBlockEvent` | Fires for a damage to an entity that holds up a shield. `blocked`, `blocked_damage` and `shield_damage` are settable. The rest of a partly blocked damage goes on. |
 | `LivingKnockBackEvent` | `living::LivingKnockBackEvent` | Fires before the knockback resistance, for the knockback of a damage and of a player attack. `strength`, `ratio_x` and `ratio_z` are settable. A negative or not finite strength or a ratio that is not finite keeps the values before the event. A cancel gives no knockback. |
 | `LivingFallEvent` | `living::LivingFallEvent` | `distance` and `damage_multiplier` are settable. A cancel deals no fall damage. The fall distance of a player comes from its client. |

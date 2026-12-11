@@ -83,6 +83,7 @@ const fn to_wasm_reductions(reductions: DamageReductions) -> WitDamageReductions
         armor: reductions.armor,
         magic: reductions.magic,
         absorption: reductions.absorption,
+        innate_resistance: reductions.innate_resistance,
     }
 }
 

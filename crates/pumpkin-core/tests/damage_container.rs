@@ -553,6 +553,10 @@ fn a_witch_resists_all_of_the_damage_that_it_causes_itself() {
         10.0,
         "vanilla `Witch.getDamageAfterMagicAbsorb` records the whole damage"
     );
+    assert_eq!(
+        post.reductions.innate_resistance, 10.0,
+        "the post event shows the innate resistance"
+    );
     assert_eq!(post.health_damage, 0.0);
     assert_eq!(living(&witch).health.load(), 26.0);
 }

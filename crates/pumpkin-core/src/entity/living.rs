@@ -4792,6 +4792,7 @@ impl LivingEntity {
                     magic: container.reduction(Reduction::Enchantments)
                         + container.reduction(Reduction::MobEffects),
                     absorption: container.reduction(Reduction::Absorption),
+                    innate_resistance: container.reduction(Reduction::InnateResistance),
                 },
                 container,
             }

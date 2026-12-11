@@ -164,8 +164,12 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
         assert_eq!(data.post_attack_invulnerability_ticks, 20);
         assert!(data.should_cause_side_effects);
         assert_eq!(
-            (data.reductions.armor, data.reductions.absorption),
-            (0.5, 2.0)
+            (
+                data.reductions.armor,
+                data.reductions.absorption,
+                data.reductions.innate_resistance
+            ),
+            (0.5, 2.0, 1.5)
         );
     });
     fire(
@@ -185,6 +189,7 @@ fn a_plugin_changes_the_damage_of_a_living_damage_pre_and_reads_the_post() {
                 armor: 0.5,
                 magic: 0.0,
                 absorption: 2.0,
+                innate_resistance: 1.5,
             },
             container: DamageContainer::default(),
         },

@@ -43,6 +43,8 @@ pub struct DamageReductions {
     /// container of the event has them apart.
     pub magic: f32,
     pub absorption: f32,
+    /// The damage that the entity resists by its own kind, such as a witch.
+    pub innate_resistance: f32,
 }
 
 /// Fires before a damage changes the health of a living entity, after the armor, the effects and
