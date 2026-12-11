@@ -65,7 +65,7 @@ fn load_loot_tables_recursive<S: std::hash::BuildHasher>(
                     .join(namespace)
                     .join("predicate")
                     .join(format!("{path}.json"));
-                fs::read_to_string(predicate_file)
+                super::read_json_file(predicate_file)
                     .ok()
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .or_else(|| {

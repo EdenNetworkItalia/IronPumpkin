@@ -3,7 +3,6 @@
 //! receives each event with its `NeoForge` fields, writes back the settable fields and cancels
 //! it, and the host keeps the fields that `NeoForge` cannot set.
 #![expect(
-    clippy::panic,
     clippy::expect_used,
     reason = "a test fails on the first unexpected record"
 )]
@@ -31,7 +30,6 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::BlockPos as WitBlockPos,
     damage_types::DamageType as WitDamageType,
-    event::Event,
     neoforge_events::{
         EntitySpawnReason as WitEntitySpawnReason, MobDespawnResult as WitMobDespawnResult,
         MobSpawnResult as WitMobSpawnResult, ProjectileHit as WitProjectileHit,
@@ -60,10 +58,7 @@ fn id(entity: &Arc<dyn EntityBase>) -> i32 {
 fn a_plugin_receives_an_entity_that_leaves_its_world() {
     let pig = create(&EntityType::PIG, 0.5);
     let pig_id = id(&pig);
-    let manager = plugin::<EntityLeaveLevelEvent, _>(move |event, state| {
-        let Event::EntityLeaveLevelEvent(data) = event else {
-            panic!("expected entity leave level");
-        };
+    let manager = plugin::<EntityLeaveLevelEvent, _>(move |data, state| {
         assert_eq!(resource(state, &data.entity).get_entity().entity_id, pig_id);
         assert!(is_shared_world(state, &data.target_world));
     });
@@ -79,10 +74,7 @@ fn a_plugin_receives_an_entity_that_leaves_its_world() {
 #[test]
 fn a_plugin_refuses_mob_griefing() {
     let zombie = create(&EntityType::ZOMBIE, 0.5);
-    let manager = plugin::<EntityMobGriefingEvent, _>(|event, _state| {
-        let Event::EntityMobGriefingEvent(data) = event else {
-            panic!("expected entity mob griefing");
-        };
+    let manager = plugin::<EntityMobGriefingEvent, _>(|data, _state| {
         assert!(data.mob_griefing_enabled);
         assert!(data.can_grief);
         data.can_grief = false;
@@ -100,10 +92,7 @@ fn a_plugin_spares_an_entity_from_lightning() {
     let pig = create(&EntityType::PIG, 0.5);
     let bolt = create(&EntityType::LIGHTNING_BOLT, 0.5);
     let (pig_id, bolt_id) = (id(&pig), id(&bolt));
-    let manager = plugin::<EntityStruckByLightningEvent, _>(move |event, state| {
-        let Event::EntityStruckByLightningEvent(data) = event else {
-            panic!("expected entity struck by lightning");
-        };
+    let manager = plugin::<EntityStruckByLightningEvent, _>(move |data, state| {
         assert_eq!(resource(state, &data.entity).get_entity().entity_id, pig_id);
         assert_eq!(
             resource(state, &data.lightning).get_entity().entity_id,
@@ -120,10 +109,7 @@ fn a_plugin_spares_an_entity_from_lightning() {
 #[test]
 fn a_plugin_moves_the_target_of_spread_players() {
     let pig = create(&EntityType::PIG, 0.5);
-    let manager = plugin::<EntityTeleportEventSpreadPlayersCommand, _>(|event, state| {
-        let Event::EntityTeleportEventSpreadPlayersCommand(data) = event else {
-            panic!("expected spread players command");
-        };
+    let manager = plugin::<EntityTeleportEventSpreadPlayersCommand, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(data.target, (10.5, 64.0, -3.5));
         data.target = (1.5, 100.0, 2.5);
@@ -145,10 +131,7 @@ fn a_plugin_moves_the_target_of_spread_players() {
 #[test]
 fn a_plugin_cannot_send_an_entity_to_a_position_that_is_not_finite() {
     let pig = create(&EntityType::PIG, 0.5);
-    let manager = plugin::<EntityTeleportEventSpreadPlayersCommand, _>(|event, _state| {
-        let Event::EntityTeleportEventSpreadPlayersCommand(data) = event else {
-            panic!("expected spread players command");
-        };
+    let manager = plugin::<EntityTeleportEventSpreadPlayersCommand, _>(|data, _state| {
         data.target = (f64::NAN, 100.0, f64::INFINITY);
         data.cancelled = true;
     });
@@ -171,10 +154,7 @@ fn a_plugin_receives_the_block_and_the_entity_of_a_projectile_impact() {
     let snowball = create(&EntityType::SNOWBALL, 0.5);
     let pig = create(&EntityType::PIG, 2.5);
     let pig_id = id(&pig);
-    let manager = plugin::<ProjectileImpactEvent, _>(move |event, state| {
-        let Event::ProjectileImpactEvent(data) = event else {
-            panic!("expected projectile impact");
-        };
+    let manager = plugin::<ProjectileImpactEvent, _>(move |data, state| {
         match &data.ray {
             WitProjectileHit::Block(hit) => {
                 assert_eq!(native(&hit.block_pos), BlockPos::new(1, 69, 0));
@@ -222,10 +202,7 @@ fn a_plugin_receives_the_block_and_the_entity_of_a_projectile_impact() {
 fn a_plugin_suppresses_the_anger_of_an_enderman() {
     let enderman = create(&EntityType::ENDERMAN, 0.5);
     let player = support::player("Starer");
-    let manager = plugin::<EndermanAngerEvent, _>(|event, state| {
-        let Event::EndermanAngerEvent(data) = event else {
-            panic!("expected enderman anger");
-        };
+    let manager = plugin::<EndermanAngerEvent, _>(|data, state| {
         assert_eq!(
             resource(state, &data.player).gameprofile.name.as_str(),
             "Starer"
@@ -241,10 +218,7 @@ fn a_plugin_suppresses_the_anger_of_an_enderman() {
 #[test]
 fn a_plugin_sets_the_result_of_a_despawn() {
     let zombie = create(&EntityType::ZOMBIE, 0.5);
-    let manager = plugin::<MobDespawnEvent, _>(|event, state| {
-        let Event::MobDespawnEvent(data) = event else {
-            panic!("expected mob despawn");
-        };
+    let manager = plugin::<MobDespawnEvent, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(data.position, (0.5, 70.0, 0.5));
         assert_eq!(data.result, WitMobDespawnResult::Default);
@@ -268,10 +242,7 @@ fn a_plugin_sets_the_result_of_a_despawn() {
 #[test]
 fn a_plugin_fails_a_spawn_position_check() {
     let zombie = create(&EntityType::ZOMBIE, 0.5);
-    let manager = plugin::<MobSpawnEventPositionCheck, _>(|event, state| {
-        let Event::MobSpawnEventPositionCheck(data) = event else {
-            panic!("expected position check");
-        };
+    let manager = plugin::<MobSpawnEventPositionCheck, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(data.position, (0.5, 70.0, 0.5));
         assert_eq!(data.spawn_type, WitEntitySpawnReason::Spawner);
@@ -298,10 +269,7 @@ fn a_plugin_fails_a_spawn_position_check() {
 
 #[test]
 fn a_plugin_passes_a_spawn_placement_check() {
-    let manager = plugin::<MobSpawnEventSpawnPlacementCheck, _>(|event, state| {
-        let Event::MobSpawnEventSpawnPlacementCheck(data) = event else {
-            panic!("expected spawn placement check");
-        };
+    let manager = plugin::<MobSpawnEventSpawnPlacementCheck, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert_eq!(data.entity_type, "minecraft:zombie");
         assert_eq!(data.spawn_type, WitEntitySpawnReason::ChunkGeneration);
@@ -333,10 +301,7 @@ fn a_plugin_keeps_only_children_of_the_split() {
     let first = create(&EntityType::SLIME, 1.5);
     let second = create(&EntityType::SLIME, 2.5);
     let second_id = id(&second);
-    let manager = plugin::<MobSplitEvent, _>(move |event, state| {
-        let Event::MobSplitEvent(data) = event else {
-            panic!("expected mob split");
-        };
+    let manager = plugin::<MobSplitEvent, _>(move |data, state| {
         assert_eq!(data.children.len(), 2);
         let dropped = data.children.remove(0);
         drop_resource(state, &dropped);
@@ -360,10 +325,7 @@ fn a_plugin_keeps_only_children_of_the_split() {
 fn a_plugin_cancels_a_split() {
     let parent = create(&EntityType::MAGMA_CUBE, 0.5);
     let child = create(&EntityType::MAGMA_CUBE, 1.5);
-    let manager = plugin::<MobSplitEvent, _>(|event, _state| {
-        let Event::MobSplitEvent(data) = event else {
-            panic!("expected mob split");
-        };
+    let manager = plugin::<MobSplitEvent, _>(|data, _state| {
         data.cancelled = true;
     });
 
@@ -376,10 +338,7 @@ fn a_plugin_cancels_a_split() {
 #[test]
 fn a_plugin_sets_the_size_of_a_spawn_cluster() {
     let pig = create(&EntityType::PIG, 0.5);
-    let manager = plugin::<SpawnClusterSizeEvent, _>(|event, _state| {
-        let Event::SpawnClusterSizeEvent(data) = event else {
-            panic!("expected spawn cluster size");
-        };
+    let manager = plugin::<SpawnClusterSizeEvent, _>(|data, _state| {
         assert_eq!(data.size, 4);
         data.size = 1;
     });
@@ -394,10 +353,7 @@ fn a_plugin_makes_an_entity_invulnerable() {
     let pig = create(&EntityType::PIG, 0.5);
     let attacker = create(&EntityType::ZOMBIE, 1.5);
     let attacker_id = id(&attacker);
-    let manager = plugin::<EntityInvulnerabilityCheckEvent, _>(move |event, state| {
-        let Event::EntityInvulnerabilityCheckEvent(data) = event else {
-            panic!("expected invulnerability check");
-        };
+    let manager = plugin::<EntityInvulnerabilityCheckEvent, _>(move |data, state| {
         assert_eq!(data.damage_type, WitDamageType::MobAttack);
         let attacker = data.attacker.as_ref().expect("an attacker");
         assert_eq!(

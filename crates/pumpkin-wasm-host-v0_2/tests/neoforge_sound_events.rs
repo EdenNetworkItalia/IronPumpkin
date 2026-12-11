@@ -19,7 +19,7 @@ use pumpkin_core::{
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::IdOr;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_wasm_host_v0_2::pumpkin::plugin::{event::Event, sounds};
+use pumpkin_wasm_host_v0_2::pumpkin::plugin::sounds;
 
 const fn stone() -> pumpkin_core::world::sound::SoundHolder {
     IdOr::Id(Sound::BlockStoneBreak as u16)
@@ -31,10 +31,7 @@ const fn stone() -> pumpkin_core::world::sound::SoundHolder {
 fn a_plugin_changes_a_sound_at_a_position() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<PlayLevelSoundEventAtPosition, _>(move |event, state| {
-        let Event::PlayLevelSoundEventAtPosition(data) = event else {
-            panic!("expected a sound at a position");
-        };
+    let manager = plugin::<PlayLevelSoundEventAtPosition, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             is_shared_world(state, &data.target_world),
             data.position,
@@ -85,10 +82,7 @@ fn a_plugin_changes_a_sound_at_a_position() {
 
 #[test]
 fn a_plugin_removes_the_sound_and_cancels_at_a_position() {
-    let manager = plugin::<PlayLevelSoundEventAtPosition, _>(|event, _state| {
-        let Event::PlayLevelSoundEventAtPosition(data) = event else {
-            panic!("expected a sound at a position");
-        };
+    let manager = plugin::<PlayLevelSoundEventAtPosition, _>(|data, _state| {
         data.sound = None;
         data.cancelled = true;
     });
@@ -138,10 +132,7 @@ fn a_plugin_changes_a_sound_at_an_entity() {
     let player = support::player("WasmSoundEntity");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<PlayLevelSoundEventAtEntity, _>(move |event, state| {
-        let Event::PlayLevelSoundEventAtEntity(data) = event else {
-            panic!("expected a sound at an entity");
-        };
+    let manager = plugin::<PlayLevelSoundEventAtEntity, _>(move |data, state| {
         record.lock().unwrap_or_else(PoisonError::into_inner).push((
             resource(state, &data.entity).get_entity().entity_id,
             is_shared_world(state, &data.target_world),
@@ -189,10 +180,7 @@ fn a_plugin_changes_a_sound_at_an_entity() {
 fn a_plugin_cancels_a_vanilla_game_event() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = seen.clone();
-    let manager = plugin::<GenericGameEvent, _>(move |event, _state| {
-        let Event::GenericGameEvent(data) = event else {
-            panic!("expected a game event");
-        };
+    let manager = plugin::<GenericGameEvent, _>(move |data, _state| {
         record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -25,7 +25,7 @@ impl JavaClient {
         match Status::try_from(player_action.status.0) {
             Ok(status) => match status {
                 Status::StartedDigging => {
-                    let Some(use_block) = Self::fire_left_click_block(
+                    let Some(use_block) = self.fire_left_click_block(
                         player,
                         player_action,
                         LeftClickBlockAction::Start,
@@ -55,9 +55,7 @@ impl JavaClient {
                                 position,
                                 false,
                             );
-                        server_arc
-                            .plugin_manager
-                            .fire_blocking(&server_arc, &mut event);
+                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
                         if event.cancelled {
                             self.update_sequence(player_action.sequence.0);
                             return;
@@ -67,10 +65,7 @@ impl JavaClient {
                     let gamemode = player.gamemode.load();
                     let cannot_mine = player.cannot_mine_block(Some(server), block, gamemode);
                     if cannot_mine {
-                        player.try_send_client_packet(&CBlockUpdate::new(
-                            position,
-                            VarInt(i32::from(state.id.as_u16())),
-                        ));
+                        self.sync_block_state_to_client(&world, position);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
@@ -138,6 +133,9 @@ impl JavaClient {
                             self.sync_block_state_to_client(&world, position);
                         } else {
                             player.mining.store(true, Ordering::Relaxed);
+                            player
+                                .mining_face
+                                .store(player_action.face, Ordering::Relaxed);
                             *player
                                 .mining_pos
                                 .lock()
@@ -162,12 +160,9 @@ impl JavaClient {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::CancelledDigging => {
-                    if Self::fire_left_click_block(
-                        player,
-                        player_action,
-                        LeftClickBlockAction::Abort,
-                    )
-                    .is_none()
+                    if self
+                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Abort)
+                        .is_none()
                     {
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -183,7 +178,7 @@ impl JavaClient {
                     let entity = &player.get_entity();
                     let world = entity.world.load_full();
                     if let Some(server_arc) = world.server.upgrade() {
-                        let mut abort_event = crate::plugin::api::events::block::block_damage_abort::BlockDamageAbortEvent::new(
+                        let abort_event = crate::plugin::api::events::block::block_damage_abort::BlockDamageAbortEvent::new(
                             player.clone(),
                             player_action.position,
                             world.clone(),
@@ -191,7 +186,7 @@ impl JavaClient {
                         );
                         server_arc
                             .plugin_manager
-                            .fire_blocking(&server_arc, &mut abort_event);
+                            .fire_blocking(&server_arc, abort_event);
                     }
 
                     player.mining.store(false, Ordering::Relaxed);
@@ -203,12 +198,9 @@ impl JavaClient {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::FinishedDigging => {
-                    if Self::fire_left_click_block(
-                        player,
-                        player_action,
-                        LeftClickBlockAction::Stop,
-                    )
-                    .is_none()
+                    if self
+                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Stop)
+                        .is_none()
                     {
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -302,8 +294,11 @@ impl JavaClient {
                     server.item_registry.on_spear_jab(&stack, player);
                 }
                 // `handleBlockBreakAction` also takes this action: `NeoForge` posts `LeftClickBlock`
-                // as `START` for it, and nothing else happens since the mined block stays.
+                // as `START` for it. The face changes, it is the data of the mining world events.
                 Status::ChangeDestroyDirection => {
+                    player
+                        .mining_face
+                        .store(player_action.face, Ordering::Relaxed);
                     Self::fire_left_click_block(player, player_action, LeftClickBlockAction::Start);
                     self.update_sequence(player_action.sequence.0);
                 }
@@ -328,5 +323,14 @@ impl JavaClient {
             position,
             VarInt(i32::from(synced_state_id.as_u16())),
         ));
+        // A predicted break removed the client's block entity; the block update alone recreates
+        // it empty (sign text, banner patterns, skull profile... vanish). Re-send its data after
+        // the block-change ACK so the client applies it to the restored block.
+        if world.get_block_entity(&position).is_some() {
+            self.pending_block_entity_resync
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(position);
+        }
     }
 }

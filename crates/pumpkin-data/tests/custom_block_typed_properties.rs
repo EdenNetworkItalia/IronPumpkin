@@ -31,8 +31,22 @@ static SPROUT: LazyLock<&'static Block> = LazyLock::new(|| {
         tags: Vec::new(),
     })
     .unwrap();
+    dynamic::register_block(BlockDefinition {
+        name: "test:lamp".to_string(),
+        // oak stairs: facing x half x shape x waterlogged = 80 states.
+        display: Block::OAK_STAIRS.default_state.id,
+        properties: vec![BlockPropertyDefinition::bool("lit", false)],
+        tags: Vec::new(),
+    })
+    .unwrap();
     dynamic::freeze().unwrap();
     Block::from_name("test:sprout").unwrap()
+});
+
+/// A block whose display block has other properties than its own.
+static LAMP: LazyLock<&'static Block> = LazyLock::new(|| {
+    LazyLock::force(&SPROUT);
+    Block::from_name("test:lamp").unwrap()
 });
 
 fn state(props: &[(&str, &str)]) -> BlockStateId {
@@ -133,4 +147,29 @@ fn rotate_and_mirror_keep_the_custom_properties() {
     assert_eq!(value(mirrored, "facing"), "south");
     assert_eq!(value(mirrored, "age"), "30");
     assert_eq!(value(mirrored, "color"), "blue");
+}
+
+#[test]
+fn typed_paths_stay_inside_a_block_with_another_display_layout() {
+    let lamp = *LAMP;
+    let own = lamp.states[0].id.as_u16()..lamp.states[0].id.as_u16() + lamp.states.len() as u16;
+    let keys: Vec<_> = lamp.property_slots.iter().map(|slot| slot.key).collect();
+    assert_eq!(keys, [pumpkin_data::PropertyKey::Lit]);
+    assert!(!lamp.is_waterloggable());
+    for state in lamp.states {
+        assert_eq!(
+            lamp.with_property(state.id, Property::Waterlogged(true)),
+            None
+        );
+        let copied = lamp.with_properties_of(&Block::OAK_STAIRS, Block::OAK_STAIRS.states[79].id);
+        assert!(own.contains(&copied.as_u16()), "{}", copied.as_u16());
+        for lit in [true, false] {
+            let id = lamp.with_property(state.id, Property::Lit(lit)).unwrap();
+            assert!(own.contains(&id.as_u16()), "{}", id.as_u16());
+            assert_eq!(
+                lamp.get_property(id, pumpkin_data::PropertyKey::Lit),
+                Some(Property::Lit(lit))
+            );
+        }
+    }
 }

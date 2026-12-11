@@ -152,7 +152,7 @@ CI run takes about an hour and repeats tests that ran minutes before.
   modpack blueprint. Do not wait for it before the next task. Read its result at the next commit.
 - The full round runs only when a big chapter closes: a milestone, or an upstream merge. It is the
   whole local gate (workspace clippy, `cargo nextest run --workspace`, `cargo run -p
-  pumpkin-tester`, typos, `mapping_status.py --check`, `openspec validate --all`) and the full CI
+  pumpkin-headless-client-bot`, typos, `mapping_status.py --check`, `openspec validate --all`) and the full CI
   (`gh workflow run rust.yml -R EdenNetworkItalia/IronPumpkin --ref master -f full=true`), which
   adds the integration tests, the doc tests, GameTest and the bot harness.
 - The nightly CI is full. Read its result when a session starts, and open an issue for a failure.

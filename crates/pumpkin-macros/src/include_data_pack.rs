@@ -106,8 +106,10 @@ mod tests {
 
 #[cfg(test)]
 mod review_tests {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    use std::os::unix::ffi::OsStrExt;
     #[cfg(unix)]
-    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    use std::os::unix::fs::symlink;
 
     use super::*;
 

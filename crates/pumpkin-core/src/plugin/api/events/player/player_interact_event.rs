@@ -26,17 +26,18 @@ pub struct PlayerInteractEvent {
     /// The position of the block that was clicked, if any.
     pub clicked_pos: Option<BlockPos>,
 
+    /// The block face that was clicked, if any.
+    pub clicked_face: Option<BlockDirection>,
+
+    /// The hand used to perform the interaction. A left click on a block uses the main hand,
+    /// `Hand::Right`.
+    pub hand: Hand,
+
     /// The block that was interacted with.
     pub block: &'static Block,
 
     // IronPumpkin: the fields of `NeoForge` `PlayerInteractEvent.LeftClickBlock`,
-    // `RightClickBlock` and `RightClickItem`.
-    /// The hand of the interaction. A left click always uses the main hand, `Hand::Right`.
-    pub hand: Hand,
-
-    /// The clicked face of `block`, for a click on a block.
-    pub face: Option<BlockDirection>,
-
+    // `RightClickBlock` and `RightClickItem`. `hand` and `clicked_face` above are shared with them.
     /// The clicked point of a right click on a block, in world coordinates.
     pub hit_vector: Option<Vector3<f64>>,
 
@@ -58,30 +59,21 @@ pub struct PlayerInteractEvent {
 
 impl PlayerInteractEvent {
     /// Creates a new instance of `PlayerInteractEvent`.
-    ///
-    /// # Arguments
-    ///
-    /// - `player`: A reference-counted pointer to the player who triggered the event.
-    /// - `action`: The type of interaction performed.
-    /// - `block`: The block that was interacted with.
-    /// - `clicked_pos`: The optional position of the block that was clicked.
-    ///
-    /// # Returns
-    ///
-    /// A new `PlayerInteractEvent` instance with the specified data.
     pub fn new(
         player: &Arc<Player>,
         action: InteractAction,
         block: &'static Block,
         clicked_pos: Option<BlockPos>,
+        clicked_face: Option<BlockDirection>,
+        hand: Hand,
     ) -> Self {
         Self {
             player: Arc::clone(player),
             action,
             block,
             clicked_pos,
-            hand: Hand::Right,
-            face: None,
+            clicked_face,
+            hand,
             hit_vector: None,
             left_click_action: None,
             use_block: TriState::Default,
@@ -100,8 +92,14 @@ impl PlayerInteractEvent {
         face: Option<BlockDirection>,
         action: LeftClickBlockAction,
     ) -> Self {
-        let mut event = Self::new(player, InteractAction::LeftClickBlock, block, Some(pos));
-        event.face = face;
+        let mut event = Self::new(
+            player,
+            InteractAction::LeftClickBlock,
+            block,
+            Some(pos),
+            face,
+            Hand::Right,
+        );
         event.left_click_action = Some(action);
         event
     }
@@ -116,9 +114,14 @@ impl PlayerInteractEvent {
         face: BlockDirection,
         hit_vector: Vector3<f64>,
     ) -> Self {
-        let mut event = Self::new(player, InteractAction::RightClickBlock, block, Some(pos));
-        event.hand = hand;
-        event.face = Some(face);
+        let mut event = Self::new(
+            player,
+            InteractAction::RightClickBlock,
+            block,
+            Some(pos),
+            Some(face),
+            hand,
+        );
         event.hit_vector = Some(hit_vector);
         event
     }
@@ -126,9 +129,14 @@ impl PlayerInteractEvent {
     /// `NeoForge` `PlayerInteractEvent.RightClickItem`: a use of the item in `hand`.
     #[must_use]
     pub fn right_click_item(player: &Arc<Player>, hand: Hand) -> Self {
-        let mut event = Self::new(player, InteractAction::RightClickAir, &Block::AIR, None);
-        event.hand = hand;
-        event
+        Self::new(
+            player,
+            InteractAction::RightClickAir,
+            &Block::AIR,
+            None,
+            None,
+            hand,
+        )
     }
 
     /// The stack in `hand` now, as `NeoForge` `getItemStack`.

@@ -83,11 +83,7 @@ fn entity_matches(
                 let vel = entity.get_entity().velocity.load();
                 let horiz = vel.x.hypot(vel.z);
                 let vert = vel.y.abs();
-                let fall = f64::from(
-                    entity
-                        .get_living_entity()
-                        .map_or(0.0, |l| l.fall_distance.load()),
-                );
+                let fall = entity.get_entity().fall_distance.load();
                 expected.as_object().is_some_and(|bounds| {
                     bounds
                         .iter()
@@ -108,9 +104,7 @@ fn entity_matches(
                         return false;
                     };
                     let actual = match flag.strip_prefix("minecraft:").unwrap_or(flag) {
-                        "is_on_fire" => params
-                            .is_on_fire
-                            .unwrap_or_else(|| entity.get_entity().is_on_fire()),
+                        "is_on_fire" => params.is_on_fire.unwrap_or_else(|| entity.is_on_fire()),
                         "is_sneaking" => entity.get_entity().sneaking.load(Ordering::Relaxed),
                         "is_sprinting" => entity.get_entity().sprinting.load(Ordering::Relaxed),
                         "is_swimming" => entity.get_entity().swimming.load(Ordering::Relaxed),
@@ -513,12 +507,11 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
             }),
             "state" | "properties" => expected.as_object().is_some_and(|expected| {
                 expected.is_empty()
-                    || block.properties(state.id).is_some_and(|properties| {
-                        let properties = properties.to_props();
+                    || (!block.property_slots.is_empty() && {
                         expected.iter().all(|(key, expected)| {
                             let key = key.strip_prefix("minecraft:").unwrap_or(key);
-                            properties
-                                .iter()
+                            block
+                                .property_values(state.id)
                                 .find(|property| property.key_str() == key)
                                 .is_some_and(|actual| {
                                     if let Some(expected) = expected.as_str() {
@@ -858,14 +851,8 @@ pub(super) fn matches_location(
                     let block = state.id.to_block();
                     (block == &pumpkin_data::Block::CAMPFIRE
                         || block == &pumpkin_data::Block::SOUL_CAMPFIRE)
-                        && block
-                            .properties(state.id)
-                            .and_then(|p| {
-                                p.to_props()
-                                    .into_iter()
-                                    .find(|prop| prop.key_str() == "lit")
-                            })
-                            .is_some_and(|prop| prop.value_str() == "true")
+                        && block.get_property(state.id, pumpkin_data::PropertyKey::Lit)
+                            == Some(pumpkin_data::Property::Lit(true))
                 });
                 expected.as_bool().is_some_and(|exp| is_smokey == exp)
             }

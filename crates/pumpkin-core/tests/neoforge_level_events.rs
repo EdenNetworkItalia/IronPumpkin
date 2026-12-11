@@ -47,9 +47,10 @@ use pumpkin_core::{
         level::{
             BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
             ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost,
-            EntityTickEventPre, ExplosionEventDetonate, ExplosionKnockbackEvent, FIRESTARTER_LIGHT,
-            GameRuleChangedEvent, LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost,
-            PistonMoveType, PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST, SHEARS_TRIM,
+            EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart,
+            ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
+            LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
+            PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST, SHEARS_TRIM,
         },
         world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
     },
@@ -1212,7 +1213,7 @@ fn explode(pos: BlockPos) {
     support::world().explode(center(pos), 4.0, ExplosionInteraction::Tnt);
 }
 
-/// `ExplosionEvent.Start` (`EntityExplodeEvent`) fires before the explosion with its world,
+/// `ExplosionEvent.Start` (`ExplosionEventStart`) fires before the explosion with its world,
 /// center and power, and a cancel keeps the blocks and fires no `ExplosionEventDetonate`.
 #[test]
 fn cancel_explosion_event_start() {
@@ -1222,14 +1223,15 @@ fn cancel_explosion_event_start() {
     let seen = log();
     let start = seen.clone();
     let world_name = support::world().dimension.minecraft_name;
-    on::<EntityExplodeEvent, _>(move |event| {
-        if event.position == center(pos) {
+    on::<ExplosionEventStart, _>(move |event| {
+        if event.center == center(pos) {
             push(
                 &start,
                 format!(
-                    "start {} {}",
+                    "start {} {} {}",
                     event.world.dimension.minecraft_name == world_name,
-                    event.yield_rate
+                    event.power,
+                    event.source_entity_id
                 ),
             );
             event.set_cancelled(true);
@@ -1244,8 +1246,45 @@ fn cancel_explosion_event_start() {
 
     explode(pos);
 
-    assert_eq!(entries(&seen), ["start true 4"]);
+    assert_eq!(entries(&seen), ["start true 4 0"]);
     assert_eq!(state_at(pos), Block::DIRT.default_state.id);
+}
+
+/// An explosion with an entity source fires `ExplosionEventStart` once, before its blocks, and
+/// upstream's `EntityExplodeEvent` once, with the blocks and the yield of `1 / power`.
+#[test]
+fn an_entity_explosion_fires_the_start_and_the_explode_event_once() {
+    let _serial = support::serial();
+    let pos = spot(97);
+    dirt_at(pos);
+    let seen = log();
+    let start = seen.clone();
+    on::<ExplosionEventStart, _>(move |event| {
+        if event.center == center(pos) {
+            push(&start, format!("start {}", event.source_entity_id != 0));
+        }
+    });
+    let explode = seen.clone();
+    on::<EntityExplodeEvent, _>(move |event| {
+        if event.position == center(pos) {
+            push(
+                &explode,
+                format!(
+                    "explode blocks={} yield={}",
+                    event.affected_blocks.len(),
+                    event.yield_rate
+                ),
+            );
+        }
+    });
+    let world = support::world();
+    let source = Entity::new(world.clone(), center(pos), &EntityType::CREEPER);
+    world.explode_from(&source, center(pos), 4.0, ExplosionInteraction::Tnt);
+
+    assert_eq!(
+        entries(&seen),
+        ["start true", "explode blocks=1 yield=0.25"]
+    );
 }
 
 /// `ExplosionEvent.Detonate` (`ExplosionEventDetonate`) fires with the blocks and the entities
@@ -1938,6 +1977,7 @@ static TEST_SPAWNER: Spawner = Spawner {
     r#type: "minecraft:enderman",
     min_count: 1,
     max_count: 1,
+    weight: 1,
 };
 
 /// `LevelEvent.PotentialSpawns` (`LevelEventPotentialSpawns`) fires when the natural spawner picks

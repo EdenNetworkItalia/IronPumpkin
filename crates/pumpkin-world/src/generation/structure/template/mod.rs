@@ -34,10 +34,9 @@ use pumpkin_data::BlockStateId;
 use pumpkin_data::Mirror;
 use pumpkin_data::Rotation;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_util::HeightMap;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
-
-use crate::ProtoChunk;
 
 pub use block_state_resolver::BlockStateResolver;
 pub use cache::{
@@ -61,6 +60,10 @@ pub trait BlockPlacer {
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
     fn add_block_entity(&mut self, nbt: NbtCompound);
+    fn add_template_entity(&mut self, _nbt: NbtCompound, _finalize: bool) {}
+    /// The first free y above the heightmap column, like vanilla `LevelReader.getHeight`, or
+    /// `None` if this placer has no such heightmap.
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32>;
 }
 
 /// Places a template at a world origin with an un-rotated XZ offset.
@@ -238,13 +241,9 @@ fn place_blocks<'a>(
         let wy = origin.y + local_pos.y;
         let wz = world_z + local_pos.z;
 
+        // The y is checked after the processors, since gravity can move the block.
         if let Some(bbox) = chunk_box
-            && (wx < bbox.min.x
-                || wx > bbox.max.x
-                || wy < bbox.min.y
-                || wy > bbox.max.y
-                || wz < bbox.min.z
-                || wz > bbox.max.z)
+            && (wx < bbox.min.x || wx > bbox.max.x || wz < bbox.min.z || wz > bbox.max.z)
         {
             continue;
         }
@@ -283,7 +282,7 @@ fn place_blocks<'a>(
             continue;
         };
 
-        let world_pos = Vector3::new(wx, wy, wz);
+        let mut world_pos = Vector3::new(wx, wy, wz);
 
         if flags.apply_waterlogging
             && placer.get_block_state(&world_pos).to_block_id() == pumpkin_data::Block::WATER.id
@@ -298,6 +297,13 @@ fn place_blocks<'a>(
         let mut rng =
             LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
         for processor in processors {
+            // Mirrors `GravityProcessor`: the block keeps its template y on top of the column.
+            if let StructureProcessor::Gravity { heightmap, offset } = processor {
+                if let Some(height) = placer.get_height(*heightmap, world_pos.x, world_pos.z) {
+                    world_pos.y = height + offset + pos.y;
+                }
+                continue;
+            }
             let Some(processed_state) = processor.process_with_context(
                 placer,
                 world_pos,
@@ -312,7 +318,9 @@ fn place_blocks<'a>(
             };
             state = processed_state;
         }
-        if !should_place {
+        if !should_place
+            || chunk_box.is_some_and(|bbox| world_pos.y < bbox.min.y || world_pos.y > bbox.max.y)
+        {
             continue;
         }
         // Legacy pool elements ignore air after jigsaw replacement and custom processors.
@@ -376,15 +384,16 @@ fn place_processed(
 }
 
 pub(crate) fn place_template_entities(
-    chunk: &mut ProtoChunk,
+    placer: &mut impl BlockPlacer,
     template: &StructureTemplate,
     origin: Vector3<i32>,
     rotation: Rotation,
-    chunk_box: &pumpkin_util::math::block_box::BlockBox,
+    chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
+    finalize: bool,
 ) {
     for (block_pos, nbt) in template_entities(template, origin, rotation) {
-        if chunk_box.contains_pos(&block_pos) {
-            chunk.add_structure_entity(nbt);
+        if chunk_box.is_none_or(|chunk_box| chunk_box.contains_pos(&block_pos)) {
+            placer.add_template_entity(nbt, finalize);
         }
     }
 }
@@ -543,6 +552,10 @@ mod tests {
         }
 
         fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+
+        fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
+            None
+        }
     }
 
     #[test]

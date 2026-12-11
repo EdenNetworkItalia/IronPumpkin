@@ -2,7 +2,6 @@
 //! requirement "Wasm plugins see the same events", #131): a v0.2 handler receives each event with
 //! its `NeoForge` fields, writes back the settable fields and cancels it, and the host keeps the
 //! fields that `NeoForge` cannot set.
-#![expect(clippy::panic, reason = "a test fails on the first unexpected record")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
@@ -49,7 +48,6 @@ use pumpkin_util::{
 use pumpkin_wasm_host_common::state::PluginHostState;
 use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::{BlockPos as WitBlockPos, Hand as WitHand},
-    event::Event,
     neoforge_events::{
         InteractionResult as WitInteractionResult, LeftClickBlockAction as WitLeftClickAction,
         PistonMoveType as WitPistonMoveType, TriState as WitTriState, UsePhase as WitUsePhase,
@@ -74,10 +72,7 @@ fn a_plugin_cancels_use_item_on_block_and_sets_its_result() {
     let player = support::player("UseOnBlock");
     let pos = BlockPos::new(2, 64, 2);
     let hit = Vector3::new(2.5, 65.0, 2.5);
-    let manager = plugin::<UseItemOnBlockEvent, _>(move |event, state| {
-        let Event::UseItemOnBlockEvent(data) = event else {
-            panic!("expected use item on block");
-        };
+    let manager = plugin::<UseItemOnBlockEvent, _>(move |data, state| {
         assert_eq!(resource(state, &data.player).gameprofile.name, "UseOnBlock");
         assert_eq!(data.hand, WitHand::Left);
         assert_eq!(native(&data.block_pos), pos);
@@ -125,12 +120,9 @@ fn a_plugin_sets_the_decisions_of_a_right_click_block() {
     let player = support::player("RightClick");
     let pos = BlockPos::new(3, 64, 3);
     let hit = Vector3::new(3.5, 64.5, 3.0);
-    let manager = plugin::<PlayerInteractEvent, _>(move |event, _state| {
-        let Event::PlayerInteractEvent(data) = event else {
-            panic!("expected player interact");
-        };
+    let manager = plugin::<PlayerInteractEvent, _>(move |data, _state| {
         assert_eq!(data.hand, WitHand::Left);
-        assert_eq!(data.face, Some(WitBlockDirection::North));
+        assert_eq!(data.clicked_face, Some(WitBlockDirection::North));
         assert_eq!(data.hit_vector, Some((hit.x, hit.y, hit.z)));
         assert_eq!(data.left_click_action, None);
         assert_eq!(data.use_block, WitTriState::Default);
@@ -166,12 +158,9 @@ fn a_plugin_sets_the_decisions_of_a_right_click_block() {
 fn a_plugin_receives_the_dig_action_of_a_left_click_block() {
     let player = support::player("LeftClick");
     let pos = BlockPos::new(4, 64, 4);
-    let manager = plugin::<PlayerInteractEvent, _>(move |event, _state| {
-        let Event::PlayerInteractEvent(data) = event else {
-            panic!("expected player interact");
-        };
+    let manager = plugin::<PlayerInteractEvent, _>(move |data, _state| {
         assert_eq!(data.left_click_action, Some(WitLeftClickAction::Abort));
-        assert_eq!(data.face, Some(WitBlockDirection::East));
+        assert_eq!(data.clicked_face, Some(WitBlockDirection::East));
         assert_eq!(data.hit_vector, None);
         data.left_click_action = Some(WitLeftClickAction::Start);
         data.use_block = WitTriState::False;
@@ -196,10 +185,7 @@ fn a_plugin_receives_the_dig_action_of_a_left_click_block() {
 fn a_plugin_receives_the_state_of_a_block_break_and_sets_its_drops() {
     let state = other_state(&Block::OAK_LOG);
     let pos = BlockPos::new(5, 64, 5);
-    let manager = plugin::<BlockBreakEvent, _>(move |event, _state| {
-        let Event::BlockBreakEvent(data) = event else {
-            panic!("expected block break");
-        };
+    let manager = plugin::<BlockBreakEvent, _>(move |data, _state| {
         assert_eq!(data.state_id, state.id.as_u16());
         assert_eq!(data.exp, 3);
         data.state_id = Block::STONE.default_state.id.as_u16();
@@ -210,7 +196,7 @@ fn a_plugin_receives_the_state_of_a_block_break_and_sets_its_drops() {
 
     let event = fire(
         &manager,
-        BlockBreakEvent::new(None, &Block::OAK_LOG, state, pos, 3, true),
+        BlockBreakEvent::new(support::world(), None, &Block::OAK_LOG, state, pos, 3, true),
     );
 
     assert!(event.cancelled);
@@ -224,10 +210,7 @@ fn a_plugin_receives_the_states_of_a_block_place() {
     let player = support::player("Placer");
     let placed = other_state(&Block::OAK_LOG);
     let replaced = Block::SHORT_GRASS.default_state;
-    let manager = plugin::<BlockPlaceEvent, _>(move |event, _state| {
-        let Event::BlockPlaceEvent(data) = event else {
-            panic!("expected block place");
-        };
+    let manager = plugin::<BlockPlaceEvent, _>(move |data, _state| {
         assert_eq!(data.placed_state_id, placed.id.as_u16());
         assert_eq!(data.replaced_state_id, replaced.id.as_u16());
         data.placed_state_id = Block::STONE.default_state.id.as_u16();
@@ -266,10 +249,7 @@ fn a_plugin_receives_the_replaced_blocks_of_a_multi_place() {
     let lower = BlockPos::new(7, 64, 7);
     let upper = BlockPos::new(7, 65, 7);
     let door = Block::OAK_DOOR.default_state.id;
-    let manager = plugin::<BlockMultiPlaceEvent, _>(move |event, _state| {
-        let Event::BlockMultiPlaceEvent(data) = event else {
-            panic!("expected block multi place");
-        };
+    let manager = plugin::<BlockMultiPlaceEvent, _>(move |data, _state| {
         let replaced: Vec<_> = data
             .replaced_blocks
             .iter()
@@ -307,10 +287,7 @@ fn a_plugin_sets_the_final_state_of_a_tool_modification() {
     let pos = BlockPos::new(8, 64, 8);
     let state = Block::CAMPFIRE.default_state;
     let lit = other_state(&Block::CAMPFIRE);
-    let manager = plugin::<BlockEventBlockToolModificationEvent, _>(move |event, state_table| {
-        let Event::BlockEventBlockToolModificationEvent(data) = event else {
-            panic!("expected tool modification");
-        };
+    let manager = plugin::<BlockEventBlockToolModificationEvent, _>(move |data, state_table| {
         assert!(is_shared_world(state_table, &data.target_world));
         assert_eq!(native(&data.block_pos), pos);
         assert!(data.player.is_none());
@@ -346,10 +323,7 @@ fn a_plugin_sets_the_final_state_of_a_tool_modification() {
 
 #[test]
 fn a_plugin_cancels_a_tool_modification() {
-    let manager = plugin::<BlockEventBlockToolModificationEvent, _>(|event, _state| {
-        let Event::BlockEventBlockToolModificationEvent(data) = event else {
-            panic!("expected tool modification");
-        };
+    let manager = plugin::<BlockEventBlockToolModificationEvent, _>(|data, _state| {
         data.final_state_id = None;
         data.cancelled = true;
     });
@@ -372,10 +346,8 @@ fn a_plugin_cancels_a_tool_modification() {
 
 #[test]
 fn an_invalid_final_state_of_a_tool_modification_keeps_the_final_state() {
-    let manager = plugin::<BlockEventBlockToolModificationEvent, _>(|event, _state| {
-        if let Event::BlockEventBlockToolModificationEvent(data) = event {
-            data.final_state_id = Some(u16::MAX);
-        }
+    let manager = plugin::<BlockEventBlockToolModificationEvent, _>(|data, _state| {
+        data.final_state_id = Some(u16::MAX);
     });
     let state = Block::CAMPFIRE.default_state;
 
@@ -402,10 +374,7 @@ fn a_plugin_receives_a_crop_grow_post() {
     let grown = other_state(&Block::WHEAT);
     let seen = Arc::new(Mutex::new(None));
     let record = seen.clone();
-    let manager = plugin::<CropGrowEventPost, _>(move |event, state| {
-        let Event::CropGrowEventPost(data) = event else {
-            panic!("expected crop grow post");
-        };
+    let manager = plugin::<CropGrowEventPost, _>(move |data, state| {
         let target = resource(state, &data.target_world);
         *record.lock().unwrap_or_else(PoisonError::into_inner) = Some((
             Arc::ptr_eq(&target, &support::world()),
@@ -429,10 +398,7 @@ fn a_plugin_receives_a_crop_grow_post() {
 #[test]
 fn a_plugin_sets_can_convert_of_create_fluid_source() {
     let state = Block::WATER.default_state;
-    let manager = plugin::<CreateFluidSourceEvent, _>(move |event, state_table| {
-        let Event::CreateFluidSourceEvent(data) = event else {
-            panic!("expected create fluid source");
-        };
+    let manager = plugin::<CreateFluidSourceEvent, _>(move |data, state_table| {
         assert!(is_shared_world(state_table, &data.target_world));
         assert_eq!(data.state_id, state.id.as_u16());
         assert!(data.vanilla_result);
@@ -453,10 +419,7 @@ fn a_plugin_sets_can_convert_of_create_fluid_source() {
 #[test]
 fn a_plugin_tunes_and_cancels_a_note_block_change() {
     let state = Block::NOTE_BLOCK.default_state;
-    let manager = plugin::<NoteBlockEventChange, _>(move |event, state_table| {
-        let Event::NoteBlockEventChange(data) = event else {
-            panic!("expected note block change");
-        };
+    let manager = plugin::<NoteBlockEventChange, _>(move |data, state_table| {
         assert!(is_shared_world(state_table, &data.target_world));
         assert_eq!((data.old_note, data.note), (3, 4));
         assert_eq!(data.state_id, state.id.as_u16());
@@ -471,10 +434,8 @@ fn a_plugin_tunes_and_cancels_a_note_block_change() {
     assert_eq!(event.note, 12);
     assert_eq!(event.old_note, 3, "the old note has no setter");
 
-    let cancel = plugin::<NoteBlockEventChange, _>(|event, _state| {
-        if let Event::NoteBlockEventChange(data) = event {
-            data.cancelled = true;
-        }
+    let cancel = plugin::<NoteBlockEventChange, _>(|data, _state| {
+        data.cancelled = true;
     });
     let event = fire(
         &cancel,
@@ -489,10 +450,7 @@ fn a_plugin_receives_a_piston_post() {
     let pos = BlockPos::new(13, 64, 13);
     let seen = Arc::new(Mutex::new(None));
     let record = seen.clone();
-    let manager = plugin::<PistonEventPost, _>(move |event, state| {
-        let Event::PistonEventPost(data) = event else {
-            panic!("expected piston post");
-        };
+    let manager = plugin::<PistonEventPost, _>(move |data, state| {
         assert!(is_shared_world(state, &data.target_world));
         *record.lock().unwrap_or_else(PoisonError::into_inner) = Some((
             native(&data.block_pos),
@@ -617,11 +575,8 @@ fn world_place_block_by_an_entity_reaches_plugins_and_mods() {
     let record = seen_by_plugin.clone();
     create_context(server, metadata("v0.2-place-plugin"))
         .register_event::<BlockEventEntityPlaceEvent, _>(
-            Arc::new(guest::Guest::new(
-                move |event: &mut Event, state: &mut PluginHostState| {
-                    let Event::BlockEventEntityPlaceEvent(data) = event else {
-                        panic!("expected entity place");
-                    };
+            Arc::new(guest::Guest::<BlockEventEntityPlaceEvent, _>::new(
+                move |data, state: &mut PluginHostState| {
                     let entity = resource(state, &data.entity);
                     if entity.get_entity().entity_id != pig_id {
                         return;
