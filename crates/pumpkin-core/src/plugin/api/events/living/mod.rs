@@ -93,6 +93,9 @@ impl LivingDamageEventPre {
 
     /// The damage container of the hit, to change its post attack invulnerability ticks and its
     /// side effects.
+    ///
+    /// A handler changes the container, it does not replace it: a replacement drops the reduction
+    /// functions, the source and the blocked damage that other handlers set.
     pub const fn container_mut(&mut self) -> &mut DamageContainer {
         &mut self.container
     }

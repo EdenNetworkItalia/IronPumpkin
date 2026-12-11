@@ -71,6 +71,9 @@ impl EntityDamageEvent {
     }
 
     /// The damage container of the hit, to add a reduction function to it.
+    ///
+    /// A handler changes the container, it does not replace it: a replacement drops the reduction
+    /// functions, the source and the blocked damage that other handlers set.
     pub const fn container_mut(&mut self) -> &mut DamageContainer {
         &mut self.container
     }
