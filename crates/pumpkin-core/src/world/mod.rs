@@ -6875,6 +6875,11 @@ impl World {
         // An activation that holds the chunk lock now finishes before the snapshot, so its
         // entities are in it. A later one finds the chunk unloading and leaves the records.
         self.mark_entity_chunks_unloading(&chunks_set, true);
+        // A panic in the save must not leave the marks: no later activation would pass them.
+        let unloading = UnloadingMark {
+            world: self,
+            chunks: &chunks_set,
+        };
         for pos in &chunks_set {
             if let Some(chunk) = self.level.get_entity_chunk_sync(pos) {
                 drop(
@@ -6906,7 +6911,7 @@ impl World {
         tests::pause_unload(&chunks_set).await;
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
-        self.mark_entity_chunks_unloading(&chunks_set, false);
+        drop(unloading);
 
         for entity in &entities_to_remove {
             let base = entity.get_entity();
@@ -9938,6 +9943,18 @@ fn take_match<T>(fired: &[(NbtCompound, T)], matched: &mut [bool], nbt: &NbtComp
 /// Whether a chunk at the loading level `level` is entity ticking, two below FULL.
 const fn is_entity_ticking_level(level: i8) -> bool {
     level <= ChunkLoading::FULL_CHUNK_LEVEL - 2
+}
+
+/// Removes the unloading marks of an unload when it ends, also by a panic.
+struct UnloadingMark<'a> {
+    world: &'a World,
+    chunks: &'a FxHashSet<Vector2<i32>>,
+}
+
+impl Drop for UnloadingMark<'_> {
+    fn drop(&mut self) {
+        self.world.mark_entity_chunks_unloading(self.chunks, false);
+    }
 }
 
 /// The claim of `activate_entity_chunk` on an entity chunk. The drop releases it unless an
