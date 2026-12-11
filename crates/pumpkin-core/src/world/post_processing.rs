@@ -216,11 +216,7 @@ mod tests {
                 .loaded_chunks
                 .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
         }
-        world
-            .forced_chunks
-            .lock()
-            .unwrap()
-            .insert(Vector2::new(0, 0));
+        world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
 
         // The east chunk is not loaded: the marks wait.
         world.update_active_chunks();
@@ -302,11 +298,7 @@ mod tests {
                 .loaded_chunks
                 .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
         }
-        world
-            .forced_chunks
-            .lock()
-            .unwrap()
-            .insert(Vector2::new(0, 0));
+        world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
         world.update_active_chunks();
         let block = world.get_block(&BlockPos::new(4, 64, 4));
         world.level.shutdown().await;
@@ -444,11 +436,7 @@ mod tests {
                     .loaded_chunks
                     .insert(Vector2::new(x, z), std::sync::Arc::new(cave_chunk(x, z)));
             }
-            world
-                .forced_chunks
-                .lock()
-                .unwrap()
-                .insert(Vector2::new(0, 0));
+            world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
             world.update_active_chunks();
 
             let mut blocks = Vec::new();

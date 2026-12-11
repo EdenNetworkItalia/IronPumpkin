@@ -7011,6 +7011,28 @@ impl World {
         }
     }
 
+    /// Forces a chunk with its ticket, or frees it. The ticket gives the loading level that
+    /// ticking needs. It is not sent to the scheduler, so no generation replaces a test chunk.
+    #[cfg(test)]
+    pub(crate) fn set_chunk_forced_for_test(&self, pos: Vector2<i32>, forced: bool) {
+        let mut forced_chunks = self
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut chunk_loading = self
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if forced {
+            forced_chunks.insert(pos);
+            chunk_loading.add_forced_chunk_ticket(pos);
+        } else {
+            forced_chunks.remove(&pos);
+            chunk_loading.remove_forced_chunk_ticket(pos);
+        }
+    }
+
     fn is_entity_chunk_unloading(&self, pos: Vector2<i32>) -> bool {
         self.unloading_entity_chunks
             .lock()
@@ -10253,19 +10275,7 @@ mod tests {
             chunk,
             pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
         );
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk);
-        // The forced ticket makes the chunk entity ticking. Not sent, so no generation replaces
-        // the empty chunk.
-        world
-            .level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .add_forced_chunk_ticket(chunk);
+        world.set_chunk_forced_for_test(chunk, true);
     }
 
     #[tokio::test]
@@ -11010,11 +11020,7 @@ mod tests {
                 );
             }
         }
-        world
-            .forced_chunks
-            .lock()
-            .unwrap()
-            .insert(Vector2::new(0, 0));
+        world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
         world.update_active_chunks();
 
         let lit_lamp = RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP);
@@ -11073,11 +11079,7 @@ mod tests {
                 );
             }
         }
-        world
-            .forced_chunks
-            .lock()
-            .unwrap()
-            .insert(Vector2::new(0, 0));
+        world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
         world.update_active_chunks();
         let water = BlockPos::new(4, 64, 4);
         world.set_block_state(
@@ -11120,7 +11122,7 @@ mod tests {
             }
         }
         let center = Vector2::new(0, 0);
-        world.forced_chunks.lock().unwrap().insert(center);
+        world.set_chunk_forced_for_test(center, true);
         world.update_active_chunks();
 
         world
@@ -11137,9 +11139,9 @@ mod tests {
         let before_activation = world.get_block_state_id(&lamp);
 
         // A chunk that stops and starts to block tick again is activated again.
-        world.forced_chunks.lock().unwrap().remove(&center);
+        world.set_chunk_forced_for_test(center, false);
         world.update_active_chunks();
-        world.forced_chunks.lock().unwrap().insert(center);
+        world.set_chunk_forced_for_test(center, true);
         world.update_active_chunks();
         for _ in 0..3 {
             world.tick_chunks();
