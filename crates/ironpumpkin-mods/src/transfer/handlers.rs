@@ -316,7 +316,28 @@ impl<T: Resource> RangedResourceHandler<T> {
         delegate: Arc<dyn ResourceHandler<T>>,
         index: usize,
     ) -> Result<Self, HandlerError> {
-        Self::of(delegate, index, index + 1)
+        Self::of_single_index_supplier(move || delegate.clone(), index)
+    }
+
+    /// `ofSingleIndex` for a delegate that a supplier returns, like
+    /// [`of_supplier`](Self::of_supplier).
+    ///
+    /// # Errors
+    ///
+    /// [`HandlerError::InvalidRange`] when `index` is not an index of the delegate.
+    pub fn of_single_index_supplier(
+        supplier: impl Fn() -> Arc<dyn ResourceHandler<T>> + Send + Sync + 'static,
+        index: usize,
+    ) -> Result<Self, HandlerError> {
+        // An index of `usize::MAX` has no end: the range is invalid, not an overflow.
+        let end = index
+            .checked_add(1)
+            .ok_or_else(|| HandlerError::InvalidRange {
+                start: index,
+                end: index,
+                size: supplier().size(),
+            })?;
+        Self::of_supplier(supplier, index, end)
     }
 
     fn convert(&self, index: usize) -> Option<usize> {
@@ -584,6 +605,28 @@ mod tests {
         assert_eq!(single.insert(&stone(), 3, &mut tx), 3);
         tx.commit();
         assert_eq!(inner.get_resource(2), stone());
+    }
+
+    #[test]
+    fn a_single_index_handler_takes_a_supplier_and_refuses_the_largest_index() {
+        let inner = three_slots();
+        let supplied = inner.clone();
+        let single =
+            RangedResourceHandler::of_single_index_supplier(move || supplied.clone(), 1).unwrap();
+        assert_eq!(single.size(), 1);
+        let mut tx = Transaction::open_root().unwrap();
+        assert_eq!(single.insert(&stone(), 2, &mut tx), 2);
+        tx.commit();
+        assert_eq!(inner.get_resource(1), stone());
+        // `index + 1` overflows: an error, not a panic or a wrapped range.
+        assert_eq!(
+            RangedResourceHandler::of_single_index(inner, usize::MAX).err(),
+            Some(HandlerError::InvalidRange {
+                start: usize::MAX,
+                end: usize::MAX,
+                size: 3,
+            })
+        );
     }
 
     #[test]
