@@ -66,7 +66,8 @@ impl PermissionValue for bool {
 
     /// `Player::has_permission` decides a grant: it reads the attachment, the wildcards and the
     /// permission level of the player, and fires `PlayerPermissionCheckEvent`. A check that is not
-    /// granted falls back to an attachment that denies the node, then to the default resolver.
+    /// granted keeps only an attachment that denies the node, then falls back to the default
+    /// resolver. An attachment that grants the node does not win over a handler that denied it.
     fn from_player(manager: &PermissionManager, player: &Arc<Player>, node: &str) -> Option<Self> {
         let granted = player
             .world()
@@ -76,7 +77,9 @@ impl PermissionValue for bool {
         if granted {
             return Some(true);
         }
-        manager.has_permission_set(&player.gameprofile.id, node)
+        manager
+            .has_permission_set(&player.gameprofile.id, node)
+            .filter(|attached| !attached)
     }
 }
 

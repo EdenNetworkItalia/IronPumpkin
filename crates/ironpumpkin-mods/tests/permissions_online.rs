@@ -82,3 +82,38 @@ fn an_online_check_reads_the_permission_check_event_and_the_level_of_the_player(
     player.permission_lvl.store(PermissionLvl::Four);
     assert_eq!(api.get_permission(&player, &op_node, &[]), Ok(true));
 }
+
+/// `Player::has_permission` says no when a handler of `PlayerPermissionCheckEvent` denies the node,
+/// also for a player that has an attachment for it. The API gives the same answer.
+#[test]
+fn a_denial_of_the_permission_check_event_wins_over_a_granting_attachment() {
+    let _serial = support::serial();
+    let server = support::server();
+    let api = PermissionApi::of(&server.permission_manager);
+    let node = PermissionNode::<bool>::new("denymod", "denied", |_, _, _| false);
+    api.register(&node).unwrap();
+    let (player, _peer) = support::player_with_peer("PermissionDeny", NegotiatedState::default());
+    server
+        .permission_manager
+        .set_permission(player.gameprofile.id, "denymod:denied", true);
+    assert_eq!(api.get_permission(&player, &node, &[]), Ok(true));
+
+    server
+        .plugin_manager
+        .register_with::<PlayerPermissionCheckEvent, _>(
+            Arc::new(Blocking(
+                |event: &mut PlayerPermissionCheckEvent| {
+                    if event.permission == "denymod:denied" {
+                        event.result = false;
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+
+    assert!(!player.has_permission(server, "denymod:denied"));
+    assert_eq!(api.get_permission(&player, &node, &[]), Ok(false));
+}
