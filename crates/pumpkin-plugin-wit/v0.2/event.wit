@@ -2564,17 +2564,17 @@ interface event {
         enchanted-entity-loot,
         player-brewed-potion,
         explosion-event-start,
+        block-event-farmland-trample,
+        entity-event-entering-section,
+        entity-event-entity-constructing,
+        level-event-create-spawn-position,
+        crop-grow-event-pre,
         living-equipment-change,
         can-continue-sleeping,
         xp-orb-targeting,
         player-event-clone,
         advancement-event-advancement-progress,
         player-negotiation,
-        block-event-farmland-trample,
-        entity-event-entering-section,
-        entity-event-entity-constructing,
-        level-event-create-spawn-position,
-        crop-grow-event-pre,
     }
 
     resource event {

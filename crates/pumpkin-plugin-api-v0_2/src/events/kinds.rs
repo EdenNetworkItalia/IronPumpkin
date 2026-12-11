@@ -341,15 +341,15 @@ event_kinds! {
         EnchantedEntityLootEventData => EnchantedEntityLoot, get_enchanted_entity_loot, set_enchanted_entity_loot;
         PlayerBrewedPotionEventData => PlayerBrewedPotion, get_player_brewed_potion, set_player_brewed_potion;
         ExplosionEventStartData => ExplosionEventStart, get_explosion_event_start, set_explosion_event_start;
+        BlockEventFarmlandTrampleEventData => BlockEventFarmlandTrample, get_block_event_farmland_trample, set_block_event_farmland_trample;
+        EntityEventEnteringSectionData => EntityEventEnteringSection, get_entity_event_entering_section, set_entity_event_entering_section;
+        LevelEventCreateSpawnPositionData => LevelEventCreateSpawnPosition, get_level_event_create_spawn_position, set_level_event_create_spawn_position;
+        CropGrowEventPreData => CropGrowEventPre, get_crop_grow_event_pre, set_crop_grow_event_pre;
         LivingEquipmentChangeEventData => LivingEquipmentChange, get_living_equipment_change, set_living_equipment_change;
         CanContinueSleepingEventData => CanContinueSleeping, get_can_continue_sleeping, set_can_continue_sleeping;
         XpOrbTargetingEventData => XpOrbTargeting, get_xp_orb_targeting, set_xp_orb_targeting;
         PlayerEventCloneData => PlayerEventClone, get_player_event_clone, set_player_event_clone;
         AdvancementEventAdvancementProgressEventData => AdvancementEventAdvancementProgress, get_advancement_event_advancement_progress, set_advancement_event_advancement_progress;
-        BlockEventFarmlandTrampleEventData => BlockEventFarmlandTrample, get_block_event_farmland_trample, set_block_event_farmland_trample;
-        EntityEventEnteringSectionData => EntityEventEnteringSection, get_entity_event_entering_section, set_entity_event_entering_section;
-        LevelEventCreateSpawnPositionData => LevelEventCreateSpawnPosition, get_level_event_create_spawn_position, set_level_event_create_spawn_position;
-        CropGrowEventPreData => CropGrowEventPre, get_crop_grow_event_pre, set_crop_grow_event_pre;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;
@@ -398,7 +398,7 @@ event_kinds! {
         RaidStopEvent => RaidStop, get_raid_stop, set_raid_stop;
         ConfigCustomPayloadEventData => ConfigCustomPayload, get_config_custom_payload, set_config_custom_payload;
         LootTableLoadEventData => LootTableLoad, get_loot_table_load, set_loot_table_load;
-        PlayerNegotiationEventData => PlayerNegotiation, get_player_negotiation, set_player_negotiation;
         EntityEventEntityConstructingData => EntityEventEntityConstructing, get_entity_event_entity_constructing, set_entity_event_entity_constructing;
+        PlayerNegotiationEventData => PlayerNegotiation, get_player_negotiation, set_player_negotiation;
     }
 }
