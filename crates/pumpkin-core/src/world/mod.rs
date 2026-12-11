@@ -5725,13 +5725,12 @@ impl World {
                 }
             }
         }
+        // The tasks run on the level: a world without a server (unit tests) loads entities too.
         if !unloaded.is_empty() {
             let chunks_to_clean = self.level.mark_chunks_as_not_watched(&unloaded);
-            if !chunks_to_clean.is_empty()
-                && let Some(server) = self.server.upgrade()
-            {
+            if !chunks_to_clean.is_empty() {
                 let world = self.clone();
-                server.spawn_task(async move {
+                self.level.spawn_task(async move {
                     world.remove_entities_in_chunks(&chunks_to_clean).await;
                     world.level.clean_entity_chunks(&chunks_to_clean);
                 });
@@ -5741,12 +5740,9 @@ impl World {
             return;
         }
         self.level.mark_chunks_as_newly_watched(&loaded);
-        let Some(server) = self.server.upgrade() else {
-            return;
-        };
         let mut entity_receiver = self.level.receive_entity_chunks(loaded);
         let world = self.clone();
-        server.spawn_task(async move {
+        self.level.spawn_task(async move {
             while let Some((chunk_weak, _)) = entity_receiver.recv().await {
                 let Some(chunk) = chunk_weak.upgrade() else {
                     continue;
@@ -10142,6 +10138,14 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(chunk);
+        // The forced ticket makes the chunk entity ticking. Not sent, so no generation replaces
+        // the empty chunk.
+        world
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .add_forced_chunk_ticket(chunk);
     }
 
     #[tokio::test]
