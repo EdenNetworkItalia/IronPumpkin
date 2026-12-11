@@ -67,6 +67,7 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block,
     block_properties::{AttachFace, LeverLikeProperties},
+    dimension::Dimension,
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -104,6 +105,7 @@ use pumpkin_util::{
     text::TextComponent,
 };
 use pumpkin_world::world::BlockFlags;
+use pumpkin_core::world::portal::PortalType;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -2208,7 +2210,8 @@ fn player_event_clone_fires_on_a_death_respawn_before_the_respawn_event() {
     assert_eq!(entries(&seen), ["clone death true same true", "respawn"]);
 }
 
-/// The exit of the End fires it with `was_death` false: `PlayerList.respawn(player, true)`.
+/// The exit of the End fires it with `was_death` false: `PlayerList.respawn(player, true)`. The
+/// test leaves the End through the portal code that a player in the exit portal runs.
 #[test]
 fn player_event_clone_fires_on_the_end_exit_without_a_death() {
     let _serial = support::serial();
@@ -2220,9 +2223,21 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
             push(&sink, format!("clone death {}", event.was_death));
         }
     });
+    let end = support::server().create_world("clone_end_exit".to_owned(), Dimension::THE_END);
+    end.players.rcu(|players| {
+        let mut players = (**players).clone();
+        players.push(player.clone());
+        players
+    });
 
-    pumpkin_core::plugin::player_cloned(&player, false);
+    let transition = support::RUNTIME.block_on(PortalType::End.get_portal_destination(
+        &end,
+        support::world(),
+        player.as_ref(),
+        None,
+    ));
 
+    assert!(transition.is_some());
     assert_eq!(entries(&seen), ["clone death false"]);
 }
 
