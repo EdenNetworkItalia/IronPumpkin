@@ -916,14 +916,6 @@ fn change_a_settable_field_spawn_cluster_size_event() {
         }
     });
 
-    natural_spawner::spawn_category_for_position(
-        &MobCategory::CREATURE,
-        &world,
-        pos,
-        &Vector2::new(pos.chunk_position().x, pos.chunk_position().y),
-        &SpawnState::empty(),
-        false,
-    );
     let chunk = pos.chunk_position();
     let chunk_box = BoundingBox::new(
         Vector3::new(f64::from(chunk.x * 16), -64.0, f64::from(chunk.y * 16)),
@@ -933,9 +925,23 @@ fn change_a_settable_field_spawn_cluster_size_event() {
             f64::from(chunk.y * 16 + 16),
         ),
     );
-    let spawned = world.get_entities_of_type_at_box(&chunk_box, |kind| kind == &EntityType::PIG);
+    let pigs = || {
+        world
+            .get_entities_of_type_at_box(&chunk_box, |kind| kind == &EntityType::PIG)
+            .len()
+    };
+    // Chunk generation can leave a pack of pigs in the chunk: count only the new ones.
+    let before = pigs();
+    natural_spawner::spawn_category_for_position(
+        &MobCategory::CREATURE,
+        &world,
+        pos,
+        &Vector2::new(pos.chunk_position().x, pos.chunk_position().y),
+        &SpawnState::empty(),
+        false,
+    );
 
-    assert_eq!(spawned.len(), 1);
+    assert_eq!(pigs() - before, 1);
     assert_eq!(
         entries(&seen),
         [EntityType::PIG.limit_per_chunk.to_string()]
