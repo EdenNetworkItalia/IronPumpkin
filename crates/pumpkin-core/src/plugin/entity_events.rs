@@ -8,17 +8,21 @@
 use std::sync::Arc;
 
 use pumpkin_data::{damage::DamageType, entity::EntityType};
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{
+    position::BlockPos,
+    vector3::{Vector3, packed_chunk_pos},
+};
 
 use crate::entity::{Entity, EntityBase, player::Player, projectile::ProjectileHit};
 use crate::plugin::api::events::{
     Payload,
     level::{
-        EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
-        EntityMobGriefingEvent, EntitySpawnReason, EntityStruckByLightningEvent,
-        EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
-        MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
-        MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
+        EndermanAngerEvent, EntityEventEnteringSection, EntityEventEntityConstructing,
+        EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent, EntityMobGriefingEvent,
+        EntitySpawnReason, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
+        MobDespawnEvent, MobDespawnResult, MobSpawnEventPositionCheck,
+        MobSpawnEventSpawnPlacementCheck, MobSpawnResult, MobSplitEvent, ProjectileImpactEvent,
+        SpawnClusterSizeEvent, XpOrbTargetingEvent,
     },
 };
 use crate::server::Server;
@@ -32,15 +36,23 @@ fn listening<E: Payload + 'static>(world: &World) -> Option<Arc<Server>> {
         .filter(|server| server.plugin_manager.has_handlers::<E>())
 }
 
-/// The live entity of `entity` in `world`. The tracker holds every entity of the world, so the
-/// linear scan of `World::get_entity_by_id` is only the fallback.
+/// The live entity of `entity` in `world`, or `None` when `entity` is not in `world`. The tracker
+/// holds every entity of the world whose type has a tracking range, so a miss of any other entity
+/// ends the lookup without a search of the entity list. A player also looks in the player list,
+/// and a type with no tracking range (`marker`) in the entity list.
 pub fn live(world: &World, entity: &Entity) -> Option<Arc<dyn EntityBase>> {
-    world
-        .entity_tracker
-        .entity_map
-        .get(&entity.entity_id)
-        .map(|tracked| tracked.entity.clone())
-        .or_else(|| world.get_entity_by_id(entity.entity_id))
+    if let Some(tracked) = world.entity_tracker.entity_map.get(&entity.entity_id) {
+        return Some(tracked.entity.clone());
+    }
+    if entity.entity_type == &EntityType::PLAYER {
+        return world
+            .get_player_by_id(entity.entity_id)
+            .map(|player| player as Arc<dyn EntityBase>);
+    }
+    if entity.entity_type.client_tracking_range == 0 {
+        return world.get_entity_by_id(entity.entity_id);
+    }
+    None
 }
 
 /// The live entity of `entity` when a handler of `EntityLeaveLevelEvent` is registered. Call it
@@ -78,6 +90,42 @@ pub async fn entities_left(world: &World, entities: &[Arc<dyn EntityBase>]) {
             })
             .await;
     }
+}
+
+/// `CommonHooks.onEntityEnterSection`: fires `EntityEventEnteringSection` when `entity` moved from
+/// the block `old` to the block `new` of another section. An entity that is not in its world yet
+/// fires nothing, as vanilla fires the event from the section storage of the world.
+pub fn entering_section(entity: &Entity, old: BlockPos, new: BlockPos) {
+    let packed_old = packed_section(old);
+    let packed_new = packed_section(new);
+    if packed_old == packed_new {
+        return;
+    }
+    let world = entity.world.load();
+    let Some(server) = listening::<EntityEventEnteringSection>(&world) else {
+        return;
+    };
+    let Some(entity) = live(&world, entity) else {
+        return;
+    };
+    server.plugin_manager.fire_blocking_with(&server, || {
+        EntityEventEnteringSection::new(entity, packed_old, packed_new)
+    });
+}
+
+/// `SectionPos.asLong` of the section of `pos`.
+const fn packed_section(pos: BlockPos) -> i64 {
+    packed_chunk_pos(&Vector3::new(pos.0.x >> 4, pos.0.y >> 4, pos.0.z >> 4))
+}
+
+/// Fires `EntityEventEntityConstructing` at the end of the constructor of `entity`, and returns
+/// the entity, with the changes of the handlers.
+pub fn constructing(entity: Entity) -> Entity {
+    let Some(server) = listening::<EntityEventEntityConstructing>(&entity.world.load()) else {
+        return entity;
+    };
+    let event = EntityEventEntityConstructing::new(entity);
+    server.plugin_manager.fire_blocking(&server, event).entity
 }
 
 /// `EventHooks.canEntityGrief`: the `mobGriefing` game rule, or the result of

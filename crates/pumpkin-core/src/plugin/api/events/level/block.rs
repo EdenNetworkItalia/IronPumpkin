@@ -54,11 +54,94 @@ impl BlockEventEntityPlaceEvent {
     }
 }
 
+/// The result of [`CropGrowEventPre`], as `CropGrowEvent.Pre.Result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CropGrowResult {
+    /// The plant grows without the growth roll.
+    Grow,
+    /// The vanilla growth roll decides.
+    #[default]
+    Default,
+    /// The plant does not grow in this tick.
+    DoNotGrow,
+}
+
+/// A plant is about to roll its growth in a random tick.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.level.block.CropGrowEvent.Pre`, fired by
+/// `CommonHooks.canCropGrow` in the random tick of a crop, a stem, a sweet berry bush, sugar cane,
+/// a nether wart, a growing plant head (kelp, weeping, twisting and cave vines), a cactus, a
+/// bamboo, a chorus flower and a cocoa pod. It fires in each tick where the block can grow,
+/// before the growth roll. A block that has no roll in vanilla grows on `Grow` and on
+/// `Default`. `state` is the state of the plant. `pos` is the plant, except for a growing plant
+/// head, a cactus and a chorus flower: the head gives the block that it grows into, the other two
+/// the block above them (`canCropGrow(level, above, state, true)` in `NeoForge`). `result` is
+/// settable.
+#[derive(Event, Clone)]
+pub struct CropGrowEventPre {
+    pub world: Arc<World>,
+    pub pos: BlockPos,
+    pub state: &'static BlockState,
+    pub result: CropGrowResult,
+}
+
+impl CropGrowEventPre {
+    #[must_use]
+    pub const fn new(world: Arc<World>, pos: BlockPos, state: &'static BlockState) -> Self {
+        Self {
+            world,
+            pos,
+            state,
+            result: CropGrowResult::Default,
+        }
+    }
+}
+
+/// An entity tramples farmland: it falls on it from high enough and is large enough.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.level.BlockEvent.FarmlandTrampleEvent`, fired by
+/// `CommonHooks.onFarmlandTrample` in `FarmlandBlock.fallOn` after `Entity.canTrample` allowed
+/// the trample: a living entity, a random roll below `fall_distance - 0.5`, the spawn protection
+/// for a player or `EntityMobGriefingEvent` for another entity, and a size above 0.512. A cancel
+/// keeps the farmland.
+#[cancellable]
+#[derive(Event, Clone)]
+pub struct BlockEventFarmlandTrampleEvent {
+    /// The entity that falls (`getEntity`).
+    pub entity: Arc<dyn EntityBase>,
+    pub world: Arc<World>,
+    pub pos: BlockPos,
+    /// The farmland state (`getState`).
+    pub state: &'static BlockState,
+    /// `getFallDistance`.
+    pub fall_distance: f64,
+}
+
+impl BlockEventFarmlandTrampleEvent {
+    #[must_use]
+    pub const fn new(
+        entity: Arc<dyn EntityBase>,
+        world: Arc<World>,
+        pos: BlockPos,
+        state: &'static BlockState,
+        fall_distance: f64,
+    ) -> Self {
+        Self {
+            entity,
+            world,
+            pos,
+            state,
+            fall_distance,
+            cancelled: false,
+        }
+    }
+}
+
 /// A crop grew one age in its random tick.
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.level.block.CropGrowEvent.Post`, fired by
 /// `CommonHooks.fireCropGrowPost` in `CropBlock.randomTick` after the block changed. It fires
-/// where `CropGrowEvent.Pre` (`BlockGrowEvent`) fires: the crops of `CropBlockBase`.
+/// in the same blocks as [`CropGrowEventPre`].
 #[derive(Event, Clone)]
 pub struct CropGrowEventPost {
     pub world: Arc<World>,
@@ -211,12 +294,16 @@ pub const FIRESTARTER_LIGHT: &str = "firestarter_light";
 /// The `ItemAbility` of `NeoForge` that stops the growth of a plant with shears (`shears_trim`).
 pub const SHEARS_TRIM: &str = "shears_trim";
 
+/// The `ItemAbility` of `NeoForge` that harvests with shears (`shears_harvest`): a dispenser of
+/// shears fires it for the block in front of it.
+pub const SHEARS_HARVEST: &str = "shears_harvest";
+
 /// A tool changes the state of a block.
 ///
 /// `NeoForge`: `BlockEvent.BlockToolModificationEvent`, fired by `EventHooks.onToolUse` in
 /// `IBlockStateExtension.getToolModifiedState` for each use of a fire starter on a block
 /// ([`FIRESTARTER_LIGHT`]: flint and steel, fire charge and a dispenser of flint and steel) and
-/// of shears ([`SHEARS_TRIM`]). `NeoForge` 26.3 fires it for no other tool: axes, hoes and
+/// of shears ([`SHEARS_TRIM`], and [`SHEARS_HARVEST`] for a dispenser). `NeoForge` 26.3 fires it for no other tool: axes, hoes and
 /// shovels use the data-driven block transformers. `final_state` starts at `state` and is
 /// settable; `None` means no change. When the last handler leaves `state`, the vanilla change
 /// applies. A cancel means no change: a fire starter places fire next to the block instead.

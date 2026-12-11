@@ -1733,6 +1733,26 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_block_event_block_tool_modification
     );
     impl_event_getter_setter!(
+        pumpkin_core::plugin::level::BlockEventFarmlandTrampleEvent,
+        get_block_event_farmland_trample,
+        set_block_event_farmland_trample
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::EntityEventEnteringSection,
+        get_entity_event_entering_section,
+        set_entity_event_entering_section
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::EntityEventEntityConstructing,
+        get_entity_event_entity_constructing,
+        set_entity_event_entity_constructing
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::LevelEventCreateSpawnPosition,
+        get_level_event_create_spawn_position,
+        set_level_event_create_spawn_position
+    );
+    impl_event_getter_setter!(
         pumpkin_core::plugin::level::CropGrowEventPost,
         get_crop_grow_event_post,
         set_crop_grow_event_post
@@ -2106,6 +2126,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent,
         get_player_negotiation,
         set_player_negotiation
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::CropGrowEventPre,
+        get_crop_grow_event_pre,
+        set_crop_grow_event_pre
     );
 }
 

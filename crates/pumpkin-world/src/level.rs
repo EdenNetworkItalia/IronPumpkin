@@ -56,9 +56,12 @@ pub trait ChunkSaveHook: Send + Sync {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    /// The chunk joined the public chunk map. It carries the chunk when the chunk generation made
+    /// the chunk full, so the load of a new chunk can fire after the chunk left the map; it is
+    /// `None` for a full chunk read from disk or kept in memory.
+    Loaded(Vector2<i32>, Option<SyncChunk>),
     Unloaded(Vector2<i32>),
 }
 

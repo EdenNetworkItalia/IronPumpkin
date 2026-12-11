@@ -71,11 +71,11 @@ Every event task has the performance guardrail as a verification line: no eviden
 - [x] 2.36 (#179) Sound and vanilla game events through one `World` entry point, and the sound ranges of the wave 4 review; verify: one test per event, the list of direct sound sends that stay, a v0.2 round trip per event
 - [x] 2.37 (#180) Item, enchantment and brewing events with their fire sites; verify: one test per event, no extra cost on the enchantment lookup without a handler
 - [ ] 2.38 (#181) Living and player events that need a vanilla code path (equipment diff, wake checks, the experience orb follow, clone, advancement progress, negotiation); verify: one test per event and per ported vanilla path
-- [ ] 2.39 (#182) Farmland trample, entity section, entity constructing and spawn position events; verify: one test per event, the fixed-seed spawn equal to master, the world generation benches
+- [x] 2.39 (#182) Farmland trample, entity section, entity constructing and spawn position events; verify: one test per event, the fixed-seed spawn equal to master, the world generation benches
 - [x] 2.40 (#183) The NeoForge tag ids missing from the conventional tags; verify: a codegen rerun changes nothing, a unit test per registry
 - [x] 2.41 (#184) Extension interfaces as one inventory row per hook, with the demand of the modpack scan; verify: the script reruns with no diff, `mapping_status.py --check`
 - [ ] 2.42 (#185) Damage container, permission nodes, transfer handlers and the other remaining packages; verify: a test per handler and per reduction kind
-- [ ] 2.43 (#186) Block and item event gaps of the wave 4 review; verify: a test per fix
+- [x] 2.43 (#186) Block and item event gaps of the wave 4 review; verify: a test per fix
 - [ ] 2.44 (#187) Damage, cause, explosion and tick gaps of the wave 4 review; verify: a test per fix
 - [x] 2.45 (#188) Registration and registry gaps of the wave 4 review; verify: a test per fix
 - [x] 2.46 (#151) Component hashes and nested item stack templates like vanilla; verify: hashes against the decompiled `HashOps`, template bytes from the decompiled codecs

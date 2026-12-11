@@ -79,10 +79,12 @@ interface event {
         item-attribute-modifier-event-data, item-stacked-on-other-event-data,
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
-        explosion-event-start-data,
         living-equipment-change-event-data, can-continue-sleeping-event-data,
         xp-orb-targeting-event-data, player-event-clone-data,
         advancement-event-advancement-progress-event-data, player-negotiation-event-data,
+        explosion-event-start-data, block-event-farmland-trample-event-data,
+        entity-event-entering-section-data, entity-event-entity-constructing-data,
+        level-event-create-spawn-position-data, crop-grow-event-pre-data,
     };
 
     variant serverbound-packet {
@@ -2568,6 +2570,11 @@ interface event {
         player-event-clone,
         advancement-event-advancement-progress,
         player-negotiation,
+        block-event-farmland-trample,
+        entity-event-entering-section,
+        entity-event-entity-constructing,
+        level-event-create-spawn-position,
+        crop-grow-event-pre,
     }
 
     resource event {
@@ -3697,5 +3704,20 @@ interface event {
 
         get-player-negotiation: func() -> result<player-negotiation-event-data>;
         set-player-negotiation: func(data: player-negotiation-event-data) -> result;
+
+        get-block-event-farmland-trample: func() -> result<block-event-farmland-trample-event-data>;
+        set-block-event-farmland-trample: func(data: block-event-farmland-trample-event-data) -> result;
+
+        get-entity-event-entering-section: func() -> result<entity-event-entering-section-data>;
+        set-entity-event-entering-section: func(data: entity-event-entering-section-data) -> result;
+
+        get-entity-event-entity-constructing: func() -> result<entity-event-entity-constructing-data>;
+        set-entity-event-entity-constructing: func(data: entity-event-entity-constructing-data) -> result;
+
+        get-level-event-create-spawn-position: func() -> result<level-event-create-spawn-position-data>;
+        set-level-event-create-spawn-position: func(data: level-event-create-spawn-position-data) -> result;
+
+        get-crop-grow-event-pre: func() -> result<crop-grow-event-pre-data>;
+        set-crop-grow-event-pre: func(data: crop-grow-event-pre-data) -> result;
     }
 }

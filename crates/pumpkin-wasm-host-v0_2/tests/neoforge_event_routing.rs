@@ -18,10 +18,10 @@ use pumpkin_core::plugin::{
     },
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
-        CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
-        LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PlayerTickEventPost,
-        PlayerTickEventPre,
+        CreateFluidSourceEvent, CropGrowEventPost, CropGrowEventPre, EntityTickEventPost,
+        EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent,
+        GameRuleChangedEvent, LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost,
+        PlayerTickEventPost, PlayerTickEventPre,
     },
     living::{
         CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
@@ -148,7 +148,7 @@ fn assert_each_registers_its_own_event(name: &str, cases: &[(EventType, Listens)
 
 #[test]
 fn each_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 20] = [
+    let cases: [(EventType, Listens); 21] = [
         (EventType::UseItemOnBlock, listens::<UseItemOnBlockEvent>),
         (
             EventType::BlockEventEntityPlace,
@@ -158,6 +158,7 @@ fn each_event_type_registers_its_own_event() {
             EventType::BlockEventBlockToolModification,
             listens::<BlockEventBlockToolModificationEvent>,
         ),
+        (EventType::CropGrowEventPre, listens::<CropGrowEventPre>),
         (EventType::CropGrowEventPost, listens::<CropGrowEventPost>),
         (
             EventType::CreateFluidSource,

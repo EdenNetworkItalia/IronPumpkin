@@ -35,6 +35,7 @@ pub mod collision_context;
 mod entity_index;
 mod ironpumpkin;
 pub(crate) use entity_index::EntityIndex;
+pub use ironpumpkin::{BlockCapture, BlockSnapshot};
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -719,11 +720,9 @@ impl World {
         let collect_changes = crate::plugin::level_events::listens_to_chunk_changes(self);
         let mut changes = Vec::new();
         for change in self.level.loaded_chunk_changes() {
-            if collect_changes {
-                changes.push(change);
-            }
-            match change {
-                pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+            match &change {
+                pumpkin_world::level::LoadedChunkChange::Loaded(pos, _) => {
+                    let pos = *pos;
                     loaded_for_poi.insert(pos);
                     if block_ticking_chunks.contains(&pos)
                         && self.level.is_chunk_loaded(&pos)
@@ -733,10 +732,14 @@ impl World {
                     }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                    let pos = *pos;
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_block_ticking_chunks.remove(&pos);
                     }
                 }
+            }
+            if collect_changes {
+                changes.push(change);
             }
         }
         let mut pending_migrations = FxHashSet::default();
@@ -6894,6 +6897,10 @@ impl World {
         if !flags.contains(BlockFlags::FORCE_STATE) && replaced_block_state_id == block_state_id {
             return block_state_id;
         }
+        // `Level.setBlock` of `NeoForge` while `captureBlockSnapshots` is set: the chunk write
+        // and the removal side effects of the old block run, `onPlace` and `markAndNotifyBlock`
+        // wait for the end of the capture (`CommonHooks.onPlaceItemIntoWorld`).
+        let captured = BlockSnapshot::capture(position, replaced_block_state_id, flags);
 
         let old_block = Block::from_state_id(replaced_block_state_id);
         let new_block = Block::from_state_id(block_state_id);
@@ -6924,13 +6931,20 @@ impl World {
         }
 
         if !flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK) && is_new_block {
-            self.on_block_placed(
-                position,
-                new_block,
-                block_state_id,
-                replaced_block_state_id,
-                block_moved,
-            );
+            if captured {
+                // The block entity is part of the chunk write: `placed` waits for the end of the
+                // capture.
+                self.block_registry
+                    .create_missing_block_entity(self, position);
+            } else {
+                self.on_block_placed(
+                    position,
+                    new_block,
+                    block_state_id,
+                    replaced_block_state_id,
+                    block_moved,
+                );
+            }
         } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
             && is_new_block
             && new_block.default_state.block_entity_type != u16::MAX
@@ -6941,7 +6955,35 @@ impl World {
             self.add_block_entity(entity);
         }
 
-        // Level.java setBlock
+        if !captured {
+            self.notify_block_state_set(position, replaced_block_state_id, block_state_id, flags);
+        }
+
+        let old_state = replaced_block_state_id.to_state();
+        let new_state = block_state_id.to_state();
+        if pumpkin_world::lighting::LightEngine::has_different_light_properties(
+            old_state, new_state,
+        ) {
+            self.level
+                .light_engine
+                .update_lighting_at(&self.level, *position);
+        }
+
+        replaced_block_state_id
+    }
+
+    /// The part of `Level.setBlock` that follows the chunk write, `Level.markAndNotifyBlock` of
+    /// `NeoForge`: the client sync, the neighbour updates and the POI update. `block_state_id` is
+    /// the state of `position` now.
+    pub(crate) fn notify_block_state_set(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        replaced_block_state_id: BlockStateId,
+        block_state_id: BlockStateId,
+        flags: BlockFlags,
+    ) {
+        let old_block = Block::from_state_id(replaced_block_state_id);
+        let new_block = Block::from_state_id(block_state_id);
         if self.get_block_state_id(position) == block_state_id {
             if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
                 self.send_block_updated(position, replaced_block_state_id, block_state_id);
@@ -6978,18 +7020,6 @@ impl World {
 
             self.update_poi(position, replaced_block_state_id, block_state_id);
         }
-
-        let old_state = replaced_block_state_id.to_state();
-        let new_state = block_state_id.to_state();
-        if pumpkin_world::lighting::LightEngine::has_different_light_properties(
-            old_state, new_state,
-        ) {
-            self.level
-                .light_engine
-                .update_lighting_at(&self.level, *position);
-        }
-
-        replaced_block_state_id
     }
 
     /// Runs the placed callbacks for a block and its fluid, like vanilla `BlockState.onPlace`.

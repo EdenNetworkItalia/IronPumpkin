@@ -8,9 +8,12 @@ use std::sync::Arc;
 
 use pumpkin_data::{damage::DamageType, entity::EntityType};
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{
+    position::BlockPos,
+    vector3::{Vector3, unpacked_chunk_pos},
+};
 
-use crate::entity::{EntityBase, player::Player, projectile::ProjectileHit};
+use crate::entity::{Entity, EntityBase, player::Player, projectile::ProjectileHit};
 use crate::world::World;
 
 /// An entity left its world: it was removed, it unloaded with its chunk, or a player left.
@@ -410,5 +413,72 @@ impl XpOrbTargetingEvent {
     /// `setFollowingPlayer`: `None` makes the orb follow nobody.
     pub fn set_following_player(&mut self, player: Option<Arc<Player>>) {
         self.following_player = Some(player);
+    }
+}
+
+/// An entity moved into another chunk section (16x16x16 blocks).
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.EntityEvent.EnteringSection`, fired by
+/// `CommonHooks.onEntityEnterSection` in `PersistentEntitySectionManager.Callback.onMove` when
+/// the section of the block position changes. It fires in `Entity::set_pos` for an entity of the
+/// world, players included, and not for an entity that has not joined its world yet.
+#[derive(Event, Clone)]
+pub struct EntityEventEnteringSection {
+    pub entity: Arc<dyn EntityBase>,
+    /// The old section in the `SectionPos.asLong` format (`getPackedOldPos`).
+    pub packed_old_pos: i64,
+    /// The new section in the `SectionPos.asLong` format (`getPackedNewPos`).
+    pub packed_new_pos: i64,
+}
+
+impl EntityEventEnteringSection {
+    #[must_use]
+    pub fn new(entity: Arc<dyn EntityBase>, packed_old_pos: i64, packed_new_pos: i64) -> Self {
+        Self {
+            entity,
+            packed_old_pos,
+            packed_new_pos,
+        }
+    }
+
+    /// The old section position (`getOldPos`).
+    #[must_use]
+    pub const fn old_pos(&self) -> Vector3<i32> {
+        unpacked_chunk_pos(self.packed_old_pos)
+    }
+
+    /// The new section position (`getNewPos`).
+    #[must_use]
+    pub const fn new_pos(&self) -> Vector3<i32> {
+        unpacked_chunk_pos(self.packed_new_pos)
+    }
+
+    /// Whether the chunk changed. When it is `false`, only the section Y changed
+    /// (`didChunkChange`).
+    #[must_use]
+    pub const fn did_chunk_change(&self) -> bool {
+        let (old, new) = (self.old_pos(), self.new_pos());
+        old.x != new.x || old.z != new.z
+    }
+}
+
+/// An entity is constructed.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.EntityEvent.EntityConstructing`, fired at the
+/// end of the `Entity` constructor. It fires once per [`Entity`], at the end of
+/// `Entity::from_uuid_with_id`: before the entity reads its saved data, joins a world or ticks.
+/// A mod attaches data here (`AttachmentAccess` of `ironpumpkin_mods`); a saved value of the same
+/// type replaces it when the entity loads. The event owns the entity while it fires: the type of
+/// the mob that holds it does not exist yet, as the subclass fields of `NeoForge` are not set.
+#[derive(Event)]
+pub struct EntityEventEntityConstructing {
+    /// The entity under construction (`getEntity`).
+    pub entity: Entity,
+}
+
+impl EntityEventEntityConstructing {
+    #[must_use]
+    pub const fn new(entity: Entity) -> Self {
+        Self { entity }
     }
 }

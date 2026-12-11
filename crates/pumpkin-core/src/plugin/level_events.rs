@@ -21,25 +21,28 @@ use pumpkin_world::level::LoadedChunkChange;
 
 use crate::block::BlockMetadata;
 use crate::block::blocks::plant::tall_plant::TallPlantBlock;
-use crate::entity::{EntityBase, player::Player};
+use crate::entity::{Entity, EntityBase, player::Player};
 use crate::plugin::api::events::{
     block::{
         block_break::BlockBreakEvent, block_multi_place::BlockMultiPlaceEvent,
         block_place::BlockPlaceEvent,
     },
     level::{
-        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
-        CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
-        LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
-        PlayerTickEventPost, PlayerTickEventPre,
+        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
+        BlockEventFarmlandTrampleEvent, ChunkWatchEventUnWatch, CreateFluidSourceEvent,
+        CropGrowEventPost, CropGrowEventPre, CropGrowResult, EntityTickEventPost,
+        EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent,
+        GameRuleChangedEvent, LevelEventCreateSpawnPosition, LevelEventPotentialSpawns,
+        NoteBlockEventChange, PistonEventPost, PistonMoveType, PlayerTickEventPost,
+        PlayerTickEventPre,
     },
     world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
 };
 use crate::plugin::player_events;
 use crate::server::Server;
-use crate::world::World;
 use crate::world::explosion::Blocks;
+use crate::world::{BlockSnapshot, World};
+use pumpkin_world::world::BlockFlags;
 
 /// Fires `BlockBreakEvent` before the break of `state` at `pos`. Returns `None` when a handler
 /// cancelled it, else whether the block drops items and the experience to drop. The experience
@@ -139,6 +142,88 @@ pub fn player_place_one(
                 true,
                 BlockState::from_id(state),
                 world.get_block_state(&pos),
+            )
+        })
+        .is_some_and(|event| event.cancelled)
+}
+
+/// Whether a handler listens to the placement events of an item use in `world`.
+#[must_use]
+pub fn item_place_events_listened(world: &World) -> bool {
+    world.server.upgrade().is_some_and(|server| {
+        let manager = &server.plugin_manager;
+        manager.has_handlers::<BlockPlaceEvent>() || manager.has_handlers::<BlockMultiPlaceEvent>()
+    })
+}
+
+/// Ends the capture of an item use, as the end of `CommonHooks.onPlaceItemIntoWorld` does: fires
+/// the placement event for the `snapshots`, then runs what the capture held back, or, when a
+/// handler cancelled, restores the blocks in reverse order. Returns `false` for a cancel: the
+/// caller then restores the stack and the slot of the item.
+pub fn finish_item_use_capture(
+    world: &Arc<World>,
+    player: &Arc<Player>,
+    face: BlockDirection,
+    snapshots: &[BlockSnapshot],
+) -> bool {
+    if item_use_place(world, player, face, snapshots) {
+        world.apply_captured_block_updates(snapshots);
+        return true;
+    }
+    for snapshot in snapshots.iter().rev() {
+        world.set_block_state(
+            &snapshot.pos,
+            snapshot.state,
+            snapshot.flags | BlockFlags::NOTIFY_LISTENERS,
+        );
+    }
+    false
+}
+
+/// Fires the placement event of `CommonHooks.onPlaceItemIntoWorld` for the blocks that the use
+/// of an item by `player` changed: `BlockPlaceEvent` for one block, `BlockMultiPlaceEvent` for
+/// more. `face` is the clicked face. Returns `false` when a handler cancelled it.
+pub fn item_use_place(
+    world: &Arc<World>,
+    player: &Arc<Player>,
+    face: BlockDirection,
+    snapshots: &[BlockSnapshot],
+) -> bool {
+    let (Some(server), Some(first)) = (world.server.upgrade(), snapshots.first()) else {
+        return true;
+    };
+    let placed_against = || world.get_block(&first.pos.offset(face.opposite().to_offset()));
+    if let [snapshot] = snapshots {
+        return !server
+            .plugin_manager
+            .fire_blocking_with(&server, || {
+                let state = world.get_block_state(&snapshot.pos);
+                BlockPlaceEvent::new(
+                    player.clone(),
+                    Block::from_state_id(state.id),
+                    placed_against(),
+                    snapshot.pos,
+                    true,
+                    state,
+                    BlockState::from_id(snapshot.state),
+                )
+            })
+            .is_some_and(|event| event.cancelled);
+    }
+    !server
+        .plugin_manager
+        .fire_blocking_with(&server, || {
+            BlockMultiPlaceEvent::new(
+                player.clone(),
+                world.clone(),
+                snapshots
+                    .iter()
+                    .map(|snapshot| (snapshot.pos, world.get_block_state_id(&snapshot.pos)))
+                    .collect(),
+                snapshots
+                    .iter()
+                    .map(|snapshot| (snapshot.pos, BlockState::from_id(snapshot.state)))
+                    .collect(),
             )
         })
         .is_some_and(|event| event.cancelled)
@@ -282,6 +367,31 @@ pub fn player_tick_post(player: &Player, handlers: TickEventHandlers) {
     }
 }
 
+/// Fires `CropGrowEventPre` for the plant at `pos` with `state`, before its growth roll. Returns
+/// whether the plant grows: `Grow` and `DoNotGrow` decide, `Default` gives `roll()`, which runs
+/// only then.
+pub fn crop_can_grow(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: BlockStateId,
+    roll: impl FnOnce() -> bool,
+) -> bool {
+    let result = world
+        .server
+        .upgrade()
+        .and_then(|server| {
+            server.plugin_manager.fire_blocking_with(&server, || {
+                CropGrowEventPre::new(world.clone(), *pos, BlockState::from_id(state))
+            })
+        })
+        .map_or(CropGrowResult::Default, |event| event.result);
+    match result {
+        CropGrowResult::Grow => true,
+        CropGrowResult::DoNotGrow => false,
+        CropGrowResult::Default => roll(),
+    }
+}
+
 /// Fires `CropGrowEventPost` after the crop at `pos` grew from `original`.
 pub fn crop_grow_post(world: &Arc<World>, pos: &BlockPos, original: BlockStateId) {
     let Some(server) = world.server.upgrade() else {
@@ -295,6 +405,53 @@ pub fn crop_grow_post(world: &Arc<World>, pos: &BlockPos, original: BlockStateId
             world.get_block_state(pos),
         )
     });
+}
+
+/// Fires `BlockEventFarmlandTrampleEvent` after `canTrample` allowed `entity` to trample the
+/// farmland `state` at `pos`. Returns `true` when a handler cancelled it.
+pub fn farmland_trample(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: &'static BlockState,
+    fall_distance: f64,
+    entity: &Entity,
+) -> bool {
+    let Some(server) = world.server.upgrade().filter(|server| {
+        server
+            .plugin_manager
+            .has_handlers::<BlockEventFarmlandTrampleEvent>()
+    }) else {
+        return false;
+    };
+    let Some(entity) = super::entity_events::live(world, entity) else {
+        return false;
+    };
+    server
+        .plugin_manager
+        .fire_blocking_with(&server, || {
+            BlockEventFarmlandTrampleEvent::new(entity, world.clone(), *pos, state, fall_distance)
+        })
+        .is_some_and(|event| event.cancelled)
+}
+
+/// Fires `LevelEventCreateSpawnPosition` for the overworld of a new world, before the vanilla
+/// spawn search. Returns `true` when a handler cancelled it: the spawn that the handler set
+/// stays.
+pub async fn create_spawn_position(world: &Arc<World>) -> bool {
+    let Some(server) = world.server.upgrade().filter(|server| {
+        server
+            .plugin_manager
+            .has_handlers::<LevelEventCreateSpawnPosition>()
+    }) else {
+        return false;
+    };
+    server
+        .plugin_manager
+        .fire_with(&server, || {
+            LevelEventCreateSpawnPosition::new(world.clone())
+        })
+        .await
+        .is_some_and(|event| event.cancelled)
 }
 
 /// The highest note id of a note block (`NoteBlock.NOTE`).
@@ -462,8 +619,8 @@ pub fn listens_to_chunk_changes(world: &World) -> bool {
 }
 
 /// Fires `ChunkLoad` and `ChunkUnloadEvent` for the chunks that joined or left the loaded chunks
-/// of `world` since the last world tick. A chunk that loaded and unloaded again in that time
-/// fires neither.
+/// of `world` since the last world tick. A chunk read from disk or kept in memory that loaded
+/// and unloaded again in that time fires neither; a generated chunk fires both.
 pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
     let Some(server) = world.server.upgrade() else {
         return;
@@ -471,19 +628,28 @@ pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
     let listens_to_load = server.plugin_manager.has_handlers::<ChunkLoad>();
     let mut unloaded_again = Vec::new();
     for change in changes {
-        match *change {
-            LoadedChunkChange::Loaded(pos) => {
-                let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone()) else {
-                    unloaded_again.push(pos);
-                    continue;
+        match change {
+            LoadedChunkChange::Loaded(pos, new_chunk) => {
+                let pos = *pos;
+                // `NeoForge` fires the load of a generated chunk when the chunk turns full, so a
+                // new chunk that left the map again still fires its load and its unload.
+                let chunk = if let Some(chunk) = new_chunk {
+                    chunk.clone()
+                } else {
+                    let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone()) else {
+                        unloaded_again.push(pos);
+                        continue;
+                    };
+                    chunk
                 };
                 super::capabilities::invalidate_chunk(world, pos);
                 if listens_to_load {
                     let mut event = ChunkLoad::new(world.clone(), chunk);
+                    event.is_new_chunk = new_chunk.is_some();
                     event = server.plugin_manager.fire_blocking(&server, event);
                 }
             }
-            LoadedChunkChange::Unloaded(pos) => {
+            &LoadedChunkChange::Unloaded(pos) => {
                 if let Some(index) = unloaded_again.iter().position(|loaded| *loaded == pos) {
                     unloaded_again.swap_remove(index);
                 } else {
@@ -536,10 +702,31 @@ pub fn tool_modification(
     ability: &'static str,
     vanilla: impl FnOnce() -> Option<BlockStateId>,
 ) -> Option<BlockStateId> {
+    tool_modification_of(
+        world,
+        pos,
+        world.get_block_state(pos),
+        player,
+        item,
+        ability,
+        vanilla,
+    )
+}
+
+/// [`tool_modification`] with the `state` that the event carries as its own: a dispenser of
+/// shears gives its own state, as `source.state()` in `CommonHooks.tryDispenseShearsHarvestBlock`.
+pub fn tool_modification_of(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    state: &'static BlockState,
+    player: Option<&Player>,
+    item: &ItemStack,
+    ability: &'static str,
+    vanilla: impl FnOnce() -> Option<BlockStateId>,
+) -> Option<BlockStateId> {
     let Some(server) = world.server.upgrade() else {
         return vanilla();
     };
-    let state = world.get_block_state(pos);
     let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
         let player = player.and_then(|player| world.get_player_by_uuid(player.gameprofile.id));
         BlockEventBlockToolModificationEvent::new(

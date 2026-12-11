@@ -9,11 +9,12 @@ use std::sync::Arc;
 use pumpkin_core::{
     entity::projectile::ProjectileHit,
     plugin::level::{
-        EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
-        EntityMobGriefingEvent, EntitySpawnReason, EntityStruckByLightningEvent,
-        EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
-        MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
-        MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
+        EndermanAngerEvent, EntityEventEnteringSection, EntityEventEntityConstructing,
+        EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent, EntityMobGriefingEvent,
+        EntitySpawnReason, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
+        MobDespawnEvent, MobDespawnResult, MobSpawnEventPositionCheck,
+        MobSpawnEventSpawnPlacementCheck, MobSpawnResult, MobSplitEvent, ProjectileImpactEvent,
+        SpawnClusterSizeEvent, XpOrbTargetingEvent,
     },
 };
 use pumpkin_wasm_host_common::state::PluginHostState;
@@ -27,15 +28,17 @@ use crate::{
     living_entity::to_wit_damage_type,
     mob::to_wit_block_direction,
     pumpkin::plugin::neoforge_events::{
-        EndermanAngerEventData, EntityInvulnerabilityCheckEventData, EntityLeaveLevelEventData,
-        EntityMobGriefingEventData, EntitySpawnReason as WitEntitySpawnReason,
-        EntityStruckByLightningEventData, EntityTeleportEventSpreadPlayersCommandData,
-        MobDespawnEventData, MobDespawnResult as WitMobDespawnResult,
-        MobSpawnEventPositionCheckData, MobSpawnEventSpawnPlacementCheckData,
-        MobSpawnResult as WitMobSpawnResult, MobSplitEventData, ProjectileBlockHit,
-        ProjectileEntityHit, ProjectileHit as WitProjectileHit, ProjectileImpactEventData,
-        SpawnClusterSizeEventData, XpOrbTarget as WitXpOrbTarget, XpOrbTargetingEventData,
+        EndermanAngerEventData, EntityEventEnteringSectionData, EntityEventEntityConstructingData,
+        EntityInvulnerabilityCheckEventData, EntityLeaveLevelEventData, EntityMobGriefingEventData,
+        EntitySpawnReason as WitEntitySpawnReason, EntityStruckByLightningEventData,
+        EntityTeleportEventSpreadPlayersCommandData, MobDespawnEventData,
+        MobDespawnResult as WitMobDespawnResult, MobSpawnEventPositionCheckData,
+        MobSpawnEventSpawnPlacementCheckData, MobSpawnResult as WitMobSpawnResult,
+        MobSplitEventData, ProjectileBlockHit, ProjectileEntityHit,
+        ProjectileHit as WitProjectileHit, ProjectileImpactEventData, SpawnClusterSizeEventData,
+        XpOrbTarget as WitXpOrbTarget, XpOrbTargetingEventData,
     },
+    uuid::UuidExt,
 };
 
 const fn to_wasm_spawn_reason(reason: EntitySpawnReason) -> WitEntitySpawnReason {
@@ -468,6 +471,61 @@ impl ToFromWasmEvent for EntityInvulnerabilityCheckEvent {
     }
 }
 
+impl ToFromWasmEvent for EntityEventEnteringSection {
+    type Wit = EntityEventEnteringSectionData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityEventEnteringSectionData {
+        EntityEventEnteringSectionData {
+            entity: add(state, self.entity.clone()),
+            packed_old_pos: self.packed_old_pos,
+            packed_new_pos: self.packed_new_pos,
+        }
+    }
+
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityEventEnteringSectionData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+    }
+
+    fn from_wasm_event(
+        _data: EntityEventEnteringSectionData,
+        _state: &mut PluginHostState,
+    ) -> Self {
+        panic!("Cannot construct EntityEventEnteringSection from WASM")
+    }
+}
+
+/// The entity is under construction and not shared yet, so the record has its id, its UUID and
+/// its type and no `entity` resource.
+impl ToFromWasmEvent for EntityEventEntityConstructing {
+    type Wit = EntityEventEntityConstructingData;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> EntityEventEntityConstructingData {
+        EntityEventEntityConstructingData {
+            entity_id: self.entity.entity_id,
+            entity_uuid: crate::pumpkin::plugin::uuid::Uuid::to_wit(&self.entity.entity_uuid),
+            entity_type: to_wasm_entity_type(self.entity.entity_type),
+        }
+    }
+
+    fn apply_wasm_event(
+        &mut self,
+        _data: EntityEventEntityConstructingData,
+        _state: &mut PluginHostState,
+    ) {
+    }
+
+    fn from_wasm_event(
+        _data: EntityEventEntityConstructingData,
+        _state: &mut PluginHostState,
+    ) -> Self {
+        panic!("Cannot construct EntityEventEntityConstructing from WASM")
+    }
+}
+
 neoforge_cleanup!(EntityLeaveLevelEventData {
     entity,
     target_world
@@ -491,6 +549,8 @@ neoforge_cleanup!(MobSpawnEventSpawnPlacementCheckData { target_world });
 neoforge_cleanup!(MobSplitEventData { parent, children });
 neoforge_cleanup!(SpawnClusterSizeEventData { entity });
 neoforge_cleanup!(EntityInvulnerabilityCheckEventData { entity, attacker });
+neoforge_cleanup!(EntityEventEnteringSectionData { entity });
+neoforge_cleanup!(EntityEventEntityConstructingData {});
 
 impl CleanupEvent for XpOrbTargetingEventData {
     fn cleanup_event(&self, state: &mut PluginHostState) {

@@ -18,6 +18,10 @@ pub struct ChunkLoad {
 
     /// The chunk data being loaded.
     pub chunk: Arc<ChunkData>,
+
+    /// Whether the chunk generation made the chunk full for this load, as `ChunkEvent.Load`
+    /// `isNewChunk`. It is `false` for a full chunk read from disk or kept in memory.
+    pub is_new_chunk: bool,
 }
 
 impl ChunkLoad {
@@ -26,6 +30,7 @@ impl ChunkLoad {
         Self {
             world,
             chunk,
+            is_new_chunk: false,
             cancelled: false,
         }
     }

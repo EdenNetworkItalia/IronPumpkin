@@ -40,7 +40,10 @@ use pumpkin_core::{
     net::{ClientPlatform, java::neoforge::NegotiatedState},
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
-        block::block_damage::BlockDamageEvent,
+        block::{
+            block_damage::BlockDamageEvent, block_multi_place::BlockMultiPlaceEvent,
+            block_place::BlockPlaceEvent,
+        },
         inventory::inventory_open::InventoryOpenEvent,
         player::{
             AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
@@ -82,7 +85,9 @@ use pumpkin_protocol::{
         var_int::VarInt,
     },
     java::{
-        client::play::{CAcknowledgeBlockChange, CBlockUpdate, CSwingArm, MerchantOffer},
+        client::play::{
+            CAcknowledgeBlockChange, CBlockUpdate, CSetPlayerInventory, CSwingArm, MerchantOffer,
+        },
         packet_decoder::TCPNetworkDecoder,
         server::play::{
             SClickSlot, SClientInformationPlay, SPlayerAction, SSetHeldItem, SUseItem, SUseItemOn,
@@ -780,6 +785,97 @@ fn finished_digging_breaks_only_the_started_dig() {
     );
 }
 
+/// `ServerGamePacketListenerImpl.handlePlayerAction` sends `CHANGE_DESTROY_DIRECTION` through
+/// `handleBlockBreakAction` as well, and `NeoForge` maps it to the `START` action of
+/// `PlayerInteractEvent.LeftClickBlock`: the event fires, and a cancel re-syncs the block.
+#[test]
+fn left_click_block_fires_for_the_change_of_the_destroy_direction() {
+    let _serial = support::serial();
+    let (player, peer) = support::player_with_peer("Redirector", NegotiatedState::default());
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let pos = player
+        .get_entity()
+        .block_pos
+        .load()
+        .offset(Vector3::new(1, -1, 1));
+    stone_at(pos);
+    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let seen = log();
+    let clicks = seen.clone();
+    on::<PlayerInteractEvent, _>(move |event| {
+        if named(&event.player, "Redirector") && event.action == InteractAction::LeftClickBlock {
+            push(
+                &clicks,
+                format!(
+                    "{:?} {:?} {}",
+                    event.left_click_action.unwrap(),
+                    event.clicked_face.unwrap(),
+                    event.clicked_pos.unwrap()
+                ),
+            );
+            event.set_cancelled(true);
+        }
+    });
+
+    let client = java_client(&player);
+    client.handle_player_action(
+        &player,
+        &dig(Status::ChangeDestroyDirection, pos, 1),
+        support::server(),
+    );
+
+    assert_eq!(entries(&seen), [format!("Start Up {pos}")]);
+    let stone = Block::STONE.default_state.id.as_u16();
+    assert_eq!(
+        block_updates_until_ack(&player, &mut peer, pos),
+        (vec![stone], 1),
+        "the cancel re-syncs the block and acks"
+    );
+    assert_eq!(
+        player.mining_face.load(Ordering::Relaxed),
+        0,
+        "a cancel leaves the stored face as it was"
+    );
+}
+
+/// `handleBlockBreakAction` posts `LeftClickBlock` before it stores the new face of
+/// `CHANGE_DESTROY_DIRECTION`: a handler that does not cancel sees the old face stored, and the
+/// new face is stored after it.
+#[test]
+fn the_change_of_the_destroy_direction_stores_the_face_after_the_event() {
+    let _serial = support::serial();
+    let player = support::player("Facer");
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let pos = player
+        .get_entity()
+        .block_pos
+        .load()
+        .offset(Vector3::new(1, -1, 1));
+    stone_at(pos);
+    let seen = log();
+    let clicks = seen.clone();
+    let watched = player.clone();
+    on::<PlayerInteractEvent, _>(move |event| {
+        if named(&event.player, "Facer") && event.action == InteractAction::LeftClickBlock {
+            push(
+                &clicks,
+                format!("stored {}", watched.mining_face.load(Ordering::Relaxed)),
+            );
+        }
+    });
+
+    java_client(&player).handle_player_action(
+        &player,
+        &dig(Status::ChangeDestroyDirection, pos, 1),
+        support::server(),
+    );
+
+    assert_eq!(entries(&seen), ["stored 0"]);
+    assert_eq!(player.mining_face.load(Ordering::Relaxed), 1);
+}
+
 /// A right click of the main hand on the top face of `pos`, at the middle of the face.
 const fn use_on_top(pos: BlockPos, sequence: i32) -> SUseItemOn {
     SUseItemOn {
@@ -816,6 +912,304 @@ fn use_item_on(player: &Arc<Player>, packet: &SUseItemOn) {
             .handle_use_item_on(player, packet, support::server())
             .is_ok()
     );
+}
+
+/// Sends the block change ack of `player` and reads its packets until the ack. Returns the
+/// slots of the `CSetPlayerInventory` packets before the ack.
+fn slot_updates_until_ack(player: &Player, peer: &mut Peer) -> Vec<i32> {
+    player.process_inbound_packets();
+    support::RUNTIME.block_on(async {
+        let mut slots = Vec::new();
+        loop {
+            let packet = tokio::time::timeout(Duration::from_secs(10), peer.get_raw_packet())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut body = &packet.payload[..];
+            if packet.id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION) {
+                slots.push(body.get_var_int().unwrap().0);
+            } else if packet.id == CAcknowledgeBlockChange::to_id(CURRENT_MC_VERSION) {
+                return slots;
+            }
+        }
+    })
+}
+
+/// A cancelled `BlockPlaceEvent` re-sends the slot of the hand to the client, as
+/// `CommonHooks.onPlaceItemIntoWorld` does: the client predicted that the stack shrinks.
+#[test]
+fn a_cancelled_placement_resyncs_the_slot_of_the_hand() {
+    let _serial = support::serial();
+    let (player, peer) = support::player_with_peer("Resyncer", NegotiatedState::default());
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let inventory = player.inventory();
+    inventory.set_selected_slot(0);
+    inventory.set_stack(0, ItemStack::new(64, &Item::STONE));
+    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let target = near_feet(&player, Vector3::new(1, -2, 1));
+    let (placed, cancelled) = (
+        near_feet(&player, Vector3::new(1, -1, 1)),
+        near_feet(&player, Vector3::new(2, -1, 1)),
+    );
+    stone_at(target);
+    stone_at(target.offset(Vector3::new(1, 0, 0)));
+    block_at(placed, &Block::AIR);
+    block_at(cancelled, &Block::AIR);
+    on::<BlockPlaceEvent, _>(move |event| {
+        if event.block_position == cancelled {
+            event.set_cancelled(true);
+        }
+    });
+
+    // A placement that goes through sends the slot with its new count, which clears the pipe.
+    use_item_on(&player, &use_on_top(target, 1));
+    assert!(is_stone(placed));
+    assert_eq!(slot_updates_until_ack(&player, &mut peer), [0]);
+
+    use_item_on(
+        &player,
+        &use_on_top(target.offset(Vector3::new(1, 0, 0)), 2),
+    );
+    assert!(!is_stone(cancelled), "the cancel placed the stone");
+    assert_eq!(
+        slot_updates_until_ack(&player, &mut peer),
+        [0],
+        "the cancel re-sends the slot of the hand"
+    );
+}
+
+/// A position of the item use test `slot`, in the air above y = 120 away from the other tests.
+const fn use_spot(slot: i32) -> BlockPos {
+    BlockPos::new(8 + 16 * slot, 120, 8)
+}
+
+/// A player named `name` that holds `stack` in the main hand, next to `target`.
+fn item_user(name: &str, stack: ItemStack, target: BlockPos) -> Arc<Player> {
+    let player = support::player(name);
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let inventory = player.inventory();
+    inventory.set_selected_slot(0);
+    inventory.set_stack(0, stack);
+    player.living_entity.entity.set_pos(Vector3::new(
+        f64::from(target.0.x) - 2.5,
+        f64::from(target.0.y),
+        f64::from(target.0.z) + 0.5,
+    ));
+    player
+}
+
+/// Logs the place events of the player `name`: `place <placed> <replaced> <against> <pos>` for
+/// `BlockPlaceEvent` and `multi <count>` for `BlockMultiPlaceEvent`. A handler cancels when
+/// `cancel` is set.
+fn log_place_events(name: &'static str, cancel: bool) -> Log {
+    let seen = log();
+    let single = seen.clone();
+    on::<BlockPlaceEvent, _>(move |event| {
+        if named(&event.player, name) {
+            push(
+                &single,
+                format!(
+                    "place {} {} {} {}",
+                    event.block_placed.name,
+                    Block::from_state_id(event.replaced_state.id).name,
+                    event.block_placed_against.name,
+                    event.block_position
+                ),
+            );
+            event.set_cancelled(cancel);
+        }
+    });
+    let multi = seen.clone();
+    on::<BlockMultiPlaceEvent, _>(move |event| {
+        if named(&event.player, name) {
+            push(&multi, format!("multi {}", event.placed_blocks.len()));
+            event.set_cancelled(cancel);
+        }
+    });
+    seen
+}
+
+/// Flint and steel on the top of stone sets fire above it: `NeoForge` posts `EntityPlaceEvent`
+/// for it, as `ItemStack.useOn` runs through `CommonHooks.onPlaceItemIntoWorld`.
+#[test]
+fn flint_and_steel_posts_the_place_event_for_the_fire() {
+    let _serial = support::serial();
+    let target = use_spot(1);
+    block_at(target, &Block::STONE);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user(
+        "FlintUser",
+        ItemStack::new(1, &Item::FLINT_AND_STEEL),
+        target,
+    );
+    let seen = log_place_events("FlintUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place fire air stone {}", target.up())]
+    );
+    assert_eq!(support::world().get_block(&target.up()), &Block::FIRE);
+}
+
+/// A fire charge sets fire as a flint and steel does.
+#[test]
+fn fire_charge_posts_the_place_event_for_the_fire() {
+    let _serial = support::serial();
+    let target = use_spot(2);
+    block_at(target, &Block::STONE);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user("ChargeUser", ItemStack::new(1, &Item::FIRE_CHARGE), target);
+    let seen = log_place_events("ChargeUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place fire air stone {}", target.up())]
+    );
+}
+
+/// An axe strips a log: the stripped log is the placed block.
+#[test]
+fn axe_posts_the_place_event_for_the_stripped_block() {
+    let _serial = support::serial();
+    let target = use_spot(3);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let player = item_user("AxeUser", ItemStack::new(1, &Item::IRON_AXE), target);
+    let seen = log_place_events("AxeUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place stripped_oak_log oak_log dirt {target}")]
+    );
+    assert_eq!(
+        support::world().get_block(&target),
+        &Block::STRIPPED_OAK_LOG
+    );
+}
+
+/// A hoe tills dirt into farmland.
+#[test]
+fn hoe_posts_the_place_event_for_the_farmland() {
+    let _serial = support::serial();
+    let target = use_spot(4);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::DIRT);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user("HoeUser", ItemStack::new(1, &Item::IRON_HOE), target);
+    let seen = log_place_events("HoeUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place farmland dirt stone {target}")]
+    );
+}
+
+/// A shovel flattens grass into a dirt path.
+#[test]
+fn shovel_posts_the_place_event_for_the_path() {
+    let _serial = support::serial();
+    let target = use_spot(5);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::GRASS_BLOCK);
+    block_at(target.up(), &Block::AIR);
+    let player = item_user("ShovelUser", ItemStack::new(1, &Item::IRON_SHOVEL), target);
+    let seen = log_place_events("ShovelUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place dirt_path grass_block dirt {target}")]
+    );
+}
+
+/// Bone meal on a crop sets the grown crop.
+#[test]
+fn bone_meal_posts_the_place_event_for_a_crop() {
+    let _serial = support::serial();
+    let target = use_spot(6);
+    block_at(target.down(), &Block::FARMLAND);
+    block_at(target, &Block::WHEAT);
+    let player = item_user("CropMealUser", ItemStack::new(8, &Item::BONE_MEAL), target);
+    let seen = log_place_events("CropMealUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place wheat wheat farmland {target}")]
+    );
+}
+
+/// Bone meal on grass sets many blocks around it: `BlockMultiPlaceEvent` fires once and no
+/// `BlockPlaceEvent`, as `onPlaceItemIntoWorld` does for more than one snapshot.
+#[test]
+fn bone_meal_posts_the_multi_place_event_for_grass() {
+    let _serial = support::serial();
+    let target = use_spot(7);
+    for dx in -4..=4 {
+        for dz in -4..=4 {
+            let at = target.offset(Vector3::new(dx, 0, dz));
+            block_at(at.down(), &Block::DIRT);
+            block_at(at, &Block::GRASS_BLOCK);
+            block_at(at.up(), &Block::AIR);
+        }
+    }
+    let player = item_user("GrassMealUser", ItemStack::new(8, &Item::BONE_MEAL), target);
+    let seen = log_place_events("GrassMealUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    let logged = entries(&seen);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let count: usize = logged[0].strip_prefix("multi ").unwrap().parse().unwrap();
+    assert!(count >= 2, "{logged:?}");
+}
+
+/// Shears on a growing plant trim it: the trimmed plant is the placed block.
+#[test]
+fn shears_post_the_place_event_for_the_trimmed_plant() {
+    let _serial = support::serial();
+    let target = use_spot(8);
+    block_at(target.down(), &Block::SAND);
+    block_at(target, &Block::KELP);
+    let player = item_user("ShearsUser", ItemStack::new(1, &Item::SHEARS), target);
+    let seen = log_place_events("ShearsUser", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(entries(&seen), [format!("place kelp kelp sand {target}")]);
+}
+
+/// A cancelled place event restores the blocks and the stack of the use, as
+/// `onPlaceItemIntoWorld` does: the log stays a log and the axe takes no damage.
+#[test]
+fn a_cancelled_item_use_restores_the_blocks_and_the_stack() {
+    let _serial = support::serial();
+    let target = use_spot(9);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let player = item_user("CancelAxeUser", ItemStack::new(1, &Item::IRON_AXE), target);
+    let seen = log_place_events("CancelAxeUser", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place stripped_oak_log oak_log dirt {target}")]
+    );
+    assert_eq!(support::world().get_block(&target), &Block::OAK_LOG);
+    assert_eq!(player.inventory().held_item().get_damage(), 0);
 }
 
 /// `PlayerInteractEvent.RightClickBlock` fires first with the hand, the face, the item and the
@@ -1876,4 +2270,192 @@ fn advancement_progress_event_fires_for_a_grant_and_a_revoke_after_the_lock() {
             "Revoke minecraft:story/mine_stone get_stone done false remaining 1 lock free true",
         ]
     );
+}
+
+/// Builds an empty nether portal frame of obsidian in the x/y plane, with its bottom left
+/// corner at `corner`. Returns the bottom block of obsidian under the left interior column.
+fn portal_frame(corner: BlockPos) -> BlockPos {
+    for dx in 0..4 {
+        for dy in 0..5 {
+            let at = corner.offset(Vector3::new(dx, dy, 0));
+            let frame = dx == 0 || dx == 3 || dy == 0 || dy == 4;
+            block_at(at, if frame { &Block::OBSIDIAN } else { &Block::AIR });
+        }
+    }
+    corner.offset(Vector3::new(1, 0, 0))
+}
+
+/// `NeoForge` defers `onPlace` while it captures the snapshots of an item use, so the fire that
+/// lights a portal is the only captured block: one `EntityPlaceEvent` for the fire.
+#[test]
+fn flint_and_steel_in_a_portal_frame_posts_one_place_event_for_the_fire() {
+    let _serial = support::serial();
+    let target = portal_frame(use_spot(11));
+    let player = item_user(
+        "PortalLighter",
+        ItemStack::new(1, &Item::FLINT_AND_STEEL),
+        target,
+    );
+    let seen = log_place_events("PortalLighter", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place fire air obsidian {}", target.up())]
+    );
+}
+
+/// A cancelled portal lighting leaves no fire and no portal block in the frame.
+#[test]
+fn a_cancelled_portal_lighting_restores_the_frame() {
+    let _serial = support::serial();
+    let target = portal_frame(use_spot(12));
+    let player = item_user(
+        "PortalCanceller",
+        ItemStack::new(1, &Item::FLINT_AND_STEEL),
+        target,
+    );
+    let seen = log_place_events("PortalCanceller", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert!(!entries(&seen).is_empty());
+    for dx in 1..3 {
+        for dy in 1..4 {
+            let at = use_spot(12).offset(Vector3::new(dx, dy, 0));
+            assert_eq!(support::world().get_block(&at), &Block::AIR, "{at}");
+        }
+    }
+}
+
+/// A cancelled honeycomb use on a copper chest restores the chest with its contents.
+#[test]
+fn a_cancelled_wax_keeps_the_chest_contents() {
+    let _serial = support::serial();
+    let target = use_spot(13);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::COPPER_CHEST);
+    let world = support::world();
+    let inventory = world
+        .get_block_entity(&target)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    inventory.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    let player = item_user("WaxCanceller", ItemStack::new(4, &Item::HONEYCOMB), target);
+    // A chest opens on a plain right click: the wax needs a sneak, as vanilla.
+    player.get_entity().set_sneaking(true);
+    let seen = log_place_events("WaxCanceller", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
+    assert_eq!(world.get_block(&target), &Block::COPPER_CHEST);
+    let inventory = world
+        .get_block_entity(&target)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    assert_eq!(inventory.get_stack(0).item_count, 5);
+    assert_eq!(player.inventory().held_item().item_count, 4);
+}
+
+/// A cancelled item use re-sends the slot of the hand, as `onPlaceItemIntoWorld` does.
+#[test]
+fn a_cancelled_item_use_resyncs_the_slot_of_the_hand() {
+    let _serial = support::serial();
+    let target = use_spot(14);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let (player, peer) = support::player_with_peer("AxeResyncer", NegotiatedState::default());
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::IRON_AXE));
+    player.living_entity.entity.set_pos(Vector3::new(
+        f64::from(target.0.x) - 2.5,
+        f64::from(target.0.y),
+        f64::from(target.0.z) + 0.5,
+    ));
+    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let seen = log_place_events("AxeResyncer", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(entries(&seen).len(), 1);
+    assert_eq!(slot_updates_until_ack(&player, &mut peer), [0]);
+}
+
+/// A powder snow bucket is a `BlockItem` in vanilla: `NeoForge` captures its placement and posts
+/// `EntityPlaceEvent`, as it does for any item but a `BucketItem`.
+#[test]
+fn a_powder_snow_bucket_posts_the_place_event() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(16));
+    let player = item_user(
+        "SnowPlacer",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowPlacer", false);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place powder_snow air stone {front}")]
+    );
+    assert_eq!(support::world().get_block(&front), &Block::POWDER_SNOW);
+    assert_eq!(player.inventory().held_item().item, &Item::BUCKET);
+}
+
+/// A cancel of the place event of a powder snow bucket removes the snow and keeps the bucket
+/// full.
+#[test]
+fn a_cancelled_powder_snow_bucket_keeps_the_air_and_the_bucket() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(17));
+    let player = item_user(
+        "SnowCanceller",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowCanceller", true);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place powder_snow air stone {front}")]
+    );
+    assert_eq!(support::world().get_block(&front), &Block::AIR);
+    assert_eq!(
+        player.inventory().held_item().item,
+        &Item::POWDER_SNOW_BUCKET
+    );
+}
+
+/// Stone at eye height of a player that stands 2.5 blocks west of it, with air in front of it.
+/// Returns the stone and the air.
+fn powder_snow_wall(spot: BlockPos) -> (BlockPos, BlockPos) {
+    let wall = spot.up();
+    block_at(wall, &Block::STONE);
+    let front = wall.offset(Vector3::new(-1, 0, 0));
+    block_at(front, &Block::AIR);
+    block_at(wall.down(), &Block::STONE);
+    (wall, front)
+}
+
+/// A use of the held item toward east, level.
+fn use_item_facing_east(player: &Arc<Player>) {
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: -90.0,
+        pitch: 0.0,
+    };
+    java_client(player).handle_use_item(player, &packet, support::server());
 }

@@ -718,6 +718,11 @@ pub fn event_type_to_name(event_type: EventType) -> &'static str {
         EventType::PlayerEventClone => pumpkin_core::plugin::player::PlayerEventClone::get_name_static(),
         EventType::AdvancementEventAdvancementProgress => pumpkin_core::plugin::player::AdvancementEventAdvancementProgressEvent::get_name_static(),
         EventType::PlayerNegotiation => pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent::get_name_static(),
+        EventType::BlockEventFarmlandTrample => pumpkin_core::plugin::level::BlockEventFarmlandTrampleEvent::get_name_static(),
+        EventType::EntityEventEnteringSection => pumpkin_core::plugin::level::EntityEventEnteringSection::get_name_static(),
+        EventType::EntityEventEntityConstructing => pumpkin_core::plugin::level::EntityEventEntityConstructing::get_name_static(),
+        EventType::LevelEventCreateSpawnPosition => pumpkin_core::plugin::level::LevelEventCreateSpawnPosition::get_name_static(),
+        EventType::CropGrowEventPre => pumpkin_core::plugin::level::CropGrowEventPre::get_name_static(),
     }
 }
 

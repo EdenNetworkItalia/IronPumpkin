@@ -1041,13 +1041,38 @@ impl DispenserBlock {
     }
 
     fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        if Self::shear_beehive(ctx, item) || Self::shear_entity_in_front(ctx, item) {
+        if Self::shear_harvest_block(ctx, item)
+            || Self::shear_beehive(ctx, item)
+            || Self::shear_entity_in_front(ctx, item)
+        {
             // `damage_item` already consumes the tool from the stack when it breaks.
             let _ = item.damage_item(1);
             Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
         } else {
             Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
         }
+    }
+
+    /// `CommonHooks.tryDispenseShearsHarvestBlock`: a handler of the tool event changes the block
+    /// in front of the dispenser. Without one, the block stays and the other shears uses go on.
+    fn shear_harvest_block(ctx: &DispenseContext<'_>, tool: &ItemStack) -> bool {
+        let target = Self::target_position(ctx);
+        let Some(new_state_id) = crate::plugin::level_events::tool_modification_of(
+            ctx.world,
+            &target,
+            ctx.world.get_block_state(ctx.position),
+            None,
+            tool,
+            crate::plugin::level::SHEARS_HARVEST,
+            || None,
+        ) else {
+            return false;
+        };
+        ctx.world
+            .set_block_state(&target, new_state_id, BlockFlags::NOTIFY_ALL);
+        ctx.world
+            .emit_game_event(GameEvent::Shear.name(), target.to_centered_f64());
+        true
     }
 
     fn shear_beehive(ctx: &DispenseContext<'_>, tool: &ItemStack) -> bool {

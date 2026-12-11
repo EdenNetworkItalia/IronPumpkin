@@ -28,9 +28,11 @@ use ironpumpkin_mods::{
             neoforge::{ConnectionType, NegotiatedState},
         },
         plugin::{
-            api::events::network::ConnectionProtocol, attachments as hooks,
+            BoxFuture, EventHandler, EventPriority, api::events::network::ConnectionProtocol,
+            attachments as hooks, level::EntityEventEntityConstructing,
             network_events::send_to_player, startup::STARTUP_HOOK,
         },
+        server::Server,
         world::World,
     },
     pumpkin_data::{Block, entity::EntityType, packet::CURRENT_MC_VERSION},
@@ -573,4 +575,66 @@ fn a_new_viewer_gets_the_synced_values() {
     assert!(payloads.contains(&payload(block_target, 4)), "{payloads:?}");
     world.remove_data(combo());
     support::RUNTIME.block_on(world.remove_player(&player, false));
+}
+
+/// Sets the name `constructed` on each armadillo in `EntityEvent.EntityConstructing`.
+struct NameArmadillos;
+
+static REGISTER_NAME_ARMADILLOS: std::sync::Once = std::sync::Once::new();
+
+impl EventHandler<EntityEventEntityConstructing> for NameArmadillos {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut EntityEventEntityConstructing,
+    ) -> BoxFuture<'a, ()> {
+        if event.entity.entity_type == &EntityType::ARMADILLO {
+            event.entity.set_data(name(), "constructed".to_owned());
+        }
+        Box::pin(async {})
+    }
+}
+
+/// `EntityEvent.EntityConstructing` fires before the entity reads its saved data: an attachment
+/// that the handler sets survives a load without that attachment, and a saved value of it
+/// replaces it.
+#[test]
+fn an_attachment_of_the_entity_constructing_event_survives_the_load() {
+    let world = started();
+    REGISTER_NAME_ARMADILLOS.call_once(|| {
+        support::server()
+            .plugin_manager
+            .register_with::<EntityEventEntityConstructing, _>(
+                Arc::new(NameArmadillos),
+                EventPriority::Normal,
+                true,
+                false,
+            );
+    });
+    let pos = Vector3::new(0.5, 80.0, 0.5);
+
+    let saved = Entity::new(world.clone(), pos, &EntityType::ARMADILLO);
+    assert_eq!(
+        saved.get_existing_data(name()),
+        Some("constructed".to_owned())
+    );
+    saved.remove_data(name());
+    saved.set_data(mana(), 3);
+    let mut without_name = NbtCompound::new();
+    saved.write_nbt(&mut without_name);
+    saved.set_data(name(), "Bob".to_owned());
+    let mut with_name = NbtCompound::new();
+    saved.write_nbt(&mut with_name);
+
+    let loaded = Entity::new(world.clone(), pos, &EntityType::ARMADILLO);
+    loaded.read_nbt_non_mut(&without_name);
+    assert_eq!(
+        loaded.get_existing_data(name()),
+        Some("constructed".to_owned())
+    );
+    assert_eq!(loaded.get_existing_data(mana()), Some(3));
+
+    let renamed = Entity::new(world, pos, &EntityType::ARMADILLO);
+    renamed.read_nbt_non_mut(&with_name);
+    assert_eq!(renamed.get_existing_data(name()), Some("Bob".to_owned()));
 }
