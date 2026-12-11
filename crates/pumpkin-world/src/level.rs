@@ -799,15 +799,31 @@ impl Level {
 
         // if the difference is too big, we can shrink the loaded chunks
         // (1024 chunks is the equivalent to a 32x32 chunks area)
-        if self.chunk_watchers.capacity() - self.chunk_watchers.len() >= 4096 {
+        // Other threads change the maps between the two reads, so `len` can pass `capacity`.
+        if self
+            .chunk_watchers
+            .capacity()
+            .saturating_sub(self.chunk_watchers.len())
+            >= 4096
+        {
             self.chunk_watchers.shrink_to_fit();
         }
 
-        if self.loaded_chunks.capacity() - self.loaded_chunks.len() >= 4096 {
+        if self
+            .loaded_chunks
+            .capacity()
+            .saturating_sub(self.loaded_chunks.len())
+            >= 4096
+        {
             self.loaded_chunks.shrink_to_fit();
         }
 
-        if self.loaded_entity_chunks.capacity() - self.loaded_entity_chunks.len() >= 4096 {
+        if self
+            .loaded_entity_chunks
+            .capacity()
+            .saturating_sub(self.loaded_entity_chunks.len())
+            >= 4096
+        {
             self.loaded_entity_chunks.shrink_to_fit();
         }
         entity_chunks_to_remove
