@@ -167,3 +167,5 @@ minecraft-sources*/
 
 # Python bytecode of the tools
 __pycache__/
+gametestserver/
+report.xml

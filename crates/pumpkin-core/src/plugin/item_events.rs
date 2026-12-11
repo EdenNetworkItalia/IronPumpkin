@@ -202,7 +202,7 @@ fn enchantment_level_hook(
     };
     for server in servers {
         let mut event = GetEnchantmentLevelEvent::new(stack.clone(), levels, target);
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         levels = event.enchantments;
     }
     normalize(levels)
@@ -239,7 +239,7 @@ fn attribute_modifiers_hook(
     let mut modifiers = default.attribute_modifiers.to_vec();
     for server in servers {
         let mut event = ItemAttributeModifierEvent::new(stack.clone(), modifiers);
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         modifiers = event.modifiers;
     }
     let changed = modifiers.as_slice() != &*default.attribute_modifiers;
@@ -369,7 +369,7 @@ pub fn stacked_on_other(player: &Arc<Player>, target: &ClickTarget) -> StackedOn
         target.index,
         target.action,
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     let outcome = match (event.cancelled, event.cancellation_result) {
         (false, _) => StackedOnOther::Continue,
         (true, false) => StackedOnOther::SkipOverrides,
@@ -414,7 +414,7 @@ pub fn block_loot_enchantment_level(
         enchantment,
         level,
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     keep_if_not_negative(event.enchantment_level, level)
 }
 
@@ -452,7 +452,7 @@ pub fn entity_loot_enchantment_level(
         enchantment,
         level,
     );
-    server.plugin_manager.fire_blocking(&server, &mut event);
+    event = server.plugin_manager.fire_blocking(&server, event);
     keep_if_not_negative(event.enchantment_level, level)
 }
 

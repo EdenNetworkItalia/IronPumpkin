@@ -858,15 +858,17 @@ fn a_dropper_inserts_into_the_item_capability_of_a_plain_block() {
 
 /// Spawns a chest minecart at the center of `at` and returns its inventory.
 fn chest_minecart_at(test: &TestWorld, at: BlockPos) -> Arc<dyn Inventory> {
-    use pumpkin_core::entity::{Entity, EntityBase, vehicle::minecart::MinecartEntity};
+    use pumpkin_core::entity::{
+        EntityBase,
+        vehicle::minecart::{AbstractMinecart, MinecartType},
+    };
 
     let _guard = test.runtime.enter();
-    let entity = Entity::new(
+    let minecart = Arc::new(AbstractMinecart::new(
         test.world.clone(),
         at.to_centered_f64(),
-        &EntityType::CHEST_MINECART,
-    );
-    let minecart = Arc::new(MinecartEntity::new(entity));
+        MinecartType::Chest,
+    ));
     let inventory = minecart.get_container_inventory().unwrap();
     test.world.spawn_entity(minecart);
     inventory
@@ -974,7 +976,7 @@ fn a_crafter_dispenses_into_the_item_capability_of_a_block() {
 /// capability of the block above the cart.
 #[test]
 fn a_hopper_minecart_pulls_from_the_item_capability_of_a_block() {
-    use pumpkin_core::entity::{Entity, vehicle::minecart::MinecartEntity};
+    use pumpkin_core::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
     use pumpkin_util::math::vector3::Vector3;
 
     let test = TestWorld::new();
@@ -983,12 +985,11 @@ fn a_hopper_minecart_pulls_from_the_item_capability_of_a_block() {
     let handler = plain_block(source, Some(ItemStack::new(4, &Item::EMERALD)));
     let _guard = test.runtime.enter();
     // `BlockPos.containing(x, y + 1.5, z)` is the block above the cart.
-    let entity = Entity::new(
+    let minecart = AbstractMinecart::new(
         test.world.clone(),
         Vector3::new(5.5, 64.5, 9.5),
-        &EntityType::HOPPER_MINECART,
+        MinecartType::Hopper,
     );
-    let minecart = MinecartEntity::new(entity);
     minecart.tick_hopper();
     assert_eq!(handler.get_amount_as_long(0), 3);
 }

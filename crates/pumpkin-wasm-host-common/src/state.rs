@@ -140,6 +140,8 @@ pub struct PluginHostState {
     pub item_hook_handlers: Arc<std::sync::atomic::AtomicU32>,
     /// The host work that a synchronous import defers until the guest call returns.
     pub deferred: crate::deferred::DeferredQueue,
+    /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
+    pub native_data_folder: Option<String>,
 }
 
 /// Counts one running handler of an event that the item stack reads fire, until it drops, also
@@ -186,6 +188,7 @@ impl PluginHostState {
             marketplace_metadata: None,
             item_hook_handlers: Arc::default(),
             deferred: crate::deferred::DeferredQueue::default(),
+            native_data_folder: None,
         }
     }
 

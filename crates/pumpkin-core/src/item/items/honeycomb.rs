@@ -45,7 +45,7 @@ impl ItemBehaviour for HoneyCombItem {
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        if try_wax_block(&world, location, block, Some(player)) {
+        if try_wax_block(&world, Some(player), location, block) {
             item.decrement_unless_creative(player.gamemode.load(), 1);
             BlockActionResult::Success
         } else {
@@ -62,9 +62,9 @@ impl ItemBehaviour for HoneyCombItem {
 /// particles and sound on success.
 pub(crate) fn try_wax_block(
     world: &Arc<World>,
+    source: Option<&Player>,
     location: BlockPos,
     block: &Block,
-    player: Option<&Player>,
 ) -> bool {
     let Some(replacement) = waxed_block(block) else {
         return false;
@@ -122,35 +122,36 @@ pub(crate) fn try_wax_block(
 
     world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_ALL);
     // A dispenser (no player) waxes with no game event, as vanilla.
-    if let Some(player) = player {
+    if let Some(player) = source {
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             location.to_centered_f64(),
             &GameEventContext::of_entity_state(Some(player as &dyn EntityBase), new_state_id),
         );
     }
-    world.sync_world_event(WorldEvent::ParticlesWaxOn, location, 0);
-    world.play_sound(
-        Sound::ItemHoneycombWaxOn,
-        SoundCategory::Blocks,
-        &location.to_f64(),
-    );
+    world.sync_world_event_from(source, WorldEvent::ParticlesWaxOn, location, 0);
+    play_wax_on_sound(world, source, location);
     if let Some((neighbor_pos, neighbor_state)) = chest_neighbor {
-        if let Some(player) = player {
+        if let Some(player) = source {
             world.emit_game_event_with_context(
                 GameEvent::BlockChange.name(),
                 neighbor_pos.to_centered_f64(),
                 &GameEventContext::of_entity_state(Some(player as &dyn EntityBase), neighbor_state),
             );
         }
-        world.sync_world_event(WorldEvent::ParticlesWaxOn, neighbor_pos, 0);
-        world.play_sound(
-            Sound::ItemHoneycombWaxOn,
-            SoundCategory::Blocks,
-            &location.to_f64(),
-        );
+        world.sync_world_event_from(source, WorldEvent::ParticlesWaxOn, neighbor_pos, 0);
+        play_wax_on_sound(world, source, location);
     }
     true
+}
+
+/// The player who waxed already heard it on their client.
+fn play_wax_on_sound(world: &World, source: Option<&Player>, location: BlockPos) {
+    let (sound, category) = (Sound::ItemHoneycombWaxOn, SoundCategory::Blocks);
+    match source {
+        Some(player) => world.play_block_sound_expect(player, sound, category, location),
+        None => world.play_block_sound(sound, category, location),
+    }
 }
 
 impl HoneyCombItem {
@@ -168,11 +169,7 @@ impl HoneyCombItem {
         args.world.update_block_entity(block_entity);
         args.world
             .sync_world_event(WorldEvent::ParticlesWaxOn, *args.position, 0);
-        args.world.play_sound(
-            Sound::ItemHoneycombWaxOn,
-            SoundCategory::Blocks,
-            &args.position.to_f64(),
-        );
+        play_wax_on_sound(args.world, None, *args.position);
 
         BlockActionResult::Success
     }

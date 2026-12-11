@@ -13,7 +13,7 @@ use pumpkin_protocol::{
         SEncryptionResponse, SLoginCookieResponse, SLoginPluginResponse, SLoginStart,
     },
 };
-use pumpkin_util::{text::TextComponent, uuid::offline_player_uuid};
+use pumpkin_util::text::TextComponent;
 use std::sync::Arc;
 use tracing::debug;
 

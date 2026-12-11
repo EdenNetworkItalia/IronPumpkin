@@ -62,7 +62,7 @@ impl PendingConnection {
             let id = if server.advanced_config.networking.java.online_mode {
                 login_start.uuid
             } else {
-                offline_player_uuid(&login_start.name)
+                crate::net::offline_uuid(&login_start.name)
             };
 
             let profile = GameProfile {

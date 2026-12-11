@@ -221,7 +221,7 @@ fn priority_order() {
     logging(&manager, &log, "high", EventPriority::High);
     logging(&manager, &log, "low-second", EventPriority::Low);
 
-    manager.fire_blocking(support::server(), &mut BusTestEvent::default());
+    let _ = manager.fire_blocking(support::server(), BusTestEvent::default());
 
     assert_eq!(entries(&log), ["high", "low", "low-second"]);
 }
@@ -239,7 +239,7 @@ fn blocking_before_non_blocking() {
     );
     logging(&manager, &log, "blocking lowest", EventPriority::Lowest);
 
-    manager.fire_blocking(support::server(), &mut BusTestEvent::default());
+    let _ = manager.fire_blocking(support::server(), BusTestEvent::default());
 
     assert_eq!(entries(&log), ["blocking lowest", "non-blocking highest"]);
 }
@@ -278,7 +278,7 @@ fn receive_canceled() {
     );
 
     let mut event = BusTestEvent::default();
-    manager.fire_blocking(support::server(), &mut event);
+    event = manager.fire_blocking(support::server(), event);
 
     assert!(event.cancelled);
     assert_eq!(entries(&log), ["cancel", "with receive-canceled true"]);
@@ -350,7 +350,7 @@ fn register_and_register_event_receive_cancelled_events() {
         true,
     );
 
-    manager.fire_blocking(server, &mut UpstreamRegisterEvent::default());
+    let _ = manager.fire_blocking(server, UpstreamRegisterEvent::default());
 
     assert_eq!(entries(&log), ["register true", "register_event true"]);
 }
@@ -435,8 +435,8 @@ fn handler_on_a_parent() {
     );
 
     let mut child = ChildTestEvent { value: 0 };
-    manager.fire_blocking(support::server(), &mut child);
-    manager.fire_blocking(support::server(), &mut ParentTestEvent);
+    child = manager.fire_blocking(support::server(), child);
+    let _ = manager.fire_blocking(support::server(), ParentTestEvent);
 
     assert_eq!(child.value, 7);
     assert_eq!(
@@ -499,7 +499,7 @@ fn fire_from_a_native_handler() {
         blocking(move |_: &mut BusTestEvent| {
             // The lock of the mod's own state ends before the nested fire.
             let value = *outer_config.lock().unwrap();
-            outer_manager.fire_blocking(support::server(), &mut ChildTestEvent { value });
+            let _ = outer_manager.fire_blocking(support::server(), ChildTestEvent { value });
             push(
                 &outer_log,
                 format!("outer read {}", *outer_config.lock().unwrap()),
@@ -510,7 +510,7 @@ fn fire_from_a_native_handler() {
         false,
     );
 
-    manager.fire_blocking(support::server(), &mut BusTestEvent::default());
+    let _ = manager.fire_blocking(support::server(), BusTestEvent::default());
 
     assert_eq!(entries(&log), ["inner 3", "outer read 3"]);
 }
@@ -540,7 +540,7 @@ fn world_call_from_a_handler() {
     );
     logging(&manager, &log, "next handler", EventPriority::Low);
 
-    manager.fire_blocking(support::server(), &mut BusTestEvent::default());
+    let _ = manager.fire_blocking(support::server(), BusTestEvent::default());
 
     assert_eq!(entries(&log), ["bedrock true", "next handler"]);
 }
