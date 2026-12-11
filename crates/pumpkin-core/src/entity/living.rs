@@ -4815,15 +4815,17 @@ impl LivingEntity {
         let damage_after_armor =
             self.get_damage_after_armor_absorb(caller, damage, &damage_type, cause.or(source));
         container.set_reduction(Reduction::Armor, damage - damage_after_armor);
-        self.get_damage_after_magic_absorb(
+        let damage_after_magic = self.get_damage_after_magic_absorb(
             container,
             container.new_damage(),
             &damage_type,
             caller,
             cause.or(source),
         );
+        // `Witch.getDamageAfterMagicAbsorb` reduces the local value that the vanilla steps
+        // returned, not the damage of the container.
         if let Some(resisted) = caller.get_mob().and_then(|mob| {
-            mob.innate_damage_resistance(damage_type, container.new_damage(), cause.or(source))
+            mob.innate_damage_resistance(damage_type, damage_after_magic, cause.or(source))
         }) {
             container.set_reduction(Reduction::InnateResistance, resisted);
         }

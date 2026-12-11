@@ -556,3 +556,36 @@ fn a_witch_resists_all_of_the_damage_that_it_causes_itself() {
     assert_eq!(post.health_damage, 0.0);
     assert_eq!(living(&witch).health.load(), 26.0);
 }
+
+#[test]
+fn the_witch_reduces_the_value_that_the_vanilla_steps_returned() {
+    let _serial = support::serial();
+    let witch = spawn(&EntityType::WITCH, 452.5);
+    living(&witch).add_effect(Effect {
+        effect_type: &StatusEffect::RESISTANCE,
+        duration: 600,
+        amplifier: 0,
+        ambient: false,
+        show_particles: false,
+        show_icon: false,
+        blend: false,
+    });
+    let last = watch(&witch);
+    // A handler halves the resistance reduction: the container damage is then 9, while the value
+    // that the vanilla steps return is 8.
+    modify(&witch, Reduction::MobEffects, |_, reduction| {
+        reduction * 0.5
+    });
+
+    hit(&witch, 10.0, DamageType::MAGIC);
+
+    // `Witch.getDamageAfterMagicAbsorb` takes 85% of that value of 8, not of the 9 of the container.
+    let post = post(&last);
+    let innate = post.container.reduction(Reduction::InnateResistance);
+    assert!((innate - 6.8).abs() < 1e-5, "innate reduction {innate}");
+    assert!(
+        (post.health_damage - 2.2).abs() < 1e-5,
+        "health damage {}",
+        post.health_damage
+    );
+}
