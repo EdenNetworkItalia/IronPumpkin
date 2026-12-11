@@ -713,7 +713,12 @@ impl LivingEntity {
                 );
             }
             if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(stack);
+                // The weapon modifiers of a broken stack do not apply either.
+                self.update_weapon_attributes(if stack.is_broken() {
+                    ItemStack::EMPTY
+                } else {
+                    stack
+                });
             }
         }
         self.send_bedrock_equipment(&changed);
@@ -984,7 +989,8 @@ impl LivingEntity {
             }
         }
 
-        if stack.is_empty() {
+        // Vanilla `collectEquipmentChanges` skips the modifiers of an empty or a broken stack.
+        if stack.is_empty() || stack.is_broken() {
             return;
         }
 

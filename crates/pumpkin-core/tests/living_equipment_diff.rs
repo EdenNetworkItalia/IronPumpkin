@@ -20,6 +20,7 @@ use pumpkin_core::{
     plugin::{BoxFuture, EventHandler, EventPriority, Payload, living::LivingEquipmentChangeEvent},
     server::Server,
 };
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::{
     data_component_impl::EquipmentSlot, entity::EntityType, item::Item, item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
@@ -408,4 +409,37 @@ fn an_allay_ignores_a_change_of_the_count_of_its_held_item() {
     equip(&allay, &EquipmentSlot::MAIN_HAND, &Item::IRON_SWORD, 1);
     tick(&allay);
     assert_eq!(drain(&log), ["mainhand 1xdiamond 1xiron_sword"]);
+}
+
+/// Vanilla `collectEquipmentChanges` skips the attribute modifiers of a broken item.
+#[test]
+fn a_broken_item_adds_no_attribute_modifiers() {
+    let _serial = support::serial();
+    let entity = zombie(104.5);
+    tick(&entity);
+    let armor = || living(&entity).get_attribute_value(&Attributes::ARMOR);
+    let damage = || living(&entity).get_attribute_value(&Attributes::ATTACK_DAMAGE);
+    let (base_armor, base_damage) = (armor(), damage());
+    let broken = |item: &'static Item| {
+        let mut stack = ItemStack::new(1, item);
+        stack.set_damage(stack.get_max_damage().unwrap());
+        stack
+    };
+    let wear = |slot: &EquipmentSlot, stack: ItemStack| {
+        living(&entity)
+            .entity_equipment
+            .lock()
+            .unwrap()
+            .put(slot, stack);
+        tick(&entity);
+    };
+
+    wear(&EquipmentSlot::CHEST, broken(&Item::IRON_CHESTPLATE));
+    wear(&EquipmentSlot::MAIN_HAND, broken(&Item::IRON_SWORD));
+    assert_eq!((armor(), damage()), (base_armor, base_damage));
+
+    wear(&EquipmentSlot::CHEST, ItemStack::new(1, &Item::IRON_CHESTPLATE));
+    wear(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::IRON_SWORD));
+    assert!(armor() > base_armor);
+    assert!(damage() > base_damage);
 }
