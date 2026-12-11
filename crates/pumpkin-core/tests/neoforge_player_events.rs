@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use pumpkin_core::world::portal::PortalType;
 use pumpkin_core::{
     entity::{
         Entity, EntityBase,
@@ -106,7 +107,6 @@ use pumpkin_util::{
     text::TextComponent,
 };
 use pumpkin_world::world::BlockFlags;
-use pumpkin_core::world::portal::PortalType;
 
 type Log = Arc<Mutex<Vec<String>>>;
 
@@ -2521,7 +2521,10 @@ fn a_clone_handler_sees_the_player_after_the_respawn_reset() {
     let sink = seen.clone();
     on::<PlayerEventClone, _>(move |event| {
         if named(&event.player, "CloneSeesReset") {
-            push(&sink, format!("level {}", event.player.get_experience_level()));
+            push(
+                &sink,
+                format!("level {}", event.player.get_experience_level()),
+            );
         }
     });
 
@@ -2565,9 +2568,10 @@ fn a_clone_handler_reads_the_inventory_that_the_respawn_reset_cleared() {
     let player = support::player_with_writer("CloneInventory");
     let mut stack = ItemStack::new(1, &Item::DIAMOND);
     player.inventory.insert_stack_anywhere(&mut stack);
-    player
-        .inventory
-        .set_slot(PlayerInventory::OFF_HAND_SLOT, ItemStack::new(1, &Item::SHIELD));
+    player.inventory.set_slot(
+        PlayerInventory::OFF_HAND_SLOT,
+        ItemStack::new(1, &Item::SHIELD),
+    );
     player
         .inventory
         .set_slot(39, ItemStack::new(1, &Item::IRON_HELMET));

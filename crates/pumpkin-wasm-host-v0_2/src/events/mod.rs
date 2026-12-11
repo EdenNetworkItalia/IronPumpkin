@@ -176,10 +176,12 @@ pub fn clone_snapshot_to_wasm(
         inventory: snapshot
             .inventory
             .iter()
-            .map(|(slot, stack)| pumpkin::plugin::neoforge_events::CloneInventorySlot {
-                slot: *slot as u32,
-                item: neoforge::add_item_stack(state, stack),
-            })
+            .map(
+                |(slot, stack)| pumpkin::plugin::neoforge_events::CloneInventorySlot {
+                    slot: *slot as u32,
+                    item: neoforge::add_item_stack(state, stack),
+                },
+            )
             .collect(),
     }
 }

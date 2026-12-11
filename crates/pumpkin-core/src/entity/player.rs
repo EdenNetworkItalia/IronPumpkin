@@ -7162,8 +7162,8 @@ impl Player {
             if repaired <= 0 {
                 return 0;
             }
-            let xp_used = (i64::from(repaired) * i64::from(xp) / i64::from(to_repair_from_xp))
-                as i32;
+            let xp_used =
+                (i64::from(repaired) * i64::from(xp) / i64::from(to_repair_from_xp)) as i32;
 
             if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
                 && let Some(server) = self.world().server.upgrade()

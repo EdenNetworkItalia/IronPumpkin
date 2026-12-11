@@ -438,8 +438,14 @@ fn a_broken_item_adds_no_attribute_modifiers() {
     wear(&EquipmentSlot::MAIN_HAND, broken(&Item::IRON_SWORD));
     assert_eq!((armor(), damage()), (base_armor, base_damage));
 
-    wear(&EquipmentSlot::CHEST, ItemStack::new(1, &Item::IRON_CHESTPLATE));
-    wear(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::IRON_SWORD));
+    wear(
+        &EquipmentSlot::CHEST,
+        ItemStack::new(1, &Item::IRON_CHESTPLATE),
+    );
+    wear(
+        &EquipmentSlot::MAIN_HAND,
+        ItemStack::new(1, &Item::IRON_SWORD),
+    );
     assert!(armor() > base_armor);
     assert!(damage() > base_damage);
 }

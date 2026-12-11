@@ -600,7 +600,10 @@ async fn wait_for_work(connection: &mut PendingConnection, work: NegotiationWork
             false
         }
         WorkWait::ReadFailed(err) => {
-            debug!("Failed to decode packet from client {}: {err}", connection.id);
+            debug!(
+                "Failed to decode packet from client {}: {err}",
+                connection.id
+            );
             connection
                 .kick(TextComponent::text(format!(
                     "Error while reading incoming packet {err}"
