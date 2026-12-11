@@ -577,3 +577,35 @@ fn a_mount_without_the_event_flag_emits_no_entity_mount() {
     assert!(pig.get_entity().has_vehicle());
     assert!(taken(&seen).is_empty());
 }
+
+/// Vanilla `Entity.checkFallDamage` emits `hit_ground` for every entity that lands with a fall
+/// distance, a primed TNT included, once per landing.
+#[test]
+fn a_landing_entity_that_is_not_alive_emits_hit_ground() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_200.0;
+    place(&world, BlockPos::new(34_200, 99, 0), &Block::STONE);
+    let tnt = spawn(&world, &EntityType::TNT, Vector3::new(x, 100.0, 0.5));
+    assert!(tnt.get_living_entity().is_none());
+    let id = tnt.get_entity().entity_id;
+    let seen = watch(x);
+
+    tnt.check_fall_damage(tnt.as_ref(), -2.0, false);
+    assert!(
+        taken(&seen).is_empty(),
+        "a fall in the air is not a landing"
+    );
+    tnt.check_fall_damage(tnt.as_ref(), 0.0, true);
+    assert_eq!(
+        taken(&seen),
+        [(
+            "hit_ground".to_owned(),
+            Some(id),
+            Some(Block::STONE.default_state.id)
+        )]
+    );
+
+    tnt.check_fall_damage(tnt.as_ref(), 0.0, true);
+    assert!(taken(&seen).is_empty(), "no fall distance, no landing");
+}

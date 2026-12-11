@@ -6108,10 +6108,22 @@ impl Entity {
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
             let world = self.world.load_full();
-            let block = world.get_block(&self.get_pos_with_y_offset(0.2).0);
+            let below = self.get_pos_with_y_offset(0.2).0;
+            let block = world.get_block(&below);
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
+            // The affected state is the supporting block, else the block below.
+            let on_state =
+                world.get_block_state_id(&self.supporting_block_pos.load().unwrap_or(below));
+            world.emit_game_event_with_context(
+                GameEvent::HitGround.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::of_entity_state(
+                    Some(caller),
+                    on_state,
+                ),
+            );
         }
     }
 
