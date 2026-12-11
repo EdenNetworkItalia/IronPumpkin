@@ -1671,8 +1671,8 @@ fn a_negotiation_that_never_ends_kicks_the_client_after_the_idle_timeout() {
     let configuring = configure(connection);
 
     let connection = RUNTIME
-        .block_on(tokio::time::timeout(Duration::from_secs(40), configuring))
-        .expect("the wait ends after the idle timeout")
+        .block_on(async { tokio::time::timeout(Duration::from_secs(40), configuring).await })
+        .unwrap_or_else(|_| panic!("the wait ends after the idle timeout"))
         .unwrap();
 
     assert!(connection.is_closed());
@@ -1727,8 +1727,8 @@ fn a_panic_of_the_negotiation_work_is_logged_with_the_player_name() {
     let configuring = configure(connection);
 
     RUNTIME
-        .block_on(tokio::time::timeout(Duration::from_secs(10), configuring))
-        .expect("a panic of the work ends the wait")
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await })
+        .unwrap_or_else(|_| panic!("a panic of the work ends the wait"))
         .unwrap();
 
     let log = String::from_utf8(out.lock().unwrap().clone()).unwrap();
