@@ -11,7 +11,7 @@
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
 
-use std::{any::Any, collections::BTreeMap, sync::Arc, time::Duration};
+use std::{any::Any, collections::BTreeMap, num::NonZero, sync::Arc, time::Duration};
 
 use ironpumpkin_mods::{
     pumpkin_core::{
@@ -24,7 +24,8 @@ use ironpumpkin_mods::{
         world::entity_tracker::TrackedEntity,
     },
     pumpkin_data::{entity::EntityType, packet::CURRENT_MC_VERSION},
-    pumpkin_util::math::vector3::Vector3,
+    pumpkin_util::math::{vector2::Vector2, vector3::Vector3},
+    pumpkin_world::cylindrical_chunk_iterator::Cylindrical,
 };
 use pumpkin_protocol::{
     codec::var_int::VarInt,
@@ -242,5 +243,85 @@ fn the_spawn_data_comes_between_the_spawn_packet_and_the_entity_data_once_per_pa
             ADVANCED_ADD_ENTITY_CHANNEL,
             "set_entity_data"
         ]
+    );
+}
+
+/// An entity whose spawn data changes the tracker of its world, as the spawn data of a mod can: it
+/// removes the entity that is being paired.
+struct Vanishing {
+    entity: Entity,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl EntityBase for Vanishing {
+    fn get_entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    fn get_living_entity(&self) -> Option<&LivingEntity> {
+        None
+    }
+
+    fn cast_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn write_spawn_data(&self, _buffer: &mut Vec<u8>) -> bool {
+        if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+            let world = self.entity.world.load_full();
+            world.entity_tracker.remove_entity(self, &world);
+        }
+        false
+    }
+}
+
+/// The spawn data of a mod runs with no lock of the tracker held: an entity that removes itself
+/// from the tracker while a respawned player pairs with it does not block on the entity map.
+#[test]
+fn a_spawn_data_writer_that_changes_the_tracker_does_not_deadlock_the_pairing() {
+    let _serial = support::serial();
+    let world = support::world();
+    let (viewer, _peer) = support::player_with_peer("SpawnDataLock", neoforge_client());
+    let chunk = Vector2::new(0, 0);
+    viewer
+        .watched_section
+        .store(Cylindrical::new(chunk, NonZero::new(8).unwrap()));
+    viewer
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(chunk);
+    let vanishing = Arc::new(Vanishing {
+        entity: Entity::new(
+            world.clone(),
+            Vector3::new(8.0, 120.0, 8.0),
+            &EntityType::SNOWBALL,
+        ),
+        armed: std::sync::atomic::AtomicBool::new(false),
+    });
+    let entity: Arc<dyn EntityBase> = vanishing.clone();
+    let id = entity.get_entity().entity_id;
+    world.entity_tracker.add_entity(&entity, &world);
+    assert!(world.entity_tracker.has_entity_with_id(id));
+    vanishing
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let pairing_world = world.clone();
+    std::thread::spawn(move || {
+        pairing_world
+            .entity_tracker
+            .repair_respawned_player(&viewer, &pairing_world);
+        done.send(()).unwrap();
+    });
+
+    assert!(
+        finished.recv_timeout(Duration::from_secs(20)).is_ok(),
+        "the pairing deadlocked on the entity map"
+    );
+    assert!(
+        !world.entity_tracker.has_entity_with_id(id),
+        "the spawn data ran and removed the entity"
     );
 }

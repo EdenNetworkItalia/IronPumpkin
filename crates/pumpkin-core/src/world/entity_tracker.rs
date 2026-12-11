@@ -1216,14 +1216,22 @@ impl EntityTracker {
         tracked.update_players(players.as_ref(), world);
     }
 
+    /// The tracked entities that `keep` accepts, copied out of the map. Pairing sends the spawn
+    /// data of a mod entity, which runs mod code: no `entity_map` guard may be held then.
+    fn collect_tracked(&self, keep: impl Fn(&TrackedEntity) -> bool) -> Vec<Arc<TrackedEntity>> {
+        self.entity_map
+            .iter()
+            .filter(|entry| keep(entry.value()))
+            .map(|entry| entry.value().clone())
+            .collect()
+    }
+
     /// Must only be called after the player's own `CLogin` packet has been sent.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         let entity_id = player_arc.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().update_player(player_arc, world);
-            }
+        for tracked in self.collect_tracked(|tracked| tracked.entity_id != entity_id) {
+            tracked.update_player(player_arc, world);
         }
     }
 
@@ -1239,11 +1247,9 @@ impl EntityTracker {
     pub fn repair_respawned_player(&self, player: &Arc<Player>, world: &World) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().forget_player(player);
-                entry.value().update_player(player, world);
-            }
+        for tracked in self.collect_tracked(|tracked| tracked.entity_id != entity_id) {
+            tracked.forget_player(player);
+            tracked.update_player(player, world);
         }
     }
 
@@ -1260,12 +1266,12 @@ impl EntityTracker {
         let _deferral = crate::plugin::player_events::Deferral::start();
         let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id
-                && chunks.contains(&entry.value().entity.get_entity().chunk_pos.load())
-            {
-                entry.value().update_player(player, world);
-            }
+        let in_chunks = self.collect_tracked(|tracked| {
+            tracked.entity_id != entity_id
+                && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
+        });
+        for tracked in in_chunks {
+            tracked.update_player(player, world);
         }
     }
 
@@ -1292,7 +1298,7 @@ impl EntityTracker {
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
         let _deferral = crate::plugin::player_events::Deferral::start();
-        if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
+        if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
             tracked.last_section_pos.store(new_pos);
             let players = world.players.load();
