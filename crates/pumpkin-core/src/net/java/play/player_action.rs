@@ -25,7 +25,7 @@ impl JavaClient {
         match Status::try_from(player_action.status.0) {
             Ok(status) => match status {
                 Status::StartedDigging => {
-                    let Some(use_block) = Self::fire_left_click_block(
+                    let Some(use_block) = self.fire_left_click_block(
                         player,
                         player_action,
                         LeftClickBlockAction::Start,
@@ -160,12 +160,9 @@ impl JavaClient {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::CancelledDigging => {
-                    if Self::fire_left_click_block(
-                        player,
-                        player_action,
-                        LeftClickBlockAction::Abort,
-                    )
-                    .is_none()
+                    if self
+                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Abort)
+                        .is_none()
                     {
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -201,12 +198,9 @@ impl JavaClient {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::FinishedDigging => {
-                    if Self::fire_left_click_block(
-                        player,
-                        player_action,
-                        LeftClickBlockAction::Stop,
-                    )
-                    .is_none()
+                    if self
+                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Stop)
+                        .is_none()
                     {
                         self.update_sequence(player_action.sequence.0);
                         return;
