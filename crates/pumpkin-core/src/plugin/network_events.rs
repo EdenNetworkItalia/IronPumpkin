@@ -17,8 +17,11 @@ use std::{
 
 use pumpkin_data::translation;
 use pumpkin_protocol::{
-    PacketDecodeError, ServerPacket,
-    java::{client::play::CCustomPayload, server::play::SCustomPayload},
+    ServerPacket,
+    java::{
+        client::play::CCustomPayload, packet_decoder::TCPNetworkDecoder,
+        server::play::SCustomPayload,
+    },
     packet::MultiVersionJavaPacket,
 };
 use pumpkin_util::{
@@ -26,6 +29,7 @@ use pumpkin_util::{
     math::{vector2::Vector2, vector3::Vector3},
     text::TextComponent,
 };
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing::{debug, error, info};
 
 use crate::{
@@ -33,7 +37,7 @@ use crate::{
     net::{
         DisconnectReason,
         java::{
-            JavaClient,
+            JavaClient, JavaReadHalf,
             configuration_tasks::TaskReply,
             neoforge::{ConnectionType, EMULATED_NEOFORGE_VERSION, NegotiatedState},
             pending::{HANDSHAKE_IDLE_TIMEOUT, PendingConnection},
@@ -556,29 +560,31 @@ enum WorkWait {
     Done,
     Closed,
     TimedOut,
-    ReadFailed(PacketDecodeError),
 }
 
 /// Waits for the negotiation work of a connection and returns whether it finished.
 ///
 /// The connection task is the only reader of the socket and nothing is written during the wait,
-/// so the wait reads the socket itself: a client that closes or resets ends it. The packets
-/// that arrive meanwhile wait in `early_packets`. The wait ends with a kick after
-/// [`HANDSHAKE_IDLE_TIMEOUT`], so work that never ends cannot hold the connection.
+/// so the wait looks at the socket itself: a client that closes or resets ends it. It only fills
+/// the read buffer of the socket and never reads a packet from it, so the bytes of the client
+/// stay for the reads after the wait and TCP backpressure still holds the client. Once bytes are
+/// waiting the wait stops watching: it sees a close behind those bytes at the next read after
+/// the wait, or at the timeout. The wait ends with a kick after [`HANDSHAKE_IDLE_TIMEOUT`], so
+/// work that never ends cannot hold the connection.
 async fn wait_for_work(connection: &mut PendingConnection, work: NegotiationWork) -> bool {
     let close_token = connection.close_token.clone();
     let mut work = work;
     let timeout = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT);
     tokio::pin!(timeout);
+    let mut watching = true;
     let outcome = loop {
         tokio::select! {
             () = close_token.cancelled() => return false,
             () = &mut work => break WorkWait::Done,
             () = &mut timeout => break WorkWait::TimedOut,
-            read = connection.network_reader.get_raw_packet() => match read {
-                Ok(packet) => connection.early_packets.push_back(packet),
-                Err(PacketDecodeError::ConnectionClosed) => break WorkWait::Closed,
-                Err(err) => break WorkWait::ReadFailed(err),
+            socket = socket_state(&mut connection.network_reader), if watching => match socket {
+                SocketState::BytesWaiting => watching = false,
+                SocketState::Closed => break WorkWait::Closed,
             },
         }
     };
@@ -599,17 +605,27 @@ async fn wait_for_work(connection: &mut PendingConnection, work: NegotiationWork
                 .await;
             false
         }
-        WorkWait::ReadFailed(err) => {
-            debug!(
-                "Failed to decode packet from client {}: {err}",
-                connection.id
-            );
-            connection
-                .kick(TextComponent::text(format!(
-                    "Error while reading incoming packet {err}"
-                )))
-                .await;
-            false
+    }
+}
+
+/// What the socket of a connection shows without a packet read.
+enum SocketState {
+    BytesWaiting,
+    Closed,
+}
+
+/// Waits until the socket has bytes or is closed. Cancel-safe: `fill_buf` keeps what it read in
+/// the buffer that the packet reads use.
+async fn socket_state(reader: &mut TCPNetworkDecoder<BufReader<JavaReadHalf>>) -> SocketState {
+    let Some(stream) = reader.stream_mut() else {
+        return SocketState::Closed;
+    };
+    match stream.fill_buf().await {
+        Ok(buffered) if !buffered.is_empty() => SocketState::BytesWaiting,
+        Ok(_) => SocketState::Closed,
+        Err(err) => {
+            debug!("The socket of a client in the negotiation wait failed: {err}");
+            SocketState::Closed
         }
     }
 }

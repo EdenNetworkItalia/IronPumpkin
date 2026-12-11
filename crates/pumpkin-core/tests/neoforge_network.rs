@@ -1737,3 +1737,127 @@ fn a_panic_of_the_negotiation_work_is_logged_with_the_player_name() {
         "{log}"
     );
 }
+
+/// Registers a negotiation handler whose work starts, says so, and ends on
+/// `release`.
+fn negotiation_released_by(
+    name: &'static str,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let released = Mutex::new(Some(released));
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let started = Mutex::new(Some(started_tx));
+    create_context(registered(), metadata(name)).register_event_with::<PlayerNegotiationEvent, _>(
+        Arc::new(NegotiationHandler(Box::new(
+            move |event: &PlayerNegotiationEvent| {
+                let Some(released) = released.lock().unwrap().take() else {
+                    return;
+                };
+                let started = started.lock().unwrap().take().unwrap();
+                event.enqueue_future(async move {
+                    started.send(()).unwrap();
+                    let _ = released.await;
+                });
+            },
+        ))),
+        EventPriority::Normal,
+        false,
+        false,
+    );
+    (release, started_rx)
+}
+
+/// The wait does not consume the bytes of the client: a packet whose first bytes arrive during
+/// the wait and whose last bytes arrive after the work ended is read whole.
+#[test]
+fn a_packet_split_across_the_end_of_the_negotiation_wait_is_read_whole() {
+    use tokio::io::AsyncWriteExt;
+
+    let (release, started) = negotiation_released_by("nettest-review-split");
+    let (connection, mut client) = configuring_connection();
+    let configuring = configure(connection);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    // Length 51, id 0x7f, 50 bytes of payload.
+    let mut packet = vec![51u8, 0x7f];
+    packet.extend(std::iter::repeat_n(5u8, 50));
+    RUNTIME.block_on(async {
+        client.write_all(&packet[..12]).await.unwrap();
+        client.flush().await.unwrap();
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    release.send(()).unwrap();
+    let mut connection = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await })
+        .unwrap()
+        .unwrap();
+    RUNTIME.block_on(async {
+        client.write_all(&packet[12..]).await.unwrap();
+        client.flush().await.unwrap();
+    });
+    let read = RUNTIME
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), connection.get_packet()).await
+        })
+        .expect("a packet within 5 s")
+        .expect("the packet");
+
+    assert_eq!((read.id, read.payload.len()), (0x7f, 50));
+}
+
+/// The wait does not read the packets of the client into memory. With compression, a packet of
+/// a few KiB on the wire holds up to 8 MiB, so the memory of the process must not grow while the
+/// client sends them.
+#[test]
+fn the_negotiation_wait_does_not_buffer_the_packets_of_a_client() {
+    let rss = || {
+        std::fs::read_to_string("/proc/self/statm")
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            * 4096
+    };
+    let (release, started) = negotiation_released_by("nettest-review-buffer");
+    let (mut connection, client) = configuring_connection();
+    connection.set_compression(&pumpkin_config::networking::compression::CompressionInfo {
+        threshold: 256,
+        level: 6,
+    });
+    let configuring = configure(connection);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut data = vec![0x7fu8];
+    data.resize(8_388_600, 0);
+    let data = Bytes::from(data);
+    let before = rss();
+
+    let wire = RUNTIME.block_on(async {
+        let mut encoder = TCPNetworkEncoder::new(client);
+        encoder.set_compression((256, 6));
+        for _ in 0..40 {
+            encoder.write_packet(data.clone()).await.unwrap();
+        }
+        encoder.flush().await.unwrap();
+        encoder
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let grown = rss().saturating_sub(before);
+    release.send(()).unwrap();
+    let _ = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await });
+    drop(wire);
+
+    assert!(
+        grown < 64 << 20,
+        "the wait holds {} MiB of packets that the client sent",
+        grown >> 20
+    );
+}
