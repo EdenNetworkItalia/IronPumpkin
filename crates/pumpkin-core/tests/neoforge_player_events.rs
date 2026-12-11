@@ -2474,3 +2474,55 @@ fn use_item_facing_east(player: &Arc<Player>) {
     };
     java_client(player).handle_use_item(player, &packet, support::server());
 }
+
+/// Runs `respawn_player` of a player that died, on the runtime, and waits for it.
+fn respawn_after_death(player: &Arc<Player>) {
+    let world = support::world();
+    let respawned = player.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    support::RUNTIME.spawn(async move {
+        world.respawn_player(&respawned, false).await;
+        let _ = done_tx.send(());
+    });
+    done_rx.recv_timeout(support::SLOW_RUNNER).unwrap();
+}
+
+/// `PlayerEvent.Clone` fires on the new player after `restoreFrom`, and `PlayerList.respawn`
+/// resets nothing after it: what a handler gives the new player (experience, an item) stays.
+#[test]
+fn a_clone_handler_write_survives_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneWrite");
+    on::<PlayerEventClone, _>(|event| {
+        if named(&event.player, "CloneWrite") {
+            event.player.set_experience(7, 0.0, 0);
+            let mut stack = ItemStack::new(1, &Item::DIAMOND);
+            event.player.inventory.insert_stack_anywhere(&mut stack);
+        }
+    });
+
+    respawn_after_death(&player);
+
+    let has_diamond =
+        (0..36).any(|slot| player.inventory.get_slot(slot).item.id == Item::DIAMOND.id);
+    assert_eq!((player.get_experience_level(), has_diamond), (7, true));
+}
+
+/// A handler sees the new player as `NeoForge` shows the fresh `ServerPlayer`: no experience.
+#[test]
+fn a_clone_handler_sees_the_player_after_the_respawn_reset() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneSeesReset");
+    player.set_experience(5, 0.0, 0);
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneSeesReset") {
+            push(&sink, format!("level {}", event.player.get_experience_level()));
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(entries(&seen), ["level 0"]);
+}

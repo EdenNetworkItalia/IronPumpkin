@@ -5417,29 +5417,6 @@ impl World {
             || (self.clone(), position, yaw, pitch),
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
-        // `PlayerEvent.Clone`, after the respawn position and in the respawn world: Pumpkin
-        // keeps the player, so the copy runs on it.
-        crate::plugin::player_events::cloned(player, !alive);
-
-        // Notify plugins that the player has respawned (non-cancellable).
-        if let Some(server) = self.server.upgrade() {
-            server
-                .plugin_manager
-                .fire(
-                    &server,
-                    PlayerRespawnEvent::new(
-                        player.clone(),
-                        self.clone(),
-                        target_world.clone(),
-                        position,
-                        yaw,
-                        pitch,
-                        alive,
-                    ),
-                )
-                .await;
-        }
-
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
             .send_client_packet(&CRespawn::new(
@@ -5505,6 +5482,31 @@ impl World {
         player.send_permission_lvl_update();
 
         player.hunger_manager.restart();
+
+        // `PlayerEvent.Clone` fires at the end of `restoreFrom`, on the new player: the respawn
+        // reset above is done, so a handler sees the reset player and what it writes stays.
+        // Pumpkin keeps the player, so the copy runs on it.
+        crate::plugin::player_events::cloned(player, !alive);
+
+        // Notify plugins that the player has respawned (non-cancellable), after `PlayerEvent.Clone`
+        // as `PlayerList.respawn` of `NeoForge` does.
+        if let Some(server) = self.server.upgrade() {
+            server
+                .plugin_manager
+                .fire(
+                    &server,
+                    PlayerRespawnEvent::new(
+                        player.clone(),
+                        self.clone(),
+                        target_world.clone(),
+                        position,
+                        yaw,
+                        pitch,
+                        alive,
+                    ),
+                )
+                .await;
+        }
 
         // TODO: difficulty, exp bar, status effect
 
