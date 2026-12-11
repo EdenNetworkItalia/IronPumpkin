@@ -8044,7 +8044,16 @@ impl Player {
         let mut screen_handler = current_arc
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if i32::from(screen_handler.sync_id()) != packet.window_id.0 {
+        // The handlers ran unlocked: check again what was checked before the fire.
+        let same_book = screen_handler
+            .as_any()
+            .downcast_ref::<pumpkin_inventory::lectern_screen_handler::LecternScreenHandler>()
+            .is_some_and(|lectern| lectern.current_book().are_equal(&book));
+        if i32::from(screen_handler.sync_id()) != packet.window_id.0
+            || self.is_spectator()
+            || !screen_handler.can_use(self.as_ref())
+            || !same_book
+        {
             return;
         }
         screen_handler.on_button_click(self.as_ref(), packet.button_id.0);
