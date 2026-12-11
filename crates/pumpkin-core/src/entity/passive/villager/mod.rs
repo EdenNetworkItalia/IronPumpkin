@@ -1372,11 +1372,14 @@ impl VillagerEntity {
             .world_age;
         self.maybe_decay_gossip(game_time);
 
+        // Vanilla `LivingEntity.tick`: a sleeper that cannot interact with the level wakes up
+        // with no event, and the event decides only the bed check.
         if self.is_sleeping()
-            && !crate::plugin::living_events::can_continue_sleeping(
-                &self.mob_entity.living_entity,
-                self.check_bed_exists(),
-            )
+            && (!self.mob_entity.living_entity.is_alive()
+                || !crate::plugin::living_events::can_continue_sleeping(
+                    &self.mob_entity.living_entity,
+                    self.check_bed_exists(),
+                ))
         {
             self.wake_up();
         }

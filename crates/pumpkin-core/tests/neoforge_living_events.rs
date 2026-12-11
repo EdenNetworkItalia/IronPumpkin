@@ -24,6 +24,7 @@ use pumpkin_core::{
         boss::wither::WitherEntity,
         living::LivingEntity,
         mob::{Mob, hoglin::HoglinEntity, piglin::PiglinEntity},
+        passive::villager::VillagerEntity,
         player::Player,
         r#type::from_type,
     },
@@ -1274,4 +1275,55 @@ fn a_sleeping_player_wakes_when_the_bed_is_gone_unless_a_handler_keeps_it() {
         .tick(player.as_ref(), support::server());
     assert!(!player.is_sleeping());
     assert_eq!(entries(&seen), ["problem", "problem"]);
+}
+
+/// Vanilla `LivingEntity.tick` wakes a sleeper that cannot interact with the level or whose bed
+/// is gone (`checkBedExists`), and asks `CanContinueSleepingEvent` only for the bed. A villager
+/// that sleeps on a bed that is gone wakes unless a handler keeps it asleep, and a dying villager
+/// wakes with no event.
+#[test]
+fn a_sleeping_villager_wakes_when_the_bed_is_gone_unless_a_handler_keeps_it() {
+    let _serial = support::serial();
+    let world = support::world();
+    let pos = BlockPos::new(432, 100, 0);
+    load(pos);
+    let villager = VillagerEntity::new(Entity::new(
+        world.clone(),
+        pos.to_f64(),
+        &EntityType::VILLAGER,
+    ));
+    world.spawn_entity(villager.clone());
+    let villager_id = villager.get_entity().entity_id;
+    let seen = log();
+    let sink = seen.clone();
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keeping = keep.clone();
+    on::<CanContinueSleepingEvent, _>(move |event| {
+        if id(&event.entity) == villager_id {
+            push(&sink, format!("continue {}", event.may_continue_sleeping));
+            event.may_continue_sleeping = keeping.load(Ordering::Relaxed);
+        }
+    });
+    let sleep = || {
+        world.set_block_state(&pos, Block::RED_BED.default_state.id, BlockFlags::empty());
+        assert!(villager.start_sleeping(pos));
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+    };
+
+    sleep();
+    keep.store(true, Ordering::Relaxed);
+    villager.villager_mob_tick();
+    assert!(villager.is_sleeping());
+
+    keep.store(false, Ordering::Relaxed);
+    villager.villager_mob_tick();
+    assert!(!villager.is_sleeping());
+    assert_eq!(entries(&seen), ["continue false", "continue false"]);
+
+    sleep();
+    keep.store(true, Ordering::Relaxed);
+    villager.mob_entity.living_entity.health.store(0.0);
+    villager.villager_mob_tick();
+    assert!(!villager.is_sleeping());
+    assert_eq!(entries(&seen).len(), 2);
 }
