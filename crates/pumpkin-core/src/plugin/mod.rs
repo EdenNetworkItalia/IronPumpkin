@@ -391,24 +391,30 @@ where
         mut event: QueuedEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // A handler of a parent event gets each child event: an event of another type
+            // skips it silently.
             if self.blocking {
-                let Some(payload) = event.write::<E>() else {
+                let Some(payload) = event.write_dyn() else {
                     tracing::error!(
                         "A handler for `{}` failed. Unable to get write access to event. Skipped.",
                         E::get_name_static()
                     );
                     return;
                 };
-                self.handler.handle_blocking(server, payload).await;
+                if let Some(payload) = <dyn Payload>::downcast_mut::<E>(payload) {
+                    self.handler.handle_blocking(server, payload).await;
+                }
             } else {
-                let Some(payload) = event.read::<E>() else {
+                let Some(payload) = event.read_dyn() else {
                     tracing::error!(
                         "A handler for `{}` failed. Unable to read access to event. Skipped.",
                         E::get_name_static()
                     );
                     return;
                 };
-                self.handler.handle(server, payload).await;
+                if let Some(payload) = <dyn Payload>::downcast_ref::<E>(payload) {
+                    self.handler.handle(server, payload).await;
+                }
             }
         })
     }
