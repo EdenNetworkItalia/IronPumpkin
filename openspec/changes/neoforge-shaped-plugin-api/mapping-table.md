@@ -253,7 +253,7 @@ How to read it:
 | `ModifyCustomSpawnersEvent` | 1 | event class | `event-bus` doc, not supported | not supported |
 | `PistonEvent` | 1 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PistonEvent.Pre` | 1 | event class | `event-bus.event::piston-event-pre` | supported |
-| `CropGrowEvent.Pre` | 1 | event class | `event-bus.event::crop-grow-event-pre` | supported |
+| `CropGrowEvent.Pre` | 1 | event class | `pumpkin_core::plugin::level::CropGrowEventPre` | supported |
 | `RegisterCauldronFluidContentEvent` | 1 | event class | `event-bus` doc, not supported | planned |
 | `AddAttributeTooltipsEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `DefaultDataComponentsBoundEvent` | 0 | event class | `event-bus` doc, not supported | planned |
