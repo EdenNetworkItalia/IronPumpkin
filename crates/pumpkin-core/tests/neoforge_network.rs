@@ -1609,3 +1609,71 @@ impl EventHandler<pumpkin_core::plugin::api::events::network::PlayerNegotiationE
         Box::pin(async {})
     }
 }
+
+/// Registers a `PlayerNegotiationEvent` handler that enqueues work that never ends, for the
+/// first connection that negotiates.
+fn negotiation_that_never_ends(name: &'static str) {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    let once = Mutex::new(Some(()));
+    create_context(registered(), metadata(name)).register_event_with::<PlayerNegotiationEvent, _>(
+        Arc::new(NegotiationHandler(Box::new(
+            move |event: &PlayerNegotiationEvent| {
+                if once.lock().unwrap().take().is_some() {
+                    event.enqueue_future(std::future::pending::<()>());
+                }
+            },
+        ))),
+        EventPriority::Normal,
+        false,
+        false,
+    );
+}
+
+/// Runs the configuration of a connection to the negotiation task, on the runtime.
+fn configure(mut connection: PendingConnection) -> tokio::task::JoinHandle<PendingConnection> {
+    let server = Arc::clone(registered());
+    RUNTIME.spawn(async move {
+        connection.start_configuration_tasks(&server).await;
+        connection
+            .finish_configuration_task(
+                pumpkin_core::net::java::configuration_tasks::TaskReply::KnownPacks,
+            )
+            .await;
+        connection.run_configuration_tasks(&server).await;
+        connection
+    })
+}
+
+/// The wait for the work of a negotiation handler ends with the connection: the connection task
+/// is the only reader of the socket, and nothing writes during the wait, so the wait has to
+/// read the socket itself to see a client that closed.
+#[test]
+fn a_client_close_ends_the_negotiation_wait() {
+    negotiation_that_never_ends("nettest-negotiation-close");
+    let (connection, client) = configuring_connection();
+    let configuring = configure(connection);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(client);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        configuring.is_finished(),
+        "the connection still waits for the negotiation work 3 s after the client closed"
+    );
+}
+
+/// Work that never ends cannot hold the connection: the wait ends after the handshake idle
+/// timeout of 30 s with a kick.
+#[test]
+fn a_negotiation_that_never_ends_kicks_the_client_after_the_idle_timeout() {
+    negotiation_that_never_ends("nettest-negotiation-timeout");
+    let (connection, _client) = configuring_connection();
+    let configuring = configure(connection);
+
+    let connection = RUNTIME
+        .block_on(tokio::time::timeout(Duration::from_secs(40), configuring))
+        .expect("the wait ends after the idle timeout")
+        .unwrap();
+
+    assert!(connection.is_closed());
+}

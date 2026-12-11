@@ -76,7 +76,7 @@ fn read_brand(data: &[u8], joined: bool) -> Result<String, ReadingError> {
 /// without closing would otherwise hold its descriptor for the lifetime of the
 /// server. The timer covers silence rather than the whole handshake: it is reset
 /// on every packet, so a slow but progressing login is never cut off.
-const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub struct PendingConnection {
     pub id: u64,
@@ -110,6 +110,9 @@ pub struct PendingConnection {
     /// Whether the packet in hand was joined from `neoforge:split` parts, so its payload can end
     /// with padding.
     pub(super) packet_joined: bool,
+    /// Packets that arrived while a negotiation wait read the socket: `get_packet` returns them
+    /// first, in the order they arrived.
+    pub(crate) early_packets: std::collections::VecDeque<RawPacket>,
     pub velocity_message_id: Option<i32>,
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
     /// would otherwise replace an already authenticated profile.
@@ -175,6 +178,7 @@ impl PendingConnection {
             configuration_tasks: ConfigurationTasks::default(),
             split_reassembler: SplitPacketReassembler::default(),
             packet_joined: false,
+            early_packets: std::collections::VecDeque::new(),
             velocity_message_id: None,
             server,
         }
@@ -224,6 +228,9 @@ impl PendingConnection {
     }
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
+        if let Some(packet) = self.early_packets.pop_front() {
+            return Some(packet);
+        }
         let close_token = self.close_token.clone();
         let packet_result = tokio::select! {
             () = close_token.cancelled() => {

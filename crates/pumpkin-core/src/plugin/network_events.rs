@@ -17,7 +17,7 @@ use std::{
 
 use pumpkin_data::translation;
 use pumpkin_protocol::{
-    ServerPacket,
+    PacketDecodeError, ServerPacket,
     java::{client::play::CCustomPayload, server::play::SCustomPayload},
     packet::MultiVersionJavaPacket,
 };
@@ -36,7 +36,7 @@ use crate::{
             JavaClient,
             configuration_tasks::TaskReply,
             neoforge::{ConnectionType, EMULATED_NEOFORGE_VERSION, NegotiatedState},
-            pending::PendingConnection,
+            pending::{HANDSHAKE_IDLE_TIMEOUT, PendingConnection},
         },
     },
     plugin::api::events::network::{
@@ -539,16 +539,75 @@ pub(crate) async fn run_mod_task(connection: &mut PendingConnection, index: usiz
         connection.send_custom_payload(&channel, &data).await;
     }
     if let Some(work) = task.pending_work() {
-        let close_token = connection.close_token.clone();
-        tokio::select! {
-            () = close_token.cancelled() => return,
-            () = work => finished = true,
+        if !wait_for_work(connection, work).await {
+            return;
         }
+        finished = true;
     }
     if finished {
         connection
             .finish_configuration_task(TaskReply::ModTask(task.task_type()))
             .await;
+    }
+}
+
+/// How the wait for the negotiation work ends.
+enum WorkWait {
+    Done,
+    Closed,
+    TimedOut,
+    ReadFailed(PacketDecodeError),
+}
+
+/// Waits for the negotiation work of a connection and returns whether it finished.
+///
+/// The connection task is the only reader of the socket and nothing is written during the wait,
+/// so the wait reads the socket itself: a client that closes or resets ends it. The packets
+/// that arrive meanwhile wait in `early_packets`. The wait ends with a kick after
+/// [`HANDSHAKE_IDLE_TIMEOUT`], so work that never ends cannot hold the connection.
+async fn wait_for_work(connection: &mut PendingConnection, work: NegotiationWork) -> bool {
+    let close_token = connection.close_token.clone();
+    let mut work = work;
+    let timeout = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT);
+    tokio::pin!(timeout);
+    let outcome = loop {
+        tokio::select! {
+            () = close_token.cancelled() => return false,
+            () = &mut work => break WorkWait::Done,
+            () = &mut timeout => break WorkWait::TimedOut,
+            read = connection.network_reader.get_raw_packet() => match read {
+                Ok(packet) => connection.early_packets.push_back(packet),
+                Err(PacketDecodeError::ConnectionClosed) => break WorkWait::Closed,
+                Err(err) => break WorkWait::ReadFailed(err),
+            },
+        }
+    };
+    match outcome {
+        WorkWait::Done => true,
+        WorkWait::Closed => {
+            connection.close();
+            false
+        }
+        WorkWait::TimedOut => {
+            debug!(
+                "Client {} waited {}s for the negotiation work, dropping it",
+                connection.id,
+                HANDSHAKE_IDLE_TIMEOUT.as_secs()
+            );
+            connection
+                .kick(TextComponent::text("The negotiation took too long"))
+                .await;
+            false
+        }
+        WorkWait::ReadFailed(err) => {
+            debug!("Failed to decode packet from client {}: {err}", connection.id);
+            connection
+                .kick(TextComponent::text(format!(
+                    "Error while reading incoming packet {err}"
+                )))
+                .await;
+            false
+        }
     }
 }
 
