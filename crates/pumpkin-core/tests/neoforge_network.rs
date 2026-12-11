@@ -1677,3 +1677,63 @@ fn a_negotiation_that_never_ends_kicks_the_client_after_the_idle_timeout() {
 
     assert!(connection.is_closed());
 }
+
+/// A panic of the negotiation work ends the wait and the login goes on, as `NeoForge` logs the
+/// exception of the work and goes on. The log names the player.
+#[test]
+fn a_panic_of_the_negotiation_work_is_logged_with_the_player_name() {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&out);
+    // The work runs on the runtime, so the subscriber has to be global.
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || Capture(Arc::clone(&writer)))
+            .finish(),
+    )
+    .unwrap();
+
+    create_context(registered(), metadata("nettest-negotiation-panic"))
+        .register_event_with::<PlayerNegotiationEvent, _>(
+            Arc::new(NegotiationHandler(Box::new(
+                |event: &PlayerNegotiationEvent| {
+                    event.enqueue_work(|| panic!("negotiation boom"));
+                },
+            ))),
+            EventPriority::Normal,
+            false,
+            false,
+        );
+    let (mut connection, _client) = configuring_connection();
+    connection.gameprofile = Some(pumpkin_core::net::GameProfile {
+        id: uuid::Uuid::from_u128(7),
+        name: "PanicNamer".to_owned(),
+        properties: arc_swap::ArcSwap::from_pointee(Vec::new()),
+        profile_actions: None,
+    });
+    let configuring = configure(connection);
+
+    RUNTIME
+        .block_on(tokio::time::timeout(Duration::from_secs(10), configuring))
+        .expect("a panic of the work ends the wait")
+        .unwrap();
+
+    let log = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.contains("The negotiation work of PanicNamer panicked"),
+        "{log}"
+    );
+}

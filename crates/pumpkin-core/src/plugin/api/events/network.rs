@@ -677,6 +677,16 @@ pub struct PlayerNegotiationEvent {
     work: Arc<Mutex<Vec<NegotiationWork>>>,
 }
 
+/// `NeoForge` logs the exception of negotiation work and lets the login go on, so a panic of
+/// the work ends the wait and is logged with the name of the player.
+fn log_panic(player_name: &str, result: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = result
+        && error.is_panic()
+    {
+        tracing::error!("The negotiation work of {player_name} panicked: {error}");
+    }
+}
+
 impl PlayerNegotiationEvent {
     #[must_use]
     pub fn new(player_name: String, player_uuid: Uuid, connection_type: ConnectionType) -> Self {
@@ -693,8 +703,9 @@ impl PlayerNegotiationEvent {
     /// `NeoForge`: `PlayerNegotiationEvent#enqueueWork(Runnable)`.
     pub fn enqueue_work(&self, runnable: impl FnOnce() + Send + 'static) {
         let handle = tokio::task::spawn_blocking(runnable);
+        let player_name = self.player_name.clone();
         self.enqueue_future(async move {
-            let _ = handle.await;
+            log_panic(&player_name, handle.await);
         });
     }
 
@@ -703,11 +714,12 @@ impl PlayerNegotiationEvent {
     /// `NeoForge`: `PlayerNegotiationEvent#enqueueWork(Future)`.
     pub fn enqueue_future(&self, future: impl Future<Output = ()> + Send + 'static) {
         let handle = tokio::spawn(future);
+        let player_name = self.player_name.clone();
         self.work
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(Box::pin(async move {
-                let _ = handle.await;
+                log_panic(&player_name, handle.await);
             }));
     }
 
