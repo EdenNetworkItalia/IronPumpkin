@@ -97,8 +97,8 @@ async fn the_ticks_of_a_saved_chunk_run_after_it_loads_again() {
     );
     let below_water = |world: &Arc<World>| world.get_block(&water.down()).id == Block::WATER.id;
 
-    // The delay of the water counts the steps from 0: the tick runs on step `WATER_DELAY`.
-    for _ in 0..WATER_DELAY {
+    // As in vanilla, a tick with delay `d` runs on the `d`-th step, counting from 1.
+    for _ in 1..WATER_DELAY {
         loaded.tick_chunks();
     }
     assert!(!below_water(&loaded), "the water flowed before its delay");

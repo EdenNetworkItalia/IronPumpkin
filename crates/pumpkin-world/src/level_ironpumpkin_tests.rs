@@ -298,7 +298,8 @@ async fn a_chunk_loaded_from_disk_steps_its_saved_ticks() {
         "a loaded chunk without ticks joined the stepped set"
     );
 
-    for tick in 0..6 {
+    // As in vanilla, a tick with delay `d` runs on the `d`-th step, counting from 1.
+    for tick in 1..=5 {
         let due = step(&level, pos);
         assert_eq!(
             due.fluid_ticks.len(),
