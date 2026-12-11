@@ -913,7 +913,6 @@ impl TrackedEntity {
             }
         }
         crate::plugin::attachments::sync_entity(self.entity.get_entity(), player);
-        crate::plugin::network_events::send_spawn_data(self.entity.as_ref(), player);
         crate::plugin::player_events::start_tracking(player, &self.entity);
     }
 

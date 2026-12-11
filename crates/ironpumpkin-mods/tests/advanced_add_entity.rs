@@ -29,7 +29,7 @@ use ironpumpkin_mods::{
 use pumpkin_protocol::{
     codec::var_int::VarInt,
     java::{
-        client::play::CCustomPayload,
+        client::play::{CCustomPayload, CSetEntityMetadata, CSpawnEntity},
         neoforge::{NetworkChannel, NetworkPayloadSetup},
         packet_decoder::TCPNetworkDecoder,
     },
@@ -129,6 +129,34 @@ fn payloads_before_marker(
     })
 }
 
+/// The packets that reach the client before the marker, in order: the channel of a custom payload
+/// or the name of the other packet kinds that the pairing of an entity sends.
+fn pairing_packets(player: &Player, peer: tokio::net::TcpStream) -> Vec<String> {
+    send_to_player_unchecked(player);
+    support::RUNTIME.block_on(async {
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let mut found = Vec::new();
+        loop {
+            let packet = tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet())
+                .await
+                .unwrap()
+                .unwrap();
+            if packet.id == CCustomPayload::to_id(CURRENT_MC_VERSION) {
+                let mut body = &packet.payload[..];
+                let channel = body.get_str().unwrap();
+                if &*channel == "minecraft:brand" {
+                    return found;
+                }
+                found.push(channel.to_string());
+            } else if packet.id == CSpawnEntity::to_id(CURRENT_MC_VERSION) {
+                found.push("spawn_entity".to_owned());
+            } else if packet.id == CSetEntityMetadata::to_id(CURRENT_MC_VERSION) {
+                found.push("set_entity_data".to_owned());
+            }
+        }
+    })
+}
+
 /// Sends the marker that ends the read. A vanilla client got no channel for it: the marker is
 /// on `minecraft:brand`, which every client has.
 fn send_to_player_unchecked(player: &Player) {
@@ -189,4 +217,30 @@ fn a_vanilla_client_gets_no_spawn_data() {
     tracked.add_pairing(&viewer);
 
     assert!(payloads_before_marker(&viewer, peer, ADVANCED_ADD_ENTITY_CHANNEL).is_empty());
+}
+
+/// `ServerEntity.sendPairingData`: the spawn packet, the spawn data of `NeoForge`, then the entity
+/// data, and one spawn data payload for each pairing.
+#[test]
+fn the_spawn_data_comes_between_the_spawn_packet_and_the_entity_data_once_per_pairing() {
+    let _serial = support::serial();
+    let (viewer, peer) = support::player_with_peer("SpawnDataOrder", neoforge_client());
+    let entity = golem(true);
+    // A set shared flag gives the entity a metadata packet.
+    entity
+        .get_entity()
+        .flags
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    let tracked = TrackedEntity::new(entity, 10, 3, true);
+
+    tracked.add_pairing(&viewer);
+
+    assert_eq!(
+        pairing_packets(&viewer, peer),
+        [
+            "spawn_entity",
+            ADVANCED_ADD_ENTITY_CHANNEL,
+            "set_entity_data"
+        ]
+    );
 }
