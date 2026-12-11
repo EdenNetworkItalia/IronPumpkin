@@ -741,3 +741,66 @@ fn a_hit_whose_incoming_handler_killed_the_entity_stops() {
     assert_eq!(deaths.load(Ordering::SeqCst), 1, "one death event");
     assert!(!hurt, "the outer hit of a dead entity is cancelled");
 }
+
+/// Vanilla `lastHurt` is never negative. A handler of `EntityDamageByEntityEvent` that sets a
+/// negative damage leaves a negative last damage, and the next hit within the hurt cooldown takes a
+/// negative invulnerability reduction: it deals more than its own damage.
+#[test]
+fn a_negative_damage_of_a_by_entity_handler_does_not_raise_the_next_hit_in_the_cooldown() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 608.5);
+    let attacker = spawn(&EntityType::ZOMBIE, 610.5);
+    let zombie_id = id(&zombie);
+    let first = AtomicBool::new(true);
+    on::<EntityDamageByEntityEvent, _>(move |event| {
+        if event.entity_id == zombie_id && first.swap(false, Ordering::SeqCst) {
+            event.damage = -5.0;
+        }
+    });
+    let hit_by = |damage| {
+        living(&zombie).damage_with_context(
+            zombie.as_ref(),
+            damage,
+            DamageType::MAGIC,
+            None,
+            Some(attacker.as_ref()),
+            Some(attacker.as_ref()),
+        )
+    };
+
+    hit_by(4.0);
+    hit_by(1.0);
+
+    // The first hit deals 0, the second 1.
+    assert_eq!(living(&zombie).health.load(), 19.0);
+}
+
+/// The same for `EntityDamageByBlockEvent`.
+#[test]
+fn a_negative_damage_of_a_by_block_handler_does_not_raise_the_next_hit_in_the_cooldown() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 612.5);
+    let zombie_id = id(&zombie);
+    let first = AtomicBool::new(true);
+    on::<EntityDamageByBlockEvent, _>(move |event| {
+        if event.entity_id == zombie_id && first.swap(false, Ordering::SeqCst) {
+            event.damage = -5.0;
+        }
+    });
+    let block = Vector3::new(612.5, 121.0, 40.5);
+    let hit_by_block = |damage| {
+        living(&zombie).damage_with_context(
+            zombie.as_ref(),
+            damage,
+            DamageType::MAGIC,
+            Some(block),
+            None,
+            None,
+        )
+    };
+
+    hit_by_block(4.0);
+    hit_by_block(1.0);
+
+    assert_eq!(living(&zombie).health.load(), 19.0);
+}

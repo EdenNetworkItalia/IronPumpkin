@@ -4568,6 +4568,13 @@ impl LivingEntity {
             }
         }
 
+        // Vanilla `hurtServer` clamps a negative damage after the incoming event. The two events
+        // above take the damage from their handlers as it is. A damage that is not a number stays
+        // so until the vanilla check below.
+        if amount < 0.0 {
+            amount = 0.0;
+        }
+
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
         if damage_type == DamageType::FREEZE
             && self
