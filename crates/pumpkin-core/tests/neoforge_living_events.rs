@@ -22,8 +22,10 @@ use pumpkin_core::{
     entity::{
         Entity, EntityBase,
         boss::wither::WitherEntity,
+        experience_orb::ExperienceOrbEntity,
         living::LivingEntity,
         mob::{Mob, hoglin::HoglinEntity, piglin::PiglinEntity},
+        passive::villager::VillagerEntity,
         player::Player,
         r#type::from_type,
     },
@@ -35,8 +37,8 @@ use pumpkin_core::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
         events::entity::EntityRegainHealthEvent,
         living::{
-            EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
-            LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+            CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
+            LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
             LivingEntityUseItemEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
             LivingEntityUseItemEventTick, LivingEventLivingJumpEvent,
             LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
@@ -565,17 +567,17 @@ fn change_a_settable_field_living_drown_event() {
     assert_eq!(player.living_entity.health.load(), health - 5.0);
 }
 
-fn orbs_near(pos: Vector3<f64>) -> usize {
+/// The experience points of the orbs near `pos`: the value of an orb times the orbs merged into
+/// it, so the sum does not depend on how the orbs merge.
+fn orb_points_near(pos: Vector3<f64>) -> i32 {
     support::world()
         .entities
         .load()
         .iter()
-        .filter(|entity| {
-            let entity = entity.get_entity();
-            entity.entity_type == &EntityType::EXPERIENCE_ORB
-                && entity.pos.load().squared_distance_to_vec(&pos) < 4.0
-        })
-        .count()
+        .filter(|entity| entity.get_entity().pos.load().squared_distance_to_vec(&pos) < 4.0)
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+        .map(|orb| orb.value() * orb.count())
+        .sum()
 }
 
 /// `LivingExperienceDropEvent` fires when a player kills a mob. A cancel drops no experience.
@@ -612,7 +614,7 @@ fn cancel_living_experience_drop_event() {
     );
 
     assert_eq!(entries(&seen), ["Hunter true"]);
-    assert_eq!(orbs_near(pos), 0);
+    assert_eq!(orb_points_near(pos), 0);
 }
 
 /// `LivingEvent.LivingJumpEvent` (`LivingEventLivingJumpEvent`) fires for the jump of a player
@@ -974,8 +976,9 @@ fn cancel_living_drown_event() {
     assert_eq!(player.living_entity.health.load(), health);
 }
 
-/// `LivingExperienceDropEvent` writes back the dropped experience: 12 points are 4 orbs (7, 3,
-/// 1, 1), where the 5 points of a zombie are 3.
+/// `LivingExperienceDropEvent` writes back the dropped experience: the orbs hold 12 points, where
+/// the 5 points of a zombie are 5. The test sums the points because the two orbs of value 1 merge
+/// when their random group matches.
 #[test]
 fn change_a_settable_field_living_experience_drop_event() {
     let _serial = support::serial();
@@ -998,7 +1001,7 @@ fn change_a_settable_field_living_experience_drop_event() {
         Some(killer.as_ref()),
     );
 
-    assert_eq!(orbs_near(pos), 4);
+    assert_eq!(orb_points_near(pos), 12);
 }
 
 /// A cancelled `LivingEntityUseItemEventTick` leaves no use tick, so a food finishes at once.
@@ -1163,4 +1166,166 @@ fn change_a_settable_field_living_get_projectile_event_of_a_crossbow() {
 
     assert_eq!(entries(&seen), ["crossbow arrow"]);
     assert_eq!(inventory.get_stack(1).item_count, 4);
+}
+
+/// Puts a bed at `pos` and lets `player` sleep in it, at night.
+fn sleep_in_a_bed(player: &Arc<Player>, pos: BlockPos) {
+    load(pos);
+    let world = support::world();
+    world.set_block_state(&pos, Block::RED_BED.default_state.id, BlockFlags::empty());
+    set_time_of_day(NIGHT);
+    player.sleep(pos);
+    assert!(player.is_sleeping());
+}
+
+const DAY: i64 = 1000;
+const NIGHT: i64 = 18000;
+
+fn set_time_of_day(time: i64) {
+    support::world().level_time.lock().unwrap().time_of_day = time;
+}
+
+/// `Player.tick` of vanilla wakes a sleeping player when the bed rule of the level no longer
+/// allows sleep (the day), and asks `CanContinueSleepingEvent` first with the problem
+/// `OTHER_PROBLEM`; with no problem (the night) the event still fires and the player sleeps on.
+#[test]
+fn a_sleeping_player_wakes_at_day_and_a_handler_can_keep_it_asleep() {
+    let _serial = support::serial();
+    let player = player_at("DaySleeper", 400.5);
+    let player_id = player.entity_id();
+    let seen = log();
+    let sink = seen.clone();
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keeping = keep.clone();
+    on::<CanContinueSleepingEvent, _>(move |event| {
+        if id(&event.entity) == player_id {
+            push(
+                &sink,
+                format!(
+                    "problem {} continue {}",
+                    event.problem.is_some(),
+                    event.may_continue_sleeping
+                ),
+            );
+            if keeping.load(Ordering::Relaxed) {
+                event.may_continue_sleeping = true;
+            }
+        }
+    });
+    sleep_in_a_bed(&player, BlockPos::new(400, 100, 0));
+
+    // At night both vanilla checks fire, the bed rule check of `Player.tick` and the bed check of
+    // `LivingEntity.tick`, and neither has a problem.
+    player.tick(support::server());
+    assert!(player.is_sleeping());
+    assert_eq!(
+        entries(&seen),
+        ["problem false continue true", "problem false continue true"]
+    );
+
+    // At day with a handler that keeps the player asleep.
+    set_time_of_day(DAY);
+    keep.store(true, Ordering::Relaxed);
+    player.tick(support::server());
+    assert!(player.is_sleeping());
+
+    // At day with no handler decision: the player wakes up, so the bed check does not fire.
+    keep.store(false, Ordering::Relaxed);
+    player.tick(support::server());
+    assert!(!player.is_sleeping());
+    let problems: Vec<String> = entries(&seen)
+        .into_iter()
+        .filter(|entry| entry.starts_with("problem true"))
+        .collect();
+    assert_eq!(
+        problems,
+        ["problem true continue false", "problem true continue false"]
+    );
+    set_time_of_day(NIGHT);
+}
+
+/// `LivingEntity.tick` of vanilla wakes a sleeper whose bed is gone (`checkBedExists`), and the
+/// event can keep it asleep.
+#[test]
+fn a_sleeping_player_wakes_when_the_bed_is_gone_unless_a_handler_keeps_it() {
+    let _serial = support::serial();
+    let player = player_at("BedlessSleeper", 416.5);
+    let player_id = player.entity_id();
+    let seen = log();
+    let sink = seen.clone();
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keeping = keep.clone();
+    on::<CanContinueSleepingEvent, _>(move |event| {
+        if id(&event.entity) == player_id && event.problem.is_some() {
+            push(&sink, "problem");
+            event.may_continue_sleeping = keeping.load(Ordering::Relaxed);
+        }
+    });
+    let pos = BlockPos::new(416, 100, 0);
+    sleep_in_a_bed(&player, pos);
+    support::world().set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+
+    keep.store(true, Ordering::Relaxed);
+    player
+        .living_entity
+        .tick(player.as_ref(), support::server());
+    assert!(player.is_sleeping());
+
+    keep.store(false, Ordering::Relaxed);
+    player
+        .living_entity
+        .tick(player.as_ref(), support::server());
+    assert!(!player.is_sleeping());
+    assert_eq!(entries(&seen), ["problem", "problem"]);
+}
+
+/// Vanilla `LivingEntity.tick` wakes a sleeper that cannot interact with the level or whose bed
+/// is gone (`checkBedExists`), and asks `CanContinueSleepingEvent` only for the bed. A villager
+/// that sleeps on a bed that is gone wakes unless a handler keeps it asleep, and a dying villager
+/// wakes with no event.
+#[test]
+fn a_sleeping_villager_wakes_when_the_bed_is_gone_unless_a_handler_keeps_it() {
+    let _serial = support::serial();
+    let world = support::world();
+    let pos = BlockPos::new(432, 100, 0);
+    load(pos);
+    let villager = VillagerEntity::new(Entity::new(
+        world.clone(),
+        pos.to_f64(),
+        &EntityType::VILLAGER,
+    ));
+    world.spawn_entity(villager.clone());
+    let villager_id = villager.get_entity().entity_id;
+    let seen = log();
+    let sink = seen.clone();
+    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keeping = keep.clone();
+    on::<CanContinueSleepingEvent, _>(move |event| {
+        if id(&event.entity) == villager_id {
+            push(&sink, format!("continue {}", event.may_continue_sleeping));
+            event.may_continue_sleeping = keeping.load(Ordering::Relaxed);
+        }
+    });
+    let sleep = || {
+        world.set_block_state(&pos, Block::RED_BED.default_state.id, BlockFlags::empty());
+        assert!(villager.start_sleeping(pos));
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+    };
+
+    sleep();
+    keep.store(true, Ordering::Relaxed);
+    villager.villager_mob_tick();
+    assert!(villager.is_sleeping());
+
+    keep.store(false, Ordering::Relaxed);
+    villager.villager_mob_tick();
+    assert!(!villager.is_sleeping());
+    assert_eq!(entries(&seen), ["continue false", "continue false"]);
+
+    sleep();
+    keep.store(true, Ordering::Relaxed);
+    villager.mob_entity.living_entity.health.store(0.0);
+    villager.villager_mob_tick();
+    assert!(!villager.is_sleeping());
+    assert_eq!(entries(&seen).len(), 2);
 }

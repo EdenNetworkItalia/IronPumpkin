@@ -755,6 +755,10 @@ pub struct Player {
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
+    /// Whether `advancements` holds criterion changes that wait for
+    /// `AdvancementEventAdvancementProgressEvent`. It lets `PlayerAdvancement::finish_progress`
+    /// skip the advancement lock when there is nothing to take.
+    pub(crate) advancement_progress_pending: AtomicBool,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -995,6 +999,7 @@ impl Player {
                     .clone()
                     .new_player_advancement(gameprofile.id),
             )),
+            advancement_progress_pending: AtomicBool::new(false),
             gameprofile,
             client,
             awaiting_teleport: Mutex::new(None),
@@ -2057,47 +2062,22 @@ impl Player {
         }
     }
 
-    /// Broadcasts the equipment behind a changed player screen slot (armor, offhand, held hotbar slot)
+    /// Plays the equip sound of the armor or off-hand stack behind a changed player screen slot.
+    /// The equipment itself reaches the clients with the equipment diff of the next living tick.
     pub fn sync_screen_slot_equipment(&self, screen_slot: usize, stack: &ItemStack) {
         if let Some(slot) =
             pumpkin_inventory::screen_handler::player_screen_equipment_slot(screen_slot)
         {
             self.enqueue_equipment_change(&slot, stack);
-        } else if (36..45).contains(&screen_slot)
-            && self.inventory().get_selected_slot() as usize == screen_slot - 36
-        {
-            self.send_equipment_changes_after_click([(EquipmentSlot::MAIN_HAND, stack.clone())]);
-        }
-    }
-
-    /// Sends the equipment changes of a screen click. The change reads the attribute modifiers of
-    /// the stack, which fires `ItemAttributeModifierEvent`. A click calls this under the lock of
-    /// its screen handler, so it waits for the end of the click when a handler listens.
-    fn send_equipment_changes_after_click(&self, changes: [(EquipmentSlot, ItemStack); 1]) {
-        match self.world().get_player_by_uuid(self.gameprofile.id) {
-            Some(player) if crate::plugin::item_events::listens_to_attribute_modifiers() => {
-                crate::plugin::player_events::defer(move || {
-                    player.living_entity.send_equipment_changes(&changes);
-                });
-            }
-            _ => self.living_entity.send_equipment_changes(&changes),
         }
     }
 
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
         self.try_send_slot_set_packet(&CSetPlayerInventory::new(
             (slot_index as i32).into(),
-            &ItemStackSerializer::from(stack.clone()),
+            &ItemStackSerializer::from(stack),
         ));
         self.sync_inventory_to_client();
-
-        if slot_index == self.inventory.get_selected_slot() as usize {
-            self.living_entity
-                .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
-        } else if slot_index == PlayerInventory::OFF_HAND_SLOT {
-            self.living_entity
-                .send_equipment_changes(&[(EquipmentSlot::OFF_HAND, stack)]);
-        }
     }
 
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
@@ -2245,12 +2225,9 @@ impl Player {
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack.clone()),
+                &ItemStackSerializer::from(updated_stack),
             ));
             self.sync_inventory_to_client();
-
-            self.living_entity
-                .send_equipment_changes(&[(slot.clone(), updated_stack)]);
 
             return true;
         }
@@ -2866,6 +2843,47 @@ impl Player {
         self.sleeping_bed_pos.store(None);
     }
 
+    /// Whether `block` is a bed that a player sleeps in.
+    fn is_bed(block: &Block) -> bool {
+        block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS)
+    }
+
+    /// The bed rule check of vanilla `Player.tick` while the player sleeps: when the bed rule of
+    /// the level no longer allows sleep (the day), the player wakes up, unless a handler of
+    /// `CanContinueSleepingEvent` lets it sleep on.
+    fn wake_when_the_bed_rule_ends_sleep(&self) {
+        if !self.is_sleeping() {
+            return;
+        }
+        let world = self.world();
+        let in_block = world.get_block(&self.living_entity.entity.block_pos.load());
+        if !Self::is_bed(in_block) {
+            return;
+        }
+        let can_sleep = world.dimension.bed_rule.can_sleep(world.is_dark_outside());
+        if !crate::plugin::living_events::can_continue_sleeping(&self.living_entity, can_sleep) {
+            self.wake_up();
+        }
+    }
+
+    /// The bed check of vanilla `LivingEntity.tick` while the entity sleeps: a player that
+    /// cannot interact with the level or whose bed is gone wakes up (`stopSleeping`, which resets
+    /// the sleep timer), unless a handler of `CanContinueSleepingEvent` lets it sleep on.
+    pub(crate) fn wake_when_the_bed_is_gone(&self) {
+        let Some(bed_pos) = self.sleeping_bed_pos.load() else {
+            return;
+        };
+        let can_interact = self.living_entity.is_alive() && !self.is_spectator();
+        let wakes = !can_interact || {
+            let has_bed = Self::is_bed(self.world().get_block(&bed_pos));
+            !crate::plugin::living_events::can_continue_sleeping(&self.living_entity, has_bed)
+        };
+        if wakes {
+            self.wake_up();
+            self.sleeping_since.store(None);
+        }
+    }
+
     #[must_use]
     pub fn get_sleep_timer(&self) -> u8 {
         self.sleeping_since.load().unwrap_or(0)
@@ -3443,6 +3461,7 @@ impl Player {
             client.tick_network_latency(self);
         }
         self.tick_shoulders();
+        self.wake_when_the_bed_rule_ends_sleep();
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -6670,12 +6689,7 @@ impl Player {
                 return;
             }
         }
-        let (main_hand_item, off_hand_item) = self.inventory.swap_item();
-        let equipment = &[
-            (EquipmentSlot::MAIN_HAND, main_hand_item),
-            (EquipmentSlot::OFF_HAND, off_hand_item),
-        ];
-        self.living_entity.send_equipment_changes(equipment);
+        self.inventory.swap_item();
         // todo this.player.stopUsingItem();
     }
 
@@ -7128,77 +7142,75 @@ impl Player {
         self.set_experience(new_level, progress, new_points);
     }
 
+    /// Vanilla `ExperienceOrb.repairPlayerItems`: repairs a random damaged mending item of the
+    /// player with `xp` points, and what the item leaves of the award repairs the next item.
+    /// Returns the points that no item took.
     pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {
         if xp <= 0 {
             return xp;
         }
 
-        let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
-
         let selected_slot = self.inventory.get_selected_slot() as usize;
-        let mut slot_pairs: Vec<(usize, EquipmentSlot)> = vec![
-            (selected_slot, EquipmentSlot::MAIN_HAND),
-            (PlayerInventory::OFF_HAND_SLOT, EquipmentSlot::OFF_HAND),
-        ];
+        let mut slot_indexes: Vec<usize> = vec![selected_slot, PlayerInventory::OFF_HAND_SLOT];
         for (slot_index, slot) in self.inventory.equipment_slots.iter() {
             if slot.is_armor_slot() {
-                slot_pairs.push((*slot_index, slot.clone()));
+                slot_indexes.push(*slot_index);
             }
         }
 
-        for (slot_index, equipment_slot) in slot_pairs {
-            let stack = self.inventory.get_slot(slot_index);
-            if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0 {
-                candidates.push((slot_index, equipment_slot, stack));
+        while xp > 0 {
+            let mut candidates: Vec<(usize, ItemStack)> = Vec::new();
+            for slot_index in &slot_indexes {
+                let stack = self.inventory.get_slot(*slot_index);
+                if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0
+                {
+                    candidates.push((*slot_index, stack));
+                }
             }
-        }
-
-        if candidates.is_empty() {
-            return xp;
-        }
-
-        let idx = rand::random::<u32>() as usize % candidates.len();
-        let (slot_index, equipment_slot, mut stack) = candidates.swap_remove(idx);
-
-        let repaired = stack.repair_item(xp.saturating_mul(2));
-        if repaired <= 0 {
-            return xp;
-        }
-
-        let xp_used = (repaired + 1) / 2;
-
-        if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-            && let Some(server) = self.world().server.upgrade()
-        {
-            let mut event =
-                crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
-                    player: player_arc,
-                    item_name: stack.item.registry_key.to_string(),
-                    repair_amount: repaired,
-                    exp_consumed: xp_used,
-                    cancelled: false,
-                };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
+            if candidates.is_empty() {
                 return xp;
             }
+
+            let idx = rand::random::<u32>() as usize % candidates.len();
+            let (slot_index, mut stack) = candidates.swap_remove(idx);
+
+            let to_repair_from_xp = stack.modify_durability_to_repair_from_xp(xp);
+            let repaired = stack.repair_item(to_repair_from_xp);
+            if repaired <= 0 {
+                return 0;
+            }
+            let xp_used =
+                (i64::from(repaired) * i64::from(xp) / i64::from(to_repair_from_xp)) as i32;
+
+            if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+                && let Some(server) = self.world().server.upgrade()
+            {
+                let mut event =
+                    crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
+                        player: player_arc,
+                        item_name: stack.item.registry_key.to_string(),
+                        repair_amount: repaired,
+                        exp_consumed: xp_used,
+                        cancelled: false,
+                    };
+                event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    return xp;
+                }
+            }
+
+            let updated_stack = stack.clone();
+            self.inventory.set_slot(slot_index, updated_stack.clone());
+
+            xp -= xp_used;
+
+            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                (slot_index as i32).into(),
+                &ItemStackSerializer::from(updated_stack),
+            ));
+            self.sync_inventory_to_client();
         }
-
-        let updated_stack = stack.clone();
-        self.inventory.set_slot(slot_index, updated_stack.clone());
-
-        xp = xp.saturating_sub(xp_used);
-
-        self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-            (slot_index as i32).into(),
-            &ItemStackSerializer::from(updated_stack.clone()),
-        ));
-        self.sync_inventory_to_client();
-
-        self.living_entity
-            .send_equipment_changes(&[(equipment_slot, updated_stack)]);
-
-        xp
+        0
     }
 
     pub fn increment_screen_handler_sync_id(&self) {
@@ -10009,9 +10021,7 @@ impl InventoryPlayer for Player {
             .unwrap_or_else(|| stack.has_prevent_armor_change())
     }
 
-    fn enqueue_equipment_change(&self, slot: &EquipmentSlot, stack: &ItemStack) {
-        self.send_equipment_changes_after_click([(slot.clone(), stack.clone())]);
-
+    fn enqueue_equipment_change(&self, _slot: &EquipmentSlot, stack: &ItemStack) {
         if let Some(equippable) = stack.get_data_component::<EquippableImpl>() {
             // A caller that holds the screen handler lock has a `Deferral` active: the sound
             // event runs mod handlers, so it plays after the lock.

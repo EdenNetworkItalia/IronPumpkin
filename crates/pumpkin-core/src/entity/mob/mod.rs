@@ -682,17 +682,13 @@ impl MobEntity {
         }
     }
 
-    /// Equips `stack` and tells tracking clients, returning what was in the slot.
+    /// Equips `stack` and returns what was in the slot. The next living tick sends the change.
     pub fn set_item_slot(&self, slot: &EquipmentSlot, stack: ItemStack) -> ItemStack {
-        let previous = self
-            .living_entity
+        self.living_entity
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(slot, stack.clone());
-        self.living_entity
-            .send_equipment_changes(&[(slot.clone(), stack)]);
-        previous
+            .put(slot, stack)
     }
 
     pub fn set_item_slot_and_drop_when_killed(&self, slot: &EquipmentSlot, stack: ItemStack) {
@@ -1724,6 +1720,12 @@ impl MobEntity {
 pub trait Mob: EntityBase + Send + Sync {
     fn is_sensitive_to_water(&self) -> bool {
         false
+    }
+
+    /// Vanilla `LivingEntity.equipmentHasChanged`: whether the equipment diff counts the change
+    /// from `previous` to `current` as a change.
+    fn equipment_has_changed(&self, previous: &ItemStack, current: &ItemStack) -> bool {
+        !previous.are_equal(current)
     }
 
     fn is_on_fire(&self) -> bool {

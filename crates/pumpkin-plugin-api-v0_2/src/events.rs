@@ -298,6 +298,22 @@ macro_rules! event_kinds {
 mod kinds;
 pub use kinds::*;
 
+pub use crate::host::event::PlayerCloneSnapshot;
+
+impl EventRef<'_, PlayerEventCloneData> {
+    /// The experience of the old player before the respawn reset took it. `PlayerEventClone`
+    /// fires after the reset, so the new player has none of it
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EventAccessError`] when the host dispatched a different kind of event
+    pub fn original_state(&self) -> Result<PlayerCloneSnapshot, EventAccessError> {
+        self.event
+            .player_event_clone_original_state()
+            .map_err(|()| EventAccessError)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;

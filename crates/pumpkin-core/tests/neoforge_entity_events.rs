@@ -26,7 +26,8 @@ use pumpkin_core::{
     block::blocks::turtle_egg::TurtleEggBlock,
     command::CommandSender,
     entity::{
-        EntityBase,
+        Entity, EntityBase,
+        experience_orb::ExperienceOrbEntity,
         mob::{enderman::EndermanEntity, slime::SlimeEntity, warden::WardenEntity},
         projectile::ProjectileHit,
         spawn_util::{SpawnStrategy, try_spawn_mob},
@@ -41,6 +42,7 @@ use pumpkin_core::{
             EntityTeleportEventSpreadPlayersCommand, LevelEventPotentialSpawns, MobDespawnEvent,
             MobDespawnResult, MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck,
             MobSpawnResult, MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
+            XpOrbTargetingEvent,
         },
     },
     server::Server,
@@ -1068,4 +1070,89 @@ fn fire_does_not_destroy_an_end_crystal() {
 
     assert!(!damaged);
     assert!(is_live(&crystal));
+}
+
+/// An experience orb of no motion at `x`, 120 blocks up, in the shared world.
+fn orb_at(x: f64) -> Arc<ExperienceOrbEntity> {
+    let world = support::world();
+    let entity = Entity::new(
+        world.clone(),
+        Vector3::new(x, 120.0, 0.5),
+        &EntityType::EXPERIENCE_ORB,
+    );
+    let orb = Arc::new(ExperienceOrbEntity::new(entity, 1));
+    world.spawn_entity(orb.clone());
+    orb
+}
+
+fn player_at_x(name: &str, x: f64) -> Arc<pumpkin_core::entity::player::Player> {
+    let player = support::player(name);
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(x, 120.0, 0.5));
+    player
+}
+
+/// `ExperienceOrb.followNearbyPlayer`: an orb within 8 blocks of a player accelerates towards it,
+/// and `XpOrbTargetingEvent` fires with the scan distance of 8 before the default search.
+#[test]
+fn an_experience_orb_follows_the_nearest_player() {
+    let _serial = support::serial();
+    let player = player_at_x("OrbFollowed", 3000.5);
+    let orb = orb_at(3003.5);
+    let orb_id = orb.get_entity().entity_id;
+    let seen = log();
+    let sink = seen.clone();
+    on::<XpOrbTargetingEvent, _>(move |event| {
+        if event.xp_orb.get_entity().entity_id == orb_id {
+            push(
+                &sink,
+                format!(
+                    "scan {} decided {}",
+                    event.scan_distance,
+                    event.following_player.is_some()
+                ),
+            );
+        }
+    });
+
+    orb.tick(orb.as_ref(), support::server());
+
+    // The player is at lower x, so the pull is negative on x.
+    assert!(orb.get_entity().velocity.load().x < 0.0);
+    assert_eq!(entries(&seen), ["scan 8 decided false"]);
+    drop(player);
+}
+
+/// A handler that sets no player clears the target: the orb follows nobody. A handler that picks
+/// a player farther than the scan distance makes the orb follow that player.
+#[test]
+fn a_handler_clears_or_picks_the_target_of_an_experience_orb() {
+    let _serial = support::serial();
+    let near = player_at_x("OrbNear", 3100.5);
+    let far = player_at_x("OrbFar", 3150.5);
+    let cleared = orb_at(3103.5);
+    let picking = orb_at(3103.5);
+    let (cleared_id, picking_id) = (
+        cleared.get_entity().entity_id,
+        picking.get_entity().entity_id,
+    );
+    let far_player = far;
+    on::<XpOrbTargetingEvent, _>(move |event| {
+        let id = event.xp_orb.get_entity().entity_id;
+        if id == cleared_id {
+            event.set_following_player(None);
+        } else if id == picking_id {
+            event.set_following_player(Some(far_player.clone()));
+        }
+    });
+
+    cleared.tick(cleared.as_ref(), support::server());
+    picking.tick(picking.as_ref(), support::server());
+
+    assert_eq!(cleared.get_entity().velocity.load().x, 0.0);
+    // The far player is at higher x: the pull is positive although `near` is closer.
+    assert!(picking.get_entity().velocity.load().x > 0.0);
+    drop(near);
 }

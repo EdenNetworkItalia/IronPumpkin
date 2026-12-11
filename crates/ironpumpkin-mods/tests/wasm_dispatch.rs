@@ -1650,17 +1650,25 @@ fn a_v0_2_world_call_from_a_wasm_plugin() {
     );
 }
 
-/// `set-equipment` is an async import and runs its server work through `run_blocking`: the
-/// `ItemAttributeModifierEvent` that the work fires reaches the handlers of the plugin that made
-/// the call, and the call returns. A host that runs the work inside the call hangs.
+/// `set-equipment` only writes the slot and returns. The equipment diff of the next living tick
+/// reads the attribute modifiers of the new stack, and the `ItemAttributeModifierEvent` that it
+/// fires reaches the handlers of the plugin that made the call.
 #[test]
-fn a_set_equipment_call_reaches_the_handlers_of_the_calling_plugin() {
+fn a_set_equipment_call_reaches_the_handlers_of_the_calling_plugin_at_the_next_tick() {
     let _serial = setup();
     let world = support::world();
 
     let id: i32 = ipc(GUEST, "equip 1700.5 120 0.5").parse().unwrap();
 
-    assert!(world.get_entity_by_id(id).is_some());
+    let entity = world.get_entity_by_id(id).unwrap();
+    assert!(
+        guest_log(GUEST, "ItemAttributeModifierEvent").is_empty(),
+        "the call fired the event itself"
+    );
+    entity
+        .get_living_entity()
+        .unwrap()
+        .tick(entity.as_ref(), support::server());
     assert!(
         !guest_log(GUEST, "ItemAttributeModifierEvent").is_empty(),
         "the handler of the calling plugin ran"
@@ -2275,6 +2283,29 @@ fn a_plugin_reads_a_tab_list_name_while_a_wasm_handler_listens_to_the_name_event
     assert!(guest_log(GUEST, "PlayerEventTabListNameFormat").is_empty());
 }
 
+/// A Wasm handler of `PlayerEvent.Clone` reads the experience and the inventory that the respawn
+/// reset took, through `player-event-clone-original-state`.
+#[test]
+fn a_wasm_handler_reads_the_old_state_of_a_player_that_respawns_after_a_death() {
+    let _serial = setup();
+    let player = support::player_with_writer("CloneStatePlayer");
+    player.set_experience(7, 0.5, 3);
+    let mut stack = ItemStack::new(1, &Item::DIAMOND);
+    player.inventory.insert_stack_anywhere(&mut stack);
+    let slot = (0..36)
+        .find(|slot| player.inventory.get_slot(*slot).item.id == Item::DIAMOND.id)
+        .unwrap();
+    ipc(GUEST, "arm");
+
+    let world = support::world();
+    support::RUNTIME.block_on(world.respawn_player(&player, false));
+
+    assert_eq!(
+        guest_log(GUEST, "PlayerEventClone"),
+        [format!("W1 level=7 progress=0.5 points=3 slots={slot} -")]
+    );
+}
+
 /// `living-entity.remove-effect` returns inside a guest call while a Wasm handler listens to
 /// `EffectParticleModificationEvent`, and a native handler still gets the event of the effect
 /// that stays.
@@ -2339,8 +2370,8 @@ fn a_plugin_takes_a_record_while_a_wasm_handler_listens_to_the_game_event() {
 }
 
 /// `living-entity.clear-equipment` returns while a Wasm handler listens to
-/// `ItemAttributeModifierEvent`: the host clears the equipment after the guest call, and the
-/// read of the attribute modifiers of the empty main hand fires the event then.
+/// `ItemAttributeModifierEvent`: it clears the equipment at once, and the equipment diff of the
+/// next living tick reads the attribute modifiers of the empty main hand and fires the event.
 #[test]
 fn a_plugin_clears_equipment_while_a_wasm_handler_listens_to_the_attribute_modifier_event() {
     let _serial = setup();
@@ -2356,16 +2387,22 @@ fn a_plugin_clears_equipment_while_a_wasm_handler_listens_to_the_attribute_modif
             .is_empty()
     };
     assert!(!main_hand_empty());
+    // The diff of the first tick takes the stack that `equip` wrote into the stored stacks.
+    living.tick(entity.as_ref(), support::server());
     guest_log(GUEST, "ItemAttributeModifierEvent");
 
-    let seen = import_fires(
-        &format!("clear-equipment {id}"),
-        "ItemAttributeModifierEvent",
-        1,
-    );
-
-    assert!(seen.iter().all(|entry| entry.ends_with("- -")), "{seen:?}");
+    ipc(GUEST, "arm");
+    assert_eq!(ipc_returns(&format!("import clear-equipment {id}")), "");
     assert!(main_hand_empty());
+    assert!(
+        guest_log(GUEST, "ItemAttributeModifierEvent").is_empty(),
+        "the import fired the event itself"
+    );
+    living.tick(entity.as_ref(), support::server());
+
+    let seen = guest_log(GUEST, "ItemAttributeModifierEvent");
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|entry| entry.ends_with("- -")), "{seen:?}");
 }
 
 /// `java-player.send-raw-packet` fires no `PacketSentEvent`, but between two deferred sends of one

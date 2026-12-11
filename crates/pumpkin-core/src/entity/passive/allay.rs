@@ -130,12 +130,19 @@ impl AllayEntity {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::MAIN_HAND, stack.clone());
-        living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
+            .put(&EquipmentSlot::MAIN_HAND, stack);
     }
 
     fn considers_item_equal(first: &ItemStack, second: &ItemStack) -> bool {
-        first.item == second.item
+        // Vanilla `isSameItem` reads an empty stack as air, whatever item is left on it.
+        let item = |stack: &ItemStack| {
+            if stack.is_empty() {
+                &pumpkin_data::item::Item::AIR
+            } else {
+                stack.item
+            }
+        };
+        item(first) == item(second)
             && first.get_data_component::<PotionContentsImpl>()
                 == second.get_data_component::<PotionContentsImpl>()
     }
@@ -354,6 +361,12 @@ impl CustomSound for AllayEntity {
 }
 
 impl Mob for AllayEntity {
+    /// Vanilla `Allay.equipmentHasChanged`: the held item changes only to another item, or to a
+    /// potion with other contents.
+    fn equipment_has_changed(&self, previous: &ItemStack, current: &ItemStack) -> bool {
+        !Self::considers_item_equal(previous, current)
+    }
+
     fn should_stay_close_to_leash_holder(&self) -> bool {
         false
     }

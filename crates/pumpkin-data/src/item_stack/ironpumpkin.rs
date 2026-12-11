@@ -79,6 +79,30 @@ impl ItemStack {
             .map_or(0, |(_, level)| (*level).max(0))
     }
 
+    /// Vanilla `ItemStack.isBroken`: a damageable stack with no durability left.
+    #[must_use]
+    pub fn is_broken(&self) -> bool {
+        self.is_damageable()
+            && !self.is_unbreakable()
+            && self.get_damage() >= self.get_max_damage().unwrap_or(0)
+    }
+
+    /// Vanilla `EnchantmentHelper.modifyDurabilityToRepairFromXp`: the durability that `durability`
+    /// points of experience repair, after the `repair_with_xp` effects of the enchantments of the
+    /// stack (mending doubles it).
+    #[must_use]
+    pub fn modify_durability_to_repair_from_xp(&self, durability: i32) -> i32 {
+        let mut repaired = durability as f32;
+        if let Some(enchantments) = self.get_all_enchantments() {
+            for (enchantment, level) in enchantments.enchantment.iter() {
+                for effect in enchantment.effects.repair_with_xp {
+                    repaired = effect.effect.process(*level, repaired);
+                }
+            }
+        }
+        (repaired as i32).max(0)
+    }
+
     /// The gameplay enchantments: the component, changed by the hook of `GetEnchantmentLevelEvent`
     /// (`ItemStack.getAllEnchantments` of `NeoForge`). Borrows the component when no hook is set.
     #[must_use]

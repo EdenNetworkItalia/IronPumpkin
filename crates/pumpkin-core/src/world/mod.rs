@@ -5617,29 +5617,6 @@ impl World {
             || (self.clone(), position, yaw, pitch),
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
-        // `PlayerEvent.Clone`, after the respawn position and in the respawn world: Pumpkin
-        // keeps the player, so the copy runs on it.
-        crate::plugin::attachments::clone_player(player, !alive);
-
-        // Notify plugins that the player has respawned (non-cancellable).
-        if let Some(server) = self.server.upgrade() {
-            server
-                .plugin_manager
-                .fire(
-                    &server,
-                    PlayerRespawnEvent::new(
-                        player.clone(),
-                        self.clone(),
-                        target_world.clone(),
-                        position,
-                        yaw,
-                        pitch,
-                        alive,
-                    ),
-                )
-                .await;
-        }
-
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
             .send_client_packet(&CRespawn::new(
@@ -5691,6 +5668,9 @@ impl World {
 
         // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
         player.set_client_loaded(false);
+        // The reset takes the experience: a handler of `PlayerEvent.Clone` reads it from the
+        // snapshot.
+        let clone_snapshot = crate::plugin::player_events::clone_snapshot(player);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
             player.inventory.clear();
@@ -5705,6 +5685,11 @@ impl World {
         player.send_permission_lvl_update();
 
         player.hunger_manager.restart();
+
+        // `PlayerEvent.Clone` fires at the end of `restoreFrom`, on the new player: the respawn
+        // reset above is done, so a handler sees the reset player and what it writes stays.
+        // Pumpkin keeps the player, so the copy runs on it.
+        crate::plugin::player_events::cloned(player, !alive, clone_snapshot);
 
         // TODO: difficulty, exp bar, status effect
 
@@ -5730,6 +5715,27 @@ impl World {
         player.request_teleport(position, yaw, pitch);
 
         target_world.refresh_java_player_for_bedrock(player).await;
+
+        // Notify plugins that the player has respawned (non-cancellable). `NeoForge` fires it as
+        // the last step of `PlayerList.respawn`, after the teleport and the world info, so what a
+        // handler writes to the player stays.
+        if let Some(server) = self.server.upgrade() {
+            server
+                .plugin_manager
+                .fire(
+                    &server,
+                    PlayerRespawnEvent::new(
+                        player.clone(),
+                        self.clone(),
+                        target_world.clone(),
+                        position,
+                        yaw,
+                        pitch,
+                        alive,
+                    ),
+                )
+                .await;
+        }
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.

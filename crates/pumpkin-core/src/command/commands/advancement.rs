@@ -135,6 +135,8 @@ impl Action {
 
         if matches!(self, Self::Grant) {
             PlayerAdvancement::finish_award(player, advancement, result);
+        } else {
+            PlayerAdvancement::finish_progress(player);
         }
         performed
     }
@@ -207,6 +209,8 @@ impl Action {
 
         if matches!(self, Self::Grant) {
             PlayerAdvancement::finish_award(player, advancement, result);
+        } else {
+            PlayerAdvancement::finish_progress(player);
         }
         performed
     }

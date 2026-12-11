@@ -163,6 +163,48 @@ fn get_event_inner<E: Payload + ToFromWasmEvent + 'static>(
     result
 }
 
+/// The WIT record of the old state of a `PlayerEvent.Clone`. The guest owns the item stack
+/// resources of the record.
+pub fn clone_snapshot_to_wasm(
+    state: &mut PluginHostState,
+    snapshot: &pumpkin_core::plugin::api::events::player::player_clone::PlayerCloneSnapshot,
+) -> pumpkin::plugin::neoforge_events::PlayerCloneSnapshot {
+    pumpkin::plugin::neoforge_events::PlayerCloneSnapshot {
+        experience_level: snapshot.experience_level,
+        experience_progress: snapshot.experience_progress,
+        total_experience: snapshot.total_experience,
+        inventory: snapshot
+            .inventory
+            .iter()
+            .map(
+                |(slot, stack)| pumpkin::plugin::neoforge_events::CloneInventorySlot {
+                    slot: *slot as u32,
+                    item: neoforge::add_item_stack(state, stack),
+                },
+            )
+            .collect(),
+    }
+}
+
+/// Reads a value of the event that has no record field: `read` maps the payload of the event.
+fn read_event_inner<E: Payload + 'static, R>(
+    state: &mut PluginHostState,
+    event: &Resource<WasmEvent>,
+    read: impl FnOnce(&E) -> R,
+) -> wasmtime::Result<Result<R, ()>> {
+    let handle = state
+        .get_mut(event)?
+        .take()
+        .ok_or(wasmtime::Error::msg("event resource is empty"))?;
+    let result = handle.read::<E>().map(read).ok_or(());
+    let slot = state.get_mut(event)?;
+    if slot.is_some() {
+        return Err(wasmtime::Error::msg("event resource isn't empty"));
+    }
+    slot.replace(handle);
+    Ok(result)
+}
+
 fn set_event_inner<E: Payload + ToFromWasmEvent + 'static>(
     state: &mut PluginHostState,
     event: &Resource<WasmEvent>,
@@ -223,6 +265,18 @@ macro_rules! impl_event_getter_setter {
 impl pumpkin::plugin::event::HostEvent for PluginHostState {
     fn drop(&mut self, rep: Resource<WasmEvent>) -> wasmtime::Result<()> {
         self.drop(rep)
+    }
+
+    fn player_event_clone_original_state(
+        &mut self,
+        event: Resource<WasmEvent>,
+    ) -> wasmtime::Result<Result<pumpkin::plugin::neoforge_events::PlayerCloneSnapshot, ()>> {
+        let snapshot = read_event_inner::<pumpkin_core::plugin::player::PlayerEventClone, _>(
+            self,
+            &event,
+            |clone| clone.original_state.clone(),
+        )?;
+        Ok(snapshot.map(|snapshot| clone_snapshot_to_wasm(self, &snapshot)))
     }
 
     impl_event_getter_setter!(
@@ -2096,6 +2150,36 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         pumpkin_core::plugin::level::ExplosionEventStart,
         get_explosion_event_start,
         set_explosion_event_start
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::living::LivingEquipmentChangeEvent,
+        get_living_equipment_change,
+        set_living_equipment_change
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::living::CanContinueSleepingEvent,
+        get_can_continue_sleeping,
+        set_can_continue_sleeping
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::XpOrbTargetingEvent,
+        get_xp_orb_targeting,
+        set_xp_orb_targeting
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::player::PlayerEventClone,
+        get_player_event_clone,
+        set_player_event_clone
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::player::AdvancementEventAdvancementProgressEvent,
+        get_advancement_event_advancement_progress,
+        set_advancement_event_advancement_progress
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent,
+        get_player_negotiation,
+        set_player_negotiation
     );
     impl_event_getter_setter!(
         pumpkin_core::plugin::level::CropGrowEventPre,

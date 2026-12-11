@@ -24,22 +24,22 @@ use pumpkin_core::plugin::{
         PlayerTickEventPost, PlayerTickEventPre,
     },
     living::{
-        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
-        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
+        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable,
     },
     player::{
-        AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-        ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-        ItemEntityPickupEventPre, PermissionsChangedEvent, PlayerEventBreakSpeed,
-        PlayerEventHarvestCheck, PlayerEventLoadFromFile, PlayerEventNameFormat,
-        PlayerEventSaveToFile, PlayerEventStartTracking, PlayerEventStopTracking,
-        PlayerEventTabListNameFormat, PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost,
-        PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent,
-        use_item_on_block::UseItemOnBlockEvent,
+        AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
+        ArrowLooseEvent, ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
+        ItemEntityPickupEventPost, ItemEntityPickupEventPre, PermissionsChangedEvent,
+        PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck, PlayerEventLoadFromFile,
+        PlayerEventNameFormat, PlayerEventSaveToFile, PlayerEventStartTracking,
+        PlayerEventStopTracking, PlayerEventTabListNameFormat, PlayerFlyableFallEvent,
+        PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
+        TradeWithVillagerEvent, use_item_on_block::UseItemOnBlockEvent,
     },
     server::{
         CommandEvent, GameShuttingDownEvent, LootTableLoadEvent, OnDatapackSyncEvent,
@@ -52,11 +52,12 @@ use pumpkin_core::plugin::{
     },
 };
 
+use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
 use pumpkin_core::plugin::level::{
     EndermanAngerEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
     EntityMobGriefingEvent, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
     MobDespawnEvent, MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSplitEvent,
-    ProjectileImpactEvent, SpawnClusterSizeEvent,
+    ProjectileImpactEvent, SpawnClusterSizeEvent, XpOrbTargetingEvent,
 };
 use pumpkin_wasm_host_common::{
     concurrent_store::{LegacySyncReentry, StoreMode, TokioSpawner, start_legacy_store},
@@ -212,7 +213,7 @@ fn each_event_type_registers_its_own_event() {
 /// The player, enchanting and grindstone events of #136 route by name the same way.
 #[test]
 fn each_player_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 23] = [
+    let cases: [(EventType, Listens); 25] = [
         (EventType::AnvilCraftEventPre, listens::<AnvilCraftEventPre>),
         (
             EventType::AnvilCraftEventPost,
@@ -246,6 +247,11 @@ fn each_player_event_type_registers_its_own_event() {
             EventType::PlayerEventStopTracking,
             listens::<PlayerEventStopTracking>,
         ),
+        (
+            EventType::AdvancementEventAdvancementProgress,
+            listens::<AdvancementEventAdvancementProgressEvent>,
+        ),
+        (EventType::PlayerEventClone, listens::<PlayerEventClone>),
         (
             EventType::PlayerEventLoadFromFile,
             listens::<PlayerEventLoadFromFile>,
@@ -296,7 +302,7 @@ fn each_player_event_type_registers_its_own_event() {
 
 #[test]
 fn each_living_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 17] = [
+    let cases: [(EventType, Listens); 19] = [
         (
             EventType::LivingDamageEventPre,
             listens::<LivingDamageEventPre>,
@@ -356,6 +362,14 @@ fn each_living_event_type_registers_its_own_event() {
             EventType::MobEffectEventApplicable,
             listens::<MobEffectEventApplicable>,
         ),
+        (
+            EventType::LivingEquipmentChange,
+            listens::<LivingEquipmentChangeEvent>,
+        ),
+        (
+            EventType::CanContinueSleeping,
+            listens::<CanContinueSleepingEvent>,
+        ),
     ];
     assert_each_registers_its_own_event("v0.2-living-routing-plugin", &cases);
 }
@@ -376,7 +390,7 @@ fn each_entity_event_type_registers_its_own_event() {
         },
     );
     let handler = handler();
-    let cases: [(EventType, Listens); 12] = [
+    let cases: [(EventType, Listens); 13] = [
         (
             EventType::EntityLeaveLevel,
             listens::<EntityLeaveLevelEvent>,
@@ -416,6 +430,7 @@ fn each_entity_event_type_registers_its_own_event() {
             EventType::EntityInvulnerabilityCheck,
             listens::<EntityInvulnerabilityCheckEvent>,
         ),
+        (EventType::XpOrbTargeting, listens::<XpOrbTargetingEvent>),
     ];
     let manager = &server.plugin_manager;
     assert!(cases.iter().all(|(_, listens)| !listens(manager)));
@@ -435,8 +450,12 @@ fn each_entity_event_type_registers_its_own_event() {
 /// The server, data pack and command events route by name the same way.
 #[test]
 fn each_server_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 6] = [
+    let cases: [(EventType, Listens); 7] = [
         (EventType::Command, listens::<CommandEvent>),
+        (
+            EventType::PlayerNegotiation,
+            listens::<PlayerNegotiationEvent>,
+        ),
         (
             EventType::PermissionsChanged,
             listens::<PermissionsChangedEvent>,

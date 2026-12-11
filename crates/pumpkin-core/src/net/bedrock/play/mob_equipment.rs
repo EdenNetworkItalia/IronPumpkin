@@ -30,9 +30,6 @@ impl BedrockClient {
 
         let inv = player.inventory();
         inv.set_selected_slot(slot);
-        let stack = inv.held_item();
-        let equipment = &[(EquipmentSlot::MAIN_HAND, stack)];
-        player.living_entity.send_equipment_changes(equipment);
         crate::plugin::player_events::hotbar_post(player, previous_slot, slot);
         player.update_bedrock_shield_sneaking();
     }

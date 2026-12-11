@@ -14,7 +14,7 @@ use pumpkin_core::{
         EntitySpawnReason, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
         MobDespawnEvent, MobDespawnResult, MobSpawnEventPositionCheck,
         MobSpawnEventSpawnPlacementCheck, MobSpawnResult, MobSplitEvent, ProjectileImpactEvent,
-        SpawnClusterSizeEvent,
+        SpawnClusterSizeEvent, XpOrbTargetingEvent,
     },
 };
 use pumpkin_wasm_host_common::state::PluginHostState;
@@ -36,6 +36,7 @@ use crate::{
         MobSpawnEventSpawnPlacementCheckData, MobSpawnResult as WitMobSpawnResult,
         MobSplitEventData, ProjectileBlockHit, ProjectileEntityHit,
         ProjectileHit as WitProjectileHit, ProjectileImpactEventData, SpawnClusterSizeEventData,
+        XpOrbTarget as WitXpOrbTarget, XpOrbTargetingEventData,
     },
     uuid::UuidExt,
 };
@@ -406,6 +407,36 @@ impl ToFromWasmEvent for SpawnClusterSizeEvent {
     }
 }
 
+impl ToFromWasmEvent for XpOrbTargetingEvent {
+    type Wit = XpOrbTargetingEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> XpOrbTargetingEventData {
+        let target = match &self.following_player {
+            None => WitXpOrbTarget::Vanilla,
+            Some(None) => WitXpOrbTarget::Nobody,
+            Some(Some(player)) => WitXpOrbTarget::Follow(add(state, player.clone())),
+        };
+        XpOrbTargetingEventData {
+            xp_orb: add(state, self.xp_orb.clone()),
+            scan_distance: self.scan_distance,
+            target,
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: XpOrbTargetingEventData, state: &mut PluginHostState) {
+        discard(state, &data.xp_orb);
+        self.following_player = match data.target {
+            WitXpOrbTarget::Vanilla => None,
+            WitXpOrbTarget::Nobody => Some(None),
+            WitXpOrbTarget::Follow(player) => state.take(player).ok().map(Some),
+        };
+    }
+
+    fn from_wasm_event(_data: XpOrbTargetingEventData, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct XpOrbTargetingEvent from WASM")
+    }
+}
+
 impl ToFromWasmEvent for EntityInvulnerabilityCheckEvent {
     type Wit = EntityInvulnerabilityCheckEventData;
 
@@ -520,6 +551,15 @@ neoforge_cleanup!(SpawnClusterSizeEventData { entity });
 neoforge_cleanup!(EntityInvulnerabilityCheckEventData { entity, attacker });
 neoforge_cleanup!(EntityEventEnteringSectionData { entity });
 neoforge_cleanup!(EntityEventEntityConstructingData {});
+
+impl CleanupEvent for XpOrbTargetingEventData {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        discard(state, &self.xp_orb);
+        if let WitXpOrbTarget::Follow(player) = &self.target {
+            discard(state, player);
+        }
+    }
+}
 
 impl CleanupEvent for ProjectileImpactEventData {
     fn cleanup_event(&self, state: &mut PluginHostState) {

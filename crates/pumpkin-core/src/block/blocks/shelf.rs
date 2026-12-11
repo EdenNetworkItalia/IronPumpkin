@@ -97,7 +97,6 @@ impl ShelfBlock {
         }
 
         let inventory = args.player.inventory();
-        let selected_slot = inventory.get_selected_slot() as usize;
         let mut any_swapped = false;
 
         for (shelf_part_index, shelf_pos) in connected_blocks.iter().enumerate() {
@@ -122,14 +121,8 @@ impl ShelfBlock {
                     args.player
                         .try_send_slot_set_packet(&CSetPlayerInventory::new(
                             (inventory_slot as i32).into(),
-                            &ItemStackSerializer::from(removed_shelf_item.clone()),
+                            &ItemStackSerializer::from(removed_shelf_item),
                         ));
-                    if inventory_slot == selected_slot {
-                        args.player.living_entity.send_equipment_changes(&[(
-                            EquipmentSlot::MAIN_HAND,
-                            removed_shelf_item,
-                        )]);
-                    }
                     any_swapped = true;
                 }
             }

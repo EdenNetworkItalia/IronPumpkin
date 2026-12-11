@@ -130,6 +130,11 @@ impl<R: AsyncRead + Unpin> StreamDecryptor<R> {
             read: stream,
         }
     }
+
+    /// The stream under the decryption. Its bytes are still encrypted.
+    pub const fn inner_mut(&mut self) -> &mut R {
+        &mut self.read
+    }
 }
 
 impl<R: AsyncRead + Unpin> AsyncRead for StreamDecryptor<R> {

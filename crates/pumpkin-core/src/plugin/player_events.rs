@@ -12,17 +12,25 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pumpkin_data::{BlockState, item_stack::ItemStack};
-use pumpkin_inventory::{anvil::AnvilScreenHandler, screen_handler::ScreenHandler};
+use pumpkin_inventory::{
+    anvil::AnvilScreenHandler, player::player_inventory::PlayerInventory,
+    screen_handler::ScreenHandler,
+};
 use pumpkin_protocol::java::client::play::MerchantOffer;
 use pumpkin_util::{Hand, math::position::BlockPos, math::vector3::Vector3, text::TextComponent};
 use uuid::Uuid;
 
 use crate::entity::{EntityBase, combat::AttackType, player::Player};
 use crate::net::PlayerConfig;
+use crate::plugin::api::events::player::player_clone::PlayerCloneSnapshot;
 use crate::plugin::api::events::{
     Payload,
     inventory::PlayerBrewedPotionEvent,
     player::{
+        advancement_progress::{
+            AdvancementEventAdvancementProgressEvent, AdvancementProgressSnapshot,
+            AdvancementProgressType,
+        },
         anvil_craft::{AnvilCraftEventPost, AnvilCraftEventPre},
         arrow::{ArrowLooseEvent, ArrowNockEvent},
         attack::{CriticalHitEvent, SweepAttackEvent},
@@ -34,6 +42,7 @@ use crate::plugin::api::events::{
             ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerXpEventPickupXp,
         },
         name_format::{PlayerEventNameFormat, PlayerEventTabListNameFormat},
+        player_clone::PlayerEventClone,
         player_file::{PlayerEventLoadFromFile, PlayerEventSaveToFile},
         player_spawn_location::PlayerSpawnLocationEvent,
         tracking::{PlayerEventStartTracking, PlayerEventStopTracking},
@@ -655,4 +664,69 @@ pub fn flyable_fall(caller: &dyn EntityBase, distance: f64, multiplier: f32) {
             PlayerFlyableFallEvent::new(player, distance as f32, multiplier)
         });
     }
+}
+
+/// The clone of a player, `ServerPlayer.restoreFrom` of `PlayerList.respawn`.
+///
+/// It copies the attachments, starts the equipment diff from empty slots and fires
+/// [`PlayerEventClone`]. `was_death` is `false` for the exit of the End. `experience` is the
+/// snapshot of [`clone_snapshot`], taken before the respawn reset.
+pub fn cloned(player: &Arc<Player>, was_death: bool, experience: Option<PlayerCloneSnapshot>) {
+    let mut snapshot = experience.unwrap_or_default();
+    let keep_dropped = listening::<PlayerEventClone>(player).is_some();
+    snapshot.dropped_attachments = Arc::new(crate::plugin::attachments::clone_player(
+        player,
+        was_death,
+        keep_dropped,
+    ));
+    player.living_entity.reset_equipment_diff();
+    let _ = fire_shared(player, |player| {
+        PlayerEventClone::new(player.clone(), player, was_death).with_original_state(snapshot)
+    });
+}
+
+/// The experience and the inventory of `player` for [`cloned`], when a handler of
+/// [`PlayerEventClone`] listens. Call it before the respawn reset: a handler cannot read them
+/// afterwards.
+#[must_use]
+pub fn clone_snapshot(player: &Player) -> Option<PlayerCloneSnapshot> {
+    listening::<PlayerEventClone>(player)?;
+    Some(PlayerCloneSnapshot {
+        experience_level: player.get_experience_level(),
+        experience_progress: player.get_experience_progress(),
+        total_experience: player
+            .experience_points
+            .load(std::sync::atomic::Ordering::Relaxed),
+        inventory: (0..=PlayerInventory::OFF_HAND_SLOT)
+            .map(|slot| (slot, player.inventory.get_slot(slot)))
+            .filter(|(_, stack)| !stack.is_empty())
+            .collect(),
+        dropped_attachments: Arc::default(),
+    })
+}
+
+/// Whether a handler of [`AdvancementEventAdvancementProgressEvent`] listens for `player`.
+#[must_use]
+pub fn listens_to_advancement_progress(player: &Player) -> bool {
+    listening::<AdvancementEventAdvancementProgressEvent>(player).is_some()
+}
+
+/// Fires [`AdvancementEventAdvancementProgressEvent`] for a criterion of `player` that changed.
+/// The caller holds no advancement lock.
+pub fn advancement_progress(
+    player: &Arc<Player>,
+    advancement_id: String,
+    progress: AdvancementProgressSnapshot,
+    criterion_name: String,
+    progress_type: AdvancementProgressType,
+) {
+    let _ = fire_shared(player, |player| {
+        AdvancementEventAdvancementProgressEvent::new(
+            player,
+            advancement_id,
+            progress,
+            criterion_name,
+            progress_type,
+        )
+    });
 }

@@ -174,7 +174,7 @@ impl Player {
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-        let to_finish = {
+        let (to_finish, granted_for) = {
             let Ok(mut adv) = self.advancements.try_lock() else {
                 return;
             };
@@ -203,17 +203,24 @@ impl Player {
             };
 
             let mut awards = Vec::with_capacity(matched.len());
+            let mut granted = false;
             for (advancement, criterion) in matched {
                 let award = adv.award(advancement, criterion);
+                granted |= award.awarded();
                 if award.completed {
                     awards.push((player.clone(), advancement, award));
                 }
             }
-            awards
+            (awards, granted.then_some(player))
         };
 
         for (player, advancement, award) in to_finish {
             PlayerAdvancement::finish_award(&player, advancement, award);
+        }
+        // A criterion that does not complete its advancement fires the progress event at once,
+        // as `PlayerAdvancements.award` does, with the lock released.
+        if let Some(player) = granted_for {
+            PlayerAdvancement::finish_progress(&player);
         }
     }
 

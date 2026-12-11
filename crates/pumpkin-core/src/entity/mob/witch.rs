@@ -165,8 +165,7 @@ impl WitchEntity {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::MAIN_HAND, stack.clone());
-        living.send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, stack)]);
+            .put(&EquipmentSlot::MAIN_HAND, stack);
     }
 
     fn play_sound_with_random_pitch(&self, sound: Sound) {

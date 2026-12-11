@@ -76,7 +76,7 @@ fn read_brand(data: &[u8], joined: bool) -> Result<String, ReadingError> {
 /// without closing would otherwise hold its descriptor for the lifetime of the
 /// server. The timer covers silence rather than the whole handshake: it is reset
 /// on every packet, so a slow but progressing login is never cut off.
-const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub struct PendingConnection {
     pub id: u64,

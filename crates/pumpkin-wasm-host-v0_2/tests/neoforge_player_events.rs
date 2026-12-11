@@ -30,13 +30,15 @@ use pumpkin_core::{
             grindstone_take::GrindstoneEventOnTakeItem, potion_brew_post::PotionBrewEventPost,
         },
         player::{
-            AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-            ClientInformationUpdatedEvent, CriticalHitEvent, ItemEntityPickupEventPost,
-            ItemEntityPickupEventPre, PlayerEventBreakSpeed, PlayerEventHarvestCheck,
-            PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
-            PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
-            PlayerFlyableFallEvent, PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp,
-            SweepAttackEvent, TradeWithVillagerEvent,
+            AdvancementEventAdvancementProgressEvent, AdvancementProgressSnapshot,
+            AdvancementProgressType, AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent,
+            ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
+            ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerEventBreakSpeed,
+            PlayerEventClone, PlayerEventHarvestCheck, PlayerEventLoadFromFile,
+            PlayerEventNameFormat, PlayerEventSaveToFile, PlayerEventStartTracking,
+            PlayerEventStopTracking, PlayerEventTabListNameFormat, PlayerFlyableFallEvent,
+            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
+            TradeWithVillagerEvent,
         },
         world::{LevelTickEventPost, LevelTickEventPre},
     },
@@ -55,8 +57,9 @@ use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     enchantments::Enchantment as WitEnchantment,
     item_stack::ItemStack as WitItemStack,
     neoforge_events::{
-        ChatMode as WitChatMode, InteractionResult as WitInteractionResult,
-        ParticleStatus as WitParticleStatus, TriState as WitTriState,
+        AdvancementProgressType as WitAdvancementProgressType, ChatMode as WitChatMode,
+        InteractionResult as WitInteractionResult, ParticleStatus as WitParticleStatus,
+        TriState as WitTriState,
     },
 };
 use wasmtime::component::Resource;
@@ -576,4 +579,88 @@ fn a_plugin_receives_the_level_tick_events() {
         assert!(is_shared_world(state, &data.target_world));
     });
     fire(&post, LevelTickEventPost::new(support::world()));
+}
+
+#[test]
+fn a_plugin_reads_the_clone_of_a_player() {
+    let player = support::player("CloneReader");
+    let player_id = player.entity_id();
+    let clone = plugin::<PlayerEventClone, _>(move |data, state| {
+        assert_eq!(
+            resource(state, &data.player).get_entity().entity_id,
+            player_id
+        );
+        assert_eq!(
+            resource(state, &data.original).get_entity().entity_id,
+            player_id
+        );
+        assert!(data.was_death);
+    });
+    fire(&clone, PlayerEventClone::new(player.clone(), player, true));
+}
+
+/// The old state of the player that `player-event-clone-original-state` returns: the experience
+/// and the inventory that the respawn reset took.
+#[test]
+fn a_plugin_reads_the_old_state_of_a_clone() {
+    let snapshot = pumpkin_core::plugin::api::events::player::player_clone::PlayerCloneSnapshot {
+        experience_level: 12,
+        experience_progress: 0.5,
+        total_experience: 400,
+        inventory: vec![(39, ItemStack::new(1, &Item::IRON_HELMET))],
+        ..Default::default()
+    };
+    let mut state = pumpkin_wasm_host_common::state::PluginHostState::new();
+
+    let wit = pumpkin_wasm_host_v0_2::events::clone_snapshot_to_wasm(&mut state, &snapshot);
+
+    assert_eq!(
+        (
+            wit.experience_level,
+            wit.experience_progress,
+            wit.total_experience
+        ),
+        (12, 0.5, 400)
+    );
+    assert_eq!(wit.inventory.len(), 1);
+    assert_eq!(wit.inventory[0].slot, 39);
+    let stack = resource(&state, &wit.inventory[0].item);
+    assert_eq!(
+        stack.try_lock().expect("the stack is unlocked").item.id,
+        Item::IRON_HELMET.id
+    );
+}
+
+#[test]
+fn a_plugin_reads_an_advancement_progress() {
+    let player = support::player("AdvancementReader");
+    let player_id = player.entity_id();
+    let progress = plugin::<AdvancementEventAdvancementProgressEvent, _>(move |data, state| {
+        assert_eq!(
+            resource(state, &data.player).get_entity().entity_id,
+            player_id
+        );
+        assert_eq!(data.advancement_id, "minecraft:story/mine_stone");
+        assert_eq!(data.criterion_name, "get_stone");
+        assert!(matches!(
+            data.progress_type,
+            WitAdvancementProgressType::Revoke
+        ));
+        assert!(!data.advancement_progress.done);
+        assert_eq!(data.advancement_progress.remaining_criteria, ["get_stone"]);
+    });
+    fire(
+        &progress,
+        AdvancementEventAdvancementProgressEvent::new(
+            player,
+            "minecraft:story/mine_stone".to_owned(),
+            AdvancementProgressSnapshot {
+                done: false,
+                completed_criteria: Vec::new(),
+                remaining_criteria: vec!["get_stone".to_owned()],
+            },
+            "get_stone".to_owned(),
+            AdvancementProgressType::Revoke,
+        ),
+    );
 }

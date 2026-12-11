@@ -9,7 +9,7 @@ interface neoforge-events {
     use enchantments.{enchantment};
     use player.{player};
     use text.{text-component};
-    use %world.{%world, entity, block-direction};
+    use %world.{%world, entity, block-direction, equipment-slot};
     use game-rules.{game-rule, game-rule-value};
     use damage-types.{damage-type};
     use permission.{permission-level};
@@ -1029,6 +1029,117 @@ interface neoforge-events {
     record player-brewed-potion-event-data {
         player: player,
         stack: item-stack,
+    }
+
+    /// NeoForge `LivingEquipmentChangeEvent`: a slot of the equipment of a living entity changed
+    /// at the equipment diff of its tick. It has no settable field: `%from` and `to` are copies.
+    record living-equipment-change-event-data {
+        entity: entity,
+        slot: equipment-slot,
+        /// The stack of the slot at the last diff.
+        %from: item-stack,
+        /// The stack that the slot holds now.
+        to: item-stack,
+    }
+
+    /// NeoForge `Player.BedSleepingProblem`: why a sleeper cannot sleep.
+    record bed-sleeping-problem {
+        message: option<text-component>,
+    }
+
+    /// NeoForge `CanContinueSleepingEvent`: the game checks whether a sleeping entity may go on
+    /// sleeping. `problem` is `other-problem` (no message) when the bed is gone or the bed rule
+    /// of the level no longer allows sleep, and none otherwise. Settable: `may-continue-sleeping`,
+    /// which starts as true when there is no problem. The entity wakes up when it is false.
+    record can-continue-sleeping-event-data {
+        entity: entity,
+        problem: option<bed-sleeping-problem>,
+        may-continue-sleeping: bool,
+    }
+
+    /// The decision of a handler of `xp-orb-targeting-event-data`.
+    variant xp-orb-target {
+        /// No decision: the orb follows the nearest player that is no spectator within
+        /// `scan-distance`.
+        vanilla,
+        /// The orb follows nobody.
+        nobody,
+        /// The orb follows this player, also one farther than `scan-distance`.
+        follow(player),
+    }
+
+    /// NeoForge `XpOrbTargetingEvent`: an experience orb looks for a player to follow. It fires in
+    /// each tick in which the orb follows nobody, follows a spectator or follows a player more
+    /// than 8 blocks away. Settable: `target`. The orb never follows a spectator or a dying player.
+    record xp-orb-targeting-event-data {
+        xp-orb: entity,
+        /// The maximum distance of the default search: 8 for a vanilla orb.
+        scan-distance: f64,
+        target: xp-orb-target,
+    }
+
+    /// NeoForge `PlayerEvent.Clone`: the server made a player from the player that died or left the
+    /// End. Pumpkin keeps the one player across a respawn, so `original` is the same player as
+    /// `player`. It has no settable field.
+    record player-event-clone-data {
+        player: player,
+        original: player,
+        was-death: bool,
+    }
+
+    /// A stack of the inventory of the old player, with its slot of the player inventory.
+    record clone-inventory-slot {
+        slot: u32,
+        item: item-stack,
+    }
+
+    /// The experience and the inventory of the old player at the start of the respawn, before
+    /// the respawn reset took them. `PlayerEvent.Clone` fires after the reset, so a handler
+    /// cannot read them from `original`. Read it with `player-event-clone-original-state` of the
+    /// event. `inventory` lists the non-empty slots.
+    record player-clone-snapshot {
+        experience-level: s32,
+        /// The progress to the next level, `0.0` to `1.0`.
+        experience-progress: f32,
+        /// The points inside the current level, as `player.get-experience-points` returns them
+        /// for a live player. It is not the `totalExperience` of vanilla, the points of all
+        /// levels together.
+        total-experience: s32,
+        inventory: list<clone-inventory-slot>,
+    }
+
+    /// NeoForge `AdvancementEvent.AdvancementProgressEvent.ProgressType`.
+    enum advancement-progress-type {
+        grant,
+        revoke,
+    }
+
+    /// The progress of an advancement right after a criterion changed: a copy of the NeoForge
+    /// `AdvancementProgress`.
+    record advancement-progress-snapshot {
+        done: bool,
+        completed-criteria: list<string>,
+        remaining-criteria: list<string>,
+    }
+
+    /// NeoForge `AdvancementEvent.AdvancementProgressEvent`: the progress of a player on an
+    /// advancement criterion was granted or revoked. It fires after the advancement lock of the
+    /// player dropped, with the progress after the change. It has no settable field.
+    record advancement-event-advancement-progress-event-data {
+        player: player,
+        advancement-id: string,
+        advancement-progress: advancement-progress-snapshot,
+        criterion-name: string,
+        progress-type: advancement-progress-type,
+    }
+
+    /// NeoForge `PlayerNegotiationEvent`: a Java connection started the configuration phase and
+    /// the login waits for the work that handlers enqueue. A Wasm handler cannot enqueue work, so
+    /// the record only tells that the connection negotiates. It has no settable field.
+    record player-negotiation-event-data {
+        player-name: string,
+        /// The UUID of the profile in its string form.
+        player-uuid: string,
     }
 
     /// NeoForge `ExplosionEvent.Start`: an explosion is about to start, before it finds its

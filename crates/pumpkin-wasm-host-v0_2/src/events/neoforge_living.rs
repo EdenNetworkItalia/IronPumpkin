@@ -7,9 +7,10 @@
 use std::sync::Arc;
 
 use pumpkin_core::plugin::living::{
-    DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-    LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-    LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
+    CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
+    LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
+    LivingDestroyBlockEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
+    LivingEntityUseItemEventStop, LivingEntityUseItemEventTick, LivingEquipmentChangeEvent,
     LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
     LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
     MobEffectEventApplicable, MobEffectEventApplicableResult,
@@ -21,16 +22,18 @@ use wasmtime::component::Resource;
 
 use crate::{
     events::{CleanupEvent, ToFromWasmEvent, to_wasm_block_position, to_wasm_hand},
-    living_entity::to_wit_damage_type,
+    living_entity::{to_wit_damage_type, to_wit_equipment_slot},
     pumpkin::plugin::neoforge_events::{
+        BedSleepingProblem as WitBedSleepingProblem, CanContinueSleepingEventData,
         DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,
         EffectParticleModificationEventData, LivingConversionEventPostData,
         LivingDamageEventPostData, LivingDamageEventPreData, LivingDestroyBlockEventData,
         LivingDrownEventData, LivingEntityUseItemEventStartData, LivingEntityUseItemEventStopData,
-        LivingEntityUseItemEventTickData, LivingEventLivingJumpEventData,
-        LivingEventLivingVisibilityEventData, LivingExperienceDropEventData, LivingFallEventData,
-        LivingGetProjectileEventData, LivingKnockBackEventData, LivingShieldBlockEventData,
-        MobEffectData, MobEffectEventApplicableData,
+        LivingEntityUseItemEventTickData, LivingEquipmentChangeEventData,
+        LivingEventLivingJumpEventData, LivingEventLivingVisibilityEventData,
+        LivingExperienceDropEventData, LivingFallEventData, LivingGetProjectileEventData,
+        LivingKnockBackEventData, LivingShieldBlockEventData, MobEffectData,
+        MobEffectEventApplicableData,
         MobEffectEventApplicableResult as WitMobEffectEventApplicableResult,
     },
 };
@@ -374,6 +377,33 @@ living_event!(
 );
 
 living_event!(
+    LivingEquipmentChangeEvent,
+    LivingEquipmentChangeEventData,
+    |this, state| LivingEquipmentChangeEventData {
+        entity: add(state, this.entity.clone()),
+        slot: to_wit_equipment_slot(&this.slot),
+        from: add_item_stack(state, &this.from),
+        to: add_item_stack(state, &this.to),
+    },
+    |target, data| {}
+);
+
+living_event!(
+    CanContinueSleepingEvent,
+    CanContinueSleepingEventData,
+    |this, state| CanContinueSleepingEventData {
+        entity: add(state, this.entity.clone()),
+        problem: this.problem.as_ref().map(|problem| WitBedSleepingProblem {
+            message: problem.message.clone().map(|message| add(state, message)),
+        }),
+        may_continue_sleeping: this.may_continue_sleeping,
+    },
+    |target, data| {
+        target.may_continue_sleeping = data.may_continue_sleeping;
+    }
+);
+
+living_event!(
     EffectParticleModificationEvent,
     EffectParticleModificationEventData,
     |this, state| EffectParticleModificationEventData {
@@ -425,11 +455,25 @@ neoforge_cleanup!(LivingEventLivingVisibilityEventData {
 });
 neoforge_cleanup!(LivingDestroyBlockEventData { entity });
 neoforge_cleanup!(LivingConversionEventPostData { entity, outcome });
+neoforge_cleanup!(LivingEquipmentChangeEventData { entity, from, to });
 neoforge_cleanup!(EffectParticleModificationEventData { entity });
 neoforge_cleanup!(MobEffectEventApplicableData {
     entity,
     effect_source
 });
+
+impl CleanupEvent for CanContinueSleepingEventData {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        discard(state, &self.entity);
+        if let Some(message) = self
+            .problem
+            .as_ref()
+            .and_then(|problem| problem.message.as_ref())
+        {
+            discard(state, message);
+        }
+    }
+}
 
 macro_rules! damage_source_cleanup {
     ($($record:ty),+) => {$(

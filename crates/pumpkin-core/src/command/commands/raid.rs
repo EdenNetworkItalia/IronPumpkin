@@ -259,9 +259,7 @@ impl CommandExecutor for SpawnLeaderExecutor {
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            equipment.put(&EquipmentSlot::HEAD, banner.clone());
-            drop(equipment);
-            living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
+            equipment.put(&EquipmentSlot::HEAD, banner);
         }
 
         world.spawn_entity(raider_entity);

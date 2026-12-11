@@ -129,10 +129,6 @@ impl SimulatedPlayer {
             return Err("Held slot change was cancelled".to_string());
         }
         self.player.inventory.set_selected_slot(slot);
-        self.player.living_entity.send_equipment_changes(&[(
-            EquipmentSlot::MAIN_HAND,
-            self.player.inventory.held_item(),
-        )]);
         Ok(())
     }
 
@@ -145,14 +141,7 @@ impl SimulatedPlayer {
         if !self.is_connected() {
             return Err("Simulated player is disconnected".to_string());
         }
-        self.player.inventory.set_stack_in_hand(hand, stack.clone());
-        let slot = match hand {
-            Hand::Right => EquipmentSlot::MAIN_HAND,
-            Hand::Left => EquipmentSlot::OFF_HAND,
-        };
-        self.player
-            .living_entity
-            .send_equipment_changes(&[(slot, stack)]);
+        self.player.inventory.set_stack_in_hand(hand, stack);
         Ok(())
     }
 

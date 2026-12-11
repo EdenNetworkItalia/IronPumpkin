@@ -135,7 +135,11 @@ impl PortalType {
                         {
                             // `PlayerList.respawn(player, true)` after the credits: the
                             // `PlayerEvent.Clone` of the End exit.
-                            crate::plugin::attachments::clone_player(&player, false);
+                            crate::plugin::player_events::cloned(
+                                &player,
+                                false,
+                                crate::plugin::player_events::clone_snapshot(&player),
+                            );
                             match player.client.as_ref() {
                                 crate::net::ClientPlatform::Java(client) => {
                                     if let Ok(data) = client.serialize_packet(&pumpkin_protocol::java::client::play::CGameEvent::new(

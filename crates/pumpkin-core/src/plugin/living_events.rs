@@ -7,7 +7,10 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{BlockState, damage::DamageType, item_stack::ItemStack, potion::Effect};
+use pumpkin_data::{
+    BlockState, damage::DamageType, data_component_impl::EquipmentSlot, item_stack::ItemStack,
+    potion::Effect,
+};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
@@ -17,12 +20,13 @@ use crate::entity::{EntityBase, living::LivingEntity, player::Player};
 use crate::plugin::api::events::{
     Payload,
     living::{
-        DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        BedSleepingProblem, CanContinueSleepingEvent, DamageSource,
+        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
+        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable,
     },
 };
 use crate::server::Server;
@@ -465,4 +469,28 @@ pub fn effect_applicable(
         MobEffectEventApplicable::new(entity, effect.clone(), source)
     })
     .map_or(vanilla, |event| event.application_result(vanilla))
+}
+
+/// Fires `LivingEquipmentChangeEvent` for a slot of `living` that changed from `from` to `to`.
+pub fn equipment_change(
+    living: &LivingEntity,
+    slot: &EquipmentSlot,
+    from: &ItemStack,
+    to: &ItemStack,
+) {
+    let _ = fire(&living.entity, |entity| {
+        LivingEquipmentChangeEvent::new(entity, slot.clone(), from.clone(), to.clone())
+    });
+}
+
+/// Fires `CanContinueSleepingEvent` for a sleeping `living` and returns whether it may go on
+/// sleeping. `vanilla` is the vanilla answer: `false` is the problem `OTHER_PROBLEM`.
+pub fn can_continue_sleeping(living: &LivingEntity, vanilla: bool) -> bool {
+    fire(&living.entity, |entity| {
+        CanContinueSleepingEvent::new(
+            entity,
+            (!vanilla).then_some(BedSleepingProblem::OTHER_PROBLEM),
+        )
+    })
+    .map_or(vanilla, |event| event.may_continue_sleeping)
 }

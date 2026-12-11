@@ -61,7 +61,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::{CHurtAnimation, CSwingArm, CTakeItemEntity};
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
-    java::client::play::{CSetEquipment, MetadataSerializer},
+    java::client::play::{CEntityStatus, CSetEquipment, MetadataSerializer},
     ser::{NetworkWriteExt, WritingError},
 };
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -109,6 +109,9 @@ pub struct LivingEntity {
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
+    /// What each equipment slot held at the last diff (vanilla `lastEquipmentItems`), by
+    /// `EquipmentSlot::get_slot_index`. `detect_equipment_updates` compares it with the slots.
+    last_equipment_items: std::sync::Mutex<[ItemStack; 8]>,
     pub equipment_drop_chances: Arc<std::sync::Mutex<FxHashMap<EquipmentSlot, f32>>>,
     pub movement_input: AtomicCell<Vector3<f64>>,
     speed: AtomicCell<f32>,
@@ -509,6 +512,9 @@ impl LivingEntity {
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
+            last_equipment_items: std::sync::Mutex::new(std::array::from_fn(|_| {
+                ItemStack::EMPTY.clone()
+            })),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
             equipment_slots: Arc::new(build_equipment_slots()),
             jumping: AtomicBool::new(false),
@@ -668,30 +674,68 @@ impl LivingEntity {
         }
     }
 
-    pub fn send_equipment_changes(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
-        if equipment.is_empty() {
+    /// Forgets the stacks of the last equipment diff, as a new vanilla entity has empty
+    /// `lastEquipmentItems`: the next diff fires the events and sends each worn stack again.
+    pub fn reset_equipment_diff(&self) {
+        *self
+            .last_equipment_items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            std::array::from_fn(|_| ItemStack::EMPTY.clone());
+    }
+
+    /// Vanilla `LivingEntity.detectEquipmentUpdates`, run by the living tick: compares what each
+    /// equipment slot holds with the stack that the last diff stored, fires
+    /// `LivingEquipmentChangeEvent` for each changed slot, applies the attribute modifiers of the
+    /// new stacks and tells the tracking clients.
+    ///
+    /// A slot that something writes through the inventory, the equipment map or a command goes
+    /// out with the next diff: nothing sends an equipment packet by itself.
+    pub fn detect_equipment_updates(&self, caller: &dyn EntityBase) {
+        let changes = self.collect_equipment_changes(caller);
+        if changes.is_empty() {
             return;
         }
-        self.apply_and_send_equipment_attribute_modifiers(equipment);
-
-        if equipment
+        for (slot, from, to) in &changes {
+            crate::plugin::living_events::equipment_change(self, slot, from, to);
+        }
+        let changed: Vec<(EquipmentSlot, ItemStack)> = changes
             .iter()
-            .any(|(slot, _)| *slot == EquipmentSlot::FEET)
-        {
-            let pos_f64 = self.entity.pos.load();
-            for (slot, stack) in equipment {
-                if *slot == EquipmentSlot::FEET && !stack.is_empty() {
-                    crate::enchantment::EnchantmentHelper::on_location_changed(
-                        &self.entity,
-                        stack,
-                        pos_f64,
-                    );
-                }
+            .map(|(slot, _, to)| (slot.clone(), to.clone()))
+            .collect();
+        self.apply_and_send_equipment_attribute_modifiers(&changed);
+        for (slot, stack) in &changed {
+            if *slot == EquipmentSlot::FEET && !stack.is_empty() {
+                crate::enchantment::EnchantmentHelper::on_location_changed(
+                    &self.entity,
+                    stack,
+                    self.entity.pos.load(),
+                );
+            }
+            if *slot == EquipmentSlot::MAIN_HAND {
+                // The weapon modifiers of a broken stack do not apply either.
+                self.update_weapon_attributes(if stack.is_broken() {
+                    ItemStack::EMPTY
+                } else {
+                    stack
+                });
             }
         }
+        self.send_bedrock_equipment(&changed);
 
-        let equipment_java: Vec<(i8, ItemStackSerializer)> = equipment
+        // Vanilla `handleHandSwap`: a swap of the hands sends a status instead of the stacks.
+        let hand = |slot: &EquipmentSlot| changes.iter().find(|(changed, _, _)| changed == slot);
+        let swapped = matches!(
+            (hand(&EquipmentSlot::MAIN_HAND), hand(&EquipmentSlot::OFF_HAND)),
+            (Some((_, main_from, main_to)), Some((_, off_from, off_to)))
+                if main_to.are_equal(off_from) && off_to.are_equal(main_from)
+        );
+        let to_send: Vec<(i8, ItemStackSerializer)> = changed
             .iter()
+            .filter(|(slot, _)| {
+                !(swapped
+                    && (*slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND))
+            })
             .map(|(slot, stack)| {
                 (
                     slot.discriminant(),
@@ -699,15 +743,69 @@ impl LivingEntity {
                 )
             })
             .collect();
-        let je_packet = CSetEquipment::new(self.entity_id().into(), equipment_java);
         let world = self.entity.world.load();
-        world.send_to_tracking_players(&self.entity, &je_packet);
+        if swapped {
+            world.send_to_tracking_players(
+                &self.entity,
+                &CEntityStatus::new(self.entity.entity_id, EntityStatus::SwapHands as i8),
+            );
+        }
+        if !to_send.is_empty() {
+            world.send_to_tracking_players(
+                &self.entity,
+                &CSetEquipment::new(self.entity_id().into(), to_send),
+            );
+        }
 
+        let mut last = self
+            .last_equipment_items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (slot, stack) in changed {
+            last[slot.get_slot_index() as usize] = stack;
+        }
+    }
+
+    /// The slots whose stack differs from the one that the last diff stored, as the slot, the
+    /// stored stack and the stack now, in the order of vanilla `EquipmentSlot.VALUES`. Only a
+    /// changed slot clones a stack.
+    fn collect_equipment_changes(
+        &self,
+        caller: &dyn EntityBase,
+    ) -> Vec<(EquipmentSlot, ItemStack, ItemStack)> {
+        let held = caller
+            .get_player()
+            .map(|player| player.inventory.held_item());
+        let equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let last = self
+            .last_equipment_items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let empty: &ItemStack = ItemStack::EMPTY;
+        EQUIPMENT_SLOTS
+            .iter()
+            .filter_map(|slot| {
+                let current = match (&held, slot) {
+                    (Some(held), EquipmentSlot::MainHand(_)) => held,
+                    _ => equipment.equipment.get(slot).unwrap_or(empty),
+                };
+                let previous = &last[slot.get_slot_index() as usize];
+                let changed = caller.get_mob().map_or_else(
+                    || !previous.are_equal(current),
+                    |mob| mob.equipment_has_changed(previous, current),
+                );
+                changed.then(|| (slot.clone(), previous.clone(), current.clone()))
+            })
+            .collect()
+    }
+
+    fn send_bedrock_equipment(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
+        let world = self.entity.world.load();
         let mut armor_changed = false;
         for (slot, stack) in equipment {
-            if *slot == EquipmentSlot::MAIN_HAND {
-                self.update_weapon_attributes(stack);
-            }
             if *slot == EquipmentSlot::MAIN_HAND || *slot == EquipmentSlot::OFF_HAND {
                 let window_id = if *slot == EquipmentSlot::OFF_HAND {
                     pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND
@@ -891,7 +989,8 @@ impl LivingEntity {
             }
         }
 
-        if stack.is_empty() {
+        // Vanilla `collectEquipmentChanges` skips the modifiers of an empty or a broken stack.
+        if stack.is_empty() || stack.is_broken() {
             return;
         }
 
@@ -3590,8 +3689,7 @@ impl LivingEntity {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .equipment
-                    .insert(slot.clone(), updated_stack.clone());
-                self.send_equipment_changes(&[(slot, updated_stack)]);
+                    .insert(slot, updated_stack);
                 self.set_health(1.0);
             }
 
@@ -3777,7 +3875,6 @@ impl LivingEntity {
                             .put(&slot, stack.clone());
                     }
                     if broken {
-                        self.send_equipment_changes(&[(slot, stack.clone())]);
                         self.clear_active_hand();
                     }
                 }
@@ -3876,8 +3973,7 @@ impl LivingEntity {
         self.entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(slot, stack.clone());
-        self.send_equipment_changes(&[(slot.clone(), stack)]);
+            .put(slot, stack);
         if result == DamageResult::Broken {
             world.send_entity_status(
                 &self.entity,
@@ -3893,6 +3989,44 @@ impl LivingEntity {
             return player.inventory.held_item();
         }
         self.held_item_from_equipment()
+    }
+
+    /// Vanilla `LivingEntity.getItemBySlot`. The main hand of a player is the selected slot of its
+    /// inventory, as `PlayerEquipment` has it; any other slot is the equipment map.
+    pub fn get_item_by_slot(&self, caller: &dyn EntityBase, slot: &EquipmentSlot) -> ItemStack {
+        if let (Some(player), EquipmentSlot::MainHand(_)) = (caller.get_player(), slot) {
+            return player.inventory.held_item();
+        }
+        self.entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+    }
+
+    /// Vanilla `LivingEntity.setItemSlot`, without the sound and the packet: the equipment diff of
+    /// the living tick tells the clients and fires the events. The main hand of a player is the
+    /// selected slot of its inventory, as `PlayerEquipment` has it.
+    pub fn set_item_slot(&self, caller: &dyn EntityBase, slot: &EquipmentSlot, stack: ItemStack) {
+        if let (Some(player), EquipmentSlot::MainHand(_)) = (caller.get_player(), slot) {
+            player.inventory.set_held_item(stack);
+            return;
+        }
+        self.entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(slot, stack);
+    }
+
+    /// Empties every equipment slot, the selected slot of a player included.
+    pub fn clear_equipment(&self, caller: &dyn EntityBase) {
+        if let Some(player) = caller.get_player() {
+            player.inventory.set_held_item(ItemStack::EMPTY.clone());
+        }
+        self.entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .equipment
+            .clear();
     }
 
     pub fn held_item_from_equipment(&self) -> ItemStack {
@@ -5053,6 +5187,10 @@ impl EntityBase for LivingEntity {
         if Self::tick_stuck_count(stinger_count, &self.remove_stinger_time) {
             self.set_stinger_count(stinger_count - 1);
         }
+        self.detect_equipment_updates(caller);
+        if let Some(player) = caller.get_player() {
+            player.wake_when_the_bed_is_gone();
+        }
 
         // Only tick movement if the entity is alive. This prevents a dead "corpse"
         // from continuing to be simulated (accumulating fall_distance/velocity).
@@ -5378,6 +5516,18 @@ pub const GLIDER_COMPONENT_FLIGHT_MODIFIER_ID: &str = "neoforge:glider_component
 const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
+
+/// Vanilla `EquipmentSlot.VALUES`: the order of the equipment diff.
+static EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
+    EquipmentSlot::MAIN_HAND,
+    EquipmentSlot::OFF_HAND,
+    EquipmentSlot::FEET,
+    EquipmentSlot::LEGS,
+    EquipmentSlot::CHEST,
+    EquipmentSlot::HEAD,
+    EquipmentSlot::BODY,
+    EquipmentSlot::SADDLE,
+];
 
 pub const SPEED_MODIFIER_SPRINTING_ID: &str = "minecraft:sprinting";
 pub const SPEED_MODIFIER_SPRINTING_AMOUNT: f64 = 0.300_000_011_920_928_96;

@@ -8,6 +8,7 @@
 //! handler is registered by name and the host needs no conversion.
 
 use pumpkin_core::plugin::{
+    api::events::network::PlayerNegotiationEvent,
     player::PermissionsChangedEvent,
     server::{CommandEvent, LootTableLoadEvent, OnDatapackSyncEvent},
 };
@@ -17,7 +18,7 @@ use crate::{
     player::to_wit_permission_level,
     pumpkin::plugin::neoforge_events::{
         CommandEventData, LootTableLoadEventData, OnDatapackSyncEventData,
-        PermissionsChangedEventData,
+        PermissionsChangedEventData, PlayerNegotiationEventData,
     },
 };
 
@@ -26,6 +27,16 @@ macro_rules! server_event {
         neoforge_event!($($event)*);
     };
 }
+
+server_event!(
+    PlayerNegotiationEvent,
+    PlayerNegotiationEventData,
+    |this, _state| PlayerNegotiationEventData {
+        player_name: this.player_name().to_owned(),
+        player_uuid: this.player_uuid().to_string(),
+    },
+    |target, data| {}
+);
 
 server_event!(
     CommandEvent,
@@ -87,3 +98,4 @@ neoforge_cleanup!(CommandEventData { player });
 neoforge_cleanup!(PermissionsChangedEventData { player });
 neoforge_cleanup!(OnDatapackSyncEventData { player });
 neoforge_cleanup!(LootTableLoadEventData {});
+neoforge_cleanup!(PlayerNegotiationEventData {});

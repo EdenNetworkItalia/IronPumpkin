@@ -20,8 +20,8 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 512 | 512 | 0 | 0 | 0 | 419 | 97 |
-| Inventory, planned | 435 | 430 | 3 | 2 | 0 | 284 | 15 |
+| Inventory, supported | 518 | 518 | 0 | 0 | 0 | 423 | 97 |
+| Inventory, planned | 429 | 424 | 3 | 2 | 0 | 280 | 15 |
 | Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
@@ -80,7 +80,7 @@ How to read it:
 | `ServerStoppingEvent` | 24 | event class | `pumpkin_core::plugin::server::ServerStoppingEvent` (fires after the ticker thread exits, with a 30 s bound) | supported |
 | `PlayerTickEvent.Post` | 24 | event class | `pumpkin_core::plugin::level::PlayerTickEventPost` | supported |
 | `FMLLoadCompleteEvent` | 24 | event class | `NativeMod::load_complete` (the Synced configs load right after it) | supported |
-| `PlayerEvent.Clone` | 23 | event class | `event-bus.event::player-event-clone` | planned |
+| `PlayerEvent.Clone` | 23 | event class | `event-bus.event::player-event-clone` | supported |
 | `PlayerInteractEvent.RightClickItem` | 23 | event class | `pumpkin_core::plugin::player::PlayerInteractEvent` (action `RightClickAir`, built with `right_click_item`) | supported |
 | `BlockEvent.EntityPlaceEvent` | 23 | event class | `pumpkin_core::plugin::block::BlockPlaceEvent` (a player), `pumpkin_core::plugin::level::BlockEventEntityPlaceEvent` (another entity) | supported |
 | `EntityTeleportEvent` | 22 | event class | `event-bus.event::entity-teleport-event` | supported |
@@ -119,7 +119,7 @@ How to read it:
 | `PlayerEvent.ItemCraftedEvent` | 11 | event class | `event-bus.event::player-event-item-crafted-event` | supported |
 | `ChunkWatchEvent` | 11 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `EntityEvent` | 10 | event class | no case (abstract); fields in each subclass record of `event-bus` | planned |
-| `LivingEquipmentChangeEvent` | 10 | event class | `event-bus.event::living-equipment-change-event` | planned |
+| `LivingEquipmentChangeEvent` | 10 | event class | `event-bus.event::living-equipment-change-event` | supported |
 | `PlayerContainerEvent` | 10 | event class | `pumpkin_core::plugin::player::PlayerContainerEvent` (concrete parent of `InventoryOpenEvent` and `InventoryCloseEvent`) | supported |
 | `ChunkEvent.Load` | 10 | event class | `pumpkin_core::plugin::world::ChunkLoad` | supported |
 | `ExplosionEvent.Detonate` | 10 | event class | `pumpkin_core::plugin::level::ExplosionEventDetonate` | supported |
@@ -239,9 +239,9 @@ How to read it:
 | `ItemEvent` | 1 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `LivingUseTotemEvent` | 1 | event class | `event-bus.event::living-use-totem-event` | supported |
 | `MobSplitEvent` | 1 | event class | `pumpkin_core::plugin::level::MobSplitEvent` | supported |
-| `AdvancementEvent.AdvancementProgressEvent` | 1 | event class | `event-bus.event::advancement-event-advancement-progress-event` | planned |
+| `AdvancementEvent.AdvancementProgressEvent` | 1 | event class | `event-bus.event::advancement-event-advancement-progress-event` | supported |
 | `ArrowNockEvent` | 1 | event class | `pumpkin_core::plugin::player::ArrowNockEvent` (a set `action` stops the draw) | supported |
-| `CanContinueSleepingEvent` | 1 | event class | `event-bus.event::can-continue-sleeping-event` | planned |
+| `CanContinueSleepingEvent` | 1 | event class | `event-bus.event::can-continue-sleeping-event` | supported |
 | `CanPlayerSleepEvent` | 1 | event class | `event-bus.event::can-player-sleep-event` | supported |
 | `ItemFishedEvent` | 1 | event class | `event-bus.event::item-fished-event` | supported |
 | `PlayerEvent.LoadFromFile` | 1 | event class | `pumpkin_core::plugin::player::PlayerEventLoadFromFile` | supported |
@@ -292,7 +292,7 @@ How to read it:
 | `PlayerEvent.PlayerChangeGameModeEvent` | 0 | event class | `event-bus.event::player-event-player-change-game-mode-event` | supported |
 | `PlayerEvent.TabListNameFormat` | 0 | event class | `pumpkin_core::plugin::player::PlayerEventTabListNameFormat` | supported |
 | `PlayerFlyableFallEvent` | 0 | event class | `pumpkin_core::plugin::player::PlayerFlyableFallEvent` | supported |
-| `PlayerNegotiationEvent` | 0 | event class | `event-bus.event::player-negotiation-event` | planned |
+| `PlayerNegotiationEvent` | 0 | event class | `event-bus.event::player-negotiation-event` | supported |
 | `PlayerSetSpawnEvent` | 0 | event class | `event-bus.event::player-set-spawn-event` | supported |
 | `PlayerSwitchHotbarSlotEvent` | 0 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PlayerSwitchHotbarSlotEvent.Post` | 0 | event class | `pumpkin_core::plugin::player::PlayerSwitchHotbarSlotEventPost` | supported |
@@ -311,7 +311,7 @@ How to read it:
 | `GatherDataEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GatherDataEvent.Client` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `GatherDataEvent.Server` | 0 | event class | `event-bus` doc, not supported | not supported |
-| `XpOrbTargetingEvent` | 0 | event class | `event-bus.event::xp-orb-targeting-event` | planned |
+| `XpOrbTargetingEvent` | 0 | event class | `event-bus.event::xp-orb-targeting-event` | supported |
 | `NewDatapackRegistryEvent` | 0 | event class | `event-bus` doc, not supported | planned |
 | `PermissionGatherEvent.Handler` | 0 | event class | `event-bus` doc, not supported | not supported |
 

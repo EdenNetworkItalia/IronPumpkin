@@ -23,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use pumpkin_core::world::portal::PortalType;
 use pumpkin_core::{
     entity::{
         Entity, EntityBase,
@@ -34,31 +35,34 @@ use pumpkin_core::{
             wandering_trader::WanderingTraderEntity,
         },
         player::Player,
+        player::advancement::PlayerAdvancement,
     },
     item::{ItemBehaviour, items::bow::BowItem},
     net::{ClientPlatform, java::neoforge::NegotiatedState},
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
+        PluginMetadata,
         block::{
             block_damage::BlockDamageEvent, block_multi_place::BlockMultiPlaceEvent,
             block_place::BlockPlaceEvent,
         },
         inventory::inventory_open::InventoryOpenEvent,
         player::{
-            AnvilCraftEventPost, AnvilCraftEventPre, ArrowLooseEvent, ArrowNockEvent,
-            ClientInformationUpdatedEvent, CriticalHitEvent, InventoryCloseEvent,
-            ItemEntityPickupEventPost, ItemEntityPickupEventPre, PlayerContainerEvent,
-            PlayerEventBreakSpeed, PlayerEventHarvestCheck, PlayerEventLoadFromFile,
-            PlayerEventNameFormat, PlayerEventSaveToFile, PlayerEventStartTracking,
-            PlayerEventStopTracking, PlayerEventTabListNameFormat, PlayerFlyableFallEvent,
-            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
-            TradeWithVillagerEvent, UseItemOnBlockEvent,
+            AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
+            ArrowLooseEvent, ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
+            InventoryCloseEvent, ItemEntityPickupEventPost, ItemEntityPickupEventPre,
+            PlayerContainerEvent, PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
+            PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
+            PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
+            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerSwitchHotbarSlotEventPost,
+            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent, UseItemOnBlockEvent,
             item_held::PlayerItemHeldEvent,
             player_interact_event::{InteractAction, PlayerInteractEvent},
             player_spawn_location::PlayerSpawnLocationEvent,
             use_item_on_block::UsePhase,
         },
         results::{InteractionResult, TriState},
+        startup::create_context,
     },
     server::Server,
     world::entity_tracker::TrackedEntity,
@@ -66,6 +70,7 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block,
     block_properties::{AttachFace, LeverLikeProperties},
+    dimension::Dimension,
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -76,6 +81,7 @@ use pumpkin_inventory::{
     anvil::AnvilScreenHandler,
     inventory::Inventory,
     merchant::merchant_screen_handler::MerchantScreenHandler,
+    player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler},
 };
 use pumpkin_protocol::{
@@ -2169,6 +2175,123 @@ fn handler_on_a_parent_player_container_event() {
     );
 }
 
+/// `PlayerEvent.Clone` fires on a respawn after a death, with `was_death` true, before the
+/// `PlayerRespawnEvent` (`PlayerEvent.PlayerRespawnEvent`), and `original` is the player itself:
+/// Pumpkin keeps the one `Arc<Player>`.
+#[test]
+fn player_event_clone_fires_on_a_death_respawn_before_the_respawn_event() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneOnDeath");
+    let seen = log();
+    let (clone_log, respawn_log) = (seen.clone(), seen.clone());
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneOnDeath") {
+            push(
+                &clone_log,
+                format!(
+                    "clone death {} same {}",
+                    event.was_death,
+                    Arc::ptr_eq(&event.player, &event.original)
+                ),
+            );
+        }
+    });
+    on::<PlayerRespawnEvent, _>(move |event| {
+        if named(&event.player, "CloneOnDeath") {
+            push(&respawn_log, "respawn");
+        }
+    });
+
+    let world = support::world();
+    let respawned = player;
+    support::RUNTIME.spawn(async move { world.respawn_player(&respawned, false).await });
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while entries(&seen).len() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    assert_eq!(entries(&seen), ["clone death true same true", "respawn"]);
+}
+
+/// The exit of the End fires it with `was_death` false: `PlayerList.respawn(player, true)`. The
+/// test leaves the End through the portal code that a player in the exit portal runs.
+#[test]
+fn player_event_clone_fires_on_the_end_exit_without_a_death() {
+    let _serial = support::serial();
+    let player = support::player("CloneOnEndExit");
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneOnEndExit") {
+            push(&sink, format!("clone death {}", event.was_death));
+        }
+    });
+    // The world starts tasks on the runtime.
+    let _runtime = support::RUNTIME.enter();
+    let end = support::server().create_world("clone_end_exit".to_owned(), Dimension::THE_END);
+    end.players.rcu(|players| {
+        let mut players = (**players).clone();
+        players.push(player.clone());
+        players
+    });
+
+    let transition = support::RUNTIME.block_on(PortalType::End.get_portal_destination(
+        &end,
+        support::world(),
+        player.as_ref(),
+        None,
+    ));
+
+    assert!(transition.is_some());
+    assert_eq!(entries(&seen), ["clone death false"]);
+}
+
+/// `AdvancementEvent.AdvancementProgressEvent` fires for each criterion that is granted and
+/// revoked, with the progress after the change, and a handler finds the advancement lock of the
+/// player free.
+#[test]
+fn advancement_progress_event_fires_for_a_grant_and_a_revoke_after_the_lock() {
+    let _serial = support::serial();
+    let player = support::player("AdvancementProgress");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let advancement = pumpkin_data::advancement::Advancement::STORY_MINE_STONE;
+    let seen = log();
+    let (sink, probe) = (seen.clone(), player.clone());
+    on::<AdvancementEventAdvancementProgressEvent, _>(move |event| {
+        if named(&event.player, "AdvancementProgress") {
+            push(
+                &sink,
+                format!(
+                    "{:?} {} {} done {} remaining {} lock free {}",
+                    event.progress_type,
+                    event.advancement_id,
+                    event.criterion_name,
+                    event.advancement_progress.done,
+                    event.advancement_progress.remaining_criteria.len(),
+                    probe.advancements.try_lock().is_ok()
+                ),
+            );
+        }
+    });
+
+    player.trigger_advancement_criterion(advancement, "get_stone");
+    let revoked = player
+        .advancements
+        .lock()
+        .unwrap()
+        .revoke(advancement, "get_stone");
+    assert!(revoked);
+    PlayerAdvancement::finish_progress(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [
+            "Grant minecraft:story/mine_stone get_stone done true remaining 0 lock free true",
+            "Revoke minecraft:story/mine_stone get_stone done false remaining 1 lock free true",
+        ]
+    );
+}
+
 /// Builds an empty nether portal frame of obsidian in the x/y plane, with its bottom left
 /// corner at `corner`. Returns the bottom block of obsidian under the left interior column.
 fn portal_frame(corner: BlockPos) -> BlockPos {
@@ -2355,4 +2478,256 @@ fn use_item_facing_east(player: &Arc<Player>) {
         pitch: 0.0,
     };
     java_client(player).handle_use_item(player, &packet, support::server());
+}
+
+/// Runs `respawn_player` of a player that died, on the runtime, and waits for it.
+fn respawn_after_death(player: &Arc<Player>) {
+    let world = support::world();
+    let respawned = player.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    support::RUNTIME.spawn(async move {
+        world.respawn_player(&respawned, false).await;
+        let _ = done_tx.send(());
+    });
+    done_rx.recv_timeout(support::SLOW_RUNNER).unwrap();
+}
+
+/// `PlayerEvent.Clone` fires on the new player after `restoreFrom`, and `PlayerList.respawn`
+/// resets nothing after it: what a handler gives the new player (experience, an item) stays.
+#[test]
+fn a_clone_handler_write_survives_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneWrite");
+    on::<PlayerEventClone, _>(|event| {
+        if named(&event.player, "CloneWrite") {
+            event.player.set_experience(7, 0.0, 0);
+            let mut stack = ItemStack::new(1, &Item::DIAMOND);
+            event.player.inventory.insert_stack_anywhere(&mut stack);
+        }
+    });
+
+    respawn_after_death(&player);
+
+    let has_diamond =
+        (0..36).any(|slot| player.inventory.get_slot(slot).item.id == Item::DIAMOND.id);
+    assert_eq!((player.get_experience_level(), has_diamond), (7, true));
+}
+
+/// `PlayerList.respawn` fires `PlayerRespawnEvent` as its last step, after the teleport and the
+/// world info, so what a handler writes to the player (here the health that the world info
+/// sets to 20) stays.
+#[test]
+fn a_respawn_event_handler_write_survives_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("RespawnWrite");
+    on::<PlayerRespawnEvent, _>(|event| {
+        if named(&event.player, "RespawnWrite") {
+            event.player.set_health(7.0);
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(player.living_entity.health.load(), 7.0);
+}
+
+/// A handler sees the new player as `NeoForge` shows the fresh `ServerPlayer`: no experience.
+#[test]
+fn a_clone_handler_sees_the_player_after_the_respawn_reset() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneSeesReset");
+    player.set_experience(5, 0.0, 0);
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneSeesReset") {
+            push(
+                &sink,
+                format!("level {}", event.player.get_experience_level()),
+            );
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(entries(&seen), ["level 0"]);
+}
+
+/// The reset of the respawn runs before the handlers, so a handler reads the experience of the
+/// old player from the snapshot of the event.
+#[test]
+fn a_clone_handler_reads_the_old_experience_from_the_snapshot() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneSnapshot");
+    player.set_experience(12, 0.5, 400);
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneSnapshot") {
+            let old = &event.original_state;
+            push(
+                &sink,
+                format!(
+                    "old {} {} {}",
+                    old.experience_level, old.experience_progress, old.total_experience
+                ),
+            );
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(entries(&seen), ["old 12 0.5 400"]);
+}
+
+/// The death drops the main inventory, and the armor and the off hand stay until the respawn
+/// reset clears them, so a handler reads those stacks from the snapshot.
+#[test]
+fn a_clone_handler_reads_the_inventory_that_the_respawn_reset_cleared() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneInventory");
+    let mut stack = ItemStack::new(1, &Item::DIAMOND);
+    player.inventory.insert_stack_anywhere(&mut stack);
+    player.inventory.set_slot(
+        PlayerInventory::OFF_HAND_SLOT,
+        ItemStack::new(1, &Item::SHIELD),
+    );
+    player
+        .inventory
+        .set_slot(39, ItemStack::new(1, &Item::IRON_HELMET));
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneInventory") {
+            let slots: Vec<String> = event
+                .original_state
+                .inventory
+                .iter()
+                .map(|(slot, stack)| format!("{slot} {}", stack.item.registry_key))
+                .collect();
+            push(&sink, slots.join(","));
+        }
+    });
+
+    player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
+    respawn_after_death(&player);
+
+    assert_eq!(entries(&seen), ["39 iron_helmet,40 shield"]);
+    assert!(
+        (0..=PlayerInventory::OFF_HAND_SLOT).all(|slot| player.inventory.get_slot(slot).is_empty())
+    );
+}
+
+/// A trigger that grants one criterion of an advancement with more criteria (`balanced_diet`)
+/// fires the progress event at once, as `PlayerAdvancements.award`.
+#[test]
+fn a_partial_trigger_award_fires_the_progress_event() {
+    let _serial = support::serial();
+    let player = support::player("PartialAward");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let diet = pumpkin_data::advancement::Advancement::HUSBANDRY_BALANCED_DIET;
+    let target = {
+        let advancements = player.advancements.lock().unwrap();
+        advancements.active_listeners["minecraft:consume_item"]
+            .iter()
+            .find(|listener| listener.advancement.id == diet.id)
+            .unwrap_or_else(|| panic!("a balanced diet listener"))
+            .conditions
+            .clone()
+    };
+    let seen = log();
+    let sink = seen.clone();
+    on::<AdvancementEventAdvancementProgressEvent, _>(move |event| {
+        if named(&event.player, "PartialAward") {
+            push(
+                &sink,
+                format!(
+                    "{:?} {} {}",
+                    event.progress_type, event.advancement_id, event.criterion_name
+                ),
+            );
+        }
+    });
+
+    player.trigger_criterion_event("minecraft:consume_item", |conditions| {
+        std::ptr::eq(conditions, target.as_ref())
+    });
+
+    assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
+}
+
+/// With no handler of `AdvancementProgressEvent`, `finish_progress` has nothing to fire and
+/// takes no advancement lock, so the trigger path does not wait for a player that another
+/// thread holds the advancement state of.
+#[test]
+fn finishing_the_progress_without_a_handler_takes_no_advancement_lock() {
+    let _serial = support::serial();
+    let player = support::player("NoProgressHandler");
+    let held = player.advancements.lock().unwrap();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let finishing = player.clone();
+    std::thread::spawn(move || {
+        PlayerAdvancement::finish_progress(&finishing);
+        let _ = done_tx.send(());
+    });
+
+    let finished = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+    drop(held);
+
+    assert!(finished, "finish_progress waited for the advancement lock");
+}
+
+/// A handler that leaves between `award` and `finish_progress` takes the notes of that call with
+/// it: a handler that registers later gets no progress event for them.
+#[test]
+fn the_progress_notes_of_a_handler_that_left_are_dropped() {
+    let _serial = support::serial();
+    let player = support::player("ProgressNoteLeft");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let diet = pumpkin_data::advancement::Advancement::HUSBANDRY_BALANCED_DIET;
+    create_context(
+        support::server(),
+        PluginMetadata {
+            name: "progress-note-left".to_owned(),
+            version: "1.0.0".to_owned(),
+            authors: Vec::new(),
+            description: String::new(),
+            dependencies: Vec::new(),
+            permissions: Vec::new(),
+        },
+    )
+    .register_event_with::<AdvancementEventAdvancementProgressEvent, _>(
+        Arc::new(Blocking(
+            |_: &mut AdvancementEventAdvancementProgressEvent| {},
+            PhantomData,
+        )),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+    {
+        let mut advancements = player.advancements.lock().unwrap();
+        let criterion = advancements
+            .progress
+            .get_mut_or_start_progress(diet)
+            .get_remaining_criteria()
+            .next()
+            .unwrap();
+        let _ = advancements.award(diet, &criterion);
+    }
+    support::server()
+        .plugin_manager
+        .unregister_handlers("progress-note-left");
+    PlayerAdvancement::finish_progress(&player);
+
+    let seen = log();
+    let sink = seen.clone();
+    on::<AdvancementEventAdvancementProgressEvent, _>(move |event| {
+        if named(&event.player, "ProgressNoteLeft") {
+            push(&sink, event.criterion_name.clone());
+        }
+    });
+    PlayerAdvancement::finish_progress(&player);
+
+    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
 }

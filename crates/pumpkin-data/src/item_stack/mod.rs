@@ -876,9 +876,12 @@ impl ItemStack {
         true
     }
 
+    /// Vanilla `ItemStack.matches`: every empty stack is equal to every other empty stack, as
+    /// `getCount` is 0 for an empty stack.
     #[must_use]
     pub fn are_equal(&self, other: &Self) -> bool {
-        self.item_count == other.item_count && self.are_items_and_components_equal(other)
+        (self.is_empty() && other.is_empty())
+            || (self.item_count == other.item_count && self.are_items_and_components_equal(other))
     }
 
     /// Determines the mining speed for a block based on tool rules.

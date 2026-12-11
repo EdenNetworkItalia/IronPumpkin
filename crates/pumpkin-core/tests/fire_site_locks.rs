@@ -467,12 +467,16 @@ fn threads_that_change_the_record_leave_the_block_with_the_state_of_the_slot() {
     }
 }
 
-/// A creative slot set of the selected hotbar slot sends the equipment change after the screen
-/// handler lock: the change reads the attribute modifiers, which fires
-/// `ItemAttributeModifierEvent`. A handler of the event takes the screen handler lock.
+/// A creative slot set of the selected hotbar slot sends nothing under the screen handler lock:
+/// the equipment diff of the next living tick reads the attribute modifiers, which fires
+/// `ItemAttributeModifierEvent`, with no lock of the player held. A handler of the event takes
+/// the screen handler lock.
 #[test]
-fn the_hotbar_equipment_change_of_a_creative_slot_set_waits_for_the_screen_handler_lock() {
-    use pumpkin_core::{net::ClientPlatform, plugin::inventory::ItemAttributeModifierEvent};
+fn the_hotbar_equipment_change_of_a_creative_slot_set_fires_the_hooks_outside_the_screen_handler_lock()
+ {
+    use pumpkin_core::{
+        entity::EntityBase, net::ClientPlatform, plugin::inventory::ItemAttributeModifierEvent,
+    };
     use pumpkin_protocol::{
         codec::item_stack_seralizer::ItemStackSerializer, java::server::play::SSetCreativeSlot,
     };
@@ -491,7 +495,7 @@ fn the_hotbar_equipment_change_of_a_creative_slot_set_waits_for_the_screen_handl
         }
     });
 
-    let setting = player;
+    let setting = player.clone();
     within_timeout(move || {
         let ClientPlatform::Java(client) = setting.client.as_ref() else {
             return;
@@ -506,6 +510,15 @@ fn the_hotbar_equipment_change_of_a_creative_slot_set_waits_for_the_screen_handl
                 ),
             )
             .unwrap();
+    });
+    assert!(
+        read.lock().unwrap().is_empty(),
+        "the creative slot set fired the event itself"
+    );
+    within_timeout(move || {
+        player
+            .living_entity
+            .tick(player.as_ref(), support::server());
     });
 
     let read = read.lock().unwrap();

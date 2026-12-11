@@ -1508,3 +1508,356 @@ fn the_channels_of_a_connection_follow_has_channel() {
     );
     assert_eq!(channels.connection_type(), ConnectionType::NeoForge);
 }
+
+/// `PlayerNegotiationEvent`: the configuration phase waits for the work that a handler enqueues
+/// before it reaches the last task, and a connection with no work goes on at once.
+#[test]
+fn the_configuration_waits_for_the_work_of_a_negotiation_handler() {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    let registered_server = registered();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let released = Arc::new(Mutex::new(Some(released)));
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (work_ended_tx, work_ended_rx) = std::sync::mpsc::channel::<()>();
+    let (handler_released, handler_started, handler_ended) = (
+        released,
+        Mutex::new(Some(started_tx)),
+        Mutex::new(Some(work_ended_tx)),
+    );
+    create_context(registered_server, metadata("nettest-negotiation"))
+        .register_event_with::<PlayerNegotiationEvent, _>(
+            Arc::new(NegotiationHandler(Box::new(
+                move |event: &PlayerNegotiationEvent| {
+                    // The test connection has no profile, so the name is empty.
+                    if !event.player_name().is_empty() {
+                        return;
+                    }
+                    let Some(released) = handler_released.lock().unwrap().take() else {
+                        return;
+                    };
+                    let (started, ended) = (
+                        handler_started.lock().unwrap().take().unwrap(),
+                        handler_ended.lock().unwrap().take().unwrap(),
+                    );
+                    event.enqueue_future(async move {
+                        started.send(()).unwrap();
+                        let _ = released.await;
+                        ended.send(()).unwrap();
+                    });
+                },
+            ))),
+            EventPriority::Normal,
+            false,
+            false,
+        );
+
+    let (mut connection, _client) = configuring_connection();
+    let connection_server = Arc::clone(registered_server);
+    let configuring = RUNTIME.spawn(async move {
+        // The known packs come first and wait for their reply; the work comes after them.
+        connection
+            .start_configuration_tasks(&connection_server)
+            .await;
+        connection
+            .finish_configuration_task(
+                pumpkin_core::net::java::configuration_tasks::TaskReply::KnownPacks,
+            )
+            .await;
+        connection.run_configuration_tasks(&connection_server).await;
+        connection
+    });
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    if configuring.is_finished() {
+        let connection = RUNTIME.block_on(configuring).unwrap();
+        panic!(
+            "the configuration went on before the work ended: closed {} current {:?}",
+            connection.is_closed(),
+            connection.configuration_tasks.current()
+        );
+    }
+    assert!(work_ended_rx.try_recv().is_err());
+
+    release.send(()).unwrap();
+    let connection = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await })
+        .unwrap()
+        .unwrap();
+    work_ended_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    // The wait task finished and the configuration reached its last task.
+    assert_eq!(
+        connection.configuration_tasks.current(),
+        Some(pumpkin_core::net::java::configuration_tasks::ConfigurationTask::Finish)
+    );
+}
+
+/// The handler of a `PlayerNegotiationEvent` test.
+struct NegotiationHandler(
+    Box<dyn Fn(&pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent) + Send + Sync>,
+);
+
+impl EventHandler<pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent>
+    for NegotiationHandler
+{
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<pumpkin_core::server::Server>,
+        event: &'a pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+/// Registers a `PlayerNegotiationEvent` handler that enqueues work that never ends, for the
+/// first connection that negotiates.
+fn negotiation_that_never_ends(name: &'static str) {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    let once = Mutex::new(Some(()));
+    create_context(registered(), metadata(name)).register_event_with::<PlayerNegotiationEvent, _>(
+        Arc::new(NegotiationHandler(Box::new(
+            move |event: &PlayerNegotiationEvent| {
+                if once.lock().unwrap().take().is_some() {
+                    event.enqueue_future(std::future::pending::<()>());
+                }
+            },
+        ))),
+        EventPriority::Normal,
+        false,
+        false,
+    );
+}
+
+/// Runs the configuration of a connection to the negotiation task, on the runtime.
+fn configure(mut connection: PendingConnection) -> tokio::task::JoinHandle<PendingConnection> {
+    let server = Arc::clone(registered());
+    RUNTIME.spawn(async move {
+        connection.start_configuration_tasks(&server).await;
+        connection
+            .finish_configuration_task(
+                pumpkin_core::net::java::configuration_tasks::TaskReply::KnownPacks,
+            )
+            .await;
+        connection.run_configuration_tasks(&server).await;
+        connection
+    })
+}
+
+/// The wait for the work of a negotiation handler ends with the connection: the connection task
+/// is the only reader of the socket, and nothing writes during the wait, so the wait has to
+/// read the socket itself to see a client that closed.
+#[test]
+fn a_client_close_ends_the_negotiation_wait() {
+    negotiation_that_never_ends("nettest-negotiation-close");
+    let (connection, client) = configuring_connection();
+    let configuring = configure(connection);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(client);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        configuring.is_finished(),
+        "the connection still waits for the negotiation work 3 s after the client closed"
+    );
+}
+
+/// Work that never ends cannot hold the connection: the wait ends after the handshake idle
+/// timeout of 30 s with a kick.
+#[test]
+fn a_negotiation_that_never_ends_kicks_the_client_after_the_idle_timeout() {
+    negotiation_that_never_ends("nettest-negotiation-timeout");
+    let (connection, _client) = configuring_connection();
+    let configuring = configure(connection);
+
+    let connection = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(40), configuring).await })
+        .unwrap_or_else(|_| panic!("the wait ends after the idle timeout"))
+        .unwrap();
+
+    assert!(connection.is_closed());
+}
+
+/// A panic of the negotiation work ends the wait and the login goes on, as `NeoForge` logs the
+/// exception of the work and goes on. The log names the player.
+#[test]
+fn a_panic_of_the_negotiation_work_is_logged_with_the_player_name() {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let out = Arc::new(Mutex::new(Vec::new()));
+    let writer = Arc::clone(&out);
+    // The work runs on the runtime, so the subscriber has to be global.
+    tracing::subscriber::set_global_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || Capture(Arc::clone(&writer)))
+            .finish(),
+    )
+    .unwrap();
+
+    create_context(registered(), metadata("nettest-negotiation-panic"))
+        .register_event_with::<PlayerNegotiationEvent, _>(
+            Arc::new(NegotiationHandler(Box::new(
+                |event: &PlayerNegotiationEvent| {
+                    event.enqueue_work(|| panic!("negotiation boom"));
+                },
+            ))),
+            EventPriority::Normal,
+            false,
+            false,
+        );
+    let (mut connection, _client) = configuring_connection();
+    connection.gameprofile = Some(pumpkin_core::net::GameProfile {
+        id: uuid::Uuid::from_u128(7),
+        name: "PanicNamer".to_owned(),
+        properties: arc_swap::ArcSwap::from_pointee(Vec::new()),
+        profile_actions: None,
+    });
+    let configuring = configure(connection);
+
+    RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await })
+        .unwrap_or_else(|_| panic!("a panic of the work ends the wait"))
+        .unwrap();
+
+    let log = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.contains("The negotiation work of PanicNamer panicked"),
+        "{log}"
+    );
+}
+
+/// Registers a negotiation handler whose work starts, says so, and ends on
+/// `release`.
+fn negotiation_released_by(
+    name: &'static str,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+) {
+    use pumpkin_core::plugin::api::events::network::PlayerNegotiationEvent;
+
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let released = Mutex::new(Some(released));
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let started = Mutex::new(Some(started_tx));
+    create_context(registered(), metadata(name)).register_event_with::<PlayerNegotiationEvent, _>(
+        Arc::new(NegotiationHandler(Box::new(
+            move |event: &PlayerNegotiationEvent| {
+                let Some(released) = released.lock().unwrap().take() else {
+                    return;
+                };
+                let started = started.lock().unwrap().take().unwrap();
+                event.enqueue_future(async move {
+                    started.send(()).unwrap();
+                    let _ = released.await;
+                });
+            },
+        ))),
+        EventPriority::Normal,
+        false,
+        false,
+    );
+    (release, started_rx)
+}
+
+/// The wait does not consume the bytes of the client: a packet whose first bytes arrive during
+/// the wait and whose last bytes arrive after the work ended is read whole.
+#[test]
+fn a_packet_split_across_the_end_of_the_negotiation_wait_is_read_whole() {
+    use tokio::io::AsyncWriteExt;
+
+    let (release, started) = negotiation_released_by("nettest-review-split");
+    let (connection, mut client) = configuring_connection();
+    let configuring = configure(connection);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    // Length 51, id 0x7f, 50 bytes of payload.
+    let mut packet = vec![51u8, 0x7f];
+    packet.extend(std::iter::repeat_n(5u8, 50));
+    RUNTIME.block_on(async {
+        client.write_all(&packet[..12]).await.unwrap();
+        client.flush().await.unwrap();
+    });
+    std::thread::sleep(Duration::from_millis(300));
+
+    release.send(()).unwrap();
+    let mut connection = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await })
+        .unwrap()
+        .unwrap();
+    RUNTIME.block_on(async {
+        client.write_all(&packet[12..]).await.unwrap();
+        client.flush().await.unwrap();
+    });
+    let read = RUNTIME
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), connection.get_packet()).await
+        })
+        .unwrap_or_else(|_| panic!("a packet within 5 s"))
+        .unwrap_or_else(|| panic!("the packet"));
+
+    assert_eq!((read.id, read.payload.len()), (0x7f, 50));
+}
+
+/// The wait does not read the packets of the client into memory. With compression, a packet of
+/// a few KiB on the wire holds up to 8 MiB, so the memory of the process must not grow while the
+/// client sends them.
+#[test]
+fn the_negotiation_wait_does_not_buffer_the_packets_of_a_client() {
+    let rss = || {
+        std::fs::read_to_string("/proc/self/statm")
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            * 4096
+    };
+    let (release, started) = negotiation_released_by("nettest-review-buffer");
+    let (mut connection, client) = configuring_connection();
+    connection.set_compression(&pumpkin_config::networking::compression::CompressionInfo {
+        threshold: 256,
+        level: 6,
+    });
+    let configuring = configure(connection);
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut data = vec![0x7fu8];
+    data.resize(8_388_600, 0);
+    let data = Bytes::from(data);
+    let before = rss();
+
+    let wire = RUNTIME.block_on(async {
+        let mut encoder = TCPNetworkEncoder::new(client);
+        encoder.set_compression((256, 6));
+        for _ in 0..40 {
+            encoder.write_packet(data.clone()).await.unwrap();
+        }
+        encoder.flush().await.unwrap();
+        encoder
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let grown = rss().saturating_sub(before);
+    release.send(()).unwrap();
+    let _ = RUNTIME
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), configuring).await });
+    drop(wire);
+
+    assert!(
+        grown < 64 << 20,
+        "the wait holds {} MiB of packets that the client sent",
+        grown >> 20
+    );
+}

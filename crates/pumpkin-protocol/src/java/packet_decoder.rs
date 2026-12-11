@@ -26,6 +26,16 @@ impl<R: AsyncRead + Unpin> DecryptionReader<R> {
     }
 }
 
+impl<R: AsyncRead + Unpin> DecryptionReader<R> {
+    /// The stream under the decryption. Its bytes are still encrypted.
+    pub const fn inner_mut(&mut self) -> &mut R {
+        match self {
+            Self::Decrypt(reader) => reader.inner_mut(),
+            Self::None(reader) => reader,
+        }
+    }
+}
+
 impl<R: AsyncRead + Unpin> AsyncRead for DecryptionReader<R> {
     #[inline]
     fn poll_read(
@@ -72,6 +82,14 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
 
     pub const fn reader_mut(&mut self) -> Option<&mut DecryptionReader<R>> {
         self.reader.as_mut()
+    }
+
+    /// The stream under the decryption, to look at its buffer without reading a packet.
+    pub const fn stream_mut(&mut self) -> Option<&mut R> {
+        match self.reader.as_mut() {
+            Some(reader) => Some(reader.inner_mut()),
+            None => None,
+        }
     }
 
     /// NOTE: Encryption can only be set; a minecraft stream cannot go back to being unencrypted

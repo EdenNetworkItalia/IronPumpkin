@@ -8,11 +8,15 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{BlockState, damage::DamageType, item_stack::ItemStack, potion::Effect};
+use pumpkin_data::{
+    BlockState, damage::DamageType, data_component_impl::EquipmentSlot, item_stack::ItemStack,
+    potion::Effect,
+};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::{
     Hand,
     math::{position::BlockPos, vector3::Vector3},
+    text::TextComponent,
 };
 
 use crate::entity::{EntityBase, player::Player};
@@ -582,6 +586,82 @@ impl MobEffectEventApplicable {
             MobEffectEventApplicableResult::Apply => true,
             MobEffectEventApplicableResult::Default => vanilla,
             MobEffectEventApplicableResult::DoNotApply => false,
+        }
+    }
+}
+
+/// Fires when the equipment of a living entity changes, once for each changed slot.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.living.LivingEquipmentChangeEvent`, fired by
+/// `LivingEntity.collectEquipmentChanges` (the equipment diff of `LivingEntity.tick`) for each slot
+/// whose stack no longer matches the stack of the last diff, in the order of `EquipmentSlot.VALUES`,
+/// before the attribute modifiers of the new stacks apply and before the client packet goes out.
+/// It has no cancel and no result. It fires for an entity that joins the world, as the first diff
+/// compares with empty slots.
+///
+/// `from` and `to` are copies: `NeoForge` hands out the live stacks, but the event has no setter.
+#[derive(Event, Clone)]
+pub struct LivingEquipmentChangeEvent {
+    pub entity: Arc<dyn EntityBase>,
+    pub slot: EquipmentSlot,
+    /// The stack of the slot at the last diff.
+    pub from: ItemStack,
+    /// The stack that the slot holds now.
+    pub to: ItemStack,
+}
+
+impl LivingEquipmentChangeEvent {
+    #[must_use]
+    pub const fn new(
+        entity: Arc<dyn EntityBase>,
+        slot: EquipmentSlot,
+        from: ItemStack,
+        to: ItemStack,
+    ) -> Self {
+        Self {
+            entity,
+            slot,
+            from,
+            to,
+        }
+    }
+}
+
+/// Why a sleeper cannot sleep, `NeoForge` `Player.BedSleepingProblem`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BedSleepingProblem {
+    /// The message that vanilla shows the player, `None` for no message.
+    pub message: Option<TextComponent>,
+}
+
+impl BedSleepingProblem {
+    /// `BedSleepingProblem.OTHER_PROBLEM`: the problem that the wake checks of the server fire.
+    pub const OTHER_PROBLEM: Self = Self { message: None };
+}
+
+/// Fires when the game checks whether a sleeping living entity may go on sleeping.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.player.CanContinueSleepingEvent`, fired by
+/// `EventHooks.canEntityContinueSleeping` from `Player.tick` while the player sleeps (the problem
+/// is `OTHER_PROBLEM` when the bed rule of the level no longer allows sleep, as at day, else none)
+/// and from `LivingEntity.checkBedExists` in the living tick (the problem is `OTHER_PROBLEM` when
+/// the bed is gone). `may_continue_sleeping` starts as `problem.is_none()` and is settable; when
+/// it is false after the handlers, the entity wakes up. It has no cancel.
+#[derive(Event, Clone)]
+pub struct CanContinueSleepingEvent {
+    pub entity: Arc<dyn EntityBase>,
+    pub problem: Option<BedSleepingProblem>,
+    pub may_continue_sleeping: bool,
+}
+
+impl CanContinueSleepingEvent {
+    #[must_use]
+    pub const fn new(entity: Arc<dyn EntityBase>, problem: Option<BedSleepingProblem>) -> Self {
+        let may_continue_sleeping = problem.is_none();
+        Self {
+            entity,
+            problem,
+            may_continue_sleeping,
         }
     }
 }

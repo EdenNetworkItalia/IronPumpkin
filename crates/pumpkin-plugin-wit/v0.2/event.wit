@@ -79,6 +79,9 @@ interface event {
         item-attribute-modifier-event-data, item-stacked-on-other-event-data,
         get-enchantment-level-event-data, enchanted-block-loot-event-data,
         enchanted-entity-loot-event-data, player-brewed-potion-event-data,
+        living-equipment-change-event-data, can-continue-sleeping-event-data,
+        xp-orb-targeting-event-data, player-event-clone-data, player-clone-snapshot,
+        advancement-event-advancement-progress-event-data, player-negotiation-event-data,
         explosion-event-start-data, block-event-farmland-trample-event-data,
         entity-event-entering-section-data, entity-event-entity-constructing-data,
         level-event-create-spawn-position-data, crop-grow-event-pre-data,
@@ -2566,6 +2569,12 @@ interface event {
         entity-event-entity-constructing,
         level-event-create-spawn-position,
         crop-grow-event-pre,
+        living-equipment-change,
+        can-continue-sleeping,
+        xp-orb-targeting,
+        player-event-clone,
+        advancement-event-advancement-progress,
+        player-negotiation,
     }
 
     resource event {
@@ -3677,6 +3686,28 @@ interface event {
 
         get-explosion-event-start: func() -> result<explosion-event-start-data>;
         set-explosion-event-start: func(data: explosion-event-start-data) -> result;
+
+        get-living-equipment-change: func() -> result<living-equipment-change-event-data>;
+        set-living-equipment-change: func(data: living-equipment-change-event-data) -> result;
+
+        get-can-continue-sleeping: func() -> result<can-continue-sleeping-event-data>;
+        set-can-continue-sleeping: func(data: can-continue-sleeping-event-data) -> result;
+
+        get-xp-orb-targeting: func() -> result<xp-orb-targeting-event-data>;
+        set-xp-orb-targeting: func(data: xp-orb-targeting-event-data) -> result;
+
+        get-player-event-clone: func() -> result<player-event-clone-data>;
+        set-player-event-clone: func(data: player-event-clone-data) -> result;
+
+        /// The old state of the player of a `player-event-clone` event. It fails for another kind
+        /// of event.
+        player-event-clone-original-state: func() -> result<player-clone-snapshot>;
+
+        get-advancement-event-advancement-progress: func() -> result<advancement-event-advancement-progress-event-data>;
+        set-advancement-event-advancement-progress: func(data: advancement-event-advancement-progress-event-data) -> result;
+
+        get-player-negotiation: func() -> result<player-negotiation-event-data>;
+        set-player-negotiation: func(data: player-negotiation-event-data) -> result;
 
         get-block-event-farmland-trample: func() -> result<block-event-farmland-trample-event-data>;
         set-block-event-farmland-trample: func(data: block-event-farmland-trample-event-data) -> result;

@@ -2687,14 +2687,18 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
             return Ok(false);
         };
-        let mut guard = player
-            .advancements
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let revoked = guard.revoke(advancement, &criterion);
-        if revoked {
-            guard.flush_dirty(player, true);
-        }
+        let revoked = {
+            let mut guard = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let revoked = guard.revoke(advancement, &criterion);
+            if revoked {
+                guard.flush_dirty(player, true);
+            }
+            revoked
+        };
+        PlayerAdvancement::finish_progress(player);
         Ok(revoked)
     }
 
@@ -2707,24 +2711,28 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let Some(advancement) = crate::advancement::find_advancement(&advancement_id) else {
             return Ok(false);
         };
-        let mut guard = player
-            .advancements
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let progress = guard.progress.get_mut_or_start_progress(advancement);
-        if !progress.has_progress() {
-            return Ok(false);
-        }
-        let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
-        let mut any_revoked = false;
-        for criterion in completed {
-            if guard.revoke(advancement, &criterion) {
-                any_revoked = true;
+        let any_revoked = {
+            let mut guard = player
+                .advancements
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let progress = guard.progress.get_mut_or_start_progress(advancement);
+            if !progress.has_progress() {
+                return Ok(false);
             }
-        }
-        if any_revoked {
-            guard.flush_dirty(player, true);
-        }
+            let completed: Vec<Arc<str>> = progress.get_completed_criteria().collect();
+            let mut any_revoked = false;
+            for criterion in completed {
+                if guard.revoke(advancement, &criterion) {
+                    any_revoked = true;
+                }
+            }
+            if any_revoked {
+                guard.flush_dirty(player, true);
+            }
+            any_revoked
+        };
+        PlayerAdvancement::finish_progress(player);
         Ok(any_revoked)
     }
 

@@ -20,17 +20,18 @@ use pumpkin_core::{
     entity::{EntityBase, r#type::from_type},
     plugin::EventPriority,
     plugin::living::{
-        DamageReductions, DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
+        BedSleepingProblem, CanContinueSleepingEvent, DamageReductions, DamageSource,
+        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
+        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
         LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
-        LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
-        MobEffectEventApplicable, MobEffectEventApplicableResult,
+        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
+        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
+        LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
     },
 };
 use pumpkin_data::{
-    Block, damage::DamageType, effect::StatusEffect, entity::EntityType, item::Item,
-    item_stack::ItemStack, potion::Effect,
+    Block, damage::DamageType, data_component_impl::EquipmentSlot, effect::StatusEffect,
+    entity::EntityType, item::Item, item_stack::ItemStack, potion::Effect,
 };
 use pumpkin_util::{
     Hand,
@@ -40,6 +41,7 @@ use pumpkin_wasm_host_v0_2::pumpkin::plugin::{
     common::Hand as WitHand, damage_types::DamageType as WitDamageType,
     item_stack::ItemStack as WitItemStack,
     neoforge_events::MobEffectEventApplicableResult as WitResult,
+    world::EquipmentSlot as WitEquipmentSlot,
 };
 use wasmtime::component::Resource;
 
@@ -468,4 +470,62 @@ fn a_plugin_that_writes_back_a_nan_knockback_keeps_the_vanilla_knockback() {
         (velocity.x.hypot(velocity.z) - 0.4).abs() < 1e-6,
         "the vanilla knockback"
     );
+}
+
+#[test]
+fn a_plugin_reads_the_slot_and_the_stacks_of_an_equipment_change() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let zombie_id = id(&zombie);
+    let change = plugin::<LivingEquipmentChangeEvent, _>(move |data, state| {
+        assert_eq!(
+            resource(state, &data.entity).get_entity().entity_id,
+            zombie_id
+        );
+        assert!(matches!(data.slot, WitEquipmentSlot::Chest));
+        let from = resource(state, &data.from);
+        let to = resource(state, &data.to);
+        assert!(from.try_lock().expect("an unlocked stack").is_empty());
+        assert_eq!(
+            to.try_lock().expect("an unlocked stack").item,
+            &Item::IRON_CHESTPLATE
+        );
+    });
+    fire(
+        &change,
+        LivingEquipmentChangeEvent::new(
+            zombie,
+            EquipmentSlot::CHEST,
+            ItemStack::EMPTY.clone(),
+            ItemStack::new(1, &Item::IRON_CHESTPLATE),
+        ),
+    );
+}
+
+#[test]
+fn a_plugin_keeps_a_sleeper_asleep_after_a_problem() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let zombie_id = id(&zombie);
+    let sleep = plugin::<CanContinueSleepingEvent, _>(move |data, state| {
+        assert_eq!(
+            resource(state, &data.entity).get_entity().entity_id,
+            zombie_id
+        );
+        let problem = data.problem.as_ref().expect("a problem");
+        assert!(problem.message.is_none());
+        assert!(!data.may_continue_sleeping);
+        data.may_continue_sleeping = true;
+    });
+    let event = fire(
+        &sleep,
+        CanContinueSleepingEvent::new(zombie.clone(), Some(BedSleepingProblem::OTHER_PROBLEM)),
+    );
+    assert!(event.may_continue_sleeping);
+
+    // With no problem the event starts as "may continue", and a plugin that does not write
+    // back keeps the native value.
+    let quiet = plugin::<CanContinueSleepingEvent, _>(|data, _state| {
+        assert!(data.problem.is_none());
+        assert!(data.may_continue_sleeping);
+    });
+    assert!(fire(&quiet, CanContinueSleepingEvent::new(zombie, None)).may_continue_sleeping);
 }

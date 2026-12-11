@@ -137,13 +137,13 @@ A key of an unknown type, a type without a serializer and a value that fails to 
 
 ## Copy on death
 
-Pumpkin keeps the same `Player` when it respawns, where NeoForge creates a new `ServerPlayer` and fires `PlayerEvent.Clone`. IronPumpkin applies the copy rules of that event to the player:
+Pumpkin keeps the same `Player` when it respawns, where NeoForge creates a new `ServerPlayer` and fires `PlayerEvent.Clone`. IronPumpkin applies the copy rules of that event to the player, and then fires `PlayerEventClone` (`original` is the same player). The copy runs before the handlers of the event, so a handler of any priority sees the player after the copy. NeoForge keeps `getOriginal()` readable for the whole event; here `original` is the new player, so a handler that reads a dropped type through `original` gets the default value. Read it from the snapshot of the event instead: `dropped_data(&event.original_state, ty)` returns the value that the death dropped, or `None` for a type that was copied or had no value. A Wasm plugin has no attachments, so it has no such read. The copy rules:
 
 - After death, only the types with copy on death keep their value.
 - When a player leaves the End through the exit portal, every type with a serializer keeps its value, as `PlayerList.respawn(player, true)` does after the credits.
 - A type without a serializer never survives a respawn.
 
-A value goes through the copy handler of its type, or else through a write and a read of its serializer. A copy handler that returns `None` or panics drops only that value. The copy runs after `PlayerRespawnPositionEvent` and the change of world, so a handler of the respawn position sees every type. The copy handler gets the player with its old attachments taken out, as NeoForge gives it the new player.
+A value goes through the copy handler of its type, or else through a write and a read of its serializer. A copy handler that returns `None` or panics drops only that value. The copy runs after the respawn reset, so a handler of `PlayerRespawnPositionEvent` sees every type. The copy handler gets the player with its old attachments taken out, as NeoForge gives it the new player.
 
 A mob that converts, such as a zombie that becomes a drowned, gives its copy-on-death types to the new mob before the new mob spawns, as `LivingConversionEvent.Post` does on NeoForge.
 

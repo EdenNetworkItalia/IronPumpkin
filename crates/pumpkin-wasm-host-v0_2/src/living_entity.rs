@@ -118,6 +118,23 @@ pub const fn from_wit_equipment_slot(
 }
 
 #[must_use]
+pub const fn to_wit_equipment_slot(
+    slot: &pumpkin_data::data_component_impl::EquipmentSlot,
+) -> WitEquipmentSlot {
+    use pumpkin_data::data_component_impl::EquipmentSlot;
+    match slot {
+        EquipmentSlot::MainHand(_) => WitEquipmentSlot::MainHand,
+        EquipmentSlot::OffHand(_) => WitEquipmentSlot::OffHand,
+        EquipmentSlot::Feet(_) => WitEquipmentSlot::Feet,
+        EquipmentSlot::Legs(_) => WitEquipmentSlot::Legs,
+        EquipmentSlot::Chest(_) => WitEquipmentSlot::Chest,
+        EquipmentSlot::Head(_) => WitEquipmentSlot::Head,
+        EquipmentSlot::Body(_) => WitEquipmentSlot::Body,
+        EquipmentSlot::Saddle(_) => WitEquipmentSlot::Saddle,
+    }
+}
+
+#[must_use]
 pub const fn to_wit_damage_type(damage_type: &pumpkin_data::damage::DamageType) -> WitDamageType {
     // SAFETY: WIT enum is generated in the same order as the internal enum / id
     unsafe { std::mem::transmute(damage_type.id) }
@@ -402,9 +419,7 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let entity = self.get(&this)?.clone();
         if let Some(living) = entity.get_living_entity() {
-            let slot = from_wit_equipment_slot(slot);
-            let equipment = living.entity_equipment.lock_ignore_poison();
-            let stack = equipment.get(&slot);
+            let stack = living.get_item_by_slot(entity.as_ref(), &from_wit_equipment_slot(slot));
             if !stack.is_empty() {
                 return Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(stack)))?));
             }
@@ -413,25 +428,12 @@ impl HostLivingEntity for PluginHostState {
     }
 
     fn clear_equipment(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
-        let entity = self.get(&this)?.clone();
-        // `send_equipment_changes` reads the attribute modifiers of the stacks, which fires
-        // `ItemAttributeModifierEvent`.
-        self.defer("living-entity clear-equipment", move || {
-            if let Some(living) = entity.get_living_entity() {
-                let mut equipment = living.entity_equipment.lock_ignore_poison();
-                let slots_to_clear: Vec<(
-                    pumpkin_data::data_component_impl::EquipmentSlot,
-                    pumpkin_data::item_stack::ItemStack,
-                )> = equipment
-                    .equipment
-                    .drain()
-                    .map(|(slot, _)| (slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone()))
-                    .collect();
-                drop(equipment);
-
-                living.send_equipment_changes(&slots_to_clear);
-            }
-        })
+        let entity = self.get(&this)?;
+        // The equipment diff of the living tick tells the clients and fires the events.
+        if let Some(living) = entity.get_living_entity() {
+            living.clear_equipment(entity.as_ref());
+        }
+        Ok(())
     }
 
     fn get_age(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<i32> {
@@ -594,19 +596,11 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
 
         let entity = accessor.get_res(&this)?;
         let slot = from_wit_equipment_slot(slot);
-        // `send_equipment_changes` reads the attribute modifiers of the stack, which fires
-        // `ItemAttributeModifierEvent`: a handler of this plugin must run while this call waits.
-        run_blocking(accessor, move || {
-            if let Some(living) = entity.get_living_entity() {
-                {
-                    let mut equipment = living.entity_equipment.lock_ignore_poison();
-                    equipment.put(&slot, item_stack.clone());
-                };
-
-                living.send_equipment_changes(&[(slot, item_stack)]);
-            }
-        })
-        .await
+        // The equipment diff of the living tick tells the clients and fires the events.
+        if let Some(living) = entity.get_living_entity() {
+            living.set_item_slot(entity.as_ref(), &slot, item_stack);
+        }
+        Ok(())
     }
 
     async fn heal(
