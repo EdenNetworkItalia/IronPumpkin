@@ -1353,7 +1353,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
         } else {
             // TODO this should be removed once all entities are implemented
-            self.get_entity().remove();
+            self.get_entity().kill_and_emit_die(None);
         }
     }
 
@@ -4190,6 +4190,21 @@ impl Entity {
         self.world.load().remove_entity(self);
     }
 
+    /// Vanilla `Entity.kill` and `BlockAttachedEntity.kill`: removes the entity, then emits
+    /// `entity_die` at its position. The cause is `attributed_to`, else the entity itself, which
+    /// the world no longer lists after the removal.
+    pub fn kill_and_emit_die(&self, attributed_to: Option<&dyn EntityBase>) {
+        let world = self.world.load();
+        let owner = world.get_entity_by_id(self.entity_id);
+        self.remove();
+        let context = match (attributed_to, owner.as_ref()) {
+            (Some(cause), _) => crate::world::game_event::GameEventContext::of_entity(Some(cause)),
+            (None, Some(owner)) => crate::world::game_event::GameEventContext::of_owner(owner),
+            (None, None) => crate::world::game_event::GameEventContext::NONE,
+        };
+        world.emit_game_event_with_context(GameEvent::EntityDie.name(), self.pos.load(), &context);
+    }
+
     /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.
     /// Players live: tracker skips `send_changes` for them.
     fn spawn_state(&self) -> SpawnState {
@@ -6093,10 +6108,22 @@ impl Entity {
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
             let world = self.world.load_full();
-            let block = world.get_block(&self.get_pos_with_y_offset(0.2).0);
+            let below = self.get_pos_with_y_offset(0.2).0;
+            let block = world.get_block(&below);
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
+            // The affected state is the supporting block, else the block below.
+            let on_state =
+                world.get_block_state_id(&self.supporting_block_pos.load().unwrap_or(below));
+            world.emit_game_event_with_context(
+                GameEvent::HitGround.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::of_entity_state(
+                    Some(caller),
+                    on_state,
+                ),
+            );
         }
     }
 
@@ -6243,7 +6270,17 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) -> bool {
-        self.add_passenger_with_force(vehicle, passenger, false)
+        self.add_passenger_with_force(vehicle, passenger, false, true)
+    }
+
+    /// `startRiding(vehicle, false, false)`: the mount of a spawn jockey, a raid rider or a
+    /// restored vehicle, which posts no `entity_mount`.
+    pub fn add_passenger_without_event(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.add_passenger_with_force(vehicle, passenger, false, false)
     }
 
     pub fn add_passenger_forced(
@@ -6251,7 +6288,7 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) -> bool {
-        self.add_passenger_with_force(vehicle, passenger, true)
+        self.add_passenger_with_force(vehicle, passenger, true, true)
     }
 
     #[expect(
@@ -6259,11 +6296,13 @@ impl Entity {
         clippy::too_many_lines,
         reason = "callers pass owned Arc for vehicle and passenger, handles mount admission, sync, and events"
     )]
+    /// Vanilla `Entity.startRiding(vehicle, force, sendEventAndTriggers)`.
     pub fn add_passenger_with_force(
         &self,
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
         force: bool,
+        send_event_and_triggers: bool,
     ) -> bool {
         if !force && !vehicle.can_add_passenger(passenger.as_ref()) {
             return false;
@@ -6327,31 +6366,34 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
 
-        if let Some(player) = passenger.get_player() {
-            let other_passenger_type = passengers
-                .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
-                    passenger_type: other_passenger_type,
-                },
-            );
-        } else {
-            for p in passengers.iter() {
-                if let Some(player) = p.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                self.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
-                        },
-                    );
+        // `Entity.startRiding` triggers `StartedRiding` only with `sendEventAndTriggers`.
+        if send_event_and_triggers {
+            if let Some(player) = passenger.get_player() {
+                let other_passenger_type = passengers
+                    .first()
+                    .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+                player.trigger_advancement(
+                    crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                        vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                        passenger_type: other_passenger_type,
+                    },
+                );
+            } else {
+                for p in passengers.iter() {
+                    if let Some(player) = p.get_player() {
+                        player.trigger_advancement(
+                            crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
+                                vehicle_type: Some(format!(
+                                    "minecraft:{}",
+                                    self.entity_type.resource_name
+                                )),
+                                passenger_type: Some(format!(
+                                    "minecraft:{}",
+                                    passenger_entity.entity_type.resource_name
+                                )),
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -6385,6 +6427,15 @@ impl Entity {
             .map(|p| VarInt(p.get_entity().entity_id))
             .collect();
         drop(passengers);
+
+        // `Entity.startRiding`: the passenger causes the event, at the position of the vehicle.
+        if send_event_and_triggers {
+            self.world.load().emit_game_event_with_context(
+                GameEvent::EntityMount.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::of_owner(&passenger),
+            );
+        }
 
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
@@ -6489,6 +6540,23 @@ impl Entity {
         }
     }
 
+    /// `Entity.removeVehicle`: the event happens unless the passenger leaves the world to be
+    /// saved, which is a removal that keeps it.
+    fn emit_dismount(&self, passenger: &Arc<dyn EntityBase>) {
+        if passenger
+            .get_entity()
+            .removal_reason
+            .load()
+            .is_none_or(|reason| reason.should_destroy())
+        {
+            self.world.load().emit_game_event_with_context(
+                GameEvent::EntityDismount.name(),
+                self.pos.load(),
+                &crate::world::game_event::GameEventContext::of_owner(passenger),
+            );
+        }
+    }
+
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
         let mut passengers = self
             .passengers
@@ -6513,6 +6581,9 @@ impl Entity {
             .map(|passenger| VarInt(passenger.get_entity().entity_id))
             .collect();
         drop(passengers);
+        if let Some(passenger) = &removed_passenger {
+            self.emit_dismount(passenger);
+        }
 
         let be_unlink = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
@@ -6630,7 +6701,7 @@ impl Entity {
 
             // Vanilla: ridingCooldown = 60 (prevents immediate re-mount)
             passenger_entity.riding_cooldown.store(60, Relaxed);
-            // TODO: world.emitGameEvent(passenger, GameEvent.ENTITY_DISMOUNT, vehicle.pos)
+            self.emit_dismount(&passenger);
 
             passenger_entity
                 .bedrock_flags

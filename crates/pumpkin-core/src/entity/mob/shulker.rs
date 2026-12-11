@@ -151,6 +151,11 @@ impl ShulkerEntity {
                 1.0,
                 1.0,
             );
+            world.emit_game_event_by(
+                pumpkin_data::game_event::GameEvent::ContainerClose.name(),
+                pos,
+                entity,
+            );
         } else if self.peek_amount.load(Ordering::Relaxed) == 0 {
             world.play_sound_fine(
                 Sound::EntityShulkerOpen,

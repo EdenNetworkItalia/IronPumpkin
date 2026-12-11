@@ -275,6 +275,10 @@ macro_rules! impl_inventory_for_chest {
                 self.viewers.close_container();
             }
 
+            fn on_close_by(&self, closer: Option<i32>) {
+                self.viewers.close_container_by(closer);
+            }
+
             fn mark_dirty(&self) {
                 self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
                 self.comparator_dirty

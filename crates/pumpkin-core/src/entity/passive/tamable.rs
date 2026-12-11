@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::FoodImpl;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
 use uuid::Uuid;
@@ -179,6 +180,12 @@ pub trait TamableAnimal: Animal {
         item_stack.decrement_unless_creative(player.gamemode.load(), 1);
         self.get_mob_entity().living_entity.heal(heal);
         self.play_eating_sound();
+        // NeoForge `TamableAnimal.feed` dispatches the `EAT` game event.
+        let entity = &self.get_mob_entity().living_entity.entity;
+        entity
+            .world
+            .load()
+            .emit_game_event_by(GameEvent::Eat.name(), entity.pos.load(), entity);
     }
 
     fn spawn_taming_particles(&self, success: bool) {
