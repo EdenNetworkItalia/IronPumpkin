@@ -831,6 +831,48 @@ fn left_click_block_fires_for_the_change_of_the_destroy_direction() {
         (vec![stone], 1),
         "the cancel re-syncs the block and acks"
     );
+    assert_eq!(
+        player.mining_face.load(Ordering::Relaxed),
+        0,
+        "a cancel leaves the stored face as it was"
+    );
+}
+
+/// `handleBlockBreakAction` posts `LeftClickBlock` before it stores the new face of
+/// `CHANGE_DESTROY_DIRECTION`: a handler that does not cancel sees the old face stored, and the
+/// new face is stored after it.
+#[test]
+fn the_change_of_the_destroy_direction_stores_the_face_after_the_event() {
+    let _serial = support::serial();
+    let player = support::player("Facer");
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    let pos = player
+        .get_entity()
+        .block_pos
+        .load()
+        .offset(Vector3::new(1, -1, 1));
+    stone_at(pos);
+    let seen = log();
+    let clicks = seen.clone();
+    let watched = player.clone();
+    on::<PlayerInteractEvent, _>(move |event| {
+        if named(&event.player, "Facer") && event.action == InteractAction::LeftClickBlock {
+            push(
+                &clicks,
+                format!("stored {}", watched.mining_face.load(Ordering::Relaxed)),
+            );
+        }
+    });
+
+    java_client(&player).handle_player_action(
+        &player,
+        &dig(Status::ChangeDestroyDirection, pos, 1),
+        support::server(),
+    );
+
+    assert_eq!(entries(&seen), ["stored 0"]);
+    assert_eq!(player.mining_face.load(Ordering::Relaxed), 1);
 }
 
 /// A right click of the main hand on the top face of `pos`, at the middle of the face.
