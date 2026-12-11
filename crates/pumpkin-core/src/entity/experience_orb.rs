@@ -1,8 +1,10 @@
 use core::f32;
 use std::sync::{
     Arc,
-    atomic::{AtomicI32, AtomicU32, Ordering},
+    atomic::{AtomicI32, Ordering},
 };
+
+use rand::RngExt as _;
 
 use pumpkin_data::{damage::DamageType, entity::EntityType};
 use pumpkin_nbt::compound::NbtCompound;
@@ -24,15 +26,30 @@ use super::{Entity, EntityBase, living::LivingEntity, player::Player, weak_slot:
 
 pub struct ExperienceOrbEntity {
     entity: Entity,
-    amount: u32,
+    /// Vanilla `ExperienceOrb.DATA_VALUE`, NBT `Value` as a short.
+    value: AtomicI32,
     health: AtomicI32,
-    orb_age: AtomicU32,
+    /// Vanilla `ExperienceOrb.age`, NBT `Age` as a short.
+    orb_age: AtomicI32,
+    /// Vanilla `ExperienceOrb.count`, NBT `Count`: the awards of `value` that the orb still holds.
+    /// It is 0 once the orb merged into another orb or a player took the last award, so a
+    /// concurrent merge never adds to an orb that is gone.
+    count: AtomicI32,
     following_player: WeakSlot<Player>,
 }
 
 impl ExperienceOrbEntity {
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
+    const DEFAULT_COUNT: i32 = 1;
+    /// Vanilla `ExperienceOrb.LIFETIME`.
+    const LIFETIME: i32 = 6000;
+    /// Vanilla `ExperienceOrb.ENTITY_SCAN_PERIOD`.
+    const ENTITY_SCAN_PERIOD: i32 = 20;
+    /// Vanilla `ExperienceOrb.ORB_GROUPS_PER_AREA`.
+    const ORB_GROUPS_PER_AREA: i32 = 40;
+    /// Vanilla `ExperienceOrb.ORB_MERGE_DISTANCE`.
+    const ORB_MERGE_DISTANCE: f64 = 0.5;
     /// The scan distance that `ExperienceOrb.followNearbyPlayer` gives `XpOrbTargetingEvent`.
     const FOLLOW_SCAN_DISTANCE: f64 = 8.0;
 
@@ -40,11 +57,27 @@ impl ExperienceOrbEntity {
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self {
             entity,
-            amount,
+            value: AtomicI32::new(i32::try_from(amount).unwrap_or(i32::MAX)),
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
-            orb_age: AtomicU32::new(0),
+            orb_age: AtomicI32::new(0),
+            count: AtomicI32::new(Self::DEFAULT_COUNT),
             following_player: WeakSlot::new(),
         }
+    }
+
+    /// Vanilla `ExperienceOrb.getValue`.
+    pub fn value(&self) -> i32 {
+        self.value.load(Ordering::Relaxed)
+    }
+
+    /// Vanilla `ExperienceOrb.count`.
+    pub fn count(&self) -> i32 {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    /// Vanilla `ExperienceOrb.age`.
+    pub fn age(&self) -> i32 {
+        self.orb_age.load(Ordering::Relaxed)
     }
 
     pub fn spawn(world: &Arc<World>, position: Vector3<f64>, amount: u32) {
@@ -112,6 +145,8 @@ impl ExperienceOrbEntity {
         }
     }
 
+    /// Vanilla `ExperienceOrb.awardWithDirection`: splits `amount` into orbs of the vanilla sizes,
+    /// and adds each one to an orb nearby when one can take it.
     pub fn spawn_with_direction(
         world: &Arc<World>,
         position: Vector3<f64>,
@@ -122,9 +157,106 @@ impl ExperienceOrbEntity {
         while amount > 0 {
             let i = Self::round_to_orb_size(amount);
             amount -= i;
-            let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
-            world.spawn_entity(orb);
+            let value = i32::try_from(i).unwrap_or(i32::MAX);
+            if !Self::try_merge_to_existing(world, position, value) {
+                let orb = Arc::new(Self::new_with_direction(world, position, direction, i));
+                world.spawn_entity(orb);
+            }
         }
+    }
+
+    /// Vanilla `ExperienceOrb.tryMergeToExisting`: the first orb of the area that matches the
+    /// random group and the value takes one more award, and its age restarts.
+    fn try_merge_to_existing(world: &World, position: Vector3<f64>, value: i32) -> bool {
+        let half = 0.5;
+        let area = BoundingBox::new(
+            position.sub_raw(half, half, half),
+            position.add_raw(half, half, half),
+        );
+        let id = rand::rng().random_range(0..Self::ORB_GROUPS_PER_AREA);
+        for other in world.get_entities_of_type_at_box(&area, Self::is_orb_type) {
+            if let Some(orb) = Self::of(&other)
+                && Self::can_merge_with(orb, id, value)
+                && orb.add_award()
+            {
+                orb.orb_age.store(0, Ordering::Relaxed);
+                return true;
+            }
+        }
+        false
+    }
+
+    const fn is_orb_type(entity_type: &'static EntityType) -> bool {
+        entity_type.id == EntityType::EXPERIENCE_ORB.id
+    }
+
+    fn of(entity: &Arc<dyn EntityBase>) -> Option<&Self> {
+        entity.cast_any().downcast_ref::<Self>()
+    }
+
+    /// Vanilla `ExperienceOrb.canMerge(orb, id, value)`: an orb merges only with an orb of the
+    /// same value whose entity id is in the same one of the 40 groups.
+    fn can_merge_with(orb: &Self, id: i32, value: i32) -> bool {
+        !orb.entity.is_removed()
+            && orb.entity.entity_id.wrapping_sub(id) % Self::ORB_GROUPS_PER_AREA == 0
+            && orb.value() == value
+    }
+
+    /// Vanilla `ExperienceOrb.canMerge(orb)`.
+    fn can_merge(&self, orb: &Self) -> bool {
+        !std::ptr::eq(self, orb) && Self::can_merge_with(orb, self.entity.entity_id, self.value())
+    }
+
+    /// Vanilla `ExperienceOrb.scanForMerges`.
+    fn scan_for_merges(&self) {
+        let area = self.entity.bounding_box.load().expand(
+            Self::ORB_MERGE_DISTANCE,
+            Self::ORB_MERGE_DISTANCE,
+            Self::ORB_MERGE_DISTANCE,
+        );
+        let world = self.entity.world.load();
+        let orbs: Vec<_> = world
+            .get_entities_of_type_at_box(&area, Self::is_orb_type)
+            .into_iter()
+            .filter(|other| Self::of(other).is_some_and(|orb| self.can_merge(orb)))
+            .collect();
+        for other in &orbs {
+            if let Some(orb) = Self::of(other) {
+                self.merge(orb);
+            }
+        }
+    }
+
+    /// Vanilla `ExperienceOrb.merge`.
+    fn merge(&self, orb: &Self) {
+        let taken = orb.count.swap(0, Ordering::AcqRel);
+        if taken <= 0 {
+            return;
+        }
+        self.count.fetch_add(taken, Ordering::AcqRel);
+        self.orb_age
+            .fetch_min(orb.orb_age.load(Ordering::Relaxed), Ordering::Relaxed);
+        orb.entity.remove();
+    }
+
+    /// Vanilla `orb.count++`. Fails when the orb has no award left.
+    fn add_award(&self) -> bool {
+        self.count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count > 0).then(|| count.saturating_add(1))
+            })
+            .is_ok()
+    }
+
+    /// Vanilla `this.count--`: takes one award and returns the awards that are left, or `None`
+    /// when the orb has none.
+    fn take_award(&self) -> Option<i32> {
+        self.count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count > 0).then(|| count - 1)
+            })
+            .ok()
+            .map(|before| before - 1)
     }
 
     /// Vanilla `ExperienceOrb.followNearbyPlayer`
@@ -264,7 +396,7 @@ impl EntityBase for ExperienceOrbEntity {
                 velocity.x.hypot(velocity.z) + fluid_push,
                 velocity.y.abs() + self.get_gravity() + SURFACE_UPWARD_ACCELERATION + fluid_push,
             ),
-            entities: 0.0,
+            entities: Self::ORB_MERGE_DISTANCE,
             players: 0.0,
             block_reads: 1.0,
             route: None,
@@ -278,12 +410,28 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Age", self.orb_age.load(Ordering::Relaxed) as i16);
+        nbt.put_short("Value", self.value() as i16);
+        nbt.put_int("Count", self.count());
     }
 
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.health.store(
             nbt.get_short("Health")
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
+            Ordering::Relaxed,
+        );
+        self.orb_age
+            .store(nbt.get_short("Age").map_or(0, i32::from), Ordering::Relaxed);
+        self.value.store(
+            nbt.get_short("Value").map_or(0, i32::from),
+            Ordering::Relaxed,
+        );
+        // `ExtraCodecs.POSITIVE_INT`: a count below 1 reads as the default.
+        self.count.store(
+            nbt.get_int("Count")
+                .filter(|count| *count > 0)
+                .unwrap_or(Self::DEFAULT_COUNT),
             Ordering::Relaxed,
         );
     }
@@ -309,6 +457,9 @@ impl EntityBase for ExperienceOrbEntity {
         }
 
         entity.velocity.store(velo);
+        if entity.tick_count.load(Ordering::Relaxed) % Self::ENTITY_SCAN_PERIOD == 1 {
+            self.scan_for_merges();
+        }
         self.follow_nearby_player();
         let velo = entity.velocity.load();
 
@@ -329,8 +480,8 @@ impl EntityBase for ExperienceOrbEntity {
         }
         entity.velocity.store(velocity);
 
-        let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
-        if age >= 6000 {
+        let age = self.orb_age.fetch_add(1, Ordering::Relaxed) + 1;
+        if age >= Self::LIFETIME {
             entity.remove();
         }
     }
@@ -403,7 +554,7 @@ impl EntityBase for ExperienceOrbEntity {
             && crate::plugin::player_events::pickup_xp_cancelled(
                 player,
                 self.entity.entity_id,
-                self.amount,
+                u32::try_from(self.value()).unwrap_or_default(),
             )
         {
             return;
@@ -418,12 +569,17 @@ impl EntityBase for ExperienceOrbEntity {
             false
         };
         if can_pickup {
+            // Vanilla `ExperienceOrb.playerTouch` awards `value` once and takes one off `count`.
+            let Some(left) = self.take_award() else {
+                return;
+            };
             player.living_entity.pickup(&self.entity, 1);
-            self.entity.remove();
-            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
-            let remaining = player.apply_mending_from_xp(amount);
+            let remaining = player.apply_mending_from_xp(self.value());
             if remaining > 0 {
                 player.add_experience_points(remaining);
+            }
+            if left == 0 {
+                self.entity.remove();
             }
         }
     }
