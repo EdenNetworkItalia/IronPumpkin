@@ -1103,7 +1103,7 @@ fn log_chunk_events(chunk: Vector2<i32>) -> Log {
     let loaded = seen.clone();
     on::<ChunkLoad, _>(move |event| {
         if event.chunk.x == chunk.x && event.chunk.z == chunk.y {
-            push(&loaded, "load");
+            push(&loaded, format!("load new={}", event.is_new_chunk));
         }
     });
     let unloaded = seen.clone();
@@ -1150,7 +1150,8 @@ fn update_chunks_until(seen: &Log, expected: &[&str]) {
 }
 
 /// `ChunkEvent.Load` (`ChunkLoad`) and `ChunkEvent.Unload` (`ChunkUnloadEvent`) fire in the world
-/// tick after a chunk joined or left the loaded chunks of the world.
+/// tick after a chunk joined or left the loaded chunks of the world. `isNewChunk` is `true` for
+/// the load that generated the chunk, and `false` for the next load.
 #[test]
 fn one_event_per_fire_site_chunk_load_and_unload_events() {
     let _serial = support::serial();
@@ -1159,27 +1160,41 @@ fn one_event_per_fire_site_chunk_load_and_unload_events() {
     let seen = log_chunk_events(chunk);
 
     load(spot(64));
-    update_chunks_until(&seen, &["load"]);
+    update_chunks_until(&seen, &["load new=true"]);
 
     unload(chunk);
-    update_chunks_until(&seen, &["load", "unload"]);
+    update_chunks_until(&seen, &["load new=true", "unload"]);
+
+    load(spot(64));
+    update_chunks_until(&seen, &["load new=true", "unload", "load new=false"]);
+
+    unload(chunk);
+    update_chunks_until(
+        &seen,
+        &["load new=true", "unload", "load new=false", "unload"],
+    );
 }
 
-/// A chunk that loads and unloads again between two world ticks fires neither `ChunkLoad` nor
-/// `ChunkUnloadEvent`.
+/// A chunk that the generation made full and that unloads before the next world tick fires its
+/// `ChunkLoad` with `isNewChunk` and its `ChunkUnloadEvent`, as `NeoForge` fires the load at
+/// once: each generated chunk reports `isNewChunk` once. A chunk read from disk that loads and
+/// unloads again between two world ticks fires neither event.
 #[test]
-fn a_chunk_loaded_and_unloaded_within_one_tick_fires_no_chunk_event() {
+fn a_chunk_loaded_and_unloaded_within_one_tick_fires_both_events_only_when_new() {
     let _serial = support::serial();
     let chunk = spot(32).chunk_position();
     let seen = log_chunk_events(chunk);
 
     load(spot(32));
     unload(chunk);
+    update_chunks_until(&seen, &["load new=true", "unload"]);
+
+    load(spot(32));
+    unload(chunk);
     // The scheduler queues the unload right after it removes the chunk.
     std::thread::sleep(Duration::from_millis(100));
     support::world().update_active_chunks();
-
-    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
+    assert_eq!(entries(&seen), ["load new=true", "unload"]);
 }
 
 /// Two water sources around a flowing water at `pos`, on a stone floor.

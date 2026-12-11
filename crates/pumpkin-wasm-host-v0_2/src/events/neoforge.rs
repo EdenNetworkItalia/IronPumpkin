@@ -16,11 +16,12 @@ use pumpkin_core::plugin::{
     api::events::results::{InteractionResult, TriState},
     inventory::potion_brew_post::PotionBrewEventPost,
     level::{
-        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
-        CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
-        LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
-        PlayerTickEventPost, PlayerTickEventPre,
+        BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
+        BlockEventFarmlandTrampleEvent, ChunkWatchEventUnWatch, CreateFluidSourceEvent,
+        CropGrowEventPost, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
+        ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        LevelEventCreateSpawnPosition, LevelEventPotentialSpawns, NoteBlockEventChange,
+        PistonEventPost, PistonMoveType, PlayerTickEventPost, PlayerTickEventPre,
     },
     player::{
         player_interact_event::LeftClickBlockAction,
@@ -43,10 +44,11 @@ use crate::{
     mob::to_wit_block_direction,
     pumpkin::plugin::neoforge_events::{
         BlockEventBlockToolModificationEventData, BlockEventEntityPlaceEventData,
-        ChunkWatchEventUnWatchData, CreateFluidSourceEventData, CropGrowEventPostData,
-        EntityTickEventPostData, EntityTickEventPreData, ExplosionEventDetonateData,
-        ExplosionEventStartData, ExplosionKnockbackEventData, GameRuleChangedEventData,
-        InteractionResult as WitInteractionResult, LeftClickBlockAction as WitLeftClickBlockAction,
+        BlockEventFarmlandTrampleEventData, ChunkWatchEventUnWatchData, CreateFluidSourceEventData,
+        CropGrowEventPostData, EntityTickEventPostData, EntityTickEventPreData,
+        ExplosionEventDetonateData, ExplosionEventStartData, ExplosionKnockbackEventData,
+        GameRuleChangedEventData, InteractionResult as WitInteractionResult,
+        LeftClickBlockAction as WitLeftClickBlockAction, LevelEventCreateSpawnPositionData,
         LevelEventPotentialSpawnsData, LevelTickEventPostData, LevelTickEventPreData,
         MobCategory as WitMobCategory, NoteBlockEventChangeData, PistonEventPostData,
         PistonMoveType as WitPistonMoveType, PlayerTickEventPostData, PlayerTickEventPreData,
@@ -369,6 +371,64 @@ impl ToFromWasmEvent for CropGrowEventPost {
 
     fn from_wasm_event(_data: CropGrowEventPostData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct CropGrowEventPost from WASM")
+    }
+}
+
+impl ToFromWasmEvent for BlockEventFarmlandTrampleEvent {
+    type Wit = BlockEventFarmlandTrampleEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> BlockEventFarmlandTrampleEventData {
+        BlockEventFarmlandTrampleEventData {
+            entity: add(state, self.entity.clone()),
+            target_world: add(state, self.world.clone()),
+            block_pos: to_wasm_block_position(self.pos),
+            state_id: self.state.id.as_u16(),
+            fall_distance: self.fall_distance,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(
+        &mut self,
+        data: BlockEventFarmlandTrampleEventData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(
+        _data: BlockEventFarmlandTrampleEventData,
+        _state: &mut PluginHostState,
+    ) -> Self {
+        panic!("Cannot construct BlockEventFarmlandTrampleEvent from WASM")
+    }
+}
+
+impl ToFromWasmEvent for LevelEventCreateSpawnPosition {
+    type Wit = LevelEventCreateSpawnPositionData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> LevelEventCreateSpawnPositionData {
+        LevelEventCreateSpawnPositionData {
+            target_world: add(state, self.world.clone()),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(
+        &mut self,
+        data: LevelEventCreateSpawnPositionData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(
+        _data: LevelEventCreateSpawnPositionData,
+        _state: &mut PluginHostState,
+    ) -> Self {
+        panic!("Cannot construct LevelEventCreateSpawnPosition from WASM")
     }
 }
 
@@ -771,6 +831,11 @@ neoforge_cleanup!(BlockEventBlockToolModificationEventData {
     held_item
 });
 neoforge_cleanup!(CropGrowEventPostData { target_world });
+neoforge_cleanup!(BlockEventFarmlandTrampleEventData {
+    entity,
+    target_world
+});
+neoforge_cleanup!(LevelEventCreateSpawnPositionData { target_world });
 neoforge_cleanup!(CreateFluidSourceEventData { target_world });
 neoforge_cleanup!(NoteBlockEventChangeData { target_world });
 neoforge_cleanup!(PistonEventPostData { target_world });

@@ -719,11 +719,9 @@ impl World {
         let collect_changes = crate::plugin::level_events::listens_to_chunk_changes(self);
         let mut changes = Vec::new();
         for change in self.level.loaded_chunk_changes() {
-            if collect_changes {
-                changes.push(change);
-            }
-            match change {
-                pumpkin_world::level::LoadedChunkChange::Loaded(pos) => {
+            match &change {
+                pumpkin_world::level::LoadedChunkChange::Loaded(pos, _) => {
+                    let pos = *pos;
                     loaded_for_poi.insert(pos);
                     if block_ticking_chunks.contains(&pos)
                         && self.level.is_chunk_loaded(&pos)
@@ -733,10 +731,14 @@ impl World {
                     }
                 }
                 pumpkin_world::level::LoadedChunkChange::Unloaded(pos) => {
+                    let pos = *pos;
                     if !self.level.is_chunk_loaded(&pos) {
                         tracker.loaded_block_ticking_chunks.remove(&pos);
                     }
                 }
+            }
+            if collect_changes {
+                changes.push(change);
             }
         }
         let mut pending_migrations = FxHashSet::default();
