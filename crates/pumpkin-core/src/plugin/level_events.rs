@@ -42,6 +42,7 @@ use crate::plugin::player_events;
 use crate::server::Server;
 use crate::world::explosion::Blocks;
 use crate::world::{BlockSnapshot, World};
+use pumpkin_world::world::BlockFlags;
 
 /// Fires `BlockBreakEvent` before the break of `state` at `pos`. Returns `None` when a handler
 /// cancelled it, else whether the block drops items and the experience to drop. The experience
@@ -144,6 +145,30 @@ pub fn player_place_one(
             )
         })
         .is_some_and(|event| event.cancelled)
+}
+
+/// Ends the capture of an item use, as the end of `CommonHooks.onPlaceItemIntoWorld` does: fires
+/// the placement event for the `snapshots`, then runs what the capture held back, or, when a
+/// handler cancelled, restores the blocks in reverse order. Returns `false` for a cancel: the
+/// caller then restores the stack and the slot of the item.
+pub fn finish_item_use_capture(
+    world: &Arc<World>,
+    player: &Arc<Player>,
+    face: BlockDirection,
+    snapshots: &[BlockSnapshot],
+) -> bool {
+    if item_use_place(world, player, face, snapshots) {
+        world.apply_captured_block_updates(snapshots);
+        return true;
+    }
+    for snapshot in snapshots.iter().rev() {
+        world.set_block_state(
+            &snapshot.pos,
+            snapshot.state,
+            snapshot.flags | BlockFlags::NOTIFY_LISTENERS,
+        );
+    }
+    false
 }
 
 /// Fires the placement event of `CommonHooks.onPlaceItemIntoWorld` for the blocks that the use

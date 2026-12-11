@@ -1251,6 +1251,19 @@ impl BlockRegistry {
         }
     }
 
+    /// Creates the block entity of the state at `position` when it has none. It is part of the
+    /// chunk write in vanilla, before `onPlace`.
+    pub fn create_missing_block_entity(&self, world: &Arc<World>, position: &BlockPos) {
+        let state = world.get_block_state(position);
+        if state.has_block_entity()
+            && world.get_block_entity(position).is_none()
+            && let Some(entity) =
+                crate::block::entities::create_block_entity_for_state(state.id, *position)
+        {
+            world.add_block_entity(entity);
+        }
+    }
+
     pub fn on_placed(
         &self,
         world: &Arc<World>,
@@ -1260,14 +1273,7 @@ impl BlockRegistry {
         old_state_id: BlockStateId,
         notify: bool,
     ) {
-        let state = world.get_block_state(position);
-        if state.has_block_entity()
-            && world.get_block_entity(position).is_none()
-            && let Some(entity) =
-                crate::block::entities::create_block_entity_for_state(state.id, *position)
-        {
-            world.add_block_entity(entity);
-        }
+        self.create_missing_block_entity(world, position);
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {

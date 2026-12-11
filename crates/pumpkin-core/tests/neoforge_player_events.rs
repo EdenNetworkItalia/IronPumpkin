@@ -2168,3 +2168,120 @@ fn handler_on_a_parent_player_container_event() {
         ["InventoryOpenEvent", "InventoryCloseEvent"]
     );
 }
+
+/// Builds an empty nether portal frame of obsidian in the x/y plane, with its bottom left
+/// corner at `corner`. Returns the bottom block of obsidian under the left interior column.
+fn portal_frame(corner: BlockPos) -> BlockPos {
+    for dx in 0..4 {
+        for dy in 0..5 {
+            let at = corner.offset(Vector3::new(dx, dy, 0));
+            let frame = dx == 0 || dx == 3 || dy == 0 || dy == 4;
+            block_at(at, if frame { &Block::OBSIDIAN } else { &Block::AIR });
+        }
+    }
+    corner.offset(Vector3::new(1, 0, 0))
+}
+
+/// `NeoForge` defers `onPlace` while it captures the snapshots of an item use, so the fire that
+/// lights a portal is the only captured block: one `EntityPlaceEvent` for the fire.
+#[test]
+fn flint_and_steel_in_a_portal_frame_posts_one_place_event_for_the_fire() {
+    let _serial = support::serial();
+    let target = portal_frame(use_spot(11));
+    let player = item_user(
+        "PortalLighter",
+        ItemStack::new(1, &Item::FLINT_AND_STEEL),
+        target,
+    );
+    let seen = log_place_events("PortalLighter", false);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place fire air obsidian {}", target.up())]
+    );
+}
+
+/// A cancelled portal lighting leaves no fire and no portal block in the frame.
+#[test]
+fn a_cancelled_portal_lighting_restores_the_frame() {
+    let _serial = support::serial();
+    let target = portal_frame(use_spot(12));
+    let player = item_user(
+        "PortalCanceller",
+        ItemStack::new(1, &Item::FLINT_AND_STEEL),
+        target,
+    );
+    let seen = log_place_events("PortalCanceller", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert!(!entries(&seen).is_empty());
+    for dx in 1..3 {
+        for dy in 1..4 {
+            let at = use_spot(12).offset(Vector3::new(dx, dy, 0));
+            assert_eq!(support::world().get_block(&at), &Block::AIR, "{at}");
+        }
+    }
+}
+
+/// A cancelled honeycomb use on a copper chest restores the chest with its contents.
+#[test]
+fn a_cancelled_wax_keeps_the_chest_contents() {
+    let _serial = support::serial();
+    let target = use_spot(13);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::COPPER_CHEST);
+    let world = support::world();
+    let inventory = world
+        .get_block_entity(&target)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    inventory.set_stack(0, ItemStack::new(5, &Item::DIAMOND));
+    let player = item_user("WaxCanceller", ItemStack::new(4, &Item::HONEYCOMB), target);
+    // A chest opens on a plain right click: the wax needs a sneak, as vanilla.
+    player.get_entity().set_sneaking(true);
+    let seen = log_place_events("WaxCanceller", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
+    assert_eq!(world.get_block(&target), &Block::COPPER_CHEST);
+    let inventory = world
+        .get_block_entity(&target)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    assert_eq!(inventory.get_stack(0).item_count, 5);
+    assert_eq!(player.inventory().held_item().item_count, 4);
+}
+
+/// A cancelled item use re-sends the slot of the hand, as `onPlaceItemIntoWorld` does.
+#[test]
+fn a_cancelled_item_use_resyncs_the_slot_of_the_hand() {
+    let _serial = support::serial();
+    let target = use_spot(14);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let (player, peer) = support::player_with_peer("AxeResyncer", NegotiatedState::default());
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::IRON_AXE));
+    player.living_entity.entity.set_pos(Vector3::new(
+        f64::from(target.0.x) - 2.5,
+        f64::from(target.0.y),
+        f64::from(target.0.z) + 0.5,
+    ));
+    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let seen = log_place_events("AxeResyncer", true);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(entries(&seen).len(), 1);
+    assert_eq!(slot_updates_until_ack(&player, &mut peer), [0]);
+}
