@@ -30,7 +30,7 @@ use crate::plugin::api::events::{
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
         CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
         LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
         PlayerTickEventPost, PlayerTickEventPre,
     },
@@ -354,6 +354,24 @@ pub fn game_rule_changed(
     server
         .plugin_manager
         .fire_blocking_with(server, || GameRuleChangedEvent::new(rule.clone(), value()));
+}
+
+/// Fires `ExplosionEventStart` and returns whether a handler cancelled the explosion.
+pub fn explosion_start(
+    world: &Arc<World>,
+    center: Vector3<f64>,
+    power: f32,
+    source_entity_id: i32,
+) -> bool {
+    let Some(server) = world.server.upgrade() else {
+        return false;
+    };
+    server
+        .plugin_manager
+        .fire_blocking_with(&server, || {
+            ExplosionEventStart::new(world.clone(), center, power, source_entity_id)
+        })
+        .is_some_and(|event| event.cancelled)
 }
 
 /// Fires `ExplosionEventDetonate` and keeps the blocks and the entities that the last handler

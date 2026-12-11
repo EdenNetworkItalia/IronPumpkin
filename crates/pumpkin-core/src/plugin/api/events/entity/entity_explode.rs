@@ -6,12 +6,6 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use crate::world::World;
 
 /// An event that occurs when an entity explodes.
-///
-/// `NeoForge`: `net.neoforged.neoforge.event.level.ExplosionEvent.Start`, fired in
-/// `World::run_explosion` before the explosion finds its blocks and entities. A cancel stops the
-/// explosion. `affected_blocks` is empty then.
-///
-/// Pumpkin fires it a second time with the blocks of the explosion, before it destroys them.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityExplodeEvent {

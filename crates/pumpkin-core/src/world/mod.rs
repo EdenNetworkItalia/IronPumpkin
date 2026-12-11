@@ -5139,22 +5139,14 @@ impl World {
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
         let position = explosion.center();
         let power = explosion.power();
-        if let Some(server) = self.server.upgrade()
-            && server
-                .plugin_manager
-                .fire_blocking_with(&server, || {
-                    crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
-                        self.clone(),
-                        explosion
-                            .source()
-                            .map_or(0, |source| source.get_entity().entity_id),
-                        position,
-                        power,
-                        Vec::new(),
-                    )
-                })
-                .is_some_and(|event| event.cancelled)
-        {
+        if crate::plugin::level_events::explosion_start(
+            self,
+            position,
+            power,
+            explosion
+                .source()
+                .map_or(0, |source| source.get_entity().entity_id),
+        ) {
             return;
         }
         let Some(block_count) = explosion.explode_inner(self) else {

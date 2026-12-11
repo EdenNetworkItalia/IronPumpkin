@@ -155,7 +155,7 @@ How to read it:
 | `PlayerXpEvent.PickupXp` | 6 | event class | `pumpkin_core::plugin::player::PlayerXpEventPickupXp` | supported |
 | `BlockEvent.NeighborNotifyEvent` | 6 | event class | `event-bus.event::block-event-neighbor-notify-event` | supported |
 | `ChunkWatchEvent.Sent` | 6 | event class | `event-bus.event::chunk-watch-event-sent` | supported |
-| `ExplosionEvent.Start` | 6 | event class | `pumpkin_core::plugin::entity::EntityExplodeEvent` | supported |
+| `ExplosionEvent.Start` | 6 | event class | `pumpkin_core::plugin::level::ExplosionEventStart` | supported |
 | `ModConfigEvent.Unloading` | 6 | event class | `NativeMod::config_unloading` | supported |
 | `PermissionGatherEvent` | 6 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PermissionGatherEvent.Nodes` | 6 | event class | `event-bus.event::permission-gather-event-nodes` | supported |

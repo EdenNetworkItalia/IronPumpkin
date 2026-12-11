@@ -711,6 +711,7 @@ pub fn event_type_to_name(event_type: EventType) -> &'static str {
         EventType::EnchantedBlockLoot => pumpkin_core::plugin::enchantment::EnchantedBlockLootEvent::get_name_static(),
         EventType::EnchantedEntityLoot => pumpkin_core::plugin::enchantment::EnchantedEntityLootEvent::get_name_static(),
         EventType::PlayerBrewedPotion => pumpkin_core::plugin::inventory::PlayerBrewedPotionEvent::get_name_static(),
+        EventType::ExplosionEventStart => pumpkin_core::plugin::level::ExplosionEventStart::get_name_static(),
     }
 }
 

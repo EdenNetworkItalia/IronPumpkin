@@ -56,7 +56,6 @@ use pumpkin_core::{
             entity_damage_by_block::EntityDamageByBlockEvent,
             entity_damage_by_entity::EntityDamageByEntityEvent,
             entity_death::{EntityDeathEvent, PlayerDeathEvent},
-            entity_explode::EntityExplodeEvent,
             entity_potion_effect::EntityPotionEffectEvent,
             entity_regain_health::EntityRegainHealthEvent,
             entity_spawn::EntitySpawnEvent,
@@ -64,7 +63,7 @@ use pumpkin_core::{
         },
         level::{
             BlockEventEntityPlaceEvent, EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent,
-            ExplosionEventDetonate, ExplosionKnockbackEvent,
+            ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent,
         },
         living::{
             LivingDamageEventPost, LivingDamageEventPre, LivingEntityUseItemEventStart,
@@ -301,7 +300,7 @@ impl NativeMod for DispatchMod {
             CreatureSpawnEvent => |e| (None, Some(&mut e.cancelled)),
             ItemSpawnEvent => |e| (None, Some(&mut e.cancelled)),
             LightningStrikeEvent => |e| (None, Some(&mut e.cancelled)),
-            EntityExplodeEvent => |e| (Some(&mut e.yield_rate), Some(&mut e.cancelled)),
+            ExplosionEventStart => |e| (None, Some(&mut e.cancelled)),
             ExplosionEventDetonate => |e| (Some(&mut e.affected_blocks), None),
             ExplosionKnockbackEvent => |e| (Some(&mut e.knockback), None),
             EntityInvulnerabilityCheckEvent => |e| (Some(&mut e.invulnerable), None),
@@ -1066,27 +1065,22 @@ fn explode(pos: BlockPos) -> bool {
     state_at(pos) == Block::DIRT.default_state.id
 }
 
-/// The table row `World::explode`: `EntityExplodeEvent` (`ExplosionEvent.Start`). The fire site
-/// reads only the cancel flag; the chain changes `yield_rate` to show the order.
+/// The table row `World::explode`: `ExplosionEventStart` (`ExplosionEvent.Start`). Its only
+/// settable field is the cancel flag.
 #[test]
-fn entity_explode_event_of_explode() {
+fn explosion_event_start_of_explode() {
     let _serial = setup();
     let pos = spot(8);
 
-    assert!(!chain(
-        "EntityExplodeEvent",
-        ["1.5", "2.5", "3.5"],
-        true,
-        || explode(pos)
-    ));
+    assert!(!cancel_chain("ExplosionEventStart", || explode(pos)));
     next_run();
     assert!(
-        wasm_cancels("EntityExplodeEvent", || explode(pos)),
+        wasm_cancels("ExplosionEventStart", || explode(pos)),
         "the dirt stays"
     );
     next_run();
     assert!(
-        native_cancels("EntityExplodeEvent", || explode(pos)),
+        native_cancels("ExplosionEventStart", || explode(pos)),
         "the dirt stays"
     );
 }

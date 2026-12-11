@@ -1029,4 +1029,15 @@ interface neoforge-events {
         player: player,
         stack: item-stack,
     }
+
+    /// NeoForge `ExplosionEvent.Start`: an explosion is about to start, before it finds its
+    /// blocks and entities. `source-entity-id` is 0 without a source entity. A cancel stops the
+    /// explosion.
+    record explosion-event-start-data {
+        target-world: %world,
+        center: position,
+        power: f32,
+        source-entity-id: s32,
+        cancelled: bool,
+    }
 }

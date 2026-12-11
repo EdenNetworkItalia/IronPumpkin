@@ -18,7 +18,7 @@ use pumpkin_core::plugin::{
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
         CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
         LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
         PlayerTickEventPost, PlayerTickEventPre,
     },
@@ -45,7 +45,7 @@ use crate::{
         BlockEventBlockToolModificationEventData, BlockEventEntityPlaceEventData,
         ChunkWatchEventUnWatchData, CreateFluidSourceEventData, CropGrowEventPostData,
         EntityTickEventPostData, EntityTickEventPreData, ExplosionEventDetonateData,
-        ExplosionKnockbackEventData, GameRuleChangedEventData,
+        ExplosionEventStartData, ExplosionKnockbackEventData, GameRuleChangedEventData,
         InteractionResult as WitInteractionResult, LeftClickBlockAction as WitLeftClickBlockAction,
         LevelEventPotentialSpawnsData, LevelTickEventPostData, LevelTickEventPreData,
         MobCategory as WitMobCategory, NoteBlockEventChangeData, PistonEventPostData,
@@ -485,6 +485,29 @@ impl ToFromWasmEvent for ExplosionEventDetonate {
     }
 }
 
+impl ToFromWasmEvent for ExplosionEventStart {
+    type Wit = ExplosionEventStartData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> ExplosionEventStartData {
+        ExplosionEventStartData {
+            target_world: add(state, self.world.clone()),
+            center: to_wasm_position(self.center),
+            power: self.power,
+            source_entity_id: self.source_entity_id,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: ExplosionEventStartData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: ExplosionEventStartData, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct ExplosionEventStart from WASM")
+    }
+}
+
 impl ToFromWasmEvent for ExplosionKnockbackEvent {
     type Wit = ExplosionKnockbackEventData;
 
@@ -755,6 +778,7 @@ neoforge_cleanup!(ExplosionEventDetonateData {
     target_world,
     affected_entities
 });
+neoforge_cleanup!(ExplosionEventStartData { target_world });
 neoforge_cleanup!(ExplosionKnockbackEventData {
     target_world,
     entity

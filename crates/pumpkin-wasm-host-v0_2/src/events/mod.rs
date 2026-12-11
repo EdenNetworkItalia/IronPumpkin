@@ -2072,6 +2072,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         get_player_brewed_potion,
         set_player_brewed_potion
     );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::level::ExplosionEventStart,
+        get_explosion_event_start,
+        set_explosion_event_start
+    );
 }
 
 pub struct WasmPluginEventHandler {

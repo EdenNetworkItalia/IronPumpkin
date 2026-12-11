@@ -18,10 +18,9 @@ use pumpkin_core::{
     entity::r#type::from_type,
     plugin::{
         PluginManager,
-        entity::entity_explode::EntityExplodeEvent,
         level::{
-            ChunkWatchEventUnWatch, ExplosionEventDetonate, ExplosionKnockbackEvent,
-            GameRuleChangedEvent, LevelEventPotentialSpawns,
+            ChunkWatchEventUnWatch, ExplosionEventDetonate, ExplosionEventStart,
+            ExplosionKnockbackEvent, GameRuleChangedEvent, LevelEventPotentialSpawns,
         },
         world::chunk_load::ChunkLoad,
     },
@@ -54,23 +53,25 @@ const fn wit_pos(pos: BlockPos) -> WitBlockPos {
 fn a_plugin_receives_the_world_of_an_explosion_start_and_cancels_it() {
     let world = support::world();
     let center = Vector3::new(1.5, 70.0, 1.5);
-    let manager = plugin::<EntityExplodeEvent, _>(|data, state| {
+    let manager = plugin::<ExplosionEventStart, _>(|data, state| {
         assert!(Arc::ptr_eq(
             &resource(state, &data.target_world),
             &support::world()
         ));
-        assert_eq!(data.position, (1.5, 70.0, 1.5));
-        data.yield_rate = 0.5;
+        assert_eq!(data.center, (1.5, 70.0, 1.5));
+        assert!((data.power - 4.0).abs() < f32::EPSILON);
+        assert_eq!(data.source_entity_id, 7);
+        data.power = 1.0;
+        data.source_entity_id = 0;
         data.cancelled = true;
     });
 
-    let event = fire(
-        &manager,
-        EntityExplodeEvent::new(world, 0, center, 4.0, Vec::new()),
-    );
+    let event = fire(&manager, ExplosionEventStart::new(world, center, 4.0, 7));
 
     assert!(event.cancelled);
-    assert!((event.yield_rate - 0.5).abs() < f32::EPSILON);
+    // NeoForge has no setter for the explosion: only the cancel comes back.
+    assert!((event.power - 4.0).abs() < f32::EPSILON);
+    assert_eq!(event.source_entity_id, 7);
     assert!(Arc::ptr_eq(&event.world, &support::world()));
 }
 

@@ -19,7 +19,7 @@ use pumpkin_core::plugin::{
     level::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent, ChunkWatchEventUnWatch,
         CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost, EntityTickEventPre,
-        ExplosionEventDetonate, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
         LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PlayerTickEventPost,
         PlayerTickEventPre,
     },
@@ -147,7 +147,7 @@ fn assert_each_registers_its_own_event(name: &str, cases: &[(EventType, Listens)
 
 #[test]
 fn each_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 19] = [
+    let cases: [(EventType, Listens); 20] = [
         (EventType::UseItemOnBlock, listens::<UseItemOnBlockEvent>),
         (
             EventType::BlockEventEntityPlace,
@@ -170,6 +170,10 @@ fn each_event_type_registers_its_own_event() {
         (
             EventType::ExplosionEventDetonate,
             listens::<ExplosionEventDetonate>,
+        ),
+        (
+            EventType::ExplosionEventStart,
+            listens::<ExplosionEventStart>,
         ),
         (
             EventType::ExplosionKnockback,
