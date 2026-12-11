@@ -624,8 +624,9 @@ fn a_plugin_reads_the_old_state_of_a_clone() {
     );
     assert_eq!(wit.inventory.len(), 1);
     assert_eq!(wit.inventory[0].slot, 39);
+    let stack = resource(&state, &wit.inventory[0].item);
     assert_eq!(
-        resource(&state, &wit.inventory[0].item).item.id,
+        stack.try_lock().expect("the stack is unlocked").item.id,
         Item::IRON_HELMET.id
     );
 }

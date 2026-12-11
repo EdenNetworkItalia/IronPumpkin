@@ -770,11 +770,13 @@ fn typed<T: 'static>(value: &mut AttachmentValue, ty: AttachmentType<T>) -> &mut
     value
 }
 
-/// The value of `ty` that a death dropped from the old player of a
-/// [`PlayerEventClone`](pumpkin_core::plugin::api::events::player::PlayerEventClone), or `None`
-/// when the type was copied or had no value. `NeoForge` keeps the
-/// old player readable for the whole event, `getOriginal().getData(ty)`; here the new player
-/// holds the copies and the snapshot holds the rest.
+/// The value of `ty` that a death dropped from the old player, or `None` when the type was
+/// copied or had no value.
+///
+/// `NeoForge` keeps the old player of a `PlayerEvent.Clone` readable for the whole event,
+/// `getOriginal().getData(ty)`. Here the new player holds the copies, and the snapshot of the
+/// event holds the rest.
+#[must_use]
 pub fn dropped_data<T: Clone + Send + Sync + 'static>(
     snapshot: &pumpkin_core::plugin::api::events::player::player_clone::PlayerCloneSnapshot,
     ty: AttachmentType<T>,

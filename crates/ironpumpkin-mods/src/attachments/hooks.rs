@@ -199,7 +199,7 @@ impl AttachmentHooks for Hooks {
         };
         let cells = old.cells();
         let kept = |entry: &dyn ErasedType| !was_death || entry.copy_on_death();
-        let copies = types.copy_map(&cells, &AttachmentHolder::Entity(entity), &kept);
+        let copies = types.copy_map(&cells, &AttachmentHolder::Entity(entity), kept);
         store(&entity.attachments, copies);
         if !keep_dropped || !was_death {
             return Attachments::default();
