@@ -742,13 +742,8 @@ fn two_reads_of_one_entity_chunk_share_one_chunk() {
     });
 
     assert!(
-        Arc::ptr_eq(&first.0.upgrade().unwrap(), &second.0.upgrade().unwrap()),
+        Arc::ptr_eq(&first.upgrade().unwrap(), &second.upgrade().unwrap()),
         "two reads made two copies of one entity chunk"
-    );
-    assert_eq!(
-        u8::from(first.1) + u8::from(second.1),
-        1,
-        "not exactly one read is the first load"
     );
 }
 

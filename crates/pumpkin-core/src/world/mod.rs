@@ -5744,7 +5744,7 @@ impl World {
         let mut entity_receiver = self.level.receive_entity_chunks(loaded);
         let world = self.clone();
         self.level.spawn_task(async move {
-            while let Some((chunk_weak, _)) = entity_receiver.recv().await {
+            while let Some(chunk_weak) = entity_receiver.recv().await {
                 let Some(chunk) = chunk_weak.upgrade() else {
                     continue;
                 };
@@ -5793,7 +5793,7 @@ impl World {
                     }
                 };
 
-                let Some((chunk_weak, _)) = recv_result else {
+                let Some(chunk_weak) = recv_result else {
                     break;
                 };
 

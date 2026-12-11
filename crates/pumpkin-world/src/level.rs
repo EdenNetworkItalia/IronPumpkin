@@ -963,7 +963,7 @@ impl Level {
     pub fn receive_entity_chunks(
         self: &Arc<Self>,
         chunks: Vec<Vector2<i32>>,
-    ) -> Receiver<(Weak<ChunkEntityData>, bool)> {
+    ) -> Receiver<Weak<ChunkEntityData>> {
         let (sender, receiver) = mpsc::channel(64);
         let level = self.clone();
 
@@ -989,7 +989,7 @@ impl Level {
                             let sender = sender.clone();
                             level.spawn_task(async move {
                                 if let Ok(chunk) = rx.await {
-                                    let _ = sender.send((Arc::downgrade(&chunk), false)).await;
+                                    let _ = sender.send(Arc::downgrade(&chunk)).await;
                                 }
                             });
                             None
@@ -1012,7 +1012,7 @@ impl Level {
                     // Sent with no map guard held. The channel holds 64 chunks, and the receiver
                     // needs every one: a full chunk whose entity chunk is lost stays dormant.
                     if let Some(chunk) = cached {
-                        let _ = sender.send((chunk, false)).await;
+                        let _ = sender.send(chunk).await;
                     }
                 }
 
@@ -1038,7 +1038,7 @@ impl Level {
                                         let _ = waiter.send(chunk.clone());
                                     }
                                 }
-                                let _ = sender.send((Arc::downgrade(&chunk), true)).await;
+                                let _ = sender.send(Arc::downgrade(&chunk)).await;
                             }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
@@ -1063,8 +1063,7 @@ impl Level {
                                 let sender_clone = sender.clone();
                                 level.spawn_task(async move {
                                     if let Ok(chunk) = rx.await {
-                                        let _ =
-                                            sender_clone.send((Arc::downgrade(&chunk), true)).await;
+                                        let _ = sender_clone.send(Arc::downgrade(&chunk)).await;
                                     }
                                 });
                             }
