@@ -723,7 +723,14 @@ impl TrackedEntity {
         }
 
         if let Some(living) = self.entity.get_living_entity() {
-            if let Ok(equipment_guard) = living.entity_equipment.try_lock() {
+            // Vanilla `sendPairingData` always sends the equipment: wait for the lock of a tick
+            // instead of skipping the packet, and send with no lock held.
+            let equipment_guard = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            {
                 let mut equipment_list = Vec::new();
                 for (slot, item_stack) in &equipment_guard.equipment {
                     if !item_stack.is_empty() {

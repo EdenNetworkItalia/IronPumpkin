@@ -334,3 +334,36 @@ fn a_main_hand_write_through_the_slot_helpers_reaches_the_player_and_the_diff() 
     tick();
     assert_eq!(drain(&log), ["mainhand 1xiron_sword empty"]);
 }
+
+/// Vanilla `ServerEntity.sendPairingData` always sends the equipment of a living entity. The
+/// pairing takes the equipment lock instead of `try_lock`, so it does not skip the packet when
+/// the lock is not free. A lock that a panic poisoned is the deterministic case: `try_lock`
+/// reports it as unavailable for ever.
+#[test]
+fn a_viewer_that_pairs_while_the_equipment_is_unavailable_gets_the_equipment() {
+    let _serial = support::serial();
+    let entity = zombie(3000.5);
+    equip(&entity, &EquipmentSlot::HEAD, &Item::IRON_HELMET, 1);
+    // The diff takes the helmet before the viewer joins, so no tick sends it to the viewer.
+    tick(&entity);
+    let (viewer, peer) = support::player_with_peer("PairViewer", NegotiatedState::default());
+    let id = entity.get_entity().entity_id;
+    let tracked = support::world()
+        .entity_tracker
+        .get_tracked_entity(id)
+        .unwrap();
+    let poisoned = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let _guard = living(&entity).entity_equipment.lock().unwrap();
+                std::panic::resume_unwind(Box::new("poison the equipment lock"));
+            })
+            .join()
+    });
+    assert!(poisoned.is_err());
+
+    tracked.add_pairing(&viewer);
+
+    let (equipment, _) = read_equipment_packets(peer, id);
+    assert_eq!(equipment, [vec![EquipmentSlot::HEAD.discriminant()]]);
+}
