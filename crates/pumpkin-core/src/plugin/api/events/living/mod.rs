@@ -55,7 +55,8 @@ pub struct DamageReductions {
 /// absorption and the health take it. `container` is the damage container of `getContainer()`:
 /// a handler reads the reductions of the armor, the enchantments and the mob effects from it, and
 /// sets its post attack invulnerability ticks and its side effects. A function that a handler adds
-/// to it here runs for no reduction, because the reductions came before the event. The container
+/// to it here runs only for the absorption, because the reductions of the armor, the enchantments
+/// and the mob effects came before the event and the absorption comes after it. The container
 /// is the only holder of the damage: [`new_damage`](Self::new_damage) and
 /// [`set_new_damage`](Self::set_new_damage) read and write the damage of the container.
 #[derive(Event, Clone)]

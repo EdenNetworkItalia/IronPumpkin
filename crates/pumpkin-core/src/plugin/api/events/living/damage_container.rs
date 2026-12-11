@@ -131,7 +131,8 @@ impl DamageContainer {
     /// Adds `function` to the functions of `reduction`. The server runs the functions in the order
     /// of insertion on the vanilla reduction value, when it computes that reduction. A reduction
     /// that does not happen runs no function. Only a handler of the incoming event adds a function
-    /// early enough.
+    /// early enough for every reduction. A handler of `LivingDamageEvent.Pre` adds one for the
+    /// absorption only.
     pub fn add_modifier(
         &mut self,
         reduction: Reduction,

@@ -817,3 +817,25 @@ fn the_original_damage_of_the_events_is_never_not_a_number() {
 
     assert_eq!(post(&last).original_damage, f32::MAX);
 }
+
+/// `NeoForge` sets the absorption reduction after `onLivingDamagePre`, so a function that a Pre
+/// handler adds for it runs.
+#[test]
+fn an_absorption_function_added_in_the_pre_event_runs() {
+    let _serial = support::serial();
+    let zombie = spawn(&EntityType::ZOMBIE, 616.5);
+    let zombie_id = id(&zombie);
+    living(&zombie).set_absorption(4.0);
+    on::<LivingDamageEventPre, _>(move |event| {
+        if id(&event.entity) == zombie_id {
+            event
+                .container_mut()
+                .add_modifier(Reduction::Absorption, |_, _| 0.0);
+        }
+    });
+
+    hit(&zombie, 2.0, DamageType::MAGIC);
+
+    assert_eq!(living(&zombie).absorption.load(), 4.0);
+    assert_eq!(living(&zombie).health.load(), 18.0);
+}
