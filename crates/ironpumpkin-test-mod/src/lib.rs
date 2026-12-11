@@ -103,6 +103,12 @@ pub const COMMAND_PERMISSION: &str = "test-mod:command.testmod";
 pub const MENU_COMMAND: &str = "testmod_menu";
 /// The permission of [`MENU_COMMAND`].
 pub const MENU_COMMAND_PERMISSION: &str = "test-mod:command.testmod_menu";
+/// The command that spawns a [`SpawnDataEntity`] at the player.
+pub const SPAWN_COMMAND: &str = "testmod_spawn";
+/// The permission of [`SPAWN_COMMAND`].
+pub const SPAWN_COMMAND_PERMISSION: &str = "test-mod:command.testmod_spawn";
+/// The spawn data that a [`SpawnDataEntity`] writes, as `IEntityWithComplexSpawn#writeSpawnData`.
+pub const SPAWN_DATA: &[u8] = b"test-mod";
 /// The name of [`TestModService`].
 pub const SERVICE: &str = "test-mod:service";
 
@@ -342,6 +348,46 @@ fn spawn(entity: Entity) -> Arc<dyn EntityBase> {
     Arc::new(entity)
 }
 
+/// An entity of [`ENTITY_TYPE`] with spawn data.
+///
+/// The server sends [`SPAWN_DATA`] on `neoforge:advanced_add_entity` to each client that tracks
+/// it. The glowing flag gives it an entity data packet, which the spawn data must come before.
+pub struct SpawnDataEntity {
+    entity: Entity,
+}
+
+impl SpawnDataEntity {
+    /// The shared flag of a glowing entity.
+    const GLOWING_FLAG: i8 = 0x40;
+
+    #[must_use]
+    pub fn new(entity: Entity) -> Self {
+        entity
+            .flags
+            .store(Self::GLOWING_FLAG, std::sync::atomic::Ordering::Relaxed);
+        Self { entity }
+    }
+}
+
+impl EntityBase for SpawnDataEntity {
+    fn get_entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    fn get_living_entity(&self) -> Option<&ironpumpkin_mods::entity::living::LivingEntity> {
+        None
+    }
+
+    fn cast_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn write_spawn_data(&self, buffer: &mut Vec<u8>) -> bool {
+        buffer.extend_from_slice(SPAWN_DATA);
+        true
+    }
+}
+
 /// Counts each fire of its event and logs `name` the first time.
 struct LogOnce<E> {
     name: &'static str,
@@ -416,6 +462,34 @@ fn register_command(cx: &mut ModInit) {
         command(MENU_COMMAND, description).executes(OpenStorageMenu),
         format!("command.{MENU_COMMAND}"),
     );
+    let description = "Spawns an entity with spawn data at the player.";
+    cx.register_permission(Permission::new(
+        SPAWN_COMMAND_PERMISSION,
+        description,
+        PermissionDefault::Allow,
+    ));
+    cx.register_command(
+        command(SPAWN_COMMAND, description).executes(SpawnEntity),
+        format!("command.{SPAWN_COMMAND}"),
+    );
+}
+
+struct SpawnEntity;
+
+impl CommandExecutor for SpawnEntity {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let Some(player) = context.source.as_player() else {
+            return Ok(0);
+        };
+        let world = player.world();
+        let entity = Entity::new(
+            world.clone(),
+            player.get_entity().pos.load(),
+            &EntityType::PIG,
+        );
+        world.spawn_entity(Arc::new(SpawnDataEntity::new(entity)));
+        Ok(1)
+    }
 }
 
 struct OpenStorageMenu;
