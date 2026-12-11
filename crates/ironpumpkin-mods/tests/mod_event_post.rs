@@ -138,7 +138,7 @@ fn a_mod_posts_its_own_event_and_another_mod_handles_it() {
         replies: Vec::new(),
     };
 
-    server.plugin_manager.fire_blocking(server, &mut event);
+    event = server.plugin_manager.fire_blocking(server, event);
 
     // The handlers of both mods run on the one bus, by priority.
     assert_eq!(event.replies, ["listener", "poster"]);

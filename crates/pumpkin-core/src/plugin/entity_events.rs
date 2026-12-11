@@ -124,9 +124,8 @@ pub fn constructing(entity: Entity) -> Entity {
     let Some(server) = listening::<EntityEventEntityConstructing>(&entity.world.load()) else {
         return entity;
     };
-    let mut event = EntityEventEntityConstructing::new(entity);
-    server.plugin_manager.fire_blocking(&server, &mut event);
-    event.entity
+    let event = EntityEventEntityConstructing::new(entity);
+    server.plugin_manager.fire_blocking(&server, event).entity
 }
 
 /// `EventHooks.canEntityGrief`: the `mobGriefing` game rule, or the result of

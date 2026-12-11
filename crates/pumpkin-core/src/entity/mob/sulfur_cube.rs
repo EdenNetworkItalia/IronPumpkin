@@ -497,7 +497,7 @@ impl SulfurCubeEntity {
         }
 
         let entity = self.get_entity();
-        entity.remove_leash();
+        entity.drop_leash();
         self.mob_entity
             .living_entity
             .dead
@@ -797,6 +797,10 @@ impl Shearable for SulfurCubeEntity {
 }
 
 impl Mob for SulfurCubeEntity {
+    fn get_light_level_dependent_magic_value(&self) -> f32 {
+        1.0
+    }
+
     fn as_shearable(&self) -> Option<&dyn Shearable> {
         Some(self)
     }
@@ -1100,9 +1104,7 @@ impl Mob for SulfurCubeEntity {
                 self.play_eating_sound();
                 return true;
             }
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         if self.is_primed() {
@@ -1122,7 +1124,7 @@ impl Mob for SulfurCubeEntity {
                         hand: 0,
                         cancelled: false,
                     };
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     if event.cancelled {
                         return false;
                     }
@@ -1157,9 +1159,7 @@ impl Mob for SulfurCubeEntity {
                 return equipped;
             }
 
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         let world = self.get_entity().world.load();
@@ -1291,6 +1291,13 @@ impl Mob for SulfurCubeEntity {
     fn on_removed(&self) {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
+        if entity
+            .removal_reason
+            .load()
+            .is_some_and(|reason| !reason.should_destroy())
+        {
+            return;
+        }
         let size = CubeMob::get_size(self);
         if size <= 1 || living.health.load() > 0.0 {
             return;

@@ -155,7 +155,7 @@ How to read it:
 | `PlayerXpEvent.PickupXp` | 6 | event class | `pumpkin_core::plugin::player::PlayerXpEventPickupXp` | supported |
 | `BlockEvent.NeighborNotifyEvent` | 6 | event class | `event-bus.event::block-event-neighbor-notify-event` | supported |
 | `ChunkWatchEvent.Sent` | 6 | event class | `event-bus.event::chunk-watch-event-sent` | supported |
-| `ExplosionEvent.Start` | 6 | event class | `pumpkin_core::plugin::entity::EntityExplodeEvent` | supported |
+| `ExplosionEvent.Start` | 6 | event class | `pumpkin_core::plugin::level::ExplosionEventStart` | supported |
 | `ModConfigEvent.Unloading` | 6 | event class | `NativeMod::config_unloading` | supported |
 | `PermissionGatherEvent` | 6 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `PermissionGatherEvent.Nodes` | 6 | event class | `event-bus.event::permission-gather-event-nodes` | supported |
@@ -1491,7 +1491,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 |:--|--:|:--|:--|
 | `net.minecraft.core.component.DataComponentType` | 232 | same | `data_components::DataComponentType<T>`; registered with `DataComponentTypeBuilder` |
 | `net.minecraft.core.component.DataComponents` | 153 | same | `pumpkin_data::data_component::DataComponent` and the typed components of `ItemStack`; mod types through `data_components` |
-| `net.minecraft.core.component.DataComponentType$Builder` | 148 | same | `data_components::DataComponentTypeBuilder` (`persistent`; the stream codec is the NBT form of the codec) |
+| `net.minecraft.core.component.DataComponentType$Builder` | 148 | same | `data_components::DataComponentTypeBuilder` (`persistent`; the stream codec is the NBT form of the codec, or the bytes of `stream_codec`) |
 | `net.minecraft.core.component.DataComponentMap` | 103 | same | the components of `ItemStack` (`patch` for vanilla types, `custom_components` for mod types) |
 | `net.minecraft.core.component.TypedDataComponent` | 27 | same | `types.component-value`; `pumpkin:plugin/item-stack` components |
 

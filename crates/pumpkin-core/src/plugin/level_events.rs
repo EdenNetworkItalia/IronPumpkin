@@ -31,9 +31,9 @@ use crate::plugin::api::events::{
         BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
         BlockEventFarmlandTrampleEvent, ChunkWatchEventUnWatch, CreateFluidSourceEvent,
         CropGrowEventPost, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
-        ExplosionKnockbackEvent, GameRuleChangedEvent, LevelEventCreateSpawnPosition,
-        LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
-        PlayerTickEventPost, PlayerTickEventPre,
+        ExplosionEventStart, ExplosionKnockbackEvent, GameRuleChangedEvent,
+        LevelEventCreateSpawnPosition, LevelEventPotentialSpawns, NoteBlockEventChange,
+        PistonEventPost, PistonMoveType, PlayerTickEventPost, PlayerTickEventPre,
     },
     world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
 };
@@ -65,7 +65,7 @@ pub fn block_break(
         } else {
             0
         };
-        BlockBreakEvent::new(cause.cloned(), block, state, *pos, exp, drop)
+        BlockBreakEvent::new(world.clone(), cause.cloned(), block, state, *pos, exp, drop)
     }) else {
         return Some((drop, None));
     };
@@ -304,7 +304,7 @@ pub fn farmland_trample(
     world: &Arc<World>,
     pos: &BlockPos,
     state: &'static BlockState,
-    fall_distance: f32,
+    fall_distance: f64,
     entity: &Entity,
 ) -> bool {
     let Some(server) = world.server.upgrade().filter(|server| {
@@ -320,13 +320,7 @@ pub fn farmland_trample(
     server
         .plugin_manager
         .fire_blocking_with(&server, || {
-            BlockEventFarmlandTrampleEvent::new(
-                entity,
-                world.clone(),
-                *pos,
-                state,
-                f64::from(fall_distance),
-            )
+            BlockEventFarmlandTrampleEvent::new(entity, world.clone(), *pos, state, fall_distance)
         })
         .is_some_and(|event| event.cancelled)
 }
@@ -410,6 +404,24 @@ pub fn game_rule_changed(
         .fire_blocking_with(server, || GameRuleChangedEvent::new(rule.clone(), value()));
 }
 
+/// Fires `ExplosionEventStart` and returns whether a handler cancelled the explosion.
+pub fn explosion_start(
+    world: &Arc<World>,
+    center: Vector3<f64>,
+    power: f32,
+    source_entity_id: i32,
+) -> bool {
+    let Some(server) = world.server.upgrade() else {
+        return false;
+    };
+    server
+        .plugin_manager
+        .fire_blocking_with(&server, || {
+            ExplosionEventStart::new(world.clone(), center, power, source_entity_id)
+        })
+        .is_some_and(|event| event.cancelled)
+}
+
 /// Fires `ExplosionEventDetonate` and keeps the blocks and the entities that the last handler
 /// left in the lists.
 pub fn explosion_detonate(
@@ -483,7 +495,7 @@ pub fn chunk_unwatch(
     }
     for pos in chunks {
         let mut event = ChunkWatchEventUnWatch::new(player.clone(), world.clone(), pos);
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
     }
 }
 
@@ -512,22 +524,20 @@ pub fn chunk_changes(world: &Arc<World>, changes: &[LoadedChunkChange]) {
                 let pos = *pos;
                 // `NeoForge` fires the load of a generated chunk when the chunk turns full, so a
                 // new chunk that left the map again still fires its load and its unload.
-                let chunk = match new_chunk {
-                    Some(chunk) => chunk.clone(),
-                    None => {
-                        let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone())
-                        else {
-                            unloaded_again.push(pos);
-                            continue;
-                        };
-                        chunk
-                    }
+                let chunk = if let Some(chunk) = new_chunk {
+                    chunk.clone()
+                } else {
+                    let Some(chunk) = world.level.loaded_chunks.get(&pos).map(|c| c.clone()) else {
+                        unloaded_again.push(pos);
+                        continue;
+                    };
+                    chunk
                 };
                 super::capabilities::invalidate_chunk(world, pos);
                 if listens_to_load {
                     let mut event = ChunkLoad::new(world.clone(), chunk);
                     event.is_new_chunk = new_chunk.is_some();
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                 }
             }
             &LoadedChunkChange::Unloaded(pos) => {

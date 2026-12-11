@@ -6,6 +6,8 @@
 //! the handlers stay registered on the shared server.
 #![expect(
     clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
     reason = "a test fails on the first missing value"
 )]
 

@@ -2,7 +2,6 @@
 //! `EntityEvent.EntityConstructing` and `LevelEvent.CreateSpawnPosition` of `NeoForge` 26.3 reach
 //! v0.2 plugins: a v0.2 handler receives each event with its `NeoForge` fields and cancels the
 //! cancellable ones, and the host keeps the fields that `NeoForge` cannot set.
-#![expect(clippy::panic, reason = "a test fails on the first unexpected record")]
 
 #[path = "../../pumpkin-core/tests/support/mod.rs"]
 mod support;
@@ -24,7 +23,6 @@ use pumpkin_util::math::{
     position::BlockPos,
     vector3::{Vector3, packed_chunk_pos},
 };
-use pumpkin_wasm_host_v0_2::pumpkin::plugin::event::Event;
 
 fn create(entity_type: &'static EntityType) -> Arc<dyn EntityBase> {
     from_type(
@@ -40,10 +38,7 @@ fn a_plugin_cancels_a_farmland_trample() {
     let zombie = create(&EntityType::ZOMBIE);
     let zombie_id = zombie.get_entity().entity_id;
     let farmland = Block::FARMLAND.default_state;
-    let manager = plugin::<BlockEventFarmlandTrampleEvent, _>(move |event, state| {
-        let Event::BlockEventFarmlandTrampleEvent(data) = event else {
-            panic!("expected farmland trample");
-        };
+    let manager = plugin::<BlockEventFarmlandTrampleEvent, _>(move |data, state| {
         assert_eq!(
             resource(state, &data.entity).get_entity().entity_id,
             zombie_id
@@ -83,10 +78,7 @@ fn a_plugin_receives_an_entity_entering_a_section() {
     let pig_id = pig.get_entity().entity_id;
     let old = packed_chunk_pos(&Vector3::new(0, 4, 0));
     let new = packed_chunk_pos(&Vector3::new(-1, 3, 2));
-    let manager = plugin::<EntityEventEnteringSection, _>(move |event, state| {
-        let Event::EntityEventEnteringSection(data) = event else {
-            panic!("expected entering section");
-        };
+    let manager = plugin::<EntityEventEnteringSection, _>(move |data, state| {
         assert_eq!(resource(state, &data.entity).get_entity().entity_id, pig_id);
         assert_eq!((data.packed_old_pos, data.packed_new_pos), (old, new));
         data.packed_new_pos = 0;
@@ -106,10 +98,7 @@ fn a_plugin_receives_an_entity_under_construction() {
         &EntityType::ARMADILLO,
     );
     let (entity_id, entity_uuid) = (entity.entity_id, entity.entity_uuid);
-    let manager = plugin::<EntityEventEntityConstructing, _>(move |event, _state| {
-        let Event::EntityEventEntityConstructing(data) = event else {
-            panic!("expected entity constructing");
-        };
+    let manager = plugin::<EntityEventEntityConstructing, _>(move |data, _state| {
         assert_eq!(data.entity_id, entity_id);
         assert_eq!(
             uuid::Uuid::from_u64_pair(data.entity_uuid.high, data.entity_uuid.low),
@@ -126,10 +115,7 @@ fn a_plugin_receives_an_entity_under_construction() {
 
 #[test]
 fn a_plugin_cancels_create_spawn_position() {
-    let manager = plugin::<LevelEventCreateSpawnPosition, _>(|event, state| {
-        let Event::LevelEventCreateSpawnPosition(data) = event else {
-            panic!("expected create spawn position");
-        };
+    let manager = plugin::<LevelEventCreateSpawnPosition, _>(|data, state| {
         assert!(is_shared_world(state, &data.target_world));
         assert!(!data.cancelled);
         data.cancelled = true;

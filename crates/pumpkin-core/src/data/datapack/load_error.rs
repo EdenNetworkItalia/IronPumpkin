@@ -48,7 +48,7 @@ impl Entry<'_> {
 
     /// The text of the file, or `None` after a log line when the file is not readable text.
     pub fn read(&self, path: &Path) -> Option<String> {
-        match std::fs::read_to_string(path) {
+        match super::read_json_file(path) {
             Ok(text) => Some(text),
             Err(error) => {
                 self.skip(error);

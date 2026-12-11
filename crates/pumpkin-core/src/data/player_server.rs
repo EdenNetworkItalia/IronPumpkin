@@ -52,12 +52,7 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
-        let mut nbt = NbtCompound::new();
-        player.write_nbt(&mut nbt);
-
-        self.storage.save_player_data(&player.gameprofile.id, nbt)?;
-        self.fire_save_to_file(player);
-        Ok(())
+        self.extract_data_and_save_player(player)
     }
 
     /// The directory of the player data files.
@@ -89,6 +84,9 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
+                    if !player.client.should_persist_player_data() {
+                        continue;
+                    }
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.gameprofile.id, nbt));
@@ -123,7 +121,12 @@ impl ServerPlayerData {
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
-            for player in world.players.load().iter() {
+            for player in world
+                .players
+                .load()
+                .iter()
+                .filter(|player| player.client.should_persist_player_data())
+            {
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
             }
@@ -185,7 +188,7 @@ impl ServerPlayerData {
         &self,
         player: &Arc<Player>,
     ) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return Ok(());
         }
 

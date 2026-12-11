@@ -6,46 +6,36 @@
 
 use std::sync::Arc;
 
-use pumpkin_core::server::Server;
 use pumpkin_core::{
-    entity::{Entity, projectile::ProjectileHit},
-    plugin::{
-        BoxFuture, Context, EventHandler, EventPriority,
-        level::{
-            EndermanAngerEvent, EntityEventEnteringSection, EntityEventEntityConstructing,
-            EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent, EntityMobGriefingEvent,
-            EntitySpawnReason, EntityStruckByLightningEvent,
-            EntityTeleportEventSpreadPlayersCommand, MobDespawnEvent, MobDespawnResult,
-            MobSpawnEventPositionCheck, MobSpawnEventSpawnPlacementCheck, MobSpawnResult,
-            MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
-        },
+    entity::projectile::ProjectileHit,
+    plugin::level::{
+        EndermanAngerEvent, EntityEventEnteringSection, EntityEventEntityConstructing,
+        EntityInvulnerabilityCheckEvent, EntityLeaveLevelEvent, EntityMobGriefingEvent,
+        EntitySpawnReason, EntityStruckByLightningEvent, EntityTeleportEventSpreadPlayersCommand,
+        MobDespawnEvent, MobDespawnResult, MobSpawnEventPositionCheck,
+        MobSpawnEventSpawnPlacementCheck, MobSpawnResult, MobSplitEvent, ProjectileImpactEvent,
+        SpawnClusterSizeEvent,
     },
 };
-use pumpkin_data::entity::EntityType;
 use pumpkin_wasm_host_common::state::PluginHostState;
 
 use crate::{
     events::{
-        NotifiedEvent, ToFromWasmEvent, WasmPluginEventHandler, from_wasm_position,
+        CleanupEvent, ToFromWasmEvent, from_wasm_position,
         neoforge::{add, discard},
         to_wasm_block_position, to_wasm_entity_type, to_wasm_position,
     },
     living_entity::to_wit_damage_type,
     mob::to_wit_block_direction,
-    pumpkin::plugin::{
-        event::{Event, EventType},
-        neoforge_events::{
-            EndermanAngerEventData, EntityEventEnteringSectionData,
-            EntityEventEntityConstructingData, EntityInvulnerabilityCheckEventData,
-            EntityLeaveLevelEventData, EntityMobGriefingEventData,
-            EntitySpawnReason as WitEntitySpawnReason, EntityStruckByLightningEventData,
-            EntityTeleportEventSpreadPlayersCommandData, MobDespawnEventData,
-            MobDespawnResult as WitMobDespawnResult, MobSpawnEventPositionCheckData,
-            MobSpawnEventSpawnPlacementCheckData, MobSpawnResult as WitMobSpawnResult,
-            MobSplitEventData, ProjectileBlockHit, ProjectileEntityHit,
-            ProjectileHit as WitProjectileHit, ProjectileImpactEventData,
-            SpawnClusterSizeEventData,
-        },
+    pumpkin::plugin::neoforge_events::{
+        EndermanAngerEventData, EntityEventEnteringSectionData, EntityEventEntityConstructingData,
+        EntityInvulnerabilityCheckEventData, EntityLeaveLevelEventData, EntityMobGriefingEventData,
+        EntitySpawnReason as WitEntitySpawnReason, EntityStruckByLightningEventData,
+        EntityTeleportEventSpreadPlayersCommandData, MobDespawnEventData,
+        MobDespawnResult as WitMobDespawnResult, MobSpawnEventPositionCheckData,
+        MobSpawnEventSpawnPlacementCheckData, MobSpawnResult as WitMobSpawnResult,
+        MobSplitEventData, ProjectileBlockHit, ProjectileEntityHit,
+        ProjectileHit as WitProjectileHit, ProjectileImpactEventData, SpawnClusterSizeEventData,
     },
     uuid::UuidExt,
 };
@@ -125,225 +115,254 @@ fn to_wasm_projectile_hit(hit: &ProjectileHit, state: &mut PluginHostState) -> W
 }
 
 impl ToFromWasmEvent for EntityLeaveLevelEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::EntityLeaveLevelEvent(EntityLeaveLevelEventData {
+    type Wit = EntityLeaveLevelEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityLeaveLevelEventData {
+        EntityLeaveLevelEventData {
             entity: add(state, self.entity.clone()),
             target_world: add(state, self.world.clone()),
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
+    fn apply_wasm_event(&mut self, data: EntityLeaveLevelEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(_data: EntityLeaveLevelEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct EntityLeaveLevelEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for EntityMobGriefingEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::EntityMobGriefingEvent(EntityMobGriefingEventData {
+    type Wit = EntityMobGriefingEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityMobGriefingEventData {
+        EntityMobGriefingEventData {
             entity: add(state, self.entity.clone()),
             mob_griefing_enabled: self.mob_griefing_enabled,
             can_grief: self.can_grief,
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::EntityMobGriefingEvent(data) = event {
-            self.can_grief = data.can_grief;
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, data: EntityMobGriefingEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.can_grief = data.can_grief;
+    }
+
+    fn from_wasm_event(_data: EntityMobGriefingEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct EntityMobGriefingEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for EntityStruckByLightningEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::EntityStruckByLightningEvent(EntityStruckByLightningEventData {
+    type Wit = EntityStruckByLightningEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityStruckByLightningEventData {
+        EntityStruckByLightningEventData {
             entity: add(state, self.entity.clone()),
             lightning: add(state, self.lightning.clone()),
             cancelled: self.cancelled,
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::EntityStruckByLightningEvent(data) = event {
-            self.cancelled = data.cancelled;
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityStruckByLightningEventData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(
+        _data: EntityStruckByLightningEventData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct EntityStruckByLightningEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for EntityTeleportEventSpreadPlayersCommand {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::EntityTeleportEventSpreadPlayersCommand(
-            EntityTeleportEventSpreadPlayersCommandData {
-                entity: add(state, self.entity.clone()),
-                target_world: add(state, self.world.clone()),
-                target: to_wasm_position(self.target),
-                cancelled: self.cancelled,
-            },
-        )
-    }
+    type Wit = EntityTeleportEventSpreadPlayersCommandData;
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::EntityTeleportEventSpreadPlayersCommand(data) = event {
-            let target = from_wasm_position(data.target);
-            // A position that is not finite would move the entity nowhere a client can follow.
-            if target.x.is_finite() && target.y.is_finite() && target.z.is_finite() {
-                self.target = target;
-            }
-            self.cancelled = data.cancelled;
+    fn to_wasm_event(
+        &self,
+        state: &mut PluginHostState,
+    ) -> EntityTeleportEventSpreadPlayersCommandData {
+        EntityTeleportEventSpreadPlayersCommandData {
+            entity: add(state, self.entity.clone()),
+            target_world: add(state, self.world.clone()),
+            target: to_wasm_position(self.target),
+            cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityTeleportEventSpreadPlayersCommandData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        let target = from_wasm_position(data.target);
+        // A position that is not finite would move the entity nowhere a client can follow.
+        if target.x.is_finite() && target.y.is_finite() && target.z.is_finite() {
+            self.target = target;
+        }
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(
+        _data: EntityTeleportEventSpreadPlayersCommandData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct EntityTeleportEventSpreadPlayersCommand from WASM")
     }
 }
 
 impl ToFromWasmEvent for ProjectileImpactEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+    type Wit = ProjectileImpactEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> ProjectileImpactEventData {
         let ray = to_wasm_projectile_hit(&self.ray, state);
-        Event::ProjectileImpactEvent(ProjectileImpactEventData {
+        ProjectileImpactEventData {
             projectile: add(state, self.projectile.clone()),
             ray,
             cancelled: self.cancelled,
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::ProjectileImpactEvent(data) = event {
-            self.cancelled = data.cancelled;
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, data: ProjectileImpactEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: ProjectileImpactEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct ProjectileImpactEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for EndermanAngerEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::EndermanAngerEvent(EndermanAngerEventData {
+    type Wit = EndermanAngerEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EndermanAngerEventData {
+        EndermanAngerEventData {
             entity: add(state, self.entity.clone()),
             player: add(state, self.player.clone()),
             cancelled: self.cancelled,
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::EndermanAngerEvent(data) = event {
-            self.cancelled = data.cancelled;
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, data: EndermanAngerEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: EndermanAngerEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct EndermanAngerEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for MobDespawnEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::MobDespawnEvent(MobDespawnEventData {
+    type Wit = MobDespawnEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> MobDespawnEventData {
+        MobDespawnEventData {
             entity: add(state, self.entity.clone()),
             target_world: add(state, self.world.clone()),
             position: to_wasm_position(self.pos),
             result: to_wasm_despawn_result(self.result),
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::MobDespawnEvent(data) = event {
-            self.result = from_wasm_despawn_result(data.result);
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, data: MobDespawnEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.result = from_wasm_despawn_result(data.result);
+    }
+
+    fn from_wasm_event(_data: MobDespawnEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct MobDespawnEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for MobSpawnEventPositionCheck {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::MobSpawnEventPositionCheck(MobSpawnEventPositionCheckData {
+    type Wit = MobSpawnEventPositionCheckData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> MobSpawnEventPositionCheckData {
+        MobSpawnEventPositionCheckData {
             entity: add(state, self.entity.clone()),
             target_world: add(state, self.world.clone()),
             position: to_wasm_position(self.pos),
             spawn_type: to_wasm_spawn_reason(self.spawn_type),
             spawner: self.spawner.map(to_wasm_block_position),
             result: to_wasm_spawn_result(self.result),
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::MobSpawnEventPositionCheck(data) = event {
-            self.result = from_wasm_spawn_result(data.result);
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(
+        &mut self,
+        data: MobSpawnEventPositionCheckData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        self.result = from_wasm_spawn_result(data.result);
+    }
+
+    fn from_wasm_event(
+        _data: MobSpawnEventPositionCheckData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct MobSpawnEventPositionCheck from WASM")
     }
 }
 
 impl ToFromWasmEvent for MobSpawnEventSpawnPlacementCheck {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::MobSpawnEventSpawnPlacementCheck(MobSpawnEventSpawnPlacementCheckData {
+    type Wit = MobSpawnEventSpawnPlacementCheckData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> MobSpawnEventSpawnPlacementCheckData {
+        MobSpawnEventSpawnPlacementCheckData {
             entity_type: to_wasm_entity_type(self.entity_type),
             target_world: add(state, self.world.clone()),
             spawn_type: to_wasm_spawn_reason(self.spawn_type),
             block_pos: to_wasm_block_position(self.pos),
             default_result: self.default_result,
             result: to_wasm_spawn_result(self.result),
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::MobSpawnEventSpawnPlacementCheck(data) = event {
-            self.result = from_wasm_spawn_result(data.result);
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(
+        &mut self,
+        data: MobSpawnEventSpawnPlacementCheckData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        self.result = from_wasm_spawn_result(data.result);
+    }
+
+    fn from_wasm_event(
+        _data: MobSpawnEventSpawnPlacementCheckData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct MobSpawnEventSpawnPlacementCheck from WASM")
     }
 }
 
 impl ToFromWasmEvent for MobSplitEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+    type Wit = MobSplitEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> MobSplitEventData {
         let children = self
             .children
             .iter()
             .map(|child| add(state, child.clone()))
             .collect();
-        Event::MobSplitEvent(MobSplitEventData {
+        MobSplitEventData {
             parent: add(state, self.parent.clone()),
             children,
             cancelled: self.cancelled,
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        let Event::MobSplitEvent(data) = event else {
-            cleanup_neoforge_entity_event(&event, state);
-            return;
-        };
+    fn apply_wasm_event(&mut self, data: MobSplitEventData, state: &mut PluginHostState) {
         discard(state, &data.parent);
         // The guest can only hand back entities it holds, which may be live ones. Only the
         // children of the event are new entities that the server may spawn.
@@ -362,280 +381,151 @@ impl ToFromWasmEvent for MobSplitEvent {
         self.cancelled = data.cancelled;
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(_data: MobSplitEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct MobSplitEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for SpawnClusterSizeEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::SpawnClusterSizeEvent(SpawnClusterSizeEventData {
+    type Wit = SpawnClusterSizeEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> SpawnClusterSizeEventData {
+        SpawnClusterSizeEventData {
             entity: add(state, self.entity.clone()),
             size: self.size,
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::SpawnClusterSizeEvent(data) = event {
-            self.size = data.size;
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, data: SpawnClusterSizeEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+        self.size = data.size;
+    }
+
+    fn from_wasm_event(_data: SpawnClusterSizeEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct SpawnClusterSizeEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for EntityInvulnerabilityCheckEvent {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
+    type Wit = EntityInvulnerabilityCheckEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityInvulnerabilityCheckEventData {
         let attacker = self
             .attacker
             .as_ref()
             .map(|attacker| add(state, attacker.clone()));
-        Event::EntityInvulnerabilityCheckEvent(EntityInvulnerabilityCheckEventData {
+        EntityInvulnerabilityCheckEventData {
             entity: add(state, self.entity.clone()),
             damage_type: to_wit_damage_type(&self.damage_type),
             attacker,
             original_invulnerable: self.original_invulnerable,
             invulnerable: self.invulnerable,
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-        if let Event::EntityInvulnerabilityCheckEvent(data) = event {
-            self.invulnerable = data.invulnerable;
         }
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityInvulnerabilityCheckEventData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
+        self.invulnerable = data.invulnerable;
+    }
+
+    fn from_wasm_event(
+        _data: EntityInvulnerabilityCheckEventData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct EntityInvulnerabilityCheckEvent from WASM")
     }
 }
 
 impl ToFromWasmEvent for EntityEventEnteringSection {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        Event::EntityEventEnteringSection(EntityEventEnteringSectionData {
+    type Wit = EntityEventEnteringSectionData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> EntityEventEnteringSectionData {
+        EntityEventEnteringSectionData {
             entity: add(state, self.entity.clone()),
             packed_old_pos: self.packed_old_pos,
             packed_new_pos: self.packed_new_pos,
-        })
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
+    fn apply_wasm_event(
+        &mut self,
+        data: EntityEventEnteringSectionData,
+        state: &mut PluginHostState,
+    ) {
+        data.cleanup_event(state);
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(
+        _data: EntityEventEnteringSectionData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct EntityEventEnteringSection from WASM")
     }
 }
 
-/// The part of `EntityEventEntityConstructing` that a guest gets. The entity is not in an `Arc`
-/// while it is under construction, so it cannot be an `entity` resource.
-#[derive(Clone)]
-struct EntityConstructingData {
-    id: i32,
-    uuid: uuid::Uuid,
-    kind: &'static EntityType,
-}
-
-impl EntityConstructingData {
-    const fn of(entity: &Entity) -> Self {
-        Self {
-            id: entity.entity_id,
-            uuid: entity.entity_uuid,
-            kind: entity.entity_type,
-        }
-    }
-}
-
-impl ToFromWasmEvent for EntityConstructingData {
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Event {
-        Event::EntityEventEntityConstructing(EntityEventEntityConstructingData {
-            entity_id: self.id,
-            entity_uuid: crate::pumpkin::plugin::uuid::Uuid::to_wit(&self.uuid),
-            entity_type: to_wasm_entity_type(self.kind),
-        })
-    }
-
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
-    }
-
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
-        panic!("Cannot construct EntityEventEntityConstructing from WASM")
-    }
-}
-
+/// The entity is under construction and not shared yet, so the record has its id, its UUID and
+/// its type and no `entity` resource.
 impl ToFromWasmEvent for EntityEventEntityConstructing {
-    fn to_wasm_event(&self, state: &mut PluginHostState) -> Event {
-        EntityConstructingData::of(&self.entity).to_wasm_event(state)
+    type Wit = EntityEventEntityConstructingData;
+
+    fn to_wasm_event(&self, _state: &mut PluginHostState) -> EntityEventEntityConstructingData {
+        EntityEventEntityConstructingData {
+            entity_id: self.entity.entity_id,
+            entity_uuid: crate::pumpkin::plugin::uuid::Uuid::to_wit(&self.entity.entity_uuid),
+            entity_type: to_wasm_entity_type(self.entity.entity_type),
+        }
     }
 
-    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_neoforge_entity_event(&event, state);
+    fn apply_wasm_event(
+        &mut self,
+        _data: EntityEventEntityConstructingData,
+        _state: &mut PluginHostState,
+    ) {
     }
 
-    fn from_wasm_event(_event: Event, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(
+        _data: EntityEventEntityConstructingData,
+        _state: &mut PluginHostState,
+    ) -> Self {
         panic!("Cannot construct EntityEventEntityConstructing from WASM")
     }
 }
 
-/// The handler of `EntityEventEntityConstructing` for a guest: the event has no settable field,
-/// so a blocking handler gets the same copy as a plain one.
-struct EntityConstructingHandler(Arc<WasmPluginEventHandler>);
+neoforge_cleanup!(EntityLeaveLevelEventData {
+    entity,
+    target_world
+});
+neoforge_cleanup!(EntityMobGriefingEventData { entity });
+neoforge_cleanup!(EntityStruckByLightningEventData { entity, lightning });
+neoforge_cleanup!(EntityTeleportEventSpreadPlayersCommandData {
+    entity,
+    target_world
+});
+neoforge_cleanup!(EndermanAngerEventData { entity, player });
+neoforge_cleanup!(MobDespawnEventData {
+    entity,
+    target_world
+});
+neoforge_cleanup!(MobSpawnEventPositionCheckData {
+    entity,
+    target_world
+});
+neoforge_cleanup!(MobSpawnEventSpawnPlacementCheckData { target_world });
+neoforge_cleanup!(MobSplitEventData { parent, children });
+neoforge_cleanup!(SpawnClusterSizeEventData { entity });
+neoforge_cleanup!(EntityInvulnerabilityCheckEventData { entity, attacker });
+neoforge_cleanup!(EntityEventEnteringSectionData { entity });
+neoforge_cleanup!(EntityEventEntityConstructingData {});
 
-impl EntityConstructingHandler {
-    async fn dispatch(&self, server: &Arc<Server>, event: &EntityEventEntityConstructing) {
-        let pending = Box::new(NotifiedEvent(EntityConstructingData::of(&event.entity)));
-        if let Err(error) = self.0.dispatch(server.clone(), pending, false).await {
-            tracing::error!(handler_id = self.0.handler_id, %error, "Wasm event handler failed");
+impl CleanupEvent for ProjectileImpactEventData {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        discard(state, &self.projectile);
+        if let WitProjectileHit::Entity(hit) = &self.ray {
+            discard(state, &hit.entity);
         }
-    }
-}
-
-impl EventHandler<EntityEventEntityConstructing> for EntityConstructingHandler {
-    fn handle<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a EntityEventEntityConstructing,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(self.dispatch(server, event))
-    }
-
-    fn handle_blocking<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a mut EntityEventEntityConstructing,
-    ) -> BoxFuture<'a, ()> {
-        Box::pin(self.dispatch(server, event))
-    }
-}
-
-/// Discards the resources of a returned event of this module.
-pub(super) fn cleanup_neoforge_entity_event(event: &Event, state: &mut PluginHostState) {
-    match event {
-        Event::EntityLeaveLevelEvent(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.target_world);
-        }
-        Event::EntityMobGriefingEvent(EntityMobGriefingEventData { entity, .. })
-        | Event::SpawnClusterSizeEvent(SpawnClusterSizeEventData { entity, .. })
-        | Event::EntityEventEnteringSection(EntityEventEnteringSectionData { entity, .. }) => {
-            discard(state, entity);
-        }
-        Event::EntityStruckByLightningEvent(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.lightning);
-        }
-        Event::EntityTeleportEventSpreadPlayersCommand(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.target_world);
-        }
-        Event::ProjectileImpactEvent(data) => {
-            discard(state, &data.projectile);
-            if let WitProjectileHit::Entity(hit) = &data.ray {
-                discard(state, &hit.entity);
-            }
-        }
-        Event::EndermanAngerEvent(data) => {
-            discard(state, &data.entity);
-            discard(state, &data.player);
-        }
-        Event::MobDespawnEvent(MobDespawnEventData {
-            entity,
-            target_world,
-            ..
-        })
-        | Event::MobSpawnEventPositionCheck(MobSpawnEventPositionCheckData {
-            entity,
-            target_world,
-            ..
-        }) => {
-            discard(state, entity);
-            discard(state, target_world);
-        }
-        Event::MobSpawnEventSpawnPlacementCheck(data) => discard(state, &data.target_world),
-        Event::MobSplitEvent(data) => {
-            discard(state, &data.parent);
-            for child in &data.children {
-                discard(state, child);
-            }
-        }
-        Event::EntityInvulnerabilityCheckEvent(data) => {
-            discard(state, &data.entity);
-            if let Some(attacker) = &data.attacker {
-                discard(state, attacker);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Registers a Wasm handler for an event of this module.
-pub fn register_neoforge_entity_event(
-    ctx: &Context,
-    handler: &Arc<WasmPluginEventHandler>,
-    priority: EventPriority,
-    blocking: bool,
-    event_type: EventType,
-) {
-    fn on<E: pumpkin_core::plugin::Payload + ToFromWasmEvent + Clone + 'static>(
-        ctx: &Context,
-        handler: &Arc<WasmPluginEventHandler>,
-        priority: EventPriority,
-        blocking: bool,
-    ) {
-        ctx.register_event::<E, _>(Arc::clone(handler), priority, blocking);
-    }
-
-    match event_type {
-        EventType::EntityLeaveLevelEvent => {
-            on::<EntityLeaveLevelEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::EntityMobGriefingEvent => {
-            on::<EntityMobGriefingEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::EntityStruckByLightningEvent => {
-            on::<EntityStruckByLightningEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::EntityTeleportEventSpreadPlayersCommand => {
-            on::<EntityTeleportEventSpreadPlayersCommand>(ctx, handler, priority, blocking);
-        }
-        EventType::ProjectileImpactEvent => {
-            on::<ProjectileImpactEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::EndermanAngerEvent => {
-            on::<EndermanAngerEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::MobDespawnEvent => on::<MobDespawnEvent>(ctx, handler, priority, blocking),
-        EventType::MobSpawnEventPositionCheck => {
-            on::<MobSpawnEventPositionCheck>(ctx, handler, priority, blocking);
-        }
-        EventType::MobSpawnEventSpawnPlacementCheck => {
-            on::<MobSpawnEventSpawnPlacementCheck>(ctx, handler, priority, blocking);
-        }
-        EventType::MobSplitEvent => on::<MobSplitEvent>(ctx, handler, priority, blocking),
-        EventType::SpawnClusterSizeEvent => {
-            on::<SpawnClusterSizeEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::EntityInvulnerabilityCheckEvent => {
-            on::<EntityInvulnerabilityCheckEvent>(ctx, handler, priority, blocking);
-        }
-        EventType::EntityEventEnteringSection => {
-            on::<EntityEventEnteringSection>(ctx, handler, priority, blocking);
-        }
-        EventType::EntityEventEntityConstructing => {
-            ctx.register_event::<EntityEventEntityConstructing, _>(
-                Arc::new(EntityConstructingHandler(Arc::clone(handler))),
-                priority,
-                blocking,
-            );
-        }
-        _ => tracing::error!(
-            "non-NeoForge entity event should not be routed to register_neoforge_entity_event"
-        ),
     }
 }

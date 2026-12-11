@@ -418,6 +418,24 @@ pub fn serialize_java_packet(packet: &ClientboundPacket, key: EncodingKey) -> Op
                 .unwrap();
             Some(buf.into())
         }
+        ClientboundPacket::CGameTestRelativePos(data) => {
+            let p = pumpkin_protocol::java::client::play::CGameTestRelativePos {
+                absolute_pos: pumpkin_util::math::position::BlockPos::new(
+                    data.absolute_pos.0,
+                    data.absolute_pos.1,
+                    data.absolute_pos.2,
+                ),
+                relative_pos: pumpkin_util::math::position::BlockPos::new(
+                    data.relative_pos.0,
+                    data.relative_pos.1,
+                    data.relative_pos.2,
+                ),
+            };
+            let mut buf = Vec::new();
+            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, key, &mut buf)
+                .unwrap();
+            Some(buf.into())
+        }
         ClientboundPacket::CHeadRot(data) => {
             let p = pumpkin_protocol::java::client::play::CHeadRot {
                 entity_id: VarInt(data.entity_id),
@@ -2158,6 +2176,25 @@ impl ToWitClientboundJava for pumpkin_protocol::java::client::play::CGameTestHig
     }
 }
 
+impl ToWitClientboundJava for pumpkin_protocol::java::client::play::CGameTestRelativePos {
+    fn to_wit(&self) -> ClientboundPacket {
+        ClientboundPacket::CGameTestRelativePos(
+            crate::pumpkin::plugin::java_packets::CGameTestRelativePos {
+                absolute_pos: (
+                    self.absolute_pos.0.x,
+                    self.absolute_pos.0.y,
+                    self.absolute_pos.0.z,
+                ),
+                relative_pos: (
+                    self.relative_pos.0.x,
+                    self.relative_pos.0.y,
+                    self.relative_pos.0.z,
+                ),
+            },
+        )
+    }
+}
+
 impl ToWitClientboundJava for pumpkin_protocol::java::client::play::CHeadRot {
     fn to_wit(&self) -> ClientboundPacket {
         ClientboundPacket::CHeadRot(crate::pumpkin::plugin::java_packets::CHeadRot {
@@ -2904,6 +2941,11 @@ pub fn clientbound_java_any_to_wit(any: &dyn Any) -> Option<ClientboundPacket> {
     {
         return Some(p.to_wit());
     }
+    if let Some(p) =
+        any.downcast_ref::<pumpkin_protocol::java::client::play::CGameTestRelativePos>()
+    {
+        return Some(p.to_wit());
+    }
     if let Some(p) = any.downcast_ref::<pumpkin_protocol::java::client::play::CHeadRot>() {
         return Some(p.to_wit());
     }
@@ -3290,6 +3332,7 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 client_throttle_enabled: data.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: data.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: data.client_throttle_scalar.try_into().unwrap(),
+                sctp_recovery_profile: data.sctp_recovery_profile.try_into().unwrap(),
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();
@@ -3782,6 +3825,7 @@ impl ToWitClientboundBedrock for pumpkin_protocol::bedrock::client::CNetworkSett
                 client_throttle_enabled: self.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: self.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: self.client_throttle_scalar.try_into().unwrap(),
+                sctp_recovery_profile: self.sctp_recovery_profile.try_into().unwrap(),
             },
         )
     }

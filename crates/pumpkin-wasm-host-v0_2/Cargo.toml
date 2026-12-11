@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 pumpkin-core.workspace = true
+pumpkin-native-wit.workspace = true
 pumpkin-wasm-host-common.workspace = true
 pumpkin-config.workspace = true
 pumpkin-data = { workspace = true, features = ["default"] }
@@ -31,8 +32,8 @@ uuid.workspace = true
 wasmtime = { workspace = true }
 
 [dev-dependencies]
-arc-swap.workspace = true
 criterion.workspace = true
+ironpumpkin-test-support.workspace = true
 
 [[bench]]
 name = "tick_events"

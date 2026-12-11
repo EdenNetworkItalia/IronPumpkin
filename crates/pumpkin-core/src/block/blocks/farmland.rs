@@ -60,7 +60,7 @@ impl BlockBehaviour for FarmlandBlock {
 
     /// Vanilla `FarmlandBlock.fallOn` with the `NeoForge` patch: `CommonHooks.onFarmlandTrample`.
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
+        if args.entity.get_living_entity().is_some() {
             let entity = args.entity.get_entity();
             let pos = entity.get_supporting_block_pos().unwrap_or_else(|| {
                 let entity_pos = entity.pos.load();
@@ -84,8 +84,9 @@ impl BlockBehaviour for FarmlandBlock {
             {
                 turn_to_dirt(args.world, &pos, state, Some(args.entity));
             }
-            living.handle_fall_damage(args.entity, args.fall_distance, 1.0);
         }
+        args.entity
+            .cause_fall_damage(args.entity, args.fall_distance, 1.0);
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
@@ -103,7 +104,7 @@ impl BlockBehaviour for FarmlandBlock {
                             args.world.clone(),
                             new_moisture,
                         );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     if event.cancelled {
                         return;
                     }
@@ -138,7 +139,7 @@ impl BlockBehaviour for FarmlandBlock {
                         args.world.clone(),
                         new_moisture,
                     );
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     return;
                 }
@@ -161,8 +162,8 @@ impl BlockBehaviour for FarmlandBlock {
 /// Vanilla `Entity.canTrample` with the `NeoForge` patch: a random roll below `fall_distance - 0.5`,
 /// the spawn protection for a player or `EventHooks.canEntityGrief` for another entity, and a
 /// size above 0.512. Only a living entity calls `on_landed_upon`.
-fn can_trample(world: &World, entity: &dyn EntityBase, pos: &BlockPos, fall_distance: f32) -> bool {
-    if rand::rng().random::<f32>() >= fall_distance - 0.5 {
+fn can_trample(world: &World, entity: &dyn EntityBase, pos: &BlockPos, fall_distance: f64) -> bool {
+    if f64::from(rand::rng().random::<f32>()) >= fall_distance - 0.5 {
         return false;
     }
     let can_trample = entity.get_player().map_or_else(
@@ -182,10 +183,11 @@ fn entity_change_block_cancelled(world: &World, entity: &Entity, pos: &BlockPos)
     }) else {
         return false;
     };
-    let mut event =
-        EntityChangeBlockEvent::new(entity.entity_id, *pos, "minecraft:dirt".to_string());
-    server.plugin_manager.fire_blocking(&server, &mut event);
-    event.cancelled
+    let event = EntityChangeBlockEvent::new(entity.entity_id, *pos, "minecraft:dirt".to_string());
+    server
+        .plugin_manager
+        .fire_blocking(&server, event)
+        .cancelled
 }
 
 /// Vanilla `FarmlandBlock.turnToDirt`: `Block.pushEntitiesUp` for the 1/16 block that the dirt
@@ -201,9 +203,7 @@ pub fn turn_to_dirt(
     world.emit_game_event_with_context(
         GameEvent::BlockChange.name(),
         pos.to_centered_f64(),
-        &GameEventContext {
-            source_entity: source,
-        },
+        &GameEventContext::of_entity_state(source, Block::DIRT.default_state.id),
     );
 }
 
