@@ -1805,8 +1805,8 @@ fn a_packet_split_across_the_end_of_the_negotiation_wait_is_read_whole() {
         .block_on(async {
             tokio::time::timeout(Duration::from_secs(5), connection.get_packet()).await
         })
-        .expect("a packet within 5 s")
-        .expect("the packet");
+        .unwrap_or_else(|_| panic!("a packet within 5 s"))
+        .unwrap_or_else(|| panic!("the packet"));
 
     assert_eq!((read.id, read.payload.len()), (0x7f, 50));
 }
