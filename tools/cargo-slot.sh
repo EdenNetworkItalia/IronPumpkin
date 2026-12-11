@@ -25,7 +25,8 @@ start=$SECONDS
 while :; do
     for slot in 1 2; do
         exec 9<"$locks/slot$slot"
-        # cargo and its children inherit fd 9, so the slot stays taken until they all exit.
+        # The script holds the slot and cargo runs without fd 9: a test process that outlives
+        # its run (a leaked thread, an orphan server) must not keep the slot for hours.
         if flock -n 9; then
             # Alone on the machine: more jobs. The check is a snapshot, so the gain stays small
             # enough for two commands at 8 jobs to link within the memory limit.
@@ -33,7 +34,8 @@ while :; do
             if [ -z "${CARGO_BUILD_JOBS_SET:-}" ] && flock -n "$locks/slot$other" true; then
                 export CARGO_BUILD_JOBS=8
             fi
-            exec cargo "$@"
+            cargo "$@" 9<&-
+            exit $?
         fi
     done
     # The lock files are read-only for sandboxed agents, so there is no queue file. A command that
