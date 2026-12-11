@@ -739,6 +739,10 @@ pub struct Player {
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
+    /// Whether `advancements` holds criterion changes that wait for
+    /// `AdvancementEventAdvancementProgressEvent`. It lets `PlayerAdvancement::finish_progress`
+    /// skip the advancement lock when there is nothing to take.
+    pub(crate) advancement_progress_pending: AtomicBool,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -979,6 +983,7 @@ impl Player {
                     .clone()
                     .new_player_advancement(gameprofile.id),
             )),
+            advancement_progress_pending: AtomicBool::new(false),
             gameprofile,
             client,
             awaiting_teleport: Mutex::new(None),

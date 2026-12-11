@@ -2294,7 +2294,7 @@ impl PluginManager {
     }
 
     /// Takes a plugin's handlers off the map and returns them.
-    pub(crate) fn unregister_handlers(&self, source: &str) -> Vec<Arc<dyn DynEventHandler>> {
+    pub fn unregister_handlers(&self, source: &str) -> Vec<Arc<dyn DynEventHandler>> {
         let mut removed = Vec::new();
         self.handlers.rcu(|handlers| {
             // rcu retries on a concurrent change, only the last attempt counts

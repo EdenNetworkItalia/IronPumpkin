@@ -41,6 +41,7 @@ use pumpkin_core::{
     net::{ClientPlatform, java::neoforge::NegotiatedState},
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
+        PluginMetadata,
         block::{
             block_damage::BlockDamageEvent, block_multi_place::BlockMultiPlaceEvent,
             block_place::BlockPlaceEvent,
@@ -61,6 +62,7 @@ use pumpkin_core::{
             use_item_on_block::UsePhase,
         },
         results::{InteractionResult, TriState},
+        startup::create_context,
     },
     server::Server,
     world::entity_tracker::TrackedEntity,
@@ -2673,4 +2675,59 @@ fn finishing_the_progress_without_a_handler_takes_no_advancement_lock() {
     drop(held);
 
     assert!(finished, "finish_progress waited for the advancement lock");
+}
+
+/// A handler that leaves between `award` and `finish_progress` takes the notes of that call with
+/// it: a handler that registers later gets no progress event for them.
+#[test]
+fn the_progress_notes_of_a_handler_that_left_are_dropped() {
+    let _serial = support::serial();
+    let player = support::player("ProgressNoteLeft");
+    player.advancements.lock().unwrap().player = Arc::downgrade(&player);
+    let diet = pumpkin_data::advancement::Advancement::HUSBANDRY_BALANCED_DIET;
+    create_context(
+        support::server(),
+        PluginMetadata {
+            name: "progress-note-left".to_owned(),
+            version: "1.0.0".to_owned(),
+            authors: Vec::new(),
+            description: String::new(),
+            dependencies: Vec::new(),
+            permissions: Vec::new(),
+        },
+    )
+    .register_event_with::<AdvancementEventAdvancementProgressEvent, _>(
+        Arc::new(Blocking(
+            |_: &mut AdvancementEventAdvancementProgressEvent| {},
+            PhantomData,
+        )),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+    {
+        let mut advancements = player.advancements.lock().unwrap();
+        let criterion = advancements
+            .progress
+            .get_mut_or_start_progress(diet)
+            .get_remaining_criteria()
+            .next()
+            .unwrap();
+        let _ = advancements.award(diet, &criterion);
+    }
+    support::server()
+        .plugin_manager
+        .unregister_handlers("progress-note-left");
+    PlayerAdvancement::finish_progress(&player);
+
+    let seen = log();
+    let sink = seen.clone();
+    on::<AdvancementEventAdvancementProgressEvent, _>(move |event| {
+        if named(&event.player, "ProgressNoteLeft") {
+            push(&sink, event.criterion_name.clone());
+        }
+    });
+    PlayerAdvancement::finish_progress(&player);
+
+    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
 }

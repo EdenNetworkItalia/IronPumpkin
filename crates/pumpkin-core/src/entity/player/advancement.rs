@@ -25,7 +25,7 @@ use serde_json::to_string_pretty;
 use std::collections::{HashMap, HashSet};
 use std::fs::read;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Weak, atomic::Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{error, warn};
 use uuid::Uuid;
@@ -586,9 +586,10 @@ impl PlayerAdvancement {
         criterion: &str,
         progress_type: AdvancementProgressType,
     ) {
-        if !self.player.upgrade().is_some_and(|player| {
-            crate::plugin::player_events::listens_to_advancement_progress(&player)
-        }) {
+        let Some(player) = self.player.upgrade() else {
+            return;
+        };
+        if !crate::plugin::player_events::listens_to_advancement_progress(&player) {
             return;
         }
         let progress = self.progress.get_mut_or_start_progress(advancement);
@@ -609,14 +610,21 @@ impl PlayerAdvancement {
             progress_type,
             progress,
         });
+        player
+            .advancement_progress_pending
+            .store(true, Ordering::Release);
     }
 
     /// Fires `AdvancementEventAdvancementProgressEvent` for the criterion changes that
     /// [`Self::award`] and [`Self::revoke`] noted. Call it after releasing the player's
     /// advancement lock, as [`Self::finish_award`] does.
     pub fn finish_progress(player: &Arc<Player>) {
-        // `note_progress` records nothing without a handler, so there is nothing to take.
-        if !crate::plugin::player_events::listens_to_advancement_progress(player) {
+        // `note_progress` records only while a handler listens and raises the flag, so with no
+        // flag there is nothing to take and no lock to wait for.
+        if !player
+            .advancement_progress_pending
+            .swap(false, Ordering::Acquire)
+        {
             return;
         }
         let pending = std::mem::take(
@@ -626,6 +634,10 @@ impl PlayerAdvancement {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .pending_progress,
         );
+        // A handler that left since `note_progress` takes the notes of this call with it.
+        if !crate::plugin::player_events::listens_to_advancement_progress(player) {
+            return;
+        }
         for notice in pending {
             crate::plugin::player_events::advancement_progress(
                 player,
