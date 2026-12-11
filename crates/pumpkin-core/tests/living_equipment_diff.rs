@@ -303,3 +303,34 @@ fn a_swap_of_the_hands_sends_the_status_and_not_the_stacks() {
     );
     assert_eq!(swaps, 1);
 }
+
+/// Vanilla `PlayerEquipment` keeps the main hand of a player in the selected hotbar slot. The
+/// Wasm hosts write, read and clear the equipment through `set_item_slot`, `get_item_by_slot` and
+/// `clear_equipment`, so a plugin that equips the main hand of a player gives it the stack, and
+/// the diff fires the event.
+#[test]
+fn a_main_hand_write_through_the_slot_helpers_reaches_the_player_and_the_diff() {
+    let _serial = support::serial();
+    let player = support::player("MainHandWriter");
+    let log = log_changes(player.entity_id());
+    let living = &player.living_entity;
+    let tick = || living.tick(player.as_ref(), support::server());
+    tick();
+    drain(&log);
+
+    living.set_item_slot(
+        player.as_ref(),
+        &EquipmentSlot::MAIN_HAND,
+        ItemStack::new(1, &Item::IRON_SWORD),
+    );
+    assert_eq!(player.inventory.held_item().item, &Item::IRON_SWORD);
+    let read = living.get_item_by_slot(player.as_ref(), &EquipmentSlot::MAIN_HAND);
+    assert_eq!(read.item, &Item::IRON_SWORD);
+    tick();
+    assert_eq!(drain(&log), ["mainhand empty 1xiron_sword"]);
+
+    living.clear_equipment(player.as_ref());
+    assert!(player.inventory.held_item().is_empty());
+    tick();
+    assert_eq!(drain(&log), ["mainhand 1xiron_sword empty"]);
+}

@@ -419,9 +419,7 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let entity = self.get(&this)?.clone();
         if let Some(living) = entity.get_living_entity() {
-            let slot = from_wit_equipment_slot(slot);
-            let equipment = living.entity_equipment.lock_ignore_poison();
-            let stack = equipment.get(&slot);
+            let stack = living.get_item_by_slot(entity.as_ref(), &from_wit_equipment_slot(slot));
             if !stack.is_empty() {
                 return Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(stack)))?));
             }
@@ -433,11 +431,7 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         // The equipment diff of the living tick tells the clients and fires the events.
         if let Some(living) = entity.get_living_entity() {
-            living
-                .entity_equipment
-                .lock_ignore_poison()
-                .equipment
-                .clear();
+            living.clear_equipment(entity.as_ref());
         }
         Ok(())
     }
@@ -604,10 +598,7 @@ impl HostLivingEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let slot = from_wit_equipment_slot(slot);
         // The equipment diff of the living tick tells the clients and fires the events.
         if let Some(living) = entity.get_living_entity() {
-            living
-                .entity_equipment
-                .lock_ignore_poison()
-                .put(&slot, item_stack);
+            living.set_item_slot(entity.as_ref(), &slot, item_stack);
         }
         Ok(())
     }

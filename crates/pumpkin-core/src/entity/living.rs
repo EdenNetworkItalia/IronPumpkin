@@ -3982,6 +3982,44 @@ impl LivingEntity {
         self.held_item_from_equipment()
     }
 
+    /// Vanilla `LivingEntity.getItemBySlot`. The main hand of a player is the selected slot of its
+    /// inventory, as `PlayerEquipment` has it; any other slot is the equipment map.
+    pub fn get_item_by_slot(&self, caller: &dyn EntityBase, slot: &EquipmentSlot) -> ItemStack {
+        if let (Some(player), EquipmentSlot::MainHand(_)) = (caller.get_player(), slot) {
+            return player.inventory.held_item();
+        }
+        self.entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(slot)
+    }
+
+    /// Vanilla `LivingEntity.setItemSlot`, without the sound and the packet: the equipment diff of
+    /// the living tick tells the clients and fires the events. The main hand of a player is the
+    /// selected slot of its inventory, as `PlayerEquipment` has it.
+    pub fn set_item_slot(&self, caller: &dyn EntityBase, slot: &EquipmentSlot, stack: ItemStack) {
+        if let (Some(player), EquipmentSlot::MainHand(_)) = (caller.get_player(), slot) {
+            player.inventory.set_held_item(stack);
+            return;
+        }
+        self.entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(slot, stack);
+    }
+
+    /// Empties every equipment slot, the selected slot of a player included.
+    pub fn clear_equipment(&self, caller: &dyn EntityBase) {
+        if let Some(player) = caller.get_player() {
+            player.inventory.set_held_item(ItemStack::EMPTY.clone());
+        }
+        self.entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .equipment
+            .clear();
+    }
+
     pub fn held_item_from_equipment(&self) -> ItemStack {
         let equipment = self
             .entity_equipment

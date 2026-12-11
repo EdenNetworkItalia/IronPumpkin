@@ -368,12 +368,7 @@ impl HostLivingEntity for PluginHostState {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let entity = self.get(&this)?.clone();
         if let Some(living) = entity.get_living_entity() {
-            let slot = from_wit_equipment_slot(slot);
-            let equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stack = equipment.get(&slot);
+            let stack = living.get_item_by_slot(entity.as_ref(), &from_wit_equipment_slot(slot));
             if !stack.is_empty() {
                 return Ok(Some(self.add(Arc::new(tokio::sync::Mutex::new(stack)))?));
             }
@@ -396,11 +391,7 @@ impl HostLivingEntity for PluginHostState {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
             let slot = from_wit_equipment_slot(slot);
-            living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(&slot, item_stack);
+            living.set_item_slot(entity.as_ref(), &slot, item_stack);
         }
         Ok(())
     }
@@ -408,12 +399,7 @@ impl HostLivingEntity for PluginHostState {
     fn clear_equipment(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<()> {
         let entity = self.get(&this)?;
         if let Some(living) = entity.get_living_entity() {
-            living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .equipment
-                .clear();
+            living.clear_equipment(entity.as_ref());
         }
         Ok(())
     }
