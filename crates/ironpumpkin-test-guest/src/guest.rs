@@ -816,6 +816,12 @@ async fn import(words: &[&str]) -> Result<String, String> {
             player.set_custom_statistic(CustomStatistic::Jump, 5);
             player.increment_custom_statistic(CustomStatistic::Jump, 2);
         }
+        // The sleep sets the pose and the `TimeSinceRest` statistic.
+        ["sleep", name, x, y, z] => player(name)?.sleep(BlockPos {
+            x: number(x)?,
+            y: number(y)?,
+            z: number(z)?,
+        }),
         ["game-rule", value] => world.set_game_rule(
             GameRule::SpawnPhantoms,
             GameRuleValue::Bool(*value == "true"),

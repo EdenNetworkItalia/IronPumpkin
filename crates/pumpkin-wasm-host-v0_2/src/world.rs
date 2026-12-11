@@ -1080,19 +1080,21 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         pitch: f32,
         seed: i64,
     ) -> wasmtime::Result<()> {
-        let world_ref = self.get(&world)?;
+        let world_ref = self.get(&world)?.clone();
         let sound_data = from_wit_sound(sound)?;
         let internal_category = from_wit_sound_category(category);
         let vec = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
-        world_ref.play_sound_raw_with_seed(
-            sound_data as u16,
-            internal_category,
-            &vec,
-            volume,
-            pitch,
-            seed,
-        );
-        Ok(())
+        // `PlayLevelSoundEvent.AtPosition` fires after the guest call.
+        self.defer("world play-sound-with-seed", move || {
+            world_ref.play_sound_raw_with_seed(
+                sound_data as u16,
+                internal_category,
+                &vec,
+                volume,
+                pitch,
+                seed,
+            );
+        })
     }
 
     fn spawn_particle_raw(
@@ -1501,38 +1503,42 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             )));
         }
 
-        // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
-        if let Some(custom_data) = nbt
-            .get_compound("PumpkinCustomData")
-            .or_else(|| nbt.get_compound("BukkitValues"))
-        {
-            world_ref
-                .custom_block_entity_data
-                .insert(internal_pos, custom_data.clone());
-        } else {
-            world_ref.custom_block_entity_data.remove(&internal_pos);
-        }
+        // The screen close and the neighbour update fire events: the change runs after the
+        // guest call.
+        self.defer("world set-block-entity-nbt", move || {
+            // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
+            if let Some(custom_data) = nbt
+                .get_compound("PumpkinCustomData")
+                .or_else(|| nbt.get_compound("BukkitValues"))
+            {
+                world_ref
+                    .custom_block_entity_data
+                    .insert(internal_pos, custom_data.clone());
+            } else {
+                world_ref.custom_block_entity_data.remove(&internal_pos);
+            }
 
-        // A loaded block entity never reads the pending NBT again, so swap in
-        // a new one like `/clone` does, which also sends it to clients.
-        if current.is_some() {
-            // Open screens hold the old block entity's inventory, and clicks
-            // there would no longer reach the block.
-            world_ref.close_container_screens_at(&internal_pos);
+            // A loaded block entity never reads the pending NBT again, so swap in
+            // a new one like `/clone` does, which also sends it to clients.
+            if current.is_some() {
+                // Open screens hold the old block entity's inventory, and clicks
+                // there would no longer reach the block.
+                world_ref.close_container_screens_at(&internal_pos);
+                world_ref.add_block_entity(block_entity);
+                // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
+                world_ref.update_neighbour_for_output_signal(
+                    &internal_pos,
+                    world_ref.get_block(&internal_pos),
+                );
+                return;
+            }
+
             world_ref.add_block_entity(block_entity);
-            // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
-            world_ref.update_neighbour_for_output_signal(
-                &internal_pos,
-                world_ref.get_block(&internal_pos),
-            );
-            return Ok(Ok(()));
-        }
-
-        world_ref.add_block_entity(block_entity);
-        // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
-        // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
-        world_ref.add_block_entity_nbt(internal_pos, &nbt);
-        world_ref.close_container_screens_at(&internal_pos);
+            // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
+            // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
+            world_ref.add_block_entity_nbt(internal_pos, &nbt);
+            world_ref.close_container_screens_at(&internal_pos);
+        })?;
         Ok(Ok(()))
     }
 
@@ -1705,11 +1711,13 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         world: Resource<World>,
         pos: WitBlockPos,
     ) -> wasmtime::Result<()> {
-        let world_res = self.get(&world)?;
+        let world_res = self.get(&world)?.clone();
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
-        world_res.remove_block_entity(&internal_pos);
-        world_res.close_container_screens_at(&internal_pos);
-        Ok(())
+        // The close of the open screens fires `InventoryCloseEvent` after the guest call.
+        self.defer("world remove-block-entity", move || {
+            world_res.remove_block_entity(&internal_pos);
+            world_res.close_container_screens_at(&internal_pos);
+        })
     }
 
     fn drop(&mut self, rep: Resource<World>) -> wasmtime::Result<()> {

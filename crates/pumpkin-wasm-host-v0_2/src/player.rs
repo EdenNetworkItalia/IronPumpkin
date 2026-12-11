@@ -2984,11 +2984,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         player: Resource<Player>,
         pos: pumpkin::plugin::world::BlockPos,
     ) -> wasmtime::Result<()> {
-        let player = self.get(&player)?;
-        player.sleep(pumpkin_util::math::position::BlockPos::new(
-            pos.x, pos.y, pos.z,
-        ));
-        Ok(())
+        let player = self.get(&player)?.clone();
+        let pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
+        // The pose and statistic events of the sleep fire after the guest call.
+        self.defer("player sleep", move || player.sleep(pos))
     }
 
     fn clear_respawn_location(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {

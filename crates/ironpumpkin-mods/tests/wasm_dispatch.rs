@@ -1997,6 +1997,26 @@ fn the_statistic_calls_of_one_guest_call_keep_their_order() {
     );
 }
 
+/// `player.sleep` sets the `TimeSinceRest` statistic and fires `StatAwardEvent` after the guest
+/// call.
+#[test]
+fn a_plugin_puts_a_player_to_sleep_while_a_wasm_handler_listens_to_the_statistic_event() {
+    let _serial = setup();
+    let player = support::player("SleepImportPlayer");
+
+    let seen = import_fires(
+        "sleep SleepImportPlayer 8016 120 8",
+        "PlayerStatisticIncrementEvent",
+        1,
+    );
+
+    assert_eq!(seen, ["W1 0 false"]);
+    assert_eq!(
+        player.sleeping_bed_pos.load(),
+        Some(BlockPos::new(8016, 120, 8))
+    );
+}
+
 /// `world.set-game-rule` fires `GameRuleChangedEvent` after the guest call.
 #[test]
 fn a_plugin_sets_a_game_rule_while_a_wasm_handler_listens_to_the_game_rule_event() {
