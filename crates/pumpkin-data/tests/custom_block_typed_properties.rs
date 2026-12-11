@@ -166,7 +166,10 @@ fn typed_paths_stay_inside_a_block_with_another_display_layout() {
         for lit in [true, false] {
             let id = lamp.with_property(state.id, Property::Lit(lit)).unwrap();
             assert!(own.contains(&id.as_u16()), "{}", id.as_u16());
-            assert_eq!(lamp.get_property(id, pumpkin_data::PropertyKey::Lit), Some(Property::Lit(lit)));
+            assert_eq!(
+                lamp.get_property(id, pumpkin_data::PropertyKey::Lit),
+                Some(Property::Lit(lit))
+            );
         }
     }
 }
