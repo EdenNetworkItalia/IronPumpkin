@@ -2285,3 +2285,74 @@ fn a_cancelled_item_use_resyncs_the_slot_of_the_hand() {
     assert_eq!(entries(&seen).len(), 1);
     assert_eq!(slot_updates_until_ack(&player, &mut peer), [0]);
 }
+
+/// A powder snow bucket is a `BlockItem` in vanilla: `NeoForge` captures its placement and posts
+/// `EntityPlaceEvent`, as it does for any item but a `BucketItem`.
+#[test]
+fn a_powder_snow_bucket_posts_the_place_event() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(16));
+    let player = item_user(
+        "SnowPlacer",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowPlacer", false);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place powder_snow air stone {front}")]
+    );
+    assert_eq!(support::world().get_block(&front), &Block::POWDER_SNOW);
+    assert_eq!(player.inventory().held_item().item, &Item::BUCKET);
+}
+
+/// A cancel of the place event of a powder snow bucket removes the snow and keeps the bucket
+/// full.
+#[test]
+fn a_cancelled_powder_snow_bucket_keeps_the_air_and_the_bucket() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(17));
+    let player = item_user(
+        "SnowCanceller",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowCanceller", true);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place powder_snow air stone {front}")]
+    );
+    assert_eq!(support::world().get_block(&front), &Block::AIR);
+    assert_eq!(
+        player.inventory().held_item().item,
+        &Item::POWDER_SNOW_BUCKET
+    );
+}
+
+/// Stone at eye height of a player that stands 2.5 blocks west of it, with air in front of it.
+/// Returns the stone and the air.
+fn powder_snow_wall(spot: BlockPos) -> (BlockPos, BlockPos) {
+    let wall = spot.up();
+    block_at(wall, &Block::STONE);
+    let front = wall.offset(Vector3::new(-1, 0, 0));
+    block_at(front, &Block::AIR);
+    block_at(wall.down(), &Block::STONE);
+    (wall, front)
+}
+
+/// A use of the held item toward east, level.
+fn use_item_facing_east(player: &Arc<Player>) {
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: -90.0,
+        pitch: 0.0,
+    };
+    java_client(player).handle_use_item(player, &packet, support::server());
+}

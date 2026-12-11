@@ -147,6 +147,15 @@ pub fn player_place_one(
         .is_some_and(|event| event.cancelled)
 }
 
+/// Whether a handler listens to the placement events of an item use in `world`.
+#[must_use]
+pub fn item_place_events_listened(world: &World) -> bool {
+    world.server.upgrade().is_some_and(|server| {
+        let manager = &server.plugin_manager;
+        manager.has_handlers::<BlockPlaceEvent>() || manager.has_handlers::<BlockMultiPlaceEvent>()
+    })
+}
+
 /// Ends the capture of an item use, as the end of `CommonHooks.onPlaceItemIntoWorld` does: fires
 /// the placement event for the `snapshots`, then runs what the capture held back, or, when a
 /// handler cancelled, restores the blocks in reverse order. Returns `false` for a cancel: the

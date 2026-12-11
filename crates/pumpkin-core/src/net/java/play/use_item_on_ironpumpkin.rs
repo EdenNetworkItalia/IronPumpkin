@@ -35,7 +35,9 @@ impl JavaClient {
     /// cancel never runs them. A cancel restores the blocks in reverse order and the stack as it
     /// was before the use, re-sends the slot and fails the use.
     ///
-    /// The buckets have no `use_on_block`: they place through `normal_use`.
+    /// The buckets that `NeoForge` excludes (`BucketItem`) have no `use_on_block`: they place
+    /// through `normal_use`, and the powder snow bucket, a `BlockItem` in vanilla, takes the
+    /// capture there.
     #[expect(clippy::too_many_arguments)]
     pub(super) fn use_on_block_with_place_events(
         server: &Arc<Server>,
