@@ -115,6 +115,7 @@ impl BlockBehaviour for BambooBlock {
         if props.stage == 0
             && args.world.get_block_state(&args.position.up()).is_air()
             && args.world.get_raw_brightness(&args.position.up(), 0) >= 9
+            && count_bamboo_below(args.world, args.position) + 1 < 16
             && crate::plugin::level_events::crop_can_grow(
                 args.world,
                 args.position,

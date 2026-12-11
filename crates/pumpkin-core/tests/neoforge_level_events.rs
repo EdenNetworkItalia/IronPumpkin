@@ -2343,3 +2343,22 @@ fn cancel_level_event_potential_spawns() {
 
     assert!(spawner.is_none());
 }
+
+/// `NeoForge` posts the bamboo `Pre` only below the height of 16.
+#[test]
+fn a_bamboo_of_height_16_does_not_fire_pre() {
+    let _serial = support::serial();
+    let pos = spot(133);
+    plant_at(pos, &Block::DIRT, &Block::BAMBOO);
+    for dy in 1..16 {
+        set(
+            pos.offset(Vector3::new(0, dy, 0)),
+            Block::BAMBOO.default_state.id,
+        );
+    }
+    let top = pos.offset(Vector3::new(0, 15, 0));
+    set(top.up(), Block::AIR.default_state.id);
+    let (pre, _) = crop_pre_watch(top, top, CropGrowResult::Default);
+    random_tick_at(top);
+    assert!(entries(&pre).is_empty(), "{:?}", entries(&pre));
+}
