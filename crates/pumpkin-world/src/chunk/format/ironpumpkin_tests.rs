@@ -586,3 +586,213 @@ fn saved_biome_palette_prefixes_vanilla_names() {
         ["minecraft:plains", "minecraft:desert", "minecraft:the_void"]
     );
 }
+
+/// Chunks that master 0cffec7d4 wrote, before the upstream lighting engine (#247): a full chunk
+/// and a `features` chunk in the Anvil NBT shape, and the full chunk in pump version 1. Each one
+/// holds the blocks, light and plugin data of `before_lighting_chunk`; the Anvil ones also hold
+/// its post-processing marks.
+mod saved_before_the_lighting_engine {
+    use super::*;
+    use crate::chunk::{ChunkData, post_processing::PostProcessing};
+    use pumpkin_data::chunk::ChunkStatus;
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+
+    const FULL_NBT: &[u8] = include_bytes!("../../../../../assets/tests/chunks_0cffec7d4/full.nbt");
+    const FEATURES_NBT: &[u8] =
+        include_bytes!("../../../../../assets/tests/chunks_0cffec7d4/features.nbt");
+    const FULL_PUMP: &[u8] =
+        include_bytes!("../../../../../assets/tests/chunks_0cffec7d4/full.pump");
+
+    const POS: Vector2<i32> = Vector2::new(3, -2);
+
+    /// The construction of the fixture writer that ran on master.
+    fn before_lighting_chunk() -> ChunkData {
+        let chunk = ChunkData::empty(3, -2);
+        chunk.set_block_absolute_y(1, 60, 2, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(1, 61, 2, Block::OAK_FENCE.default_state.id);
+        chunk.set_block_absolute_y(7, -50, 9, Block::GLOWSTONE.default_state.id);
+        {
+            let mut marks = chunk.post_processing.lock().unwrap();
+            marks.mark((61 >> 4) + 4, 24, PostProcessing::pack(1, 61, 2));
+            marks.mark((-50 >> 4) + 4, 24, PostProcessing::pack(7, -50, 9));
+        };
+        {
+            let count = chunk.section.count;
+            let mut light = chunk.light_engine.lock().unwrap();
+            light.sky_light = (0..count)
+                .map(|index| match index {
+                    0..=3 => LightContainer::Empty(0),
+                    4 => {
+                        let mut container = LightContainer::new_filled(0);
+                        for x in 0..16 {
+                            for y in 0..16 {
+                                for z in 0..16 {
+                                    container.set(x, y, z, ((x + y + z) % 16) as u8);
+                                }
+                            }
+                        }
+                        container
+                    }
+                    5 => LightContainer::new_filled(9),
+                    _ => LightContainer::Empty(15),
+                })
+                .collect();
+            light.block_light = (0..count)
+                .map(|index| {
+                    if index == 0 {
+                        let mut container = LightContainer::new_filled(0);
+                        container.set(7, 14, 9, 15);
+                        container.set(7, 13, 9, 14);
+                        container
+                    } else {
+                        LightContainer::Empty(0)
+                    }
+                })
+                .collect();
+        };
+        chunk
+    }
+
+    fn light_levels(chunk: &ChunkData) -> (Vec<u8>, Vec<u8>) {
+        let light = chunk.light_engine.lock().unwrap();
+        let levels = |containers: &[LightContainer]| {
+            let mut out = Vec::new();
+            for container in containers {
+                for x in 0..16 {
+                    for y in 0..16 {
+                        for z in 0..16 {
+                            out.push(container.get(x, y, z));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        (levels(&light.sky_light), levels(&light.block_light))
+    }
+
+    fn marks(chunk: &ChunkData) -> Vec<BlockPos> {
+        let mut marks: Vec<_> = chunk
+            .post_processing
+            .lock()
+            .unwrap()
+            .positions(chunk.x, chunk.z, chunk.section.min_y >> 4)
+            .collect();
+        marks.sort_by_key(|pos| (pos.0.x, pos.0.y, pos.0.z));
+        marks
+    }
+
+    fn plugin_counter(chunk: &ChunkData) -> Option<i32> {
+        chunk
+            .custom_data
+            .lock()
+            .unwrap()
+            .get_compound("ironpumpkin_fixture")
+            .and_then(|plugin| plugin.get_int("counter"))
+    }
+
+    /// The stored sky sections (up to the top full array) and all block light. The pump version 1
+    /// writer stored no uniform section, and the sections above the top array read back as 0,
+    /// on master as after the merge: only the Anvil reader restores open sky.
+    fn stored_light_levels(chunk: &ChunkData) -> (Vec<u8>, Vec<u8>) {
+        let (mut sky, block) = light_levels(chunk);
+        sky.truncate(6 * 4096);
+        (sky, block)
+    }
+
+    /// `anvil`: the chunk came through the Anvil NBT shape, which keeps the post-processing marks
+    /// and restores open sky.
+    fn assert_same_content(chunk: &ChunkData, expected: &ChunkData, anvil: bool) {
+        for (x, y, z, block) in [
+            (1, 60, 2, &Block::STONE),
+            (1, 61, 2, &Block::OAK_FENCE),
+            (7, -50, 9, &Block::GLOWSTONE),
+        ] {
+            assert_eq!(
+                chunk.section.get_block_absolute_y(x, y, z),
+                Some(block.default_state.id)
+            );
+        }
+        assert!(
+            chunk
+                .light_populated
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        assert_eq!(plugin_counter(chunk), Some(7));
+        if anvil {
+            assert_eq!(light_levels(chunk), light_levels(expected));
+            assert_eq!(marks(chunk), marks(expected));
+            assert_eq!(
+                marks(chunk),
+                [BlockPos::new(49, 61, -30), BlockPos::new(55, -50, -23)]
+            );
+        } else {
+            assert_eq!(stored_light_levels(chunk), stored_light_levels(expected));
+        }
+    }
+
+    #[test]
+    fn a_full_chunk_keeps_its_blocks_marks_light_and_plugin_data() {
+        let expected = before_lighting_chunk();
+        let chunk = ChunkData::internal_from_bytes(FULL_NBT, POS).unwrap();
+        assert_eq!(chunk.status, ChunkStatus::Full);
+        assert_same_content(&chunk, &expected, true);
+
+        // Saved again by this build, and read back.
+        let bytes = chunk.internal_to_bytes();
+        let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+        assert_same_content(&resaved, &expected, true);
+    }
+
+    #[test]
+    fn a_pump_version_1_chunk_keeps_its_blocks_light_and_plugin_data() {
+        assert_eq!(FULL_PUMP[4], 1, "the fixture is a pump version 1 chunk");
+        let expected = before_lighting_chunk();
+        let chunk = ChunkData::internal_from_bytes(FULL_PUMP, POS).unwrap();
+        // The pump format stores no post-processing marks, before and after the merge.
+        assert_same_content(&chunk, &expected, false);
+
+        let bytes = chunk.internal_to_pump_bytes();
+        assert_eq!(bytes[4], 2);
+        let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+        assert_same_content(&resaved, &expected, false);
+    }
+
+    #[test]
+    fn a_features_chunk_resumes_as_a_proto_chunk_with_its_marks() {
+        use crate::chunk_system::Chunk;
+        use crate::generation::generator::GeneratorInit;
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::dimension::Dimension;
+
+        let expected = before_lighting_chunk();
+        let chunk = ChunkData::internal_from_bytes(FEATURES_NBT, POS).unwrap();
+        assert_eq!(chunk.status, ChunkStatus::Features);
+        assert_same_content(&chunk, &expected, true);
+
+        let world_gen = crate::generation::generator::WorldGenerator::Noise(Box::new(
+            crate::generation::generator::VanillaGenerator::new(
+                pumpkin_util::world_seed::Seed(42),
+                Dimension::OVERWORLD,
+            ),
+        ));
+        let proto = crate::ProtoChunk::from_chunk_data(&chunk, &world_gen);
+        assert_eq!(
+            proto.post_processing,
+            *chunk.post_processing.lock().unwrap()
+        );
+
+        let mut resumed = Chunk::Proto(Box::new(proto));
+        resumed.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(full) = resumed else {
+            unreachable!()
+        };
+        assert_eq!(marks(&full), marks(&expected));
+        assert_eq!(plugin_counter(&full), Some(7));
+
+        let bytes = full.internal_to_bytes();
+        let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+        assert_eq!(marks(&resaved), marks(&expected));
+        assert_eq!(plugin_counter(&resaved), Some(7));
+    }
+}

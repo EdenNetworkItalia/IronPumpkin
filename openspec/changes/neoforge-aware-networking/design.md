@@ -10,10 +10,10 @@ Base: Pumpkin `master` at `f1c0871f4`, Minecraft Java 26.3 (`CURRENT_MC_VERSION 
 
 **Plugin architecture.** One `PluginManager` (`crates/pumpkin-core/src/plugin/mod.rs`, `PLUGIN_API_VERSION = 2` at this baseline), two loaders:
 - Native: `crates/pumpkin-core/src/plugin/loader/native.rs` loads `.so/.dll/.dylib` with `libloading` (symbols `PUMPKIN_API_VERSION`, `METADATA`, `plugin`). Plugins get `Context` (`plugin/api/context.rs`): `register_command`, `register_event`, `register_permission`, `register_service`, `register_plugin_loader`. Nothing registers blocks, items or entities.
-- Wasm: component model on wasmtime. Public WIT in `crates/pumpkin-plugin-wit/v0.2/*.wit` (world in `plugin.wit`: `on-load`, `handle-event`, `handle-command`, `handle-ai-goal-*`, `handle-generate-phase`). Hosts `crates/pumpkin-wasm-host-v0_1`, `-v0_2` (one per API version), shared `-common`, umbrella `pumpkin-wasm-host`. SDK `crates/pumpkin-plugin-api` (MIT/Apache), runtime `crates/pumpkin-plugin-runtime`. WIT is mirrored publicly: changes must be additive, regenerated with `cargo run -p pumpkin-codegen -- wit`.
+- Wasm: component model on wasmtime. Public WIT in `crates/pumpkin-plugin-wit/v0.2/*.wit` (world in `plugin.wit`: `on-load`, `handle-event`, `handle-command`, `handle-ai-goal-*`, `handle-generate-phase`). Host `crates/pumpkin-wasm-host` (the v0.2 API, the only one). SDK `crates/pumpkin-plugin-api` (MIT/Apache), runtime `crates/pumpkin-plugin-runtime`. WIT is mirrored publicly: changes must be additive, regenerated with `cargo run -p pumpkin-codegen -- wit`.
 - Existing server-side dynamic registries are the pattern to copy: custom enchantments (`crates/pumpkin-core/src/server/enchantment.rs`), custom recipes, datapack registries (`crates/pumpkin-core/src/data/datapack/dynamic_registry_loader.rs`, merged into `CRegistryData` in `net/java/login/known_packs.rs`).
 
-**Events.** `crates/pumpkin-core/src/plugin/api/events/{block,entity,player,server,world,inventory,...}`; structs with `#[derive(Event)]`, fired via `PluginManager::fire` / `fire_blocking` (`plugin/mod.rs:1200`, `:1244`); mirrored in `event.wit` and `pumpkin-wasm-host-v0_2/src/events/`.
+**Events.** `crates/pumpkin-core/src/plugin/api/events/{block,entity,player,server,world,inventory,...}`; structs with `#[derive(Event)]`, fired via `PluginManager::fire` / `fire_blocking` (`plugin/mod.rs:1200`, `:1244`); mirrored in `event.wit` and `pumpkin-wasm-host/src/events/`.
 
 **Registries and generated data.** `tools/pumpkin-codegen` (`block.rs`, `item.rs`, `entity_type.rs`, `registry.rs`, `tag.rs`, ...) turns `assets/` into `crates/pumpkin-data/src/generated/`. The model is static and vanilla-shaped: `Block` (`crates/pumpkin-data/src/blocks.rs`) has `id: BlockId(u16)`, `name: &'static str`, `states: &'static [BlockState]`; lookups `Block::from_registry_key` / `from_id` / `from_state_id` (`generated/block.rs`), `Item::from_registry_key` / `from_id(u16)`, `EntityType::from_name`, all returning `&'static`. `BlockStateId(u16)` is the vanilla network ID written directly into chunk palettes (`crates/pumpkin-world/src/chunk/palette.rs`, `BlockPalette = PalettedContainer<BlockStateId, 16>`). Synced dynamic registries come from `pumpkin_data::registry::Registry::get_synced`. This `&'static` model is the blocker the owner hit: no ID space for content absent from `assets/`.
 
@@ -63,7 +63,6 @@ Sources (under `src/main/java/net/neoforged/neoforge/`): `network/registration/N
 **Non-Goals:**
 
 - A configuration-task queue, registry sync, config sync, feature flag and extensible enum checks.
-- Exposing the configuration payload event in `pumpkin-plugin-api`: the SDK still binds WIT v0.1.
 
 ## Decisions
 

@@ -56,7 +56,7 @@ codegen only. The server binary does not read it at run time for generation.
 - WIT: `crates/pumpkin-plugin-wit/v0.2/plugin.wit:137` and `world.wit:1163-1196`
   (`generation-phase` is `biomes | noise | surface | features`; `chunk-buffer` has block, biome and
   fill setters).
-- Host: `crates/pumpkin-wasm-host-v0_2/src/world.rs:1409` `set_chunk_generator` builds a
+- Host: `crates/pumpkin-wasm-host/src/world.rs:1409` `set_chunk_generator` builds a
   `WasmChunkGenerator` and calls `level.set_world_gen(WorldGenerator::Custom(..))`. The generator
   implements `CustomChunkGenerator` (`crates/pumpkin-world/src/generation/generator/mod.rs:36-80`).
 - The hook replaces the whole generator of one world (`WorldGenerator::Custom`). It does not add
@@ -238,7 +238,7 @@ Do not use it for biome modifiers.
   stage of a chunk comes from `StagedChunkEnum::level_to_stage` (`chunk_state.rs:105`).
 - Producers: players (`crates/pumpkin-core/src/world/chunker.rs:118-131`,
   `entity/player.rs:1532-1535`), `FetchTicket` (`crates/pumpkin-world/src/level.rs:134-160`),
-  the Wasm `set-force-loaded` (`crates/pumpkin-wasm-host-v0_2/src/world.rs:783,1961`), the
+  the Wasm `set-force-loaded` (`crates/pumpkin-wasm-host/src/world.rs:783,1961`), the
   `/forceload` command (`crates/pumpkin-core/src/command/commands/forceload.rs`), the gametest
   manager (`server_test_manager.rs:386,419`).
 - Forced chunks: `World.forced_chunks: Mutex<FxHashSet<Vector2<i32>>>`

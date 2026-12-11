@@ -35,8 +35,8 @@ None. No specs existed before this change.
 
 ## Impact
 
-- Crates: pumpkin-protocol (codecs, status JSON, client information), pumpkin-config (two options), pumpkin-core (`net/java/pending.rs`, `net/java/neoforge.rs`, `net/java/login/`, plugin events), pumpkin-plugin-wit v0.2 `event.wit`, pumpkin-wasm-host-v0_2, `tools/pumpkin-neoforge-client`, `.github/workflows`.
-- The particleStatus fix adds a field to a published WIT record in v0.1 and v0.2 `java-packets.wit`. That is breaking for plugins built against the old record.
+- Crates: pumpkin-protocol (codecs, status JSON, client information), pumpkin-config (two options), pumpkin-core (`net/java/pending.rs`, `net/java/neoforge.rs`, `net/java/login/`, plugin events), pumpkin-plugin-wit v0.2 `event.wit`, pumpkin-wasm-host, `tools/pumpkin-neoforge-client`, `.github/workflows`.
+- The particleStatus fix adds a field to a published WIT record in v0.2 `java-packets.wit`. That is breaking for plugins built against the old record.
 - With both options off, the status JSON and the configuration byte stream are identical to Pumpkin.
 
 ## Verification

@@ -3,7 +3,7 @@
 A synchronous (`func`) v0.2 import runs while the guest call holds the root permit of the Wasm
 plugin stores. If its host code reaches `PluginManager::fire_blocking` and a Wasm plugin handles
 that event, the call hangs. Such an import must defer the work through `DeferHost::defer` (see
-`crates/pumpkin-wasm-host-common/src/deferred.rs`) or be recorded in `sync_fires.tsv`.
+`crates/pumpkin-wasm-host/src/deferred.rs`) or be recorded in `sync_fires.tsv`.
 
 The call graph matches function names, not types: see README.md for what it finds and misses.
 """
@@ -15,12 +15,11 @@ import os
 import re
 import sys
 
-HOST = "crates/pumpkin-wasm-host-v0_2/src"
+HOST = "crates/pumpkin-wasm-host/src"
 SCANNED = [
     "crates/pumpkin-core/src",
     "crates/pumpkin-inventory/src",
     "crates/pumpkin-world/src",
-    "crates/pumpkin-wasm-host-common/src",
     HOST,
 ]
 # The blocking fires, and the reads of an item stack that fire an event through the item hooks of

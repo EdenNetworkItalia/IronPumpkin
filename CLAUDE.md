@@ -88,9 +88,8 @@ Merge steps for `git merge upstream/master`:
    `git config merge.keep-ours.driver true`. The driver is local config, so a fresh clone needs
    this line. Without it a merge writes conflict markers into the generated files.
 2. Run the merge. The files under `crates/pumpkin-data/src/generated/` and
-   `crates/pumpkin-wasm-host-v0_2/src/generated_packets.rs` keep our side. The v0.1 host has no
-   generator: merge `crates/pumpkin-wasm-host-v0_1/` by hand. Resolve the other conflicts as usual
-   (`rerere` is on).
+   `crates/pumpkin-wasm-host/src/generated_packets.rs` keep our side. Resolve the other conflicts
+   as usual (`rerere` is on).
 3. Regenerate everything from the merged `assets/` and codegen sources, then format. Codegen output
    in `pumpkin-plugin-api` is not formatted, so `cargo fmt` is part of the step:
 

@@ -6,8 +6,8 @@ fires an event through the item hooks (`get_enchantment_level`, `get_all_enchant
 `get_attribute_modifiers`, `has_prevent_armor_change`). Such an import runs while the guest
 call holds the root permit of the Wasm plugin stores. If a Wasm plugin handles the event, the
 handler waits for that permit and the call hangs. An import that returns nothing defers the work
-with `DeferHost::defer` (`crates/pumpkin-wasm-host-v0_2/src/lib.rs`). The deferred queue
-(`crates/pumpkin-wasm-host-common/src/deferred.rs`) runs the work after the guest call, in call
+with `DeferHost::defer` (`crates/pumpkin-wasm-host/src/lib.rs`). The deferred queue
+(`crates/pumpkin-wasm-host/src/deferred.rs`) runs the work after the guest call, in call
 order. The scan does not follow the code inside a `defer` call. An import that returns a value
 from an event runs its work in `guest_call::native_handlers_only`
 (`crates/pumpkin-core/src/plugin/guest_call.rs`), so that its fires skip the Wasm handlers. The
@@ -42,8 +42,8 @@ script uses the standard library only.
 
 The scan builds a call graph from function names, without types:
 
-- It reads the functions of `pumpkin-core`, `pumpkin-inventory`, `pumpkin-world`,
-  `pumpkin-wasm-host-common` and `pumpkin-wasm-host-v0_2`. A synchronous function cannot call an
+- It reads the functions of `pumpkin-core`, `pumpkin-inventory`, `pumpkin-world` and
+  `pumpkin-wasm-host`. A synchronous function cannot call an
   async function without `block_on`, so the scan ignores async functions.
 - The code inside `defer`, `spawn`, `spawn_blocking` and `async` blocks runs after the import
   returns. The scan ignores it.

@@ -4,7 +4,7 @@
 
 The project goal is to make porting a NeoForge mod to IronPumpkin a guided translation. A port needs the NeoForge behaviour in Pumpkin form: the events, registries, capabilities, config and metadata of NeoForge have different names and shapes in Pumpkin, and some do not exist. The API must be designed against the whole NeoForge 26.3.x surface, not grown behind the first ported mod, so that every mod author knows in advance what is supported, planned, client-only or never supported.
 
-Ported mods also need what NeoForge mods get from mixins, reflection and access transformers: per-entity and per-tick code inside vanilla logic. The reference modpack (FTB StoneBlock 4, `modpack-usage.md`) ships 3508 mixin classes in 259 of 414 mods, and its most targeted vanilla classes are `Entity` (43 mods), `LivingEntity` (42), `Player` (30) and `ItemStack` (23). A Wasm call cannot carry that load: each hook into a Wasm plugin is a cross-task round trip through the per-plugin `StoreExecutor` (`crates/pumpkin-plugin-runtime/src/executor.rs`, started from `crates/pumpkin-wasm-host-common/src/concurrent_store.rs`), and every world that calls the same plugin waits on that one executor.
+Ported mods also need what NeoForge mods get from mixins, reflection and access transformers: per-entity and per-tick code inside vanilla logic. The reference modpack (FTB StoneBlock 4, `modpack-usage.md`) ships 3508 mixin classes in 259 of 414 mods, and its most targeted vanilla classes are `Entity` (43 mods), `LivingEntity` (42), `Player` (30) and `ItemStack` (23). A Wasm call cannot carry that load: each hook into a Wasm plugin is a cross-task round trip through the per-plugin `StoreExecutor` (`crates/pumpkin-plugin-runtime/src/executor.rs`, started from `crates/pumpkin-wasm-host/src/concurrent_store.rs`), and every world that calls the same plugin waits on that one executor.
 
 Decisions, recorded in the pinned "Orchestration status" issue (#29):
 
@@ -71,7 +71,7 @@ None.
 - `crates/pumpkin` gets a library entry point; `src/main.rs` calls it (#52). `ironpumpkin-mods` (mod registration, #52, and the native API) is MIT OR Apache-2.0, with no code copied from the GPL server crates or from NeoForge (LGPL-2.1).
 - The internal hooks that fire NeoForge events touch upstream Pumpkin code in bounded modules. Source patches live in the mods and are bound to one IronPumpkin commit, so `git merge upstream/master` stays cheap for the server, and the mod author writes a patch again after an update.
 - A native mod linked into a pack binary is a derivative work of the GPL-3.0 server and must have a GPL-3.0-compatible licence; a source patch is a derivative work in the same way. Wasm plugins have no such constraint.
-- The v0.2 WIT and `pumpkin-wasm-host-v0_2` do not change.
+- The v0.2 WIT and `pumpkin-wasm-host` do not change.
 - Depends on the dynamic content registry phase for registration, and on the NeoForge handshake and registry sync phase for config sync and for NeoForge clients that see the ported content.
 
 ## Verification
