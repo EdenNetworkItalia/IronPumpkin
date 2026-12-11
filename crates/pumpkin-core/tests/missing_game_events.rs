@@ -800,3 +800,59 @@ fn a_block_attached_entity_emits_entity_die_with_its_own_cause_before_its_drop()
         assert!(items_near(&world, x) > 0, "{name}: the drop followed");
     }
 }
+
+/// `Entity.kill` of a minecart (`VehicleEntity.destroy`): the cause is the minecart, also after
+/// its removal.
+#[test]
+fn a_killed_vehicle_is_the_cause_of_entity_die() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 34_500.0;
+    let cart = spawn(&world, &EntityType::MINECART, Vector3::new(x, 100.0, 0.5));
+    let id = cart.get_entity().entity_id;
+    let seen = watch(x);
+
+    cart.kill(cart.as_ref());
+    assert!(cart.get_entity().is_removed());
+
+    assert_eq!(deaths(&seen), [Some(id)]);
+}
+
+/// A leash knot that an attacker breaks emits `entity_die` with the attacker as the cause
+/// (`BlockAttachedEntity.kill(level, source.getEntity())`), else with the knot itself.
+#[test]
+fn a_broken_leash_knot_emits_entity_die_with_the_attacker_or_itself() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("KnotBreaker");
+    let player_id = player.living_entity.entity.entity_id;
+
+    let x = 34_550.0;
+    let knot = spawn(&world, &EntityType::LEASH_KNOT, Vector3::new(x, 100.0, 0.5));
+    let seen = watch(x);
+    knot.damage_with_context(
+        knot.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        Some(player.as_ref()),
+        Some(player.as_ref()),
+    );
+    assert!(knot.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(player_id)]);
+
+    let x = 34_560.0;
+    let knot = spawn(&world, &EntityType::LEASH_KNOT, Vector3::new(x, 100.0, 0.5));
+    let knot_id = knot.get_entity().entity_id;
+    let seen = watch(x);
+    knot.damage_with_context(
+        knot.as_ref(),
+        1.0,
+        DamageType::GENERIC_KILL,
+        None,
+        None,
+        None,
+    );
+    assert!(knot.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(knot_id)]);
+}
