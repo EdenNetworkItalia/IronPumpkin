@@ -132,6 +132,9 @@ impl SpringFeatureFeature {
         }
         if valid == self.rock_count && air == self.hole_count {
             chunk.set_block_state(&pos.0, self.state);
+            if let Some(fluid) = pumpkin_data::fluid::Fluid::from_state_id(self.state.id) {
+                chunk.schedule_fluid_tick(&pos.0, fluid, 0);
+            }
             return true;
         }
         false

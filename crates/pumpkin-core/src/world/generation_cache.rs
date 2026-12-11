@@ -17,9 +17,10 @@ use pumpkin_world::{
         blender::blending_data::BlendingData, height_limit::HeightLimitView,
         proto_chunk::GenerationCache,
     },
+    tick::TickPriority,
     world::{BlockAccessor, BlockFlags},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::block::entities::block_entity_from_nbt;
 use crate::entity::r#type::load_static_entity_from_nbt;
@@ -32,6 +33,10 @@ pub struct WorldGenerationCache {
     overlay: FxHashMap<BlockPos, BlockStateId>,
     block_entities: Vec<NbtCompound>,
     entities: Vec<NbtCompound>,
+    block_ticks: Vec<(BlockPos, &'static Block, u8)>,
+    fluid_ticks: Vec<(BlockPos, &'static Fluid, u8)>,
+    post_processing: Vec<BlockPos>,
+    marked: FxHashSet<BlockPos>,
 }
 
 impl WorldGenerationCache {
@@ -46,6 +51,10 @@ impl WorldGenerationCache {
             overlay: FxHashMap::default(),
             block_entities: Vec::new(),
             entities: Vec::new(),
+            block_ticks: Vec::new(),
+            fluid_ticks: Vec::new(),
+            post_processing: Vec::new(),
+            marked: FxHashSet::default(),
         }
     }
 
@@ -81,6 +90,16 @@ impl WorldGenerationCache {
             if let Some(block_entity) = block_entity_from_nbt(&nbt) {
                 self.world.add_block_entity(block_entity);
             }
+        }
+        // A live world has no full chunk step: the marks run after the blocks are placed.
+        self.world.run_post_processing(&self.post_processing);
+        for (pos, block, delay) in self.block_ticks {
+            self.world
+                .schedule_block_tick(block, pos, delay, TickPriority::Normal);
+        }
+        for (pos, fluid, delay) in self.fluid_ticks {
+            self.world
+                .schedule_fluid_tick(fluid, pos, delay, TickPriority::Normal);
         }
         for nbt in self.entities {
             if let Some(entity) = load_static_entity_from_nbt(&nbt, Vector3::default(), &self.world)
@@ -173,6 +192,29 @@ impl GenerationCache for WorldGenerationCache {
         self.entities.push(nbt);
     }
 
+    fn schedule_block_tick(&mut self, pos: &Vector3<i32>, block: &'static Block, delay: u8) {
+        self.block_ticks.push((BlockPos(*pos), block, delay));
+    }
+
+    fn schedule_fluid_tick(&mut self, pos: &Vector3<i32>, fluid: &'static Fluid, delay: u8) {
+        self.fluid_ticks.push((BlockPos(*pos), fluid, delay));
+    }
+
+    fn mark_pos_for_post_processing(&mut self, pos: &Vector3<i32>) {
+        let pos = BlockPos(*pos);
+        if self.marked.insert(pos) {
+            self.post_processing.push(pos);
+        }
+    }
+
+    fn has_scheduled_block_tick(&self, pos: &Vector3<i32>, block: &'static Block) -> bool {
+        let pos = BlockPos(*pos);
+        self.block_ticks
+            .iter()
+            .any(|(tick_pos, tick_block, _)| *tick_pos == pos && *tick_block == block)
+            || self.world.is_block_tick_scheduled(&pos, block)
+    }
+
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32 {
         self.heightmap(ChunkHeightmapType::MotionBlocking, x, z)
     }
@@ -212,5 +254,31 @@ impl GenerationCache for WorldGenerationCache {
 
     fn get_blending_data(&self, _chunk_x: i32, _chunk_z: i32) -> Option<&BlendingData> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+    use pumpkin_world::generation::proto_chunk::GenerationCache;
+
+    use super::WorldGenerationCache;
+
+    #[tokio::test]
+    async fn a_position_is_marked_once_in_mark_order() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let mut cache = WorldGenerationCache::new(world.clone(), &BlockPos::new(0, 64, 0));
+        for pos in [
+            Vector3::new(1, 64, 1),
+            Vector3::new(0, 64, 0),
+            Vector3::new(1, 64, 1),
+        ] {
+            cache.mark_pos_for_post_processing(&pos);
+        }
+        let marks = cache.post_processing.clone();
+        world.level.shutdown().await;
+        assert_eq!(marks, [BlockPos::new(1, 64, 1), BlockPos::new(0, 64, 0)]);
+        Ok(())
     }
 }

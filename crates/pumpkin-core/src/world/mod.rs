@@ -49,6 +49,7 @@ pub mod patrol_spawner;
 pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
+mod post_processing;
 pub mod raid;
 pub mod random_sequences;
 pub mod sound;
@@ -418,6 +419,8 @@ pub struct World {
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
+    /// Block ticking chunks whose post-processing marks wait for a neighbour chunk to load.
+    pending_post_processing: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
@@ -628,6 +631,7 @@ impl World {
             server,
             block_entities: DashMap::new(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
+            pending_post_processing: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
             promoting_block_entities: Default::default(),
@@ -814,6 +818,7 @@ impl World {
                 migrations.push(pos);
             }
         }
+        let retry_post_processing = Arc::clone(&block_ticking_chunks);
         drop(block_ticking_chunks);
         drop(active_chunks);
         drop(tracker);
@@ -841,10 +846,14 @@ impl World {
                 .filter(|player| spectators_generate_chunks || !player.is_spectator())
                 .map(|player| (player.get_entity().chunk_pos.load(), player.is_spectator())),
         );
+        self.retry_post_processing(&retry_post_processing);
         for pos in loaded_for_poi {
             self.index_test_instance_pois(pos);
         }
         for pos in migrations {
+            // Vanilla `LevelChunk.postProcessGeneration` runs the marks, then creates the
+            // pending block entities.
+            self.post_process_generation(pos);
             self.migrate_pending_block_entities(pos);
         }
         if !changes.is_empty() {
@@ -2974,6 +2983,35 @@ impl World {
         }
     }
 
+    /// The ticking chunks that [`Self::update_active_chunks`] activated. Vanilla starts to tick a
+    /// chunk after `LevelChunk.postProcessGeneration`, so a chunk that loads after the last
+    /// activation waits for the next one. The entity ticking chunks are block ticking too.
+    fn activated_ticking_chunks(
+        &self,
+        active_chunks: ChunkSet,
+        block_ticking_chunks: ChunkSet,
+    ) -> (ChunkSet, ChunkSet) {
+        let tracker = self
+            .active_chunk_tracker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let activated = &tracker.loaded_block_ticking_chunks;
+        // The activated chunks are a subset of the block ticking chunks.
+        if activated.len() == block_ticking_chunks.len() {
+            return (active_chunks, block_ticking_chunks);
+        }
+        let keep = |chunks: &FxHashSet<Vector2<i32>>| {
+            Arc::new(
+                chunks
+                    .iter()
+                    .filter(|pos| activated.contains(pos))
+                    .copied()
+                    .collect::<FxHashSet<_>>(),
+            )
+        };
+        (keep(&active_chunks), keep(&block_ticking_chunks))
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick_chunks(self: &Arc<Self>) {
         const BATCH_SIZE: usize = 32;
@@ -2989,6 +3027,8 @@ impl World {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let (active_chunks, block_ticking_chunks) =
+            self.activated_ticking_chunks(active_chunks, block_ticking_chunks);
         // Vanilla runs random ticks in entity ticking chunks (`forEachBlockTickingChunk` walks
         // `forEachEntityTickingChunk`) and scheduled ticks in block ticking chunks.
         let tick_data =
@@ -3005,6 +3045,11 @@ impl World {
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
                     let block = world.get_block(&pos);
+                    // Vanilla `ServerLevel.tickBlock` runs the tick only if the block is the type
+                    // of the tick.
+                    if block.id != scheduled_tick.value.id {
+                        continue;
+                    }
                     if let Some(pumpkin_block) = world.block_registry.get_pumpkin_block(block.id) {
                         pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
                             world: &world,
@@ -3025,6 +3070,11 @@ impl World {
                 for scheduled_tick in batch {
                     let pos = scheduled_tick.position;
                     let fluid = world.get_fluid(&pos);
+                    // Vanilla `ServerLevel.tickFluid` compares the exact fluid. Pumpkin schedules
+                    // the source or the flowing fluid at either kind, so this compares the kind.
+                    if !fluid.matches_type(scheduled_tick.value) {
+                        continue;
+                    }
                     if let Some(pumpkin_fluid) = world.block_registry.get_pumpkin_fluid(fluid.id) {
                         pumpkin_fluid.on_scheduled_tick(&world, fluid, &pos);
                     }
@@ -8323,7 +8373,8 @@ impl World {
         pos: &BlockPos,
     ) -> BlockStateId {
         let mut current_state_id = state_id;
-        for direction in BlockDirection::all() {
+        // Vanilla `Block.updateFromNeighbourShapes` walks `UPDATE_SHAPE_ORDER`.
+        for direction in BlockDirection::abstract_block_update_order() {
             let block = Block::from_state_id(current_state_id);
             let neighbor_pos = pos.offset(direction.to_offset());
             let neighbor_state_id = self.get_block_state_id(&neighbor_pos);
@@ -9928,6 +9979,8 @@ fn spawn_list_for_tick(
     )
 }
 
+type ChunkSet = Arc<FxHashSet<Vector2<i32>>>;
+
 /// Whether `nbt` matches a record of `fired` that no earlier record matched, and marks it.
 fn take_match<T>(fired: &[(NbtCompound, T)], matched: &mut [bool], nbt: &NbtCompound) -> bool {
     let found = fired
@@ -10935,6 +10988,170 @@ mod tests {
         world.level.shutdown().await;
 
         assert!(revived.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_tick_runs_only_on_its_own_block_or_fluid()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::RedstoneOreLikeProperties;
+        use pumpkin_data::fluid::Fluid;
+        use pumpkin_world::{tick::TickPriority, world::BlockFlags};
+
+        // Vanilla `ServerLevel.tickBlock` and `tickFluid` run a tick only if the block or fluid at
+        // the position is the type of the tick.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.level.loaded_chunks.insert(
+                    Vector2::new(x, z),
+                    pumpkin_world::chunk::ChunkData::empty_sync(x, z),
+                );
+            }
+        }
+        world
+            .forced_chunks
+            .lock()
+            .unwrap()
+            .insert(Vector2::new(0, 0));
+        world.update_active_chunks();
+
+        let lit_lamp = RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP);
+        let foreign_lamp = BlockPos::new(2, 64, 2);
+        let own_lamp = BlockPos::new(12, 64, 2);
+        for pos in [foreign_lamp, own_lamp] {
+            world.set_block_state(&pos, lit_lamp, BlockFlags::empty());
+        }
+        world.schedule_block_tick(&Block::STONE, foreign_lamp, 1, TickPriority::Normal);
+        world.schedule_block_tick(&Block::REDSTONE_LAMP, own_lamp, 1, TickPriority::Normal);
+
+        let foreign_water = BlockPos::new(2, 64, 12);
+        let own_water = BlockPos::new(12, 64, 12);
+        // The level call queues no fluid tick. `World::set_block_state` queues a water tick with
+        // the flow delay, which flows both waters on step 5 and hides what the test checks.
+        for pos in [foreign_water, own_water] {
+            pumpkin_world::level::Level::set_block_state(
+                &world.level,
+                &pos,
+                Block::WATER.default_state.id,
+            );
+        }
+        world.schedule_fluid_tick(&Fluid::LAVA, foreign_water, 1, TickPriority::Normal);
+        world.schedule_fluid_tick(&Fluid::WATER, own_water, 1, TickPriority::Normal);
+
+        for _ in 0..3 {
+            world.tick_chunks();
+        }
+        let flowed = |pos: BlockPos| world.get_block(&pos.down()).id == Block::WATER.id;
+        let foreign_lamp_state = world.get_block_state_id(&foreign_lamp);
+        let own_lamp_state = world.get_block_state_id(&own_lamp);
+        let (foreign_flowed, own_flowed) = (flowed(foreign_water), flowed(own_water));
+        world.level.shutdown().await;
+
+        assert_eq!(foreign_lamp_state, lit_lamp, "a stone tick ran the lamp");
+        assert_eq!(own_lamp_state, Block::REDSTONE_LAMP.default_state.id);
+        assert!(!foreign_flowed, "a lava tick ran the water");
+        assert!(own_flowed, "the water tick did not run");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_water_source_on_soul_sand_becomes_a_bubble_column()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::world::BlockFlags;
+
+        // Vanilla `LiquidBlock.onPlace` schedules a tick of the water block, and its tick makes
+        // the column. The tick runs only while the block is water.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.level.loaded_chunks.insert(
+                    Vector2::new(x, z),
+                    pumpkin_world::chunk::ChunkData::empty_sync(x, z),
+                );
+            }
+        }
+        world
+            .forced_chunks
+            .lock()
+            .unwrap()
+            .insert(Vector2::new(0, 0));
+        world.update_active_chunks();
+        let water = BlockPos::new(4, 64, 4);
+        world.set_block_state(
+            &water.down(),
+            Block::SOUL_SAND.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &water,
+            Block::WATER.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        for _ in 0..25 {
+            world.tick_chunks();
+        }
+        let block = world.get_block(&water);
+        world.level.shutdown().await;
+
+        assert_eq!(block.id, Block::BUBBLE_COLUMN.id);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_chunk_ticks_after_its_activation() -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::block_properties::RedstoneOreLikeProperties;
+        use pumpkin_world::{tick::TickPriority, world::BlockFlags};
+
+        // Vanilla starts to tick a chunk after `LevelChunk.postProcessGeneration`. A chunk that
+        // loads after `update_active_chunks` waits for the next activation.
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) != (0, 0) {
+                    world.level.loaded_chunks.insert(
+                        Vector2::new(x, z),
+                        pumpkin_world::chunk::ChunkData::empty_sync(x, z),
+                    );
+                }
+            }
+        }
+        let center = Vector2::new(0, 0);
+        world.forced_chunks.lock().unwrap().insert(center);
+        world.update_active_chunks();
+
+        world
+            .level
+            .loaded_chunks
+            .insert(center, pumpkin_world::chunk::ChunkData::empty_sync(0, 0));
+        let lit_lamp = RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP);
+        let lamp = BlockPos::new(2, 64, 2);
+        world.set_block_state(&lamp, lit_lamp, BlockFlags::empty());
+        world.schedule_block_tick(&Block::REDSTONE_LAMP, lamp, 1, TickPriority::Normal);
+        for _ in 0..3 {
+            world.tick_chunks();
+        }
+        let before_activation = world.get_block_state_id(&lamp);
+
+        // A chunk that stops and starts to block tick again is activated again.
+        world.forced_chunks.lock().unwrap().remove(&center);
+        world.update_active_chunks();
+        world.forced_chunks.lock().unwrap().insert(center);
+        world.update_active_chunks();
+        for _ in 0..3 {
+            world.tick_chunks();
+        }
+        let after_activation = world.get_block_state_id(&lamp);
+        world.level.shutdown().await;
+
+        assert_eq!(
+            before_activation, lit_lamp,
+            "the lamp ticked before the activation"
+        );
+        assert_eq!(after_activation, Block::REDSTONE_LAMP.default_state.id);
         Ok(())
     }
 

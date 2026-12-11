@@ -131,29 +131,29 @@ impl BlockBehaviour for DripstoneBlock {
                 TickPriority::Normal,
             );
         }
-        if !can_place_at_pos(args.world, args.block, args.position, None, None) {
-            return Block::AIR.default_state.id;
-        }
-        if dripstone_props.thickness != SpeleothemThickness::TipMerge {
+        // Vanilla `SpeleothemBlock.updateShape`.
+        if !matches!(args.direction, BlockDirection::Up | BlockDirection::Down) {
             return args.state_id;
         }
-        match dripstone_props.vertical_direction {
-            VerticalDirection::Up => {
-                let block_above = args.world.get_block(&args.position.up());
-                if block_above != args.block {
-                    dripstone_props.thickness = SpeleothemThickness::Tip;
-                    return dripstone_props.to_state_id(args.block);
-                }
-            }
-            VerticalDirection::Down => {
-                let block_below = args.world.get_block(&args.position.down());
-                if block_below != args.block {
-                    dripstone_props.thickness = SpeleothemThickness::Tip;
-                    return dripstone_props.to_state_id(args.block);
-                }
-            }
+        let tip = match dripstone_props.vertical_direction {
+            VerticalDirection::Up => BlockDirection::Up,
+            VerticalDirection::Down => BlockDirection::Down,
+        };
+        if args.direction == tip.opposite()
+            && !can_place_at_pos(args.world, args.block, args.position, None, None)
+        {
+            // Vanilla schedules the tick that breaks the speleothem. Pumpkin has no tick for
+            // it, so the block breaks at once.
+            return Block::AIR.default_state.id;
         }
-        args.state_id
+        dripstone_props.thickness = speleothem_thickness(
+            args.world,
+            args.block,
+            args.position,
+            tip,
+            dripstone_props.thickness == SpeleothemThickness::TipMerge,
+        );
+        dripstone_props.to_state_id(args.block)
     }
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
@@ -871,6 +871,58 @@ fn get_stalagmite_or_stalactite_len_and_dir_from_tip_pos(
         dripstone_len += 1;
     }
     (dripstone_len, props.vertical_direction)
+}
+
+/// Vanilla `SpeleothemBlock.isSpeleothemWithDirection`.
+fn is_speleothem_with_direction(state_id: BlockStateId, tip: BlockDirection) -> bool {
+    let block = Block::from_state_id(state_id);
+    if !block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
+        return false;
+    }
+    let direction = PointedDripstoneLikeProperties::from_state_id(state_id).vertical_direction;
+    matches!(
+        (direction, tip),
+        (VerticalDirection::Up, BlockDirection::Up)
+            | (VerticalDirection::Down, BlockDirection::Down)
+    )
+}
+
+/// Vanilla `SpeleothemBlock.calculateSpeleothemThickness`.
+fn speleothem_thickness(
+    world: &World,
+    speleothem: &Block,
+    pos: &BlockPos,
+    tip: BlockDirection,
+    merge_opposing_tips: bool,
+) -> SpeleothemThickness {
+    let base = tip.opposite();
+    let in_front = world.get_block_state_id(&pos.offset(tip.to_offset()));
+    if is_speleothem_with_direction(in_front, base) && Block::from_state_id(in_front) == speleothem
+    {
+        let in_front_thickness = PointedDripstoneLikeProperties::from_state_id(in_front).thickness;
+        if !merge_opposing_tips && in_front_thickness != SpeleothemThickness::TipMerge {
+            SpeleothemThickness::Tip
+        } else {
+            SpeleothemThickness::TipMerge
+        }
+    } else if !is_speleothem_with_direction(in_front, tip) {
+        SpeleothemThickness::Tip
+    } else {
+        let in_front_thickness = PointedDripstoneLikeProperties::from_state_id(in_front).thickness;
+        if matches!(
+            in_front_thickness,
+            SpeleothemThickness::Tip | SpeleothemThickness::TipMerge
+        ) {
+            SpeleothemThickness::Frustum
+        } else if is_speleothem_with_direction(
+            world.get_block_state_id(&pos.offset(base.to_offset())),
+            tip,
+        ) {
+            SpeleothemThickness::Middle
+        } else {
+            SpeleothemThickness::Base
+        }
+    }
 }
 
 fn can_place_at_pos(
