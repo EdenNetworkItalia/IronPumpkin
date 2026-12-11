@@ -361,6 +361,27 @@ fn an_advancement_that_does_not_decode_is_skipped() {
 
 /// `/reload` loads the packs again. A bad file in the reload does not drop the good files of the
 /// same reload.
+/// Gson's `JsonReader` skips one leading byte order mark, so vanilla loads these files.
+#[test]
+fn a_file_with_a_byte_order_mark_loads() {
+    let recipe = format!("\u{feff}{GOOD_RECIPE}");
+    let world = world(&[
+        ("test/recipe/bom.json", recipe.as_str()),
+        ("test/loot_table/bom.json", "\u{feff}{\"pools\": []}"),
+        (
+            "test/predicate/bom.json",
+            "\u{feff}{\"type\": \"minecraft:survives_explosion\"}",
+        ),
+    ]);
+    let manager = DatapackManager::new();
+    let recipes = RecipeManager::default();
+    let log = load(&manager, &recipes, world.path());
+    assert!(skipped(&log).is_empty(), "{log}");
+    assert_eq!(recipe_ids(&recipes), ["test:bom"]);
+    assert!(manager.get_loot_table("test:bom").is_some());
+    assert_eq!(manager.get_predicate_ids(), ["test:bom"]);
+}
+
 #[test]
 fn a_reload_with_a_bad_file_keeps_the_good_files() {
     let world = world(&[

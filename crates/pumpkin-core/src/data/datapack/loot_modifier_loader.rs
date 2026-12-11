@@ -48,7 +48,7 @@ fn load_recursive(
                 warn!("Invalid path in pack: {namespace}:{stem}, ignoring");
                 continue;
             }
-            let file = fs::read_to_string(&path)
+            let file = super::read_json_file(&path)
                 .map_err(|error| error.to_string())
                 .and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string()));
             files.insert(format!("{namespace}:{stem}"), file);
