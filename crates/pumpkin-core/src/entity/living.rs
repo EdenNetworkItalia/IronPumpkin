@@ -788,8 +788,11 @@ impl LivingEntity {
                     _ => equipment.equipment.get(slot).unwrap_or(empty),
                 };
                 let previous = &last[slot.get_slot_index() as usize];
-                (!current.are_equal(previous))
-                    .then(|| (slot.clone(), previous.clone(), current.clone()))
+                let changed = caller.get_mob().map_or_else(
+                    || !previous.are_equal(current),
+                    |mob| mob.equipment_has_changed(previous, current),
+                );
+                changed.then(|| (slot.clone(), previous.clone(), current.clone()))
             })
             .collect()
     }

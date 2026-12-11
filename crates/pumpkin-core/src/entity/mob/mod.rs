@@ -1722,6 +1722,12 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    /// Vanilla `LivingEntity.equipmentHasChanged`: whether the equipment diff counts the change
+    /// from `previous` to `current` as a change.
+    fn equipment_has_changed(&self, previous: &ItemStack, current: &ItemStack) -> bool {
+        !previous.are_equal(current)
+    }
+
     fn is_on_fire(&self) -> bool {
         self.get_entity().is_on_fire()
     }

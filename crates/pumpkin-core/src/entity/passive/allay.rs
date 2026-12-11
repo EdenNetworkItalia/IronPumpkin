@@ -353,6 +353,12 @@ impl CustomSound for AllayEntity {
 }
 
 impl Mob for AllayEntity {
+    /// Vanilla `Allay.equipmentHasChanged`: the held item changes only to another item, or to a
+    /// potion with other contents.
+    fn equipment_has_changed(&self, previous: &ItemStack, current: &ItemStack) -> bool {
+        !Self::considers_item_equal(previous, current)
+    }
+
     fn should_stay_close_to_leash_holder(&self) -> bool {
         false
     }

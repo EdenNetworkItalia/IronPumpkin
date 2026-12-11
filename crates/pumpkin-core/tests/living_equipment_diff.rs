@@ -383,3 +383,29 @@ fn an_air_stack_of_count_one_is_no_equipment_change() {
 
     assert!(drain(&log).is_empty());
 }
+
+/// Vanilla `Allay.equipmentHasChanged` compares the held item with `allayConsidersItemEqual`
+/// (same item, same potion contents), so a change of the count alone fires nothing.
+#[test]
+fn an_allay_ignores_a_change_of_the_count_of_its_held_item() {
+    let _serial = support::serial();
+    let allay = from_type(
+        &EntityType::ALLAY,
+        Vector3::new(88.5, 120.0, 0.5),
+        &support::world(),
+        uuid::Uuid::new_v4(),
+    );
+    support::world().spawn_entity(allay.clone());
+    let log = log_changes(allay.get_entity().entity_id);
+    equip(&allay, &EquipmentSlot::MAIN_HAND, &Item::DIAMOND, 1);
+    tick(&allay);
+    assert_eq!(drain(&log), ["mainhand empty 1xdiamond"]);
+
+    equip(&allay, &EquipmentSlot::MAIN_HAND, &Item::DIAMOND, 2);
+    tick(&allay);
+    assert!(drain(&log).is_empty());
+
+    equip(&allay, &EquipmentSlot::MAIN_HAND, &Item::IRON_SWORD, 1);
+    tick(&allay);
+    assert_eq!(drain(&log), ["mainhand 1xdiamond 1xiron_sword"]);
+}
