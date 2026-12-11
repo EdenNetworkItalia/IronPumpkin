@@ -46,9 +46,9 @@ use pumpkin_core::{
         entity::entity_explode::EntityExplodeEvent,
         level::{
             BlockEventBlockToolModificationEvent, BlockEventEntityPlaceEvent,
-            ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, EntityTickEventPost,
-            EntityTickEventPre, ExplosionEventDetonate, ExplosionEventStart,
-            ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
+            ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, CropGrowEventPre,
+            CropGrowResult, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
+            ExplosionEventStart, ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
             LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
             PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST, SHEARS_TRIM,
         },
@@ -1068,6 +1068,303 @@ fn one_event_per_fire_site_crop_grow_event_post_of_a_cocoa() {
 
     assert_eq!(entries(&seen), ["cocoa cocoa"]);
 }
+
+/// Random-ticks the block at `pos` once.
+fn random_tick_at(pos: BlockPos) {
+    let world = support::world();
+    let block = world.get_block(&pos);
+    support::server()
+        .block_registry
+        .get_pumpkin_block(block.id)
+        .unwrap()
+        .random_tick(RandomTickArgs {
+            world: &world,
+            block,
+            position: &pos,
+        });
+}
+
+/// Sets `result` in each `CropGrowEventPre` at `pre_at`. Returns the logs of the `CropGrowEventPre`
+/// at `pre_at` and of the `CropGrowEventPost` at `post_at`.
+fn crop_pre_watch(pre_at: BlockPos, post_at: BlockPos, result: CropGrowResult) -> (Log, Log) {
+    let pre = log();
+    let post = log();
+    let seen_pre = pre.clone();
+    on::<CropGrowEventPre, _>(move |event| {
+        if event.pos == pre_at {
+            push(&seen_pre, "pre");
+            event.result = result;
+        }
+    });
+    let seen_post = post.clone();
+    on::<CropGrowEventPost, _>(move |event| {
+        if event.pos == post_at {
+            push(&seen_post, "post");
+        }
+    });
+    (pre, post)
+}
+
+/// A block that fires `CropGrowEventPre`: how to set it up at `pos`, and the positions of its
+/// `CropGrowEventPre` and `CropGrowEventPost` for it.
+struct PreCase {
+    slot: i32,
+    setup: fn(BlockPos),
+    pre_at: fn(BlockPos) -> BlockPos,
+    post_at: fn(BlockPos) -> BlockPos,
+}
+
+/// The rounds in which `Grow` must grow the plant. A growth roll of 1 in 26 or less passes all of
+/// them with a chance below 1 in 10^40.
+const PRE_GROW_ROUNDS: usize = 30;
+/// The ticks in which `DoNotGrow` must stop the growth. A growth roll of 1 in 26 or more would pass
+/// in them with a chance of 1 in 10^30 or more.
+const PRE_STOP_TICKS: usize = 1000;
+
+/// `Grow` grows the plant in every tick, with the roll or without one.
+fn crop_pre_grows(case: &PreCase) {
+    let pos = spot(case.slot);
+    let (pre, post) = crop_pre_watch(
+        (case.pre_at)(pos),
+        (case.post_at)(pos),
+        CropGrowResult::Grow,
+    );
+    for _ in 0..PRE_GROW_ROUNDS {
+        (case.setup)(pos);
+        random_tick_at(pos);
+    }
+    assert_eq!(entries(&pre).len(), PRE_GROW_ROUNDS);
+    assert_eq!(entries(&post).len(), PRE_GROW_ROUNDS);
+}
+
+/// `DoNotGrow` stops the growth in every tick, also where the roll would pass.
+fn crop_pre_stops(case: &PreCase) {
+    let pos = spot(case.slot);
+    let (pre, post) = crop_pre_watch(
+        (case.pre_at)(pos),
+        (case.post_at)(pos),
+        CropGrowResult::DoNotGrow,
+    );
+    (case.setup)(pos);
+    let before = state_at(pos);
+    for _ in 0..PRE_STOP_TICKS {
+        random_tick_at(pos);
+    }
+    assert_eq!(entries(&pre).len(), PRE_STOP_TICKS);
+    assert!(entries(&post).is_empty());
+    assert_eq!(state_at(pos), before);
+}
+
+/// A test that `Grow` grows a block and a test that `DoNotGrow` stops it.
+macro_rules! crop_pre_tests {
+    ($grows:ident, $stops:ident, $case:expr) => {
+        #[test]
+        fn $grows() {
+            let _serial = support::serial();
+            crop_pre_grows(&$case);
+        }
+
+        #[test]
+        fn $stops() {
+            let _serial = support::serial();
+            crop_pre_stops(&$case);
+        }
+    };
+}
+
+const fn same_pos(pos: BlockPos) -> BlockPos {
+    pos
+}
+
+/// `CropGrowEvent.Pre` (`CropGrowEventPre`) fires in a random tick of a crop, with the state of the
+/// crop and the result `Default`.
+#[test]
+fn one_event_per_fire_site_crop_grow_event_pre() {
+    let _serial = support::serial();
+    let pos = spot(100);
+    plant_at(pos, &Block::FARMLAND, &Block::WHEAT);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<CropGrowEventPre, _>(move |event| {
+        if event.pos == pos {
+            push(
+                &seen_by_handler,
+                format!(
+                    "{} {}",
+                    event.state.id.to_block().name,
+                    event.result == CropGrowResult::Default
+                ),
+            );
+        }
+    });
+
+    random_tick_at(pos);
+
+    assert_eq!(entries(&seen), ["wheat true"]);
+}
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_crop,
+    crop_grow_event_pre_stops_a_crop,
+    PreCase {
+        slot: 101,
+        setup: |pos| plant_at(pos, &Block::FARMLAND, &Block::WHEAT),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_stem,
+    crop_grow_event_pre_stops_a_stem,
+    PreCase {
+        slot: 102,
+        setup: |pos| plant_at(pos, &Block::FARMLAND, &Block::PUMPKIN_STEM),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_sweet_berry_bush,
+    crop_grow_event_pre_stops_a_sweet_berry_bush,
+    PreCase {
+        slot: 103,
+        setup: |pos| plant_at(pos, &Block::GRASS_BLOCK, &Block::SWEET_BERRY_BUSH),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_sugar_cane,
+    crop_grow_event_pre_stops_sugar_cane,
+    PreCase {
+        slot: 104,
+        setup: |pos| {
+            plant_at(pos, &Block::SAND, &Block::SUGAR_CANE);
+            set(
+                pos,
+                CactusLikeProperties { age: 15 }.to_state_id(&Block::SUGAR_CANE),
+            );
+        },
+        pre_at: same_pos,
+        post_at: |pos| pos.up(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_nether_wart,
+    crop_grow_event_pre_stops_a_nether_wart,
+    PreCase {
+        slot: 105,
+        setup: |pos| plant_at(pos, &Block::SOUL_SAND, &Block::NETHER_WART),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+/// The setup of a growing plant head that grows into `growth`: kelp grows into water, the others
+/// into air.
+fn plant_head_at(pos: BlockPos, head: &Block, growth: BlockDirection) {
+    plant_at(pos, &Block::STONE, head);
+    set(
+        pos.offset(growth.to_offset()),
+        if head == &Block::KELP {
+            Block::WATER.default_state.id
+        } else {
+            Block::AIR.default_state.id
+        },
+    );
+}
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_kelp,
+    crop_grow_event_pre_stops_kelp,
+    PreCase {
+        slot: 106,
+        setup: |pos| plant_head_at(pos, &Block::KELP, BlockDirection::Up),
+        pre_at: |pos| pos.up(),
+        post_at: |pos| pos.up(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_weeping_vines,
+    crop_grow_event_pre_stops_weeping_vines,
+    PreCase {
+        slot: 107,
+        setup: |pos| plant_head_at(pos, &Block::WEEPING_VINES, BlockDirection::Down),
+        pre_at: |pos| pos.down(),
+        post_at: |pos| pos.down(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_twisting_vines,
+    crop_grow_event_pre_stops_twisting_vines,
+    PreCase {
+        slot: 108,
+        setup: |pos| plant_head_at(pos, &Block::TWISTING_VINES, BlockDirection::Up),
+        pre_at: |pos| pos.up(),
+        post_at: |pos| pos.up(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_cave_vines,
+    crop_grow_event_pre_stops_cave_vines,
+    PreCase {
+        slot: 109,
+        setup: |pos| plant_head_at(pos, &Block::CAVE_VINES, BlockDirection::Down),
+        pre_at: |pos| pos.down(),
+        post_at: |pos| pos.down(),
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_cactus,
+    crop_grow_event_pre_stops_a_cactus,
+    PreCase {
+        slot: 110,
+        setup: |pos| plant_at(pos, &Block::SAND, &Block::CACTUS),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_bamboo,
+    crop_grow_event_pre_stops_a_bamboo,
+    PreCase {
+        slot: 111,
+        setup: |pos| plant_at(pos, &Block::DIRT, &Block::BAMBOO),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_chorus_flower,
+    crop_grow_event_pre_stops_a_chorus_flower,
+    PreCase {
+        slot: 112,
+        setup: |pos| plant_at(pos, &Block::END_STONE, &Block::CHORUS_FLOWER),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
+
+crop_pre_tests!(
+    crop_grow_event_pre_grows_a_cocoa,
+    crop_grow_event_pre_stops_a_cocoa,
+    PreCase {
+        slot: 113,
+        setup: |pos| plant_at(pos, &Block::JUNGLE_LOG, &Block::COCOA),
+        pre_at: same_pos,
+        post_at: same_pos,
+    }
+);
 
 /// `PistonEvent.Post` (`PistonEventPost`) fires after a piston extended.
 #[test]
