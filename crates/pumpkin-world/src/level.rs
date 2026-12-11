@@ -419,6 +419,7 @@ impl Level {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
+                    activation: std::sync::atomic::AtomicU64::new(0),
                     dirty: AtomicBool::new(false),
                 })
             })
@@ -637,6 +638,7 @@ impl Level {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if loading.ticket.contains_key(&pos)
                     || saved_chunk.live.load(Ordering::Acquire)
+                    || saved_chunk.activation.load(Ordering::Acquire) != 0
                     || saved_chunk.is_dirty()
                 {
                     continue;
@@ -1016,6 +1018,7 @@ impl Level {
                             z: pos.y,
                             data: std::sync::Mutex::new(Vec::new()),
                             live: AtomicBool::new(false),
+                            activation: std::sync::atomic::AtomicU64::new(0),
                             dirty: AtomicBool::new(false),
                         }),
                     )

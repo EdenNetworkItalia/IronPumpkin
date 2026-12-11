@@ -736,6 +736,7 @@ mod tests {
             z: 0,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
+            activation: std::sync::atomic::AtomicU64::new(0),
             dirty: AtomicBool::new(true),
         }
     }
@@ -880,6 +881,7 @@ mod tests {
             z: pos.y,
             data: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
+            activation: std::sync::atomic::AtomicU64::new(0),
             dirty: AtomicBool::new(true),
         });
         manager

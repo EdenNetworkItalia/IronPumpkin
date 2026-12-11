@@ -1082,6 +1082,10 @@ impl World {
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if unloading {
+                // An activation that fires its events now must not make the entities live.
+                chunk.activation.store(0, Ordering::Release);
+            }
             let live = chunk.live.load(Relaxed);
             if !live && records.is_empty() {
                 continue;
@@ -5703,53 +5707,78 @@ impl World {
     ///
     /// `NeoForge` fires `EntityJoinLevelEvent` for each loaded entity, passengers too, and a
     /// cancel keeps it out of the world, so its chunk no longer saves it. The event fires outside
-    /// the chunk data lock: the records are read, the entities built and the events fired, then
-    /// the lock is retaken and the records rechecked.
-    pub(crate) fn activate_entity_chunk(
+    /// the chunk data lock: under the lock the activation claims the chunk, so a second
+    /// activation and the unload see it as live; the events fire once for each record; then the
+    /// lock is retaken, and the records whose events fired go live. A record added during the
+    /// fire gets its own events, and an unload during the fire revokes the claim and keeps the
+    /// records saved.
+    #[doc(hidden)]
+    pub fn activate_entity_chunk(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
+        static NEXT_CLAIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
         let listens = self.server.upgrade().is_some_and(|server| {
             server
                 .plugin_manager
                 .has_handlers::<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>(
                 )
         });
+        let claim = ActivationClaim {
+            chunk,
+            id: NEXT_CLAIM.fetch_add(1, Ordering::Relaxed),
+        };
+        let mut claimed = false;
+        // Each record whose events fired, with the entities that the handlers let in.
+        let mut fired: Vec<(NbtCompound, Vec<Arc<dyn EntityBase>>)> = Vec::new();
         loop {
-            let fired = if listens {
-                let mut records = {
-                    let data = chunk
-                        .data
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if chunk.live.load(Ordering::Acquire) {
-                        return None;
-                    }
-                    data.clone()
-                };
-                let records = crate::content::take_spawnable_records(&mut records);
-                let entities = self.build_chunk_entities(&records, true);
-                Some((records, entities))
-            } else {
-                None
-            };
-
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if chunk.live.load(Ordering::Acquire) {
+            let activation = chunk.activation.load(Ordering::Acquire);
+            if claimed {
+                if activation != claim.id {
+                    return None;
+                }
+            } else if chunk.live.load(Ordering::Acquire) || activation != 0 {
                 return None;
             }
             let entity_nbts = crate::content::take_spawnable_records(&mut data);
-            let loaded = match fired {
-                Some((records, entities)) if records == entity_nbts => entities,
-                Some(_) => {
-                    // The records changed while the events fired: put them back and rebuild.
+            if listens {
+                let mut matched = vec![false; fired.len()];
+                let unfired: Vec<NbtCompound> = entity_nbts
+                    .iter()
+                    .filter(|nbt| !take_match(&fired, &mut matched, nbt))
+                    .cloned()
+                    .collect();
+                if !unfired.is_empty() {
                     data.extend(entity_nbts);
+                    chunk.activation.store(claim.id, Ordering::Release);
+                    claimed = true;
+                    drop(data);
+                    for nbt in unfired {
+                        let entities = self.build_chunk_record(&nbt, true);
+                        fired.push((nbt, entities));
+                    }
                     continue;
                 }
-                None => self.build_chunk_entities(&entity_nbts, false),
+            }
+
+            let loaded: Vec<Arc<dyn EntityBase>> = if listens {
+                let mut loaded = Vec::new();
+                for nbt in &entity_nbts {
+                    if let Some(index) = fired.iter().position(|(record, _)| record == nbt) {
+                        loaded.extend(fired.swap_remove(index).1);
+                    }
+                }
+                loaded
+            } else {
+                entity_nbts
+                    .iter()
+                    .flat_map(|nbt| self.build_chunk_record(nbt, false))
+                    .collect()
             };
 
             let mut entities = Vec::new();
@@ -5779,31 +5808,29 @@ impl World {
         }
     }
 
-    /// The entities of saved chunk records, each root with its passengers, ready to add. With
+    /// The entities of a saved chunk record, the root with its passengers, ready to add. With
     /// `fire`, an entity whose `EntitySpawnEvent` a handler cancelled stays out.
-    fn build_chunk_entities(
+    fn build_chunk_record(
         self: &Arc<Self>,
-        entity_nbts: &[NbtCompound],
+        entity_nbt: &NbtCompound,
         fire: bool,
     ) -> Vec<Arc<dyn EntityBase>> {
+        let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
+            return Vec::new();
+        };
         let mut entities = Vec::new();
-        for entity_nbt in entity_nbts {
-            let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
-                continue;
-            };
-            for entity in self_and_passengers(&root) {
-                match entity.get_mob() {
-                    Some(mob) => mob.mob_init_data_tracker(),
-                    None => entity.init_data_tracker(),
-                }
-
-                // Residual velocity from a saved item drop is stale on the client.
-                entity.get_entity().velocity.store(Vector3::default());
-                if fire && self.spawn_cancelled(entity.as_ref(), true) {
-                    continue;
-                }
-                entities.push(entity);
+        for entity in self_and_passengers(&root) {
+            match entity.get_mob() {
+                Some(mob) => mob.mob_init_data_tracker(),
+                None => entity.init_data_tracker(),
             }
+
+            // Residual velocity from a saved item drop is stale on the client.
+            entity.get_entity().velocity.store(Vector3::default());
+            if fire && self.spawn_cancelled(entity.as_ref(), true) {
+                continue;
+            }
+            entities.push(entity);
         }
         entities
     }
@@ -9569,6 +9596,34 @@ fn spawn_list_for_tick(
         spawn_enemies,
         spawn_passives,
     )
+}
+
+/// Whether `nbt` matches a record of `fired` that no earlier record matched, and marks it.
+fn take_match<T>(fired: &[(NbtCompound, T)], matched: &mut [bool], nbt: &NbtCompound) -> bool {
+    let found = fired
+        .iter()
+        .zip(matched.iter())
+        .position(|((record, _), used)| !used && record == nbt);
+    if let Some(index) = found {
+        matched[index] = true;
+    }
+    found.is_some()
+}
+
+/// The claim of `activate_entity_chunk` on an entity chunk. The drop releases it unless an
+/// unload revoked it or another activation holds the chunk now.
+struct ActivationClaim<'a> {
+    chunk: &'a pumpkin_world::level::SyncEntityChunk,
+    id: u64,
+}
+
+impl Drop for ActivationClaim<'_> {
+    fn drop(&mut self) {
+        let _ =
+            self.chunk
+                .activation
+                .compare_exchange(self.id, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
 }
 
 impl ChunkSaveHook for World {
