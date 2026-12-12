@@ -1173,26 +1173,49 @@ mod tests {
         assert!(read_creative_stack(&nested_bundles(MAX_ITEM_NESTING as usize)).is_err());
     }
 
-    /// A bundle with `MAX_ITEM_NESTING` stacks inside each other. The innermost stick has
-    /// custom data with `data` nested lists, and lore whose text nests `lore` hover texts.
-    fn deepest_stack(data: usize, lore: usize) -> ItemStack {
-        use pumpkin_data::data_component_impl::{BundleContentsImpl, LoreImpl};
-        use pumpkin_data::item_stack::nesting::MAX_ITEM_NESTING;
+    /// Custom data whose root compound and the lists or compounds in it make `containers`
+    /// levels inside each other.
+    fn nested_custom_data(containers: usize, lists: bool) -> pumpkin_nbt::compound::NbtCompound {
         use pumpkin_nbt::compound::NbtCompound;
-        use pumpkin_util::text::hover::HoverEvent;
-        let mut list = NbtTag::List(vec![NbtTag::String("x".into())]);
-        for _ in 1..data {
-            list = NbtTag::List(vec![list]);
+        let mut tag = NbtTag::String("x".into());
+        for _ in 1..containers {
+            tag = if lists {
+                NbtTag::List(vec![tag])
+            } else {
+                let mut compound = NbtCompound::new();
+                compound.put("a", tag);
+                NbtTag::Compound(compound)
+            };
         }
         let mut custom = NbtCompound::new();
-        custom.put("a", list);
-        let mut text = TextComponent::text("x");
-        for _ in 1..lore {
+        custom.put("a", tag);
+        custom
+    }
+
+    /// A text of `levels` components inside each other through hover texts.
+    fn nested_hover_text(levels: usize) -> TextComponent {
+        use pumpkin_util::text::hover::HoverEvent;
+        // A styled text is a compound, so the innermost component counts as a level too.
+        let mut text = TextComponent::text("x").bold();
+        for _ in 1..levels {
             text = TextComponent::text("x").hover_event(HoverEvent::show_text(text));
         }
+        text
+    }
+
+    /// A stick with the custom data and the lore line.
+    fn stick(custom: pumpkin_nbt::compound::NbtCompound, lore: TextComponent) -> ItemStack {
+        use pumpkin_data::data_component_impl::LoreImpl;
         let mut stack = ItemStack::new(1, &Item::STICK);
         stack.set_data_component(CustomDataImpl { data: custom });
-        stack.set_data_component(LoreImpl { lines: vec![text] });
+        stack.set_data_component(LoreImpl { lines: vec![lore] });
+        stack
+    }
+
+    /// A bundle with `MAX_ITEM_NESTING` stacks inside each other, the innermost one `stack`.
+    fn deepest_stack(mut stack: ItemStack) -> ItemStack {
+        use pumpkin_data::data_component_impl::BundleContentsImpl;
+        use pumpkin_data::item_stack::nesting::MAX_ITEM_NESTING;
         for _ in 1..MAX_ITEM_NESTING {
             let mut outer = ItemStack::new(1, &Item::BUNDLE);
             outer.set_data_component(BundleContentsImpl::new(vec![stack]));
@@ -1209,33 +1232,78 @@ mod tests {
         bytes
     }
 
+    /// Custom data is `ByteBufCodecs.COMPOUND_TAG`, which reads with `NbtAccounter.defaultQuota`:
+    /// 512 lists and compounds, its root compound included, decode and 513 do not.
+    #[test]
+    fn custom_data_nests_as_deep_as_vanilla_reads() {
+        use pumpkin_nbt::MAX_NBT_DEPTH;
+        for lists in [true, false] {
+            let at_limit = stick(
+                nested_custom_data(MAX_NBT_DEPTH, lists),
+                TextComponent::empty(),
+            );
+            assert!(read_creative_stack(&write_creative_stack(&at_limit)).is_ok());
+            let too_deep = stick(
+                nested_custom_data(MAX_NBT_DEPTH + 1, lists),
+                TextComponent::empty(),
+            );
+            assert!(read_creative_stack(&write_creative_stack(&too_deep)).is_err());
+        }
+    }
+
+    /// A lore line nested deeper than `MAX_TEXT_NESTING` decodes as empty text, as any other
+    /// malformed text does.
+    #[test]
+    fn lore_nested_deeper_than_the_text_limit_is_empty() {
+        use pumpkin_data::data_component_impl::LoreImpl;
+        use pumpkin_util::text::MAX_TEXT_NESTING;
+        let lore = |levels: usize| {
+            let stack = stick(
+                pumpkin_nbt::compound::NbtCompound::new(),
+                nested_hover_text(levels),
+            );
+            let read = read_creative_stack(&write_creative_stack(&stack))
+                .unwrap()
+                .to_stack();
+            read.get_data_component::<LoreImpl>().unwrap().lines[0].clone()
+        };
+        assert_eq!(
+            lore(MAX_TEXT_NESTING as usize),
+            nested_hover_text(MAX_TEXT_NESTING as usize)
+        );
+        assert_eq!(lore(MAX_TEXT_NESTING as usize + 1), TextComponent::empty());
+    }
+
     /// The deepest value that the decoders accept: the most nested stacks, the deepest NBT and
-    /// the deepest text, which nests hover texts. A Tokio worker has a 2 MiB stack, and the
-    /// decode, the hash and the write of the value that the server sends back fit in three
-    /// quarters of it in a debug build.
+    /// the deepest text. A Tokio worker has a 2 MiB stack, and the decode, the hash and the
+    /// write of the value that the server sends back fit in three quarters of it in a debug
+    /// build.
     #[test]
     fn the_deepest_nesting_fits_three_quarters_of_a_worker_stack() {
-        // `MAX_NBT_DEPTH` is 512 levels: the custom data holds 511 lists below its root
-        // compound, and the lore line holds 129 texts, four levels each.
-        assert!(read_creative_stack(&write_creative_stack(&deepest_stack(512, 1))).is_err());
-        assert!(read_creative_stack(&write_creative_stack(&deepest_stack(1, 130))).is_err());
-        let bytes = write_creative_stack(&deepest_stack(511, 129));
-        let sent = std::thread::Builder::new()
-            .stack_size(3 * 512 * 1024)
-            .spawn(move || {
-                let stack = read_creative_stack(&bytes).unwrap().to_stack();
-                let hashes: i64 = stack
-                    .patch
-                    .iter()
-                    .filter_map(|(_, data)| data.as_ref())
-                    .map(|data| i64::from(data.get_hash()))
-                    .sum();
-                (write_creative_stack(&stack).len(), hashes)
-            })
-            .unwrap()
-            .join()
-            .expect("the deepest value fits three quarters of a 2 MiB stack");
-        assert!(sent.0 > 4096);
+        use pumpkin_nbt::MAX_NBT_DEPTH;
+        use pumpkin_util::text::MAX_TEXT_NESTING;
+        for lists in [true, false] {
+            let bytes = write_creative_stack(&deepest_stack(stick(
+                nested_custom_data(MAX_NBT_DEPTH, lists),
+                nested_hover_text(MAX_TEXT_NESTING as usize),
+            )));
+            let sent = std::thread::Builder::new()
+                .stack_size(3 * 512 * 1024)
+                .spawn(move || {
+                    let stack = read_creative_stack(&bytes).unwrap().to_stack();
+                    let hashes: i64 = stack
+                        .patch
+                        .iter()
+                        .filter_map(|(_, data)| data.as_ref())
+                        .map(|data| i64::from(data.get_hash()))
+                        .sum();
+                    (write_creative_stack(&stack).len(), hashes)
+                })
+                .unwrap()
+                .join()
+                .expect("the deepest value fits three quarters of a 2 MiB stack");
+            assert!(sent.0 > 4096);
+        }
     }
 
     #[test]

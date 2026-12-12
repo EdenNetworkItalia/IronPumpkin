@@ -1,4 +1,4 @@
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -12,6 +12,8 @@ const CUSTOM_NAME_COMPONENT: &str = "minecraft:custom_name";
 pub struct CopperGolemStatueBlockEntity {
     pub position: BlockPos,
     pub custom_name: Mutex<Option<TextComponent>>,
+    /// A saved name that does not decode, written back while the name stays.
+    kept_custom_name: Mutex<Option<NbtTag>>,
 }
 
 impl BlockEntity for CopperGolemStatueBlockEntity {
@@ -27,19 +29,21 @@ impl BlockEntity for CopperGolemStatueBlockEntity {
     where
         Self: Sized,
     {
-        // Earlier Pumpkin saves kept the name as plain text under `custom_name`.
-        let custom_name = nbt
+        let (custom_name, kept_custom_name) = nbt
             .get_compound(COMPONENTS)
             .and_then(|components| components.get(CUSTOM_NAME_COMPONENT))
-            .map(TextComponent::from_nbt)
-            .or_else(|| {
-                nbt.get_string("custom_name")
-                    .or_else(|| nbt.get_string("CustomName"))
-                    .map(|name| TextComponent::text(name.to_string()))
-            });
+            .map(TextComponent::from_saved_nbt)
+            .unzip();
+        // Earlier Pumpkin saves kept the name as plain text under `custom_name`.
+        let custom_name = custom_name.or_else(|| {
+            nbt.get_string("custom_name")
+                .or_else(|| nbt.get_string("CustomName"))
+                .map(|name| TextComponent::text(name.to_string()))
+        });
         Self {
             position,
             custom_name: Mutex::new(custom_name),
+            kept_custom_name: Mutex::new(kept_custom_name.flatten()),
         }
     }
 
@@ -66,6 +70,7 @@ impl CopperGolemStatueBlockEntity {
         Self {
             position,
             custom_name: Mutex::new(None),
+            kept_custom_name: Mutex::new(None),
         }
     }
 
@@ -74,19 +79,27 @@ impl CopperGolemStatueBlockEntity {
             .custom_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+        *self
+            .kept_custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     fn components_nbt(&self) -> Option<NbtCompound> {
-        let name = self
-            .custom_name
+        let kept = self
+            .kept_custom_name
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()?;
+            .clone();
+        let name = kept.or_else(|| {
+            self.custom_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .map(|name| name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3))
+        })?;
         let mut components = NbtCompound::new();
-        components.put(
-            CUSTOM_NAME_COMPONENT,
-            name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
-        );
+        components.put(CUSTOM_NAME_COMPONENT, name);
         Some(components)
     }
 }

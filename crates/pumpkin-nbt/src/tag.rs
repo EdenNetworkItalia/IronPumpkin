@@ -210,6 +210,28 @@ impl NbtTag {
         Ok(())
     }
 
+    /// The most lists and compounds inside each other in this tag, itself included.
+    #[must_use]
+    pub fn nesting_depth(&self) -> usize {
+        // A loop, not recursion: the tag may come from an untrusted reader.
+        let mut deepest = 0;
+        let mut pending = vec![(self, 1)];
+        while let Some((tag, depth)) = pending.pop() {
+            match tag {
+                Self::List(list) => {
+                    deepest = deepest.max(depth);
+                    pending.extend(list.iter().map(|child| (child, depth + 1)));
+                }
+                Self::Compound(compound) => {
+                    deepest = deepest.max(depth);
+                    pending.extend(compound.child_tags.values().map(|child| (child, depth + 1)));
+                }
+                _ => {}
+            }
+        }
+        deepest
+    }
+
     /// Deserializes a type ID and its following payload.
     pub fn deserialize<'a, R: NbtReadHelper<'a>>(reader: &mut R) -> Result<Self, Error> {
         let tag_id = reader.get_u8()?;
@@ -221,16 +243,13 @@ impl NbtTag {
         Self::skip_data_depth(reader, tag_id, 0)
     }
 
-    /// Advances a reader past the payload belonging to `tag_id` with depth tracking.
+    /// Advances a reader past the payload belonging to `tag_id`. `depth` counts the lists and
+    /// compounds around this tag.
     pub fn skip_data_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
         tag_id: u8,
         depth: usize,
     ) -> Result<(), Error> {
-        if depth > crate::MAX_NBT_DEPTH {
-            return Err(Error::MaxDepthExceeded);
-        }
-
         match tag_id {
             END_ID => Ok(()),
             BYTE_ID => reader.skip_i8(),
@@ -252,6 +271,9 @@ impl NbtTag {
             }
             STRING_ID => reader.skip_string(),
             LIST_ID => {
+                if depth >= crate::MAX_NBT_DEPTH {
+                    return Err(Error::MaxDepthExceeded);
+                }
                 let tag_type_id = reader.get_u8()?;
                 let len = reader.get_i32()?;
                 if len < 0 {
@@ -272,7 +294,7 @@ impl NbtTag {
 
                 Ok(())
             }
-            COMPOUND_ID => NbtCompound::skip_content_depth(reader, depth + 1),
+            COMPOUND_ID => NbtCompound::skip_content_depth(reader, depth),
             INT_ARRAY_ID => {
                 let len = reader.get_i32()?;
                 if len < 0 {
@@ -319,23 +341,22 @@ impl NbtTag {
         Self::deserialize_data_depth(reader, tag_id, 0)
     }
 
-    /// Deserializes a payload whose type is identified by `tag_id` with depth tracking.
+    /// Deserializes a payload whose type is identified by `tag_id`. `depth` counts the lists and
+    /// compounds around this tag.
+    ///
+    /// As vanilla's `NbtAccounter`, each list and compound is one level, the root included, and
+    /// [`crate::MAX_NBT_DEPTH`] levels read.
     pub fn deserialize_data_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
         tag_id: u8,
         depth: usize,
     ) -> Result<Self, Error> {
-        if depth > crate::MAX_NBT_DEPTH {
-            return Err(Error::MaxDepthExceeded);
-        }
-
         // A nested list or compound decodes through this function once per level, so the other
         // tags decode in a frame of their own.
         match tag_id {
             LIST_ID => Self::deserialize_list_depth(reader, depth),
             COMPOUND_ID => Ok(Self::Compound(NbtCompound::deserialize_content_depth(
-                reader,
-                depth + 1,
+                reader, depth,
             )?)),
             _ => Self::deserialize_leaf(reader, tag_id),
         }
@@ -346,6 +367,9 @@ impl NbtTag {
         reader: &mut R,
         depth: usize,
     ) -> Result<Self, Error> {
+        if depth >= crate::MAX_NBT_DEPTH {
+            return Err(Error::MaxDepthExceeded);
+        }
         let tag_type_id = reader.get_u8()?;
         let len = reader.get_i32()?;
         if len < 0 {
@@ -708,5 +732,206 @@ impl From<f64> for NbtTag {
 impl From<bool> for NbtTag {
     fn from(value: bool) -> Self {
         Self::Byte(i8::from(value))
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use std::io::Cursor;
+
+    use super::NbtTag;
+    use crate::compound::NbtCompound;
+    use crate::deserializer::NbtReadHelperJava;
+    use crate::nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag};
+    use crate::{MAX_NBT_DEPTH, Nbt};
+
+    /// A root compound and `containers - 1` lists and compounds inside each other. `list_at`
+    /// says which levels below the root are lists; the innermost one holds an int.
+    fn nested(containers: usize, list_at: fn(usize) -> bool) -> NbtCompound {
+        let mut inner = None;
+        for level in (1..containers).rev() {
+            let child = inner.take();
+            inner = Some(if list_at(level) {
+                NbtTag::List(vec![child.unwrap_or(NbtTag::Int(1))])
+            } else {
+                let mut compound = NbtCompound::new();
+                compound.put("a", child.unwrap_or(NbtTag::Int(1)));
+                NbtTag::Compound(compound)
+            });
+        }
+        let mut root = NbtCompound::new();
+        root.put("a", inner.unwrap_or(NbtTag::Int(1)));
+        root
+    }
+
+    /// A name and which levels below the root are lists.
+    type Shape = (&'static str, fn(usize) -> bool);
+
+    const SHAPES: [Shape; 3] = [
+        ("compounds", |_| false),
+        ("lists", |_| true),
+        ("mixed", |level| level % 2 == 1),
+    ];
+
+    /// Whether each reader of the server accepts `root`: the disk readers of chunks and player
+    /// files, and the network readers of a tag, of a compound payload and of a skipped tag.
+    fn readers(root: &NbtCompound) -> [(&'static str, bool); 5] {
+        let named = Nbt::new(String::new(), root.clone()).write();
+        // A named root: the compound id and an empty name, then the payload.
+        let payload = &named[3..];
+        let mut gzip = Vec::new();
+        write_gzip_compound_tag(root.clone(), &mut gzip).unwrap();
+        let mut tag = vec![crate::COMPOUND_ID];
+        tag.extend_from_slice(payload);
+        [
+            (
+                "Nbt::read",
+                Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(&named[..]))).is_ok(),
+            ),
+            (
+                "read_gzip_compound_tag",
+                read_gzip_compound_tag(Cursor::new(gzip)).is_ok(),
+            ),
+            (
+                "NbtTag::deserialize",
+                NbtTag::deserialize(&mut NbtReadHelperJava::new(Cursor::new(&tag[..]))).is_ok(),
+            ),
+            (
+                "NbtCompound::deserialize_content",
+                NbtCompound::deserialize_content(&mut NbtReadHelperJava::new(Cursor::new(payload)))
+                    .is_ok(),
+            ),
+            (
+                "NbtTag::skip_data",
+                NbtTag::skip_data(
+                    &mut NbtReadHelperJava::new(Cursor::new(payload)),
+                    crate::COMPOUND_ID,
+                )
+                .is_ok(),
+            ),
+        ]
+    }
+
+    /// Vanilla `NbtAccounter.pushDepth` counts each list and compound once, the root included,
+    /// in `CompoundTag.TYPE.load` and `ListTag.TYPE.load` (and their `skip`), and fails when
+    /// a 513th level opens. Every reader agrees, so data that one path writes, another reads.
+    #[test]
+    fn every_reader_accepts_512_nested_lists_and_compounds_and_rejects_513() {
+        for (shape, list_at) in SHAPES {
+            for (reader, ok) in readers(&nested(MAX_NBT_DEPTH, list_at)) {
+                assert!(ok, "{reader} rejects {MAX_NBT_DEPTH} nested {shape}");
+            }
+            for (reader, ok) in readers(&nested(MAX_NBT_DEPTH + 1, list_at)) {
+                assert!(!ok, "{reader} accepts {} nested {shape}", MAX_NBT_DEPTH + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn nesting_depth_counts_lists_and_compounds() {
+        assert_eq!(NbtTag::Int(1).nesting_depth(), 0);
+        for (shape, list_at) in SHAPES {
+            let root = NbtTag::Compound(nested(MAX_NBT_DEPTH, list_at));
+            assert_eq!(root.nesting_depth(), MAX_NBT_DEPTH, "{shape}");
+        }
+    }
+
+    /// A root compound and `containers - 1` lists or compounds inside each other, the innermost
+    /// holding `leaf`, or nothing.
+    fn with_leaf(containers: usize, lists: bool, leaf: Option<NbtTag>) -> NbtCompound {
+        let mut inner = leaf;
+        for _ in 1..containers {
+            let child = inner.take();
+            inner = Some(if lists {
+                NbtTag::List(child.into_iter().collect())
+            } else {
+                let mut compound = NbtCompound::new();
+                if let Some(child) = child {
+                    compound.put("a", child);
+                }
+                NbtTag::Compound(compound)
+            });
+        }
+        let mut root = NbtCompound::new();
+        if let Some(child) = inner {
+            root.put("a", child);
+        }
+        root
+    }
+
+    /// Vanilla 26.3 verdicts, measured on `NbtIo.read`, `NbtIo.readAnyTag` with
+    /// `NbtAccounter.defaultQuota`, `CompoundTag.TYPE.skip` and `NbtIo.readCompressed`: a typed
+    /// array (`ByteArrayTag`, `IntArrayTag` and `LongArrayTag` push no depth), a string or nothing
+    /// in the innermost container changes no verdict.
+    #[test]
+    fn the_innermost_value_does_not_change_the_depth_verdict() {
+        let leaves = [
+            (
+                "compounds, int array",
+                false,
+                Some(NbtTag::IntArray(vec![1, 2])),
+            ),
+            ("lists, long array", true, Some(NbtTag::LongArray(vec![1]))),
+            (
+                "lists, byte array",
+                true,
+                Some(NbtTag::ByteArray(vec![1].into())),
+            ),
+            ("lists, string", true, Some(NbtTag::String("x".into()))),
+            ("compounds, empty", false, None),
+            ("lists, empty", true, None),
+        ];
+        for (shape, lists, leaf) in leaves {
+            for (containers, vanilla) in [(511, true), (512, true), (513, false)] {
+                for (reader, ok) in readers(&with_leaf(containers, lists, leaf.clone())) {
+                    assert_eq!(ok, vanilla, "{reader} on {containers} {shape}");
+                }
+            }
+        }
+    }
+
+    /// Vanilla `ListTag` writes a list with mixed element types with a wrapper compound around
+    /// each element, so a value 512 levels deep in memory writes 513, and no vanilla reader
+    /// takes it back. The server writes and reads it the same way.
+    #[test]
+    fn a_list_with_mixed_types_writes_one_level_deeper() {
+        let mut tag = NbtTag::List(vec![NbtTag::List(Vec::new()), NbtTag::Int(1)]);
+        for _ in 3..MAX_NBT_DEPTH {
+            let mut compound = NbtCompound::new();
+            compound.put("a", tag);
+            tag = NbtTag::Compound(compound);
+        }
+        let mut root = NbtCompound::new();
+        root.put("a", tag);
+        assert_eq!(
+            NbtTag::Compound(root.clone()).nesting_depth(),
+            MAX_NBT_DEPTH
+        );
+        for (reader, ok) in readers(&root) {
+            assert!(
+                !ok,
+                "{reader} reads a list with mixed types {MAX_NBT_DEPTH} levels deep"
+            );
+        }
+    }
+
+    /// A Tokio worker has a 2 MiB stack. The deepest value reads, writes, clones and drops
+    /// with a quarter of it free in a debug build.
+    #[test]
+    fn the_deepest_value_fits_three_quarters_of_a_worker_stack() {
+        std::thread::Builder::new()
+            .stack_size(3 * 512 * 1024)
+            .spawn(|| {
+                for (_, list_at) in SHAPES {
+                    let bytes = Nbt::new(String::new(), nested(MAX_NBT_DEPTH, list_at)).write();
+                    let read = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(&bytes[..])))
+                        .unwrap()
+                        .root_tag;
+                    assert_eq!(Nbt::new(String::new(), read).write(), bytes);
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

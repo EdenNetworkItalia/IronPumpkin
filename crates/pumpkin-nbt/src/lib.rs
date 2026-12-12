@@ -66,7 +66,8 @@ pub const LONG_ARRAY_ID: u8 = 0x0C;
 
 /// Maximum number of elements accepted when decoding a list or array.
 pub const MAX_ARRAY_LENGTH: usize = 512_000;
-/// Maximum nesting depth allowed when decoding NBT compound or list tags.
+/// The most lists and compounds inside each other, the root included, that a reader accepts:
+/// vanilla `NbtAccounter.MAX_STACK_DEPTH`.
 pub const MAX_NBT_DEPTH: usize = 512;
 
 /// Errors produced while reading, writing, or converting NBT data.

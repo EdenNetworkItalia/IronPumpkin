@@ -24,6 +24,23 @@ mod nbt_de;
 mod short_form;
 pub mod style;
 
+/// The most text components inside each other that a component decodes with.
+///
+/// The decoders count `extra`, `with`, hover texts and the list form, and a deeper component
+/// does not decode. Vanilla has no such limit: its list form spends one NBT level per
+/// component, so 511 levels fit the NBT depth limit, and every recursive function over a
+/// component needs one frame per level. `serde_json` already stops JSON at 128 levels. In a
+/// debug build the deepest component decodes in at most 1.05 MiB of stack (a hover chain) and
+/// renders to JSON, NBT, legacy or console text in at most 0.52 MiB.
+pub const MAX_TEXT_NESTING: u32 = 128;
+
+/// The most NBT lists and compounds inside each other that a component decodes from.
+///
+/// A text level spends one (the list form) or two of them. Serde buffers the flattened fields of
+/// a component before [`MAX_TEXT_NESTING`] can count them, and an item in a `show_item` hover is
+/// not text, so the decoders check this depth first.
+pub const MAX_TEXT_NBT_DEPTH: usize = 2 * MAX_TEXT_NESTING as usize;
+
 /// Represents a Minecraft chat component.
 ///
 /// Text components are the building blocks of Minecraft's chat system, allowing for
@@ -71,13 +88,43 @@ impl TextComponentBase {
     }
 
     /// Converts this component to an NBT compound tag for a specific Minecraft version.
-    #[expect(clippy::too_many_lines)]
     #[must_use]
     pub fn to_nbt_compound_for_version(
         &self,
         version: &JavaMinecraftVersion,
     ) -> pumpkin_nbt::NbtCompound {
         let mut compound = pumpkin_nbt::NbtCompound::new();
+        self.content_to_nbt(*version, &mut compound);
+        style_to_nbt(&self.style, *version, &mut compound);
+        if let Some(ref hover) = self.style.hover_event {
+            let hover_key = if *version >= JavaMinecraftVersion::V_1_21_5 {
+                "hover_event"
+            } else {
+                "hoverEvent"
+            };
+            compound.put_compound(hover_key, hover_event_to_nbt(hover, *version));
+        }
+
+        if !self.extra.is_empty() {
+            let list = self
+                .extra
+                .iter()
+                .map(|e| e.to_nbt_tag_for_version(version))
+                .collect();
+            compound.put_list("extra", list);
+        }
+
+        compound
+    }
+
+    // Every nesting level recurses through `to_nbt_compound_for_version`, so the parts that do
+    // not recurse sit in frames of their own: a debug build keeps each temporary in the frame.
+    #[inline(never)]
+    fn content_to_nbt(
+        &self,
+        version: JavaMinecraftVersion,
+        compound: &mut pumpkin_nbt::NbtCompound,
+    ) {
         match &*self.content {
             TextContent::Text { text } => {
                 compound.put_string("text", text.to_string());
@@ -95,7 +142,7 @@ impl TextComponentBase {
                 if !with.is_empty() {
                     let list = with
                         .iter()
-                        .map(|w| w.to_nbt_tag_for_version(version))
+                        .map(|w| w.to_nbt_tag_for_version(&version))
                         .collect();
                     compound.put_list("with", list);
                 }
@@ -117,13 +164,13 @@ impl TextComponentBase {
                 if !with.is_empty() {
                     let list = with
                         .iter()
-                        .map(|w| w.to_nbt_tag_for_version(version))
+                        .map(|w| w.to_nbt_tag_for_version(&version))
                         .collect();
                     compound.put_list("with", list);
                 }
             }
             TextContent::PlayerSprite { profile, hat } => {
-                if *version >= JavaMinecraftVersion::V_26_1 {
+                if version >= JavaMinecraftVersion::V_26_1 {
                     // Like vanilla: no `type`, the client finds the object by its
                     // `player` key, and `hat` only when it is off.
                     compound.put_compound("player", profile.0.clone());
@@ -136,269 +183,6 @@ impl TextComponentBase {
                 }
             }
         }
-
-        if let Some(ref color) = self.style.color {
-            let color_str = match color {
-                Color::Reset => Some("reset".to_string()),
-                Color::Named(c) => Some(c.name().to_string()),
-                Color::Rgb(rgb) => {
-                    if *version >= JavaMinecraftVersion::V_1_16 {
-                        Some(format!("#{:02X}{:02X}{:02X}", rgb.red, rgb.green, rgb.blue))
-                    } else {
-                        Some(rgb.to_nearest_named().name().to_string())
-                    }
-                }
-            };
-            if let Some(cs) = color_str {
-                compound.put_string("color", cs);
-            }
-        }
-
-        if let Some(bold) = self.style.bold {
-            compound.put_byte("bold", i8::from(bold));
-        }
-        if let Some(italic) = self.style.italic {
-            compound.put_byte("italic", i8::from(italic));
-        }
-        if let Some(underlined) = self.style.underlined {
-            compound.put_byte("underlined", i8::from(underlined));
-        }
-        if let Some(strikethrough) = self.style.strikethrough {
-            compound.put_byte("strikethrough", i8::from(strikethrough));
-        }
-        if let Some(obfuscated) = self.style.obfuscated {
-            compound.put_byte("obfuscated", i8::from(obfuscated));
-        }
-        if let Some(ref insertion) = self.style.insertion {
-            compound.put_string("insertion", insertion.clone());
-        }
-        if let Some(ref font) = self.style.font {
-            compound.put_string("font", font.clone());
-        }
-
-        if *version >= JavaMinecraftVersion::V_1_21_4
-            && let Some(ref shadow) = self.style.shadow_color
-        {
-            compound.put_int("shadow_color", shadow.to_argb_int());
-        }
-
-        if let Some(ref click) = self.style.click_event {
-            let mut click_tag = pumpkin_nbt::NbtCompound::new();
-            match click {
-                ClickEvent::OpenUrl { url } => {
-                    click_tag.put_string("action", "open_url".to_string());
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_tag.put_string("url", url.to_string());
-                    } else {
-                        click_tag.put_string("value", url.to_string());
-                    }
-                }
-                ClickEvent::OpenFile { path } => {
-                    click_tag.put_string("action", "open_file".to_string());
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_tag.put_string("path", path.to_string());
-                    } else {
-                        click_tag.put_string("value", path.to_string());
-                    }
-                }
-                ClickEvent::RunCommand { command } => {
-                    click_tag.put_string("action", "run_command".to_string());
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_tag.put_string("command", command.to_string());
-                    } else {
-                        click_tag.put_string("value", command.to_string());
-                    }
-                }
-                ClickEvent::ShowDialog { dialog } => {
-                    click_tag.put_string("action", "show_dialog".to_string());
-                    click_tag.put("dialog", dialog.to_nbt());
-                }
-                ClickEvent::Custom { id, payload } => {
-                    click_tag.put_string("action", "custom".to_string());
-                    click_tag.put_string("id", id.to_string());
-                    if let Some(payload) = payload {
-                        click_tag.put("payload", payload.to_nbt());
-                    }
-                }
-                ClickEvent::SuggestCommand { command } => {
-                    click_tag.put_string("action", "suggest_command".to_string());
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_tag.put_string("command", command.to_string());
-                    } else {
-                        click_tag.put_string("value", command.to_string());
-                    }
-                }
-                ClickEvent::ChangePage { page } => {
-                    click_tag.put_string("action", "change_page".to_string());
-                    if *version >= JavaMinecraftVersion::V_1_21_6 {
-                        click_tag.put_int("page", *page as i32);
-                    } else if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_tag.put_string("page", page.to_string());
-                    } else {
-                        click_tag.put_string("value", page.to_string());
-                    }
-                }
-                ClickEvent::CopyToClipboard { value } => {
-                    click_tag.put_string("action", "copy_to_clipboard".to_string());
-                    click_tag.put_string("value", value.to_string());
-                }
-            }
-            let click_key = if *version >= JavaMinecraftVersion::V_1_21_5 {
-                "click_event"
-            } else {
-                "clickEvent"
-            };
-            compound.put_compound(click_key, click_tag);
-        }
-
-        if let Some(ref hover) = self.style.hover_event {
-            let mut hover_tag = pumpkin_nbt::NbtCompound::new();
-            if *version >= JavaMinecraftVersion::V_1_21_5 {
-                match hover {
-                    HoverEvent::ShowText { value } => {
-                        hover_tag.put_string("action", "show_text".to_string());
-                        if value.len() == 1 {
-                            hover_tag.put("value", value[0].to_nbt_tag_for_version(version));
-                        } else {
-                            let list = value
-                                .iter()
-                                .map(|e| e.to_nbt_tag_for_version(version))
-                                .collect();
-                            hover_tag.put_list("value", list);
-                        }
-                    }
-                    HoverEvent::ShowItem {
-                        id,
-                        count,
-                        components,
-                    } => {
-                        hover_tag.put_string("action", "show_item".to_string());
-                        hover_tag.put_string("id", id.to_string());
-                        if let Some(cnt) = count {
-                            hover_tag.put_int("count", *cnt);
-                        }
-                        if let Some(components) = components {
-                            hover_tag.put("components", components.to_nbt());
-                        }
-                    }
-                    HoverEvent::ShowEntity { id, uuid, name } => {
-                        hover_tag.put_string("action", "show_entity".to_string());
-                        hover_tag.put_string("id", id.to_string());
-                        hover_tag.put_string("uuid", uuid.to_string());
-                        if let Some(n) = name {
-                            if n.len() == 1 {
-                                hover_tag.put("name", n[0].to_nbt_tag_for_version(version));
-                            } else {
-                                let list = n
-                                    .iter()
-                                    .map(|e| e.to_nbt_tag_for_version(version))
-                                    .collect();
-                                hover_tag.put_list("name", list);
-                            }
-                        }
-                    }
-                }
-            } else if *version >= JavaMinecraftVersion::V_1_16 {
-                match hover {
-                    HoverEvent::ShowText { value } => {
-                        hover_tag.put_string("action", "show_text".to_string());
-                        if value.len() == 1 {
-                            hover_tag.put("contents", value[0].to_nbt_tag_for_version(version));
-                        } else {
-                            let list = value
-                                .iter()
-                                .map(|e| e.to_nbt_tag_for_version(version))
-                                .collect();
-                            hover_tag.put_list("contents", list);
-                        }
-                    }
-                    HoverEvent::ShowItem {
-                        id,
-                        count,
-                        components,
-                    } => {
-                        hover_tag.put_string("action", "show_item".to_string());
-                        let mut contents = pumpkin_nbt::NbtCompound::new();
-                        contents.put_string("id", id.to_string());
-                        if let Some(cnt) = count {
-                            contents.put_int("count", *cnt);
-                        }
-                        if let Some(components) = components {
-                            contents.put("components", components.to_nbt());
-                        }
-                        hover_tag.put_compound("contents", contents);
-                    }
-                    HoverEvent::ShowEntity { id, uuid, name } => {
-                        hover_tag.put_string("action", "show_entity".to_string());
-                        let mut contents = pumpkin_nbt::NbtCompound::new();
-                        contents.put_string("type", id.to_string());
-                        contents.put_string("id", uuid.to_string());
-                        if let Some(n) = name {
-                            if n.len() == 1 {
-                                contents.put("name", n[0].to_nbt_tag_for_version(version));
-                            } else {
-                                let list = n
-                                    .iter()
-                                    .map(|e| e.to_nbt_tag_for_version(version))
-                                    .collect();
-                                contents.put_list("name", list);
-                            }
-                        }
-                        hover_tag.put_compound("contents", contents);
-                    }
-                }
-            } else {
-                match hover {
-                    HoverEvent::ShowText { value } => {
-                        hover_tag.put_string("action", "show_text".to_string());
-                        if value.len() == 1 {
-                            hover_tag.put("value", value[0].to_nbt_tag_for_version(version));
-                        } else {
-                            let list = value
-                                .iter()
-                                .map(|e| e.to_nbt_tag_for_version(version))
-                                .collect();
-                            hover_tag.put_list("value", list);
-                        }
-                    }
-                    HoverEvent::ShowItem { id, count, .. } => {
-                        hover_tag.put_string("action", "show_item".to_string());
-                        let count_val = count.unwrap_or(1);
-                        hover_tag
-                            .put_string("value", format!("{{id:\"{id}\",Count:{count_val}b}}"));
-                    }
-                    HoverEvent::ShowEntity { id, uuid, name } => {
-                        hover_tag.put_string("action", "show_entity".to_string());
-                        let name_str = name.as_ref().map_or_else(String::new, |n| {
-                            n.iter()
-                                .map(|e| e.clone().get_text(Locale::EnUs))
-                                .collect::<String>()
-                        });
-                        hover_tag.put_string(
-                            "value",
-                            format!("{{id:\"{uuid}\",type:\"{id}\",name:\"{name_str}\"}}"),
-                        );
-                    }
-                }
-            }
-            let hover_key = if *version >= JavaMinecraftVersion::V_1_21_5 {
-                "hover_event"
-            } else {
-                "hoverEvent"
-            };
-            compound.put_compound(hover_key, hover_tag);
-        }
-
-        if !self.extra.is_empty() {
-            let list = self
-                .extra
-                .iter()
-                .map(|e| e.to_nbt_tag_for_version(version))
-                .collect();
-            compound.put_list("extra", list);
-        }
-
-        compound
     }
 
     /// Converts this component to an `NbtTag` for the specified Minecraft version.
@@ -421,7 +205,6 @@ impl TextComponentBase {
     }
 
     /// Converts this component to a `serde_json::Value` for a specific Minecraft version.
-    #[expect(clippy::too_many_lines)]
     #[must_use]
     pub fn to_json_value_for_version(&self, version: &JavaMinecraftVersion) -> serde_json::Value {
         if *version >= JavaMinecraftVersion::V_1_20_3
@@ -433,7 +216,37 @@ impl TextComponentBase {
         }
 
         let mut map = serde_json::Map::new();
+        self.content_to_json(*version, &mut map);
+        style_to_json(&self.style, *version, &mut map);
+        if let Some(ref hover) = self.style.hover_event {
+            let hover_key = if *version >= JavaMinecraftVersion::V_1_21_5 {
+                "hover_event"
+            } else {
+                "hoverEvent"
+            };
+            map.insert(hover_key.to_string(), hover_event_to_json(hover, *version));
+        }
 
+        if !self.extra.is_empty() {
+            let list: Vec<serde_json::Value> = self
+                .extra
+                .iter()
+                .map(|e| e.to_json_value_for_version(version))
+                .collect();
+            map.insert("extra".to_string(), serde_json::Value::Array(list));
+        }
+
+        serde_json::Value::Object(map)
+    }
+
+    // Every nesting level recurses through `to_json_value_for_version`, so the parts that do not
+    // recurse sit in frames of their own: a debug build keeps each temporary in the frame.
+    #[inline(never)]
+    fn content_to_json(
+        &self,
+        version: JavaMinecraftVersion,
+        map: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
         match &*self.content {
             TextContent::Text { text } => {
                 map.insert(
@@ -460,7 +273,7 @@ impl TextComponentBase {
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
-                        .map(|w| w.to_json_value_for_version(version))
+                        .map(|w| w.to_json_value_for_version(&version))
                         .collect();
                     map.insert("with".to_string(), serde_json::Value::Array(list));
                 }
@@ -494,13 +307,13 @@ impl TextComponentBase {
                 if !with.is_empty() {
                     let list: Vec<serde_json::Value> = with
                         .iter()
-                        .map(|w| w.to_json_value_for_version(version))
+                        .map(|w| w.to_json_value_for_version(&version))
                         .collect();
                     map.insert("with".to_string(), serde_json::Value::Array(list));
                 }
             }
             TextContent::PlayerSprite { profile, hat } => {
-                if *version >= JavaMinecraftVersion::V_26_1 {
+                if version >= JavaMinecraftVersion::V_26_1 {
                     map.insert("player".to_string(), nbt_compound_to_json(&profile.0));
                     if !hat {
                         map.insert("hat".to_string(), serde_json::Value::Bool(false));
@@ -514,405 +327,6 @@ impl TextComponentBase {
                 }
             }
         }
-
-        if let Some(ref color) = self.style.color {
-            let color_str = match color {
-                Color::Reset => Some("reset".to_string()),
-                Color::Named(c) => Some(c.name().to_string()),
-                Color::Rgb(rgb) => {
-                    if *version >= JavaMinecraftVersion::V_1_16 {
-                        Some(format!("#{:02X}{:02X}{:02X}", rgb.red, rgb.green, rgb.blue))
-                    } else {
-                        Some(rgb.to_nearest_named().name().to_string())
-                    }
-                }
-            };
-            if let Some(cs) = color_str {
-                map.insert("color".to_string(), serde_json::Value::String(cs));
-            }
-        }
-
-        if let Some(bold) = self.style.bold {
-            map.insert("bold".to_string(), serde_json::Value::Bool(bold));
-        }
-        if let Some(italic) = self.style.italic {
-            map.insert("italic".to_string(), serde_json::Value::Bool(italic));
-        }
-        if let Some(underlined) = self.style.underlined {
-            map.insert(
-                "underlined".to_string(),
-                serde_json::Value::Bool(underlined),
-            );
-        }
-        if let Some(strikethrough) = self.style.strikethrough {
-            map.insert(
-                "strikethrough".to_string(),
-                serde_json::Value::Bool(strikethrough),
-            );
-        }
-        if let Some(obfuscated) = self.style.obfuscated {
-            map.insert(
-                "obfuscated".to_string(),
-                serde_json::Value::Bool(obfuscated),
-            );
-        }
-        if let Some(ref insertion) = self.style.insertion {
-            map.insert(
-                "insertion".to_string(),
-                serde_json::Value::String(insertion.clone()),
-            );
-        }
-        if let Some(ref font) = self.style.font {
-            map.insert("font".to_string(), serde_json::Value::String(font.clone()));
-        }
-
-        if *version >= JavaMinecraftVersion::V_1_21_4
-            && let Some(ref shadow) = self.style.shadow_color
-        {
-            map.insert(
-                "shadow_color".to_string(),
-                serde_json::json!(shadow.to_argb_int()),
-            );
-        }
-
-        if let Some(ref click) = self.style.click_event {
-            let mut click_map = serde_json::Map::new();
-            match click {
-                ClickEvent::OpenUrl { url } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("open_url".to_string()),
-                    );
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_map.insert(
-                            "url".to_string(),
-                            serde_json::Value::String(url.to_string()),
-                        );
-                    } else {
-                        click_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(url.to_string()),
-                        );
-                    }
-                }
-                ClickEvent::OpenFile { path } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("open_file".to_string()),
-                    );
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_map.insert(
-                            "path".to_string(),
-                            serde_json::Value::String(path.to_string()),
-                        );
-                    } else {
-                        click_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(path.to_string()),
-                        );
-                    }
-                }
-                ClickEvent::RunCommand { command } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("run_command".to_string()),
-                    );
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_map.insert(
-                            "command".to_string(),
-                            serde_json::Value::String(command.to_string()),
-                        );
-                    } else {
-                        click_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(command.to_string()),
-                        );
-                    }
-                }
-                ClickEvent::ShowDialog { dialog } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("show_dialog".to_string()),
-                    );
-                    click_map.insert("dialog".to_string(), dialog.0.as_ref().clone());
-                }
-                ClickEvent::Custom { id, payload } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("custom".to_string()),
-                    );
-                    click_map.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-                    if let Some(payload) = payload {
-                        click_map.insert("payload".to_string(), payload.0.as_ref().clone());
-                    }
-                }
-                ClickEvent::SuggestCommand { command } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("suggest_command".to_string()),
-                    );
-                    if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_map.insert(
-                            "command".to_string(),
-                            serde_json::Value::String(command.to_string()),
-                        );
-                    } else {
-                        click_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(command.to_string()),
-                        );
-                    }
-                }
-                ClickEvent::ChangePage { page } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("change_page".to_string()),
-                    );
-                    if *version >= JavaMinecraftVersion::V_1_21_6 {
-                        click_map.insert("page".to_string(), serde_json::json!(*page as i32));
-                    } else if *version >= JavaMinecraftVersion::V_1_21_5 {
-                        click_map.insert(
-                            "page".to_string(),
-                            serde_json::Value::String(page.to_string()),
-                        );
-                    } else {
-                        click_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(page.to_string()),
-                        );
-                    }
-                }
-                ClickEvent::CopyToClipboard { value } => {
-                    click_map.insert(
-                        "action".to_string(),
-                        serde_json::Value::String("copy_to_clipboard".to_string()),
-                    );
-                    click_map.insert(
-                        "value".to_string(),
-                        serde_json::Value::String(value.to_string()),
-                    );
-                }
-            }
-            let click_key = if *version >= JavaMinecraftVersion::V_1_21_5 {
-                "click_event"
-            } else {
-                "clickEvent"
-            };
-            map.insert(click_key.to_string(), serde_json::Value::Object(click_map));
-        }
-
-        if let Some(ref hover) = self.style.hover_event {
-            let mut hover_map = serde_json::Map::new();
-            if *version >= JavaMinecraftVersion::V_1_21_5 {
-                match hover {
-                    HoverEvent::ShowText { value } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_text".to_string()),
-                        );
-                        if value.len() == 1 {
-                            hover_map.insert(
-                                "value".to_string(),
-                                value[0].to_json_value_for_version(version),
-                            );
-                        } else {
-                            let list = value
-                                .iter()
-                                .map(|e| e.to_json_value_for_version(version))
-                                .collect();
-                            hover_map.insert("value".to_string(), serde_json::Value::Array(list));
-                        }
-                    }
-                    HoverEvent::ShowItem {
-                        id,
-                        count,
-                        components,
-                    } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_item".to_string()),
-                        );
-                        hover_map
-                            .insert("id".to_string(), serde_json::Value::String(id.to_string()));
-                        if let Some(cnt) = count {
-                            hover_map.insert("count".to_string(), serde_json::json!(*cnt));
-                        }
-                        if let Some(components) = components {
-                            hover_map.insert("components".to_string(), components.0.clone());
-                        }
-                    }
-                    HoverEvent::ShowEntity { id, uuid, name } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_entity".to_string()),
-                        );
-                        hover_map
-                            .insert("id".to_string(), serde_json::Value::String(id.to_string()));
-                        hover_map.insert(
-                            "uuid".to_string(),
-                            serde_json::Value::String(uuid.to_string()),
-                        );
-                        if let Some(n) = name {
-                            if n.len() == 1 {
-                                hover_map.insert(
-                                    "name".to_string(),
-                                    n[0].to_json_value_for_version(version),
-                                );
-                            } else {
-                                let list = n
-                                    .iter()
-                                    .map(|e| e.to_json_value_for_version(version))
-                                    .collect();
-                                hover_map
-                                    .insert("name".to_string(), serde_json::Value::Array(list));
-                            }
-                        }
-                    }
-                }
-            } else if *version >= JavaMinecraftVersion::V_1_16 {
-                match hover {
-                    HoverEvent::ShowText { value } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_text".to_string()),
-                        );
-                        if value.len() == 1 {
-                            hover_map.insert(
-                                "contents".to_string(),
-                                value[0].to_json_value_for_version(version),
-                            );
-                        } else {
-                            let list = value
-                                .iter()
-                                .map(|e| e.to_json_value_for_version(version))
-                                .collect();
-                            hover_map
-                                .insert("contents".to_string(), serde_json::Value::Array(list));
-                        }
-                    }
-                    HoverEvent::ShowItem {
-                        id,
-                        count,
-                        components,
-                    } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_item".to_string()),
-                        );
-                        let mut contents = serde_json::Map::new();
-                        contents
-                            .insert("id".to_string(), serde_json::Value::String(id.to_string()));
-                        if let Some(cnt) = count {
-                            contents.insert("count".to_string(), serde_json::json!(*cnt));
-                        }
-                        if let Some(components) = components {
-                            contents.insert("components".to_string(), components.0.clone());
-                        }
-                        hover_map
-                            .insert("contents".to_string(), serde_json::Value::Object(contents));
-                    }
-                    HoverEvent::ShowEntity { id, uuid, name } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_entity".to_string()),
-                        );
-                        let mut contents = serde_json::Map::new();
-                        contents.insert(
-                            "type".to_string(),
-                            serde_json::Value::String(id.to_string()),
-                        );
-                        contents.insert(
-                            "id".to_string(),
-                            serde_json::Value::String(uuid.to_string()),
-                        );
-                        if let Some(n) = name {
-                            if n.len() == 1 {
-                                contents.insert(
-                                    "name".to_string(),
-                                    n[0].to_json_value_for_version(version),
-                                );
-                            } else {
-                                let list = n
-                                    .iter()
-                                    .map(|e| e.to_json_value_for_version(version))
-                                    .collect();
-                                contents.insert("name".to_string(), serde_json::Value::Array(list));
-                            }
-                        }
-                        hover_map
-                            .insert("contents".to_string(), serde_json::Value::Object(contents));
-                    }
-                }
-            } else {
-                match hover {
-                    HoverEvent::ShowText { value } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_text".to_string()),
-                        );
-                        if value.len() == 1 {
-                            hover_map.insert(
-                                "value".to_string(),
-                                value[0].to_json_value_for_version(version),
-                            );
-                        } else {
-                            let list = value
-                                .iter()
-                                .map(|e| e.to_json_value_for_version(version))
-                                .collect();
-                            hover_map.insert("value".to_string(), serde_json::Value::Array(list));
-                        }
-                    }
-                    HoverEvent::ShowItem { id, count, .. } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_item".to_string()),
-                        );
-                        let count_val = count.unwrap_or(1);
-                        hover_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(format!(
-                                "{{id:\"{id}\",Count:{count_val}b}}"
-                            )),
-                        );
-                    }
-                    HoverEvent::ShowEntity { id, uuid, name } => {
-                        hover_map.insert(
-                            "action".to_string(),
-                            serde_json::Value::String("show_entity".to_string()),
-                        );
-                        let name_str = name.as_ref().map_or_else(String::new, |n| {
-                            n.iter()
-                                .map(|e| e.clone().get_text(Locale::EnUs))
-                                .collect::<String>()
-                        });
-                        hover_map.insert(
-                            "value".to_string(),
-                            serde_json::Value::String(format!(
-                                "{{id:\"{uuid}\",type:\"{id}\",name:\"{name_str}\"}}"
-                            )),
-                        );
-                    }
-                }
-            }
-            let hover_key = if *version >= JavaMinecraftVersion::V_1_21_5 {
-                "hover_event"
-            } else {
-                "hoverEvent"
-            };
-            map.insert(hover_key.to_string(), serde_json::Value::Object(hover_map));
-        }
-
-        if !self.extra.is_empty() {
-            let list: Vec<serde_json::Value> = self
-                .extra
-                .iter()
-                .map(|e| e.to_json_value_for_version(version))
-                .collect();
-            map.insert("extra".to_string(), serde_json::Value::Array(list));
-        }
-
-        serde_json::Value::Object(map)
     }
 
     /// Converts this component to a JSON string for a specific Minecraft version.
@@ -920,6 +334,634 @@ impl TextComponentBase {
     pub fn to_json_for_version(&self, version: &JavaMinecraftVersion) -> String {
         self.to_json_value_for_version(version).to_string()
     }
+}
+
+#[inline(never)]
+#[expect(clippy::too_many_lines)]
+fn style_to_nbt(
+    style: &Style,
+    version: JavaMinecraftVersion,
+    compound: &mut pumpkin_nbt::NbtCompound,
+) {
+    if let Some(ref color) = style.color {
+        let color_str = match color {
+            Color::Reset => Some("reset".to_string()),
+            Color::Named(c) => Some(c.name().to_string()),
+            Color::Rgb(rgb) => {
+                if version >= JavaMinecraftVersion::V_1_16 {
+                    Some(format!("#{:02X}{:02X}{:02X}", rgb.red, rgb.green, rgb.blue))
+                } else {
+                    Some(rgb.to_nearest_named().name().to_string())
+                }
+            }
+        };
+        if let Some(cs) = color_str {
+            compound.put_string("color", cs);
+        }
+    }
+
+    if let Some(bold) = style.bold {
+        compound.put_byte("bold", i8::from(bold));
+    }
+    if let Some(italic) = style.italic {
+        compound.put_byte("italic", i8::from(italic));
+    }
+    if let Some(underlined) = style.underlined {
+        compound.put_byte("underlined", i8::from(underlined));
+    }
+    if let Some(strikethrough) = style.strikethrough {
+        compound.put_byte("strikethrough", i8::from(strikethrough));
+    }
+    if let Some(obfuscated) = style.obfuscated {
+        compound.put_byte("obfuscated", i8::from(obfuscated));
+    }
+    if let Some(ref insertion) = style.insertion {
+        compound.put_string("insertion", insertion.clone());
+    }
+    if let Some(ref font) = style.font {
+        compound.put_string("font", font.clone());
+    }
+
+    if version >= JavaMinecraftVersion::V_1_21_4
+        && let Some(ref shadow) = style.shadow_color
+    {
+        compound.put_int("shadow_color", shadow.to_argb_int());
+    }
+
+    if let Some(ref click) = style.click_event {
+        let mut click_tag = pumpkin_nbt::NbtCompound::new();
+        match click {
+            ClickEvent::OpenUrl { url } => {
+                click_tag.put_string("action", "open_url".to_string());
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_tag.put_string("url", url.to_string());
+                } else {
+                    click_tag.put_string("value", url.to_string());
+                }
+            }
+            ClickEvent::OpenFile { path } => {
+                click_tag.put_string("action", "open_file".to_string());
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_tag.put_string("path", path.to_string());
+                } else {
+                    click_tag.put_string("value", path.to_string());
+                }
+            }
+            ClickEvent::RunCommand { command } => {
+                click_tag.put_string("action", "run_command".to_string());
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_tag.put_string("command", command.to_string());
+                } else {
+                    click_tag.put_string("value", command.to_string());
+                }
+            }
+            ClickEvent::ShowDialog { dialog } => {
+                click_tag.put_string("action", "show_dialog".to_string());
+                click_tag.put("dialog", dialog.to_nbt());
+            }
+            ClickEvent::Custom { id, payload } => {
+                click_tag.put_string("action", "custom".to_string());
+                click_tag.put_string("id", id.to_string());
+                if let Some(payload) = payload {
+                    click_tag.put("payload", payload.to_nbt());
+                }
+            }
+            ClickEvent::SuggestCommand { command } => {
+                click_tag.put_string("action", "suggest_command".to_string());
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_tag.put_string("command", command.to_string());
+                } else {
+                    click_tag.put_string("value", command.to_string());
+                }
+            }
+            ClickEvent::ChangePage { page } => {
+                click_tag.put_string("action", "change_page".to_string());
+                if version >= JavaMinecraftVersion::V_1_21_6 {
+                    click_tag.put_int("page", *page as i32);
+                } else if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_tag.put_string("page", page.to_string());
+                } else {
+                    click_tag.put_string("value", page.to_string());
+                }
+            }
+            ClickEvent::CopyToClipboard { value } => {
+                click_tag.put_string("action", "copy_to_clipboard".to_string());
+                click_tag.put_string("value", value.to_string());
+            }
+        }
+        let click_key = if version >= JavaMinecraftVersion::V_1_21_5 {
+            "click_event"
+        } else {
+            "clickEvent"
+        };
+        compound.put_compound(click_key, click_tag);
+    }
+}
+
+#[inline(never)]
+#[expect(clippy::too_many_lines)]
+fn hover_event_to_nbt(
+    hover: &HoverEvent,
+    version: JavaMinecraftVersion,
+) -> pumpkin_nbt::NbtCompound {
+    let mut hover_tag = pumpkin_nbt::NbtCompound::new();
+    if version >= JavaMinecraftVersion::V_1_21_5 {
+        match hover {
+            HoverEvent::ShowText { value } => {
+                hover_tag.put_string("action", "show_text".to_string());
+                if value.len() == 1 {
+                    hover_tag.put("value", value[0].to_nbt_tag_for_version(&version));
+                } else {
+                    let list = value
+                        .iter()
+                        .map(|e| e.to_nbt_tag_for_version(&version))
+                        .collect();
+                    hover_tag.put_list("value", list);
+                }
+            }
+            HoverEvent::ShowItem {
+                id,
+                count,
+                components,
+            } => {
+                hover_tag.put_string("action", "show_item".to_string());
+                hover_tag.put_string("id", id.to_string());
+                if let Some(cnt) = count {
+                    hover_tag.put_int("count", *cnt);
+                }
+                if let Some(components) = components {
+                    hover_tag.put("components", components.to_nbt());
+                }
+            }
+            HoverEvent::ShowEntity { id, uuid, name } => {
+                hover_tag.put_string("action", "show_entity".to_string());
+                hover_tag.put_string("id", id.to_string());
+                hover_tag.put_string("uuid", uuid.to_string());
+                if let Some(n) = name {
+                    if n.len() == 1 {
+                        hover_tag.put("name", n[0].to_nbt_tag_for_version(&version));
+                    } else {
+                        let list = n
+                            .iter()
+                            .map(|e| e.to_nbt_tag_for_version(&version))
+                            .collect();
+                        hover_tag.put_list("name", list);
+                    }
+                }
+            }
+        }
+    } else if version >= JavaMinecraftVersion::V_1_16 {
+        match hover {
+            HoverEvent::ShowText { value } => {
+                hover_tag.put_string("action", "show_text".to_string());
+                if value.len() == 1 {
+                    hover_tag.put("contents", value[0].to_nbt_tag_for_version(&version));
+                } else {
+                    let list = value
+                        .iter()
+                        .map(|e| e.to_nbt_tag_for_version(&version))
+                        .collect();
+                    hover_tag.put_list("contents", list);
+                }
+            }
+            HoverEvent::ShowItem {
+                id,
+                count,
+                components,
+            } => {
+                hover_tag.put_string("action", "show_item".to_string());
+                let mut contents = pumpkin_nbt::NbtCompound::new();
+                contents.put_string("id", id.to_string());
+                if let Some(cnt) = count {
+                    contents.put_int("count", *cnt);
+                }
+                if let Some(components) = components {
+                    contents.put("components", components.to_nbt());
+                }
+                hover_tag.put_compound("contents", contents);
+            }
+            HoverEvent::ShowEntity { id, uuid, name } => {
+                hover_tag.put_string("action", "show_entity".to_string());
+                let mut contents = pumpkin_nbt::NbtCompound::new();
+                contents.put_string("type", id.to_string());
+                contents.put_string("id", uuid.to_string());
+                if let Some(n) = name {
+                    if n.len() == 1 {
+                        contents.put("name", n[0].to_nbt_tag_for_version(&version));
+                    } else {
+                        let list = n
+                            .iter()
+                            .map(|e| e.to_nbt_tag_for_version(&version))
+                            .collect();
+                        contents.put_list("name", list);
+                    }
+                }
+                hover_tag.put_compound("contents", contents);
+            }
+        }
+    } else {
+        match hover {
+            HoverEvent::ShowText { value } => {
+                hover_tag.put_string("action", "show_text".to_string());
+                if value.len() == 1 {
+                    hover_tag.put("value", value[0].to_nbt_tag_for_version(&version));
+                } else {
+                    let list = value
+                        .iter()
+                        .map(|e| e.to_nbt_tag_for_version(&version))
+                        .collect();
+                    hover_tag.put_list("value", list);
+                }
+            }
+            HoverEvent::ShowItem { id, count, .. } => {
+                hover_tag.put_string("action", "show_item".to_string());
+                let count_val = count.unwrap_or(1);
+                hover_tag.put_string("value", format!("{{id:\"{id}\",Count:{count_val}b}}"));
+            }
+            HoverEvent::ShowEntity { id, uuid, name } => {
+                hover_tag.put_string("action", "show_entity".to_string());
+                let name_str = name.as_ref().map_or_else(String::new, |n| {
+                    n.iter()
+                        .map(|e| e.clone().get_text(Locale::EnUs))
+                        .collect::<String>()
+                });
+                hover_tag.put_string(
+                    "value",
+                    format!("{{id:\"{uuid}\",type:\"{id}\",name:\"{name_str}\"}}"),
+                );
+            }
+        }
+    }
+    hover_tag
+}
+
+#[inline(never)]
+#[expect(clippy::too_many_lines)]
+fn style_to_json(
+    style: &Style,
+    version: JavaMinecraftVersion,
+    map: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    if let Some(ref color) = style.color {
+        let color_str = match color {
+            Color::Reset => Some("reset".to_string()),
+            Color::Named(c) => Some(c.name().to_string()),
+            Color::Rgb(rgb) => {
+                if version >= JavaMinecraftVersion::V_1_16 {
+                    Some(format!("#{:02X}{:02X}{:02X}", rgb.red, rgb.green, rgb.blue))
+                } else {
+                    Some(rgb.to_nearest_named().name().to_string())
+                }
+            }
+        };
+        if let Some(cs) = color_str {
+            map.insert("color".to_string(), serde_json::Value::String(cs));
+        }
+    }
+
+    if let Some(bold) = style.bold {
+        map.insert("bold".to_string(), serde_json::Value::Bool(bold));
+    }
+    if let Some(italic) = style.italic {
+        map.insert("italic".to_string(), serde_json::Value::Bool(italic));
+    }
+    if let Some(underlined) = style.underlined {
+        map.insert(
+            "underlined".to_string(),
+            serde_json::Value::Bool(underlined),
+        );
+    }
+    if let Some(strikethrough) = style.strikethrough {
+        map.insert(
+            "strikethrough".to_string(),
+            serde_json::Value::Bool(strikethrough),
+        );
+    }
+    if let Some(obfuscated) = style.obfuscated {
+        map.insert(
+            "obfuscated".to_string(),
+            serde_json::Value::Bool(obfuscated),
+        );
+    }
+    if let Some(ref insertion) = style.insertion {
+        map.insert(
+            "insertion".to_string(),
+            serde_json::Value::String(insertion.clone()),
+        );
+    }
+    if let Some(ref font) = style.font {
+        map.insert("font".to_string(), serde_json::Value::String(font.clone()));
+    }
+
+    if version >= JavaMinecraftVersion::V_1_21_4
+        && let Some(ref shadow) = style.shadow_color
+    {
+        map.insert(
+            "shadow_color".to_string(),
+            serde_json::json!(shadow.to_argb_int()),
+        );
+    }
+
+    if let Some(ref click) = style.click_event {
+        let mut click_map = serde_json::Map::new();
+        match click {
+            ClickEvent::OpenUrl { url } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("open_url".to_string()),
+                );
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_map.insert(
+                        "url".to_string(),
+                        serde_json::Value::String(url.to_string()),
+                    );
+                } else {
+                    click_map.insert(
+                        "value".to_string(),
+                        serde_json::Value::String(url.to_string()),
+                    );
+                }
+            }
+            ClickEvent::OpenFile { path } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("open_file".to_string()),
+                );
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_map.insert(
+                        "path".to_string(),
+                        serde_json::Value::String(path.to_string()),
+                    );
+                } else {
+                    click_map.insert(
+                        "value".to_string(),
+                        serde_json::Value::String(path.to_string()),
+                    );
+                }
+            }
+            ClickEvent::RunCommand { command } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("run_command".to_string()),
+                );
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_map.insert(
+                        "command".to_string(),
+                        serde_json::Value::String(command.to_string()),
+                    );
+                } else {
+                    click_map.insert(
+                        "value".to_string(),
+                        serde_json::Value::String(command.to_string()),
+                    );
+                }
+            }
+            ClickEvent::ShowDialog { dialog } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_dialog".to_string()),
+                );
+                click_map.insert("dialog".to_string(), dialog.0.as_ref().clone());
+            }
+            ClickEvent::Custom { id, payload } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("custom".to_string()),
+                );
+                click_map.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+                if let Some(payload) = payload {
+                    click_map.insert("payload".to_string(), payload.0.as_ref().clone());
+                }
+            }
+            ClickEvent::SuggestCommand { command } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("suggest_command".to_string()),
+                );
+                if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_map.insert(
+                        "command".to_string(),
+                        serde_json::Value::String(command.to_string()),
+                    );
+                } else {
+                    click_map.insert(
+                        "value".to_string(),
+                        serde_json::Value::String(command.to_string()),
+                    );
+                }
+            }
+            ClickEvent::ChangePage { page } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("change_page".to_string()),
+                );
+                if version >= JavaMinecraftVersion::V_1_21_6 {
+                    click_map.insert("page".to_string(), serde_json::json!(*page as i32));
+                } else if version >= JavaMinecraftVersion::V_1_21_5 {
+                    click_map.insert(
+                        "page".to_string(),
+                        serde_json::Value::String(page.to_string()),
+                    );
+                } else {
+                    click_map.insert(
+                        "value".to_string(),
+                        serde_json::Value::String(page.to_string()),
+                    );
+                }
+            }
+            ClickEvent::CopyToClipboard { value } => {
+                click_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("copy_to_clipboard".to_string()),
+                );
+                click_map.insert(
+                    "value".to_string(),
+                    serde_json::Value::String(value.to_string()),
+                );
+            }
+        }
+        let click_key = if version >= JavaMinecraftVersion::V_1_21_5 {
+            "click_event"
+        } else {
+            "clickEvent"
+        };
+        map.insert(click_key.to_string(), serde_json::Value::Object(click_map));
+    }
+}
+
+/// One component as itself, more as a list, as a hover text or an entity name is written.
+fn components_to_json(
+    components: &[TextComponentBase],
+    version: JavaMinecraftVersion,
+) -> serde_json::Value {
+    if let [component] = components {
+        component.to_json_value_for_version(&version)
+    } else {
+        serde_json::Value::Array(
+            components
+                .iter()
+                .map(|e| e.to_json_value_for_version(&version))
+                .collect(),
+        )
+    }
+}
+
+fn hover_event_to_json(hover: &HoverEvent, version: JavaMinecraftVersion) -> serde_json::Value {
+    // Only the components inside recurse. They convert first, so the frame that builds the rest
+    // of the event is not on the stack of the deeper levels.
+    let nested = match hover {
+        HoverEvent::ShowText { value } => Some(components_to_json(value, version)),
+        HoverEvent::ShowEntity {
+            name: Some(name), ..
+        } if version >= JavaMinecraftVersion::V_1_16 => Some(components_to_json(name, version)),
+        _ => None,
+    };
+    hover_event_fields_to_json(hover, version, nested)
+}
+
+#[inline(never)]
+#[expect(clippy::too_many_lines)]
+fn hover_event_fields_to_json(
+    hover: &HoverEvent,
+    version: JavaMinecraftVersion,
+    nested: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut hover_map = serde_json::Map::new();
+    if version >= JavaMinecraftVersion::V_1_21_5 {
+        match hover {
+            HoverEvent::ShowText { .. } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_text".to_string()),
+                );
+                if let Some(value) = nested {
+                    hover_map.insert("value".to_string(), value);
+                }
+            }
+            HoverEvent::ShowItem {
+                id,
+                count,
+                components,
+            } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_item".to_string()),
+                );
+                hover_map.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+                if let Some(cnt) = count {
+                    hover_map.insert("count".to_string(), serde_json::json!(*cnt));
+                }
+                if let Some(components) = components {
+                    hover_map.insert("components".to_string(), components.0.clone());
+                }
+            }
+            HoverEvent::ShowEntity { id, uuid, .. } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_entity".to_string()),
+                );
+                hover_map.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+                hover_map.insert(
+                    "uuid".to_string(),
+                    serde_json::Value::String(uuid.to_string()),
+                );
+                if let Some(name) = nested {
+                    hover_map.insert("name".to_string(), name);
+                }
+            }
+        }
+    } else if version >= JavaMinecraftVersion::V_1_16 {
+        match hover {
+            HoverEvent::ShowText { .. } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_text".to_string()),
+                );
+                if let Some(value) = nested {
+                    hover_map.insert("contents".to_string(), value);
+                }
+            }
+            HoverEvent::ShowItem {
+                id,
+                count,
+                components,
+            } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_item".to_string()),
+                );
+                let mut contents = serde_json::Map::new();
+                contents.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+                if let Some(cnt) = count {
+                    contents.insert("count".to_string(), serde_json::json!(*cnt));
+                }
+                if let Some(components) = components {
+                    contents.insert("components".to_string(), components.0.clone());
+                }
+                hover_map.insert("contents".to_string(), serde_json::Value::Object(contents));
+            }
+            HoverEvent::ShowEntity { id, uuid, .. } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_entity".to_string()),
+                );
+                let mut contents = serde_json::Map::new();
+                contents.insert(
+                    "type".to_string(),
+                    serde_json::Value::String(id.to_string()),
+                );
+                contents.insert(
+                    "id".to_string(),
+                    serde_json::Value::String(uuid.to_string()),
+                );
+                if let Some(name) = nested {
+                    contents.insert("name".to_string(), name);
+                }
+                hover_map.insert("contents".to_string(), serde_json::Value::Object(contents));
+            }
+        }
+    } else {
+        match hover {
+            HoverEvent::ShowText { .. } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_text".to_string()),
+                );
+                if let Some(value) = nested {
+                    hover_map.insert("value".to_string(), value);
+                }
+            }
+            HoverEvent::ShowItem { id, count, .. } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_item".to_string()),
+                );
+                let count_val = count.unwrap_or(1);
+                hover_map.insert(
+                    "value".to_string(),
+                    serde_json::Value::String(format!("{{id:\"{id}\",Count:{count_val}b}}")),
+                );
+            }
+            HoverEvent::ShowEntity { id, uuid, name } => {
+                hover_map.insert(
+                    "action".to_string(),
+                    serde_json::Value::String("show_entity".to_string()),
+                );
+                let name_str = name.as_ref().map_or_else(String::new, |n| {
+                    n.iter()
+                        .map(|e| e.clone().get_text(Locale::EnUs))
+                        .collect::<String>()
+                });
+                hover_map.insert(
+                    "value".to_string(),
+                    serde_json::Value::String(format!(
+                        "{{id:\"{uuid}\",type:\"{id}\",name:\"{name_str}\"}}"
+                    )),
+                );
+            }
+        }
+    }
+    serde_json::Value::Object(hover_map)
 }
 
 fn nbt_compound_to_json(compound: &pumpkin_nbt::NbtCompound) -> serde_json::Value {
@@ -1394,7 +1436,28 @@ impl TextComponent {
     /// Parses a text component from its NBT representation
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Self {
-        Self::deserialize(nbt_de::TagDeserializer(tag)).unwrap_or_else(|_| Self::empty())
+        Self::try_from_nbt(tag).unwrap_or_else(Self::empty)
+    }
+
+    /// Parses a text component from its NBT representation, or `None` when the tag is malformed
+    /// or nested deeper than the text bounds.
+    #[must_use]
+    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
+            return None;
+        }
+        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
+    }
+
+    /// Reads a saved text component. A tag that does not decode reads as empty text and comes
+    /// back with it, for the holder to write back unchanged until the text changes: vanilla reads
+    /// text up to the NBT depth limit, deeper than the server's text bounds.
+    #[must_use]
+    pub fn from_saved_nbt(
+        tag: &pumpkin_nbt::tag::NbtTag,
+    ) -> (Self, Option<pumpkin_nbt::tag::NbtTag>) {
+        Self::try_from_nbt(tag)
+            .map_or_else(|| (Self::empty(), Some(tag.clone())), |text| (text, None))
     }
 
     /// Creates a new text component with plain text content.
