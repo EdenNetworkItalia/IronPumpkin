@@ -3249,6 +3249,9 @@ impl LivingEntity {
             if should_drop_loot {
                 hold_drops(holds_drops, &mut held_drops, || {
                     self.drop_loot(&*dyn_self, &params);
+                    if let Some(mob) = dyn_self.get_mob() {
+                        mob.drop_custom_death_loot();
+                    }
                 });
             }
 

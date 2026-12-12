@@ -932,6 +932,31 @@ fn a_drops_handler_that_kills_another_mob_keeps_both_lists_apart() {
     );
 }
 
+/// `WitherBoss.dropCustomDeathLoot` spawns the nether star with `spawnAtLocation` inside
+/// `dropAllDeathLoot`, so `LivingDropsEvent` lists it and a cancel keeps it out of the level.
+#[test]
+fn the_nether_star_of_a_wither_is_a_drop_of_its_death() {
+    let _serial = support::serial();
+    let wither = spawn(&EntityType::WITHER, 7080.5);
+    let seen = log();
+    log_drops_of(id(&wither), "wither", &seen);
+    on::<LivingDropsEvent, _>({
+        let wither_id = id(&wither);
+        move |event| {
+            if id(&event.entity) == wither_id {
+                event.set_cancelled(true);
+            }
+        }
+    });
+    let spawned = log_spawns(7080.5);
+
+    kill(&wither);
+
+    assert!(living(&wither).dead.load(Ordering::Relaxed));
+    assert_eq!(entries(&seen), ["wither nether_star"]);
+    assert!(entries(&spawned).is_empty());
+}
+
 /// `LivingEvent.LivingJumpEvent` (`LivingEventLivingJumpEvent`) fires for the jump of a player
 /// that the movement packets show.
 #[test]
