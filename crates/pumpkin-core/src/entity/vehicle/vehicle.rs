@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::world::game_event::GameEventContext;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tracked_data;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -167,16 +168,25 @@ impl VehicleEntity {
         }
     }
 
-    pub fn damage_with_context(&self, amount: f32, source: Option<&dyn EntityBase>) -> bool {
+    pub fn damage_with_context(
+        &self,
+        amount: f32,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
         if !self.entity.is_alive() {
             return true;
+        }
+        // Vanilla `VehicleEntity.hurtServer` reads `isInvulnerableToBase` first, then the creative
+        // attacker from `source.getEntity()`.
+        let cause = cause.or(source);
+        if self.entity.is_invulnerable_to(damage_type, cause) {
+            return false;
         }
         if !self.damage_event_allows(amount, source) {
             return false;
         }
-        // TODO: vanilla also checks `isInvulnerableToBase` and reads the creative attacker from
-        // `source.getEntity()`; boats don't pass the damage type or the cause yet.
-        let cause = source;
         let destroys = self.hurt(amount, cause, false);
         if destroys || creative_attacker(cause) {
             if !self.destroy_event_allows(source) {
