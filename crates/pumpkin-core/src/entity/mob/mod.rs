@@ -3477,6 +3477,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.mob_set_sound_variant_name(name);
     }
 
+    fn check_despawn(&self) {
+        self.get_mob_entity().check_despawn(self);
+    }
+
     #[allow(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let mob_entity = self.get_mob_entity();
@@ -3506,11 +3510,6 @@ impl<T: Mob + Send + 'static> EntityBase for T {
                     pumpkin_data::particle::Particle::Heart,
                 );
             }
-        }
-
-        mob_entity.check_despawn(self);
-        if mob_entity.living_entity.entity.is_removed() {
-            return;
         }
 
         if let Some(neutral) = self.as_neutral()

@@ -15,7 +15,7 @@ mod support;
 
 use std::{
     marker::PhantomData,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicUsize},
     time::{Duration, Instant},
 };
 
@@ -27,7 +27,7 @@ use pumpkin_core::{
     },
     command::CommandSender,
     entity::{
-        Entity,
+        Entity, EntityBase,
         ai::goal::{Goal, place_block::PlaceBlockGoal},
         item::ItemEntity,
         mob::enderman::EndermanEntity,
@@ -50,8 +50,9 @@ use pumpkin_core::{
             ChunkWatchEventUnWatch, CreateFluidSourceEvent, CropGrowEventPost, CropGrowEventPre,
             CropGrowResult, EntityTickEventPost, EntityTickEventPre, ExplosionEventDetonate,
             ExplosionEventStart, ExplosionKnockbackEvent, FIRESTARTER_LIGHT, GameRuleChangedEvent,
-            LevelEventPotentialSpawns, NoteBlockEventChange, PistonEventPost, PistonMoveType,
-            PlayerTickEventPost, PlayerTickEventPre, SHEARS_HARVEST, SHEARS_TRIM,
+            LevelEventPotentialSpawns, MobDespawnEvent, MobDespawnResult, NoteBlockEventChange,
+            PistonEventPost, PistonMoveType, PlayerTickEventPost, PlayerTickEventPre,
+            SHEARS_HARVEST, SHEARS_TRIM,
         },
         world::{chunk_load::ChunkLoad, chunk_unload::ChunkUnloadEvent},
     },
@@ -740,6 +741,111 @@ fn cancel_entity_tick_event_pre_of_a_rider_keeps_its_age() {
 
     assert_eq!(entries(&seen), ["pre 1"]);
     assert_eq!(age(&rider), 1);
+}
+
+/// A zombie at `pos` in a chunk that the world ticks, and a player 200 blocks east of it: the
+/// zombie is beyond the despawn distance of its category (128 blocks) from every player.
+fn far_zombie(pos: BlockPos, player: &str) -> Arc<dyn EntityBase> {
+    load(pos);
+    let world = support::world();
+    world.set_chunk_forced(pos.chunk_position(), true);
+    let zombie = from_type(
+        &EntityType::ZOMBIE,
+        center(pos),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    assert!(world.spawn_entity(zombie.clone()));
+    support::player(player)
+        .get_entity()
+        .set_pos(center(pos) + Vector3::new(200.0, 0.0, 0.0));
+    zombie
+}
+
+fn is_live(entity: &Arc<dyn EntityBase>) -> bool {
+    support::world()
+        .get_entity_by_uuid(entity.get_entity().entity_uuid)
+        .is_some()
+}
+
+/// A cancelled `EntityTickEventPre` keeps the despawn check: `NeoForge` patches
+/// `ServerLevel.tickNonPassenger`, so the event covers `commonTick` and `tick`, and
+/// `ServerLevel.tick` runs `Entity.checkDespawn` before it, outside the event.
+#[test]
+fn cancel_entity_tick_event_pre_keeps_the_despawn_check() {
+    let _serial = support::serial();
+    let zombie = far_zombie(spot(150), "DespawnCancelFar");
+    let id = zombie.get_entity().entity_id;
+    on::<EntityTickEventPre, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            event.set_cancelled(true);
+        }
+    });
+
+    support::world().tick(support::server());
+
+    assert!(!is_live(&zombie));
+}
+
+/// The despawn check keeps its persistence rule when the tick is cancelled: a mob that must
+/// persist stays, as `Mob.checkDespawn` reads `isPersistenceRequired`.
+#[test]
+fn cancel_entity_tick_event_pre_keeps_a_persistent_mob() {
+    let _serial = support::serial();
+    let zombie = far_zombie(spot(151), "DespawnPersistFar");
+    zombie
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .set_persistence_required();
+    let id = zombie.get_entity().entity_id;
+    on::<EntityTickEventPre, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            event.set_cancelled(true);
+        }
+    });
+
+    support::world().tick(support::server());
+
+    assert!(is_live(&zombie));
+}
+
+/// A mob whose tick is not cancelled runs the despawn check once per world tick, at its turn
+/// before the tick, not once there and once more in its own tick.
+#[test]
+fn the_despawn_check_runs_once_per_tick() {
+    let _serial = support::serial();
+    let zombie = far_zombie(spot(152), "DespawnOnceFar");
+    let id = zombie.get_entity().entity_id;
+    let checks = Arc::new(AtomicUsize::new(0));
+    let deny = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (counted, denying) = (checks.clone(), deny.clone());
+    on::<MobDespawnEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if denying.load(std::sync::atomic::Ordering::Relaxed) {
+                event.result = MobDespawnResult::Deny;
+            }
+        }
+    });
+
+    support::world().tick(support::server());
+
+    assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(is_live(&zombie));
+    assert!(
+        zombie
+            .get_entity()
+            .tick_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+    );
+
+    deny.store(false, std::sync::atomic::Ordering::Relaxed);
+    support::world().tick(support::server());
+
+    assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 2);
+    assert!(!is_live(&zombie));
 }
 
 /// Uses the note block at `pos` with `player`, as a right click without an item.
