@@ -20,7 +20,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::{dynamic::ContentIds, item_stack::ItemStack};
 use pumpkin_protocol::{
     codec::{
         item_stack_seralizer::{ItemStackSerializer, OptionalItemStackHash},
@@ -71,6 +71,19 @@ impl SyncHandler {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .replace(player);
+    }
+
+    /// The ids that the client of the attached player gets for custom content.
+    ///
+    /// A handler without a player sends nothing, so it has no mode: it answers `Real`, like
+    /// `InventoryPlayer::content_ids`.
+    pub fn content_ids(&self) -> ContentIds {
+        let player = self
+            .player
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        player.map_or(ContentIds::Real, |player| player.content_ids())
     }
 
     /// Sends a full container content update.
@@ -248,15 +261,14 @@ impl TrackedStack {
 
     /// Checks if the actual stack matches our tracked state.
     ///
-    /// Updates the tracked state to the actual stack if they match.
+    /// A hash is compared in the form that a client with `ids` computes. Updates the tracked
+    /// state to the actual stack if they match.
     //FIX Methods named `is_*` normally take self by reference or no self. Consider choosing a less ambiguous name.
-    pub fn is_in_sync(&mut self, actual_stack: &ItemStack) -> bool {
+    pub fn is_in_sync(&mut self, actual_stack: &ItemStack, ids: ContentIds) -> bool {
         if let Some(stack) = &self.received_stack {
             return stack.are_equal(actual_stack);
         } else if let Some(hash) = &self.received_hash
-            // The tracked stack does not know the player's content id mode, so `hash_equals`
-            // accepts the item id of either mode.
-            && hash.hash_equals(actual_stack)
+            && hash.hash_equals(actual_stack, ids)
         {
             self.received_stack = Some(actual_stack.clone());
             return true;
