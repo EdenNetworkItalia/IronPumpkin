@@ -6985,7 +6985,7 @@ impl World {
         });
 
         #[cfg(test)]
-        tests::pause_unload(&chunks_set).await;
+        tests::pause_unload(&self.level, &chunks_set).await;
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
         drop(unloading);
@@ -10318,12 +10318,13 @@ mod tests {
         }
     }
 
-    type SavePause = (
+    /// Signals that a task entered its pause, then waits for the release.
+    type AsyncPause = (
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     );
 
-    static SAVE_PAUSES: std::sync::Mutex<Vec<(usize, SavePause)>> =
+    static SAVE_PAUSES: std::sync::Mutex<Vec<(usize, AsyncPause)>> =
         std::sync::Mutex::new(Vec::new());
 
     /// Runs the pause a test registered for `chunk`, between the save's get of the chunk and
@@ -11886,40 +11887,40 @@ mod tests {
         Ok(())
     }
 
-    /// Pauses the unload of `pos` between its entity snapshot and its save.
-    pub(super) struct UnloadWindow {
-        pub pos: Vector2<i32>,
-        pub entered: tokio::sync::oneshot::Sender<()>,
-        pub release: tokio::sync::oneshot::Receiver<()>,
-    }
+    static UNLOAD_PAUSES: std::sync::Mutex<Vec<(usize, AsyncPause)>> =
+        std::sync::Mutex::new(Vec::new());
 
-    pub(super) static UNLOAD_WINDOW: std::sync::Mutex<Option<UnloadWindow>> =
-        std::sync::Mutex::new(None);
-
-    pub(super) async fn pause_unload(chunks: &rustc_hash::FxHashSet<Vector2<i32>>) {
-        let window = {
-            let mut window = UNLOAD_WINDOW
+    /// Runs the pause a test registered for the entity chunk of one of `chunks`, between the
+    /// unload's entity snapshot and its save.
+    pub(super) async fn pause_unload(
+        level: &pumpkin_world::level::Level,
+        chunks: &rustc_hash::FxHashSet<Vector2<i32>>,
+    ) {
+        let keys: Vec<usize> = chunks
+            .iter()
+            .filter_map(|pos| level.get_entity_chunk_sync(pos))
+            .map(|chunk| std::sync::Arc::as_ptr(&chunk) as usize)
+            .collect();
+        let pause = {
+            let mut pauses = UNLOAD_PAUSES
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if window
-                .as_ref()
-                .is_some_and(|window| chunks.contains(&window.pos))
-            {
-                window.take()
-            } else {
-                None
-            }
+            pauses
+                .iter()
+                .position(|(chunk, _)| keys.contains(chunk))
+                .map(|index| pauses.swap_remove(index).1)
         };
-        if let Some(window) = window {
-            let _ = window.entered.send(());
-            let _ = window.release.await;
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
         }
     }
 
-    /// Runs `remove_entities_in_chunks` on `pos` and pauses it after its entity snapshot.
+    /// Runs `remove_entities_in_chunks` on the cached `chunk` and pauses it after its entity
+    /// snapshot.
     async fn unload_with_window(
         world: &std::sync::Arc<super::World>,
-        pos: Vector2<i32>,
+        chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Result<
         (
             tokio::task::JoinHandle<()>,
@@ -11929,13 +11930,11 @@ mod tests {
     > {
         let (entered, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release) = tokio::sync::oneshot::channel();
-        *UNLOAD_WINDOW
+        UNLOAD_PAUSES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(UnloadWindow {
-            pos,
-            entered,
-            release,
-        });
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((std::sync::Arc::as_ptr(chunk) as usize, (entered, release)));
+        let pos = Vector2::new(chunk.x, chunk.z);
         let unloading = world.clone();
         let unload = tokio::spawn(async move { unloading.remove_entities_in_chunks([pos]).await });
         entered_rx.await?;
@@ -11988,7 +11987,7 @@ mod tests {
         assert!(world.activate_entity_chunk(&chunk).is_some());
         assert!(is_live(&world, uuid));
 
-        let (unload, release) = unload_with_window(&world, pos).await?;
+        let (unload, release) = unload_with_window(&world, &chunk).await?;
         world
             .full_entity_chunks
             .lock()
@@ -12026,7 +12025,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(record);
 
-        let (unload, release) = unload_with_window(&world, pos).await?;
+        let (unload, release) = unload_with_window(&world, &chunk).await?;
         let _ = world.activate_entity_chunk(&chunk);
         let _ = release.send(());
         unload.await?;
