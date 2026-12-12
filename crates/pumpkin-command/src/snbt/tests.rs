@@ -535,7 +535,14 @@ fn the_deepest_snbt_reads_back_from_binary() {
             let maps = format!("{}1{}", "{a:".repeat(limit), "}".repeat(limit));
             let lists = format!("{{a:{}1{}}}", "[".repeat(limit - 1), "]".repeat(limit - 1));
             let mixed = format!("{}1{}", "{a:[".repeat(limit / 2), "]}".repeat(limit / 2));
-            for snbt in [maps, lists, mixed] {
+            // Typed arrays are no level, in vanilla `NbtAccounter` as here.
+            let int_array = format!("{}[I;1,2]{}", "{a:".repeat(limit), "}".repeat(limit));
+            let int_arrays = format!(
+                "{}[[I;1],[I;2]]{}",
+                "{a:".repeat(limit - 1),
+                "}".repeat(limit - 1)
+            );
+            for snbt in [maps, lists, mixed, int_array, int_arrays] {
                 let Ok(NbtTag::Compound(root)) = parse(&snbt) else {
                     panic!("the parser accepts {limit} levels");
                 };

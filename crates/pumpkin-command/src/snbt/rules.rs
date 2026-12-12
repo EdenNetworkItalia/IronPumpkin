@@ -811,9 +811,25 @@ impl SnbtParser<'_, '_> {
         match self.reader.peek() {
             Some('"' | '\'') => Some(NbtTag::String(self.quoted_string_literal()?.into())),
             Some('{') => self.nested(Self::map_literal),
+            Some('[') if self.typed_array_ahead() => self.list_literal(),
             Some('[') => self.nested(Self::list_literal),
             _ => self.unquoted_string_or_built_in(),
         }
+    }
+
+    /// Whether a typed array (`[B;`, `[I;` or `[L;`) starts at the cursor. It holds no nested
+    /// value, and vanilla `NbtAccounter` counts no level for it.
+    fn typed_array_ahead(&mut self) -> bool {
+        let start = self.reader.cursor();
+        self.reader.skip();
+        self.reader.skip_whitespace();
+        let ahead = matches!(self.reader.peek(), Some('B' | 'I' | 'L')) && {
+            self.reader.skip();
+            self.reader.skip_whitespace();
+            self.reader.peek() == Some(';')
+        };
+        self.reader.set_cursor(start);
+        ahead
     }
 
     fn integer_tag(&mut self, int: &IntegerLiteral) -> Option<NbtTag> {
