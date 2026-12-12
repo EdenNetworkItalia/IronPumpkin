@@ -85,6 +85,7 @@ interface event {
         explosion-event-start-data, block-event-farmland-trample-event-data,
         entity-event-entering-section-data, entity-event-entity-constructing-data,
         level-event-create-spawn-position-data, crop-grow-event-pre-data,
+        living-drops-event-data,
     };
 
     variant serverbound-packet {
@@ -2575,6 +2576,7 @@ interface event {
         player-event-clone,
         advancement-event-advancement-progress,
         player-negotiation,
+        living-drops,
     }
 
     resource event {
@@ -3723,5 +3725,8 @@ interface event {
 
         get-crop-grow-event-pre: func() -> result<crop-grow-event-pre-data>;
         set-crop-grow-event-pre: func(data: crop-grow-event-pre-data) -> result;
+
+        get-living-drops: func() -> result<living-drops-event-data>;
+        set-living-drops: func(data: living-drops-event-data) -> result;
     }
 }

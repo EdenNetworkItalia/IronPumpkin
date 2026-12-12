@@ -25,11 +25,12 @@ use pumpkin_core::plugin::{
     },
     living::{
         CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-        LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
-        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
-        LivingShieldBlockEvent, MobEffectEventApplicable,
+        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDropsEvent,
+        LivingDrownEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
+        LivingEntityUseItemEventTick, LivingEquipmentChangeEvent, LivingEventLivingJumpEvent,
+        LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
+        LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+        MobEffectEventApplicable,
     },
     player::{
         AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
@@ -301,7 +302,7 @@ fn each_player_event_type_registers_its_own_event() {
 
 #[test]
 fn each_living_event_type_registers_its_own_event() {
-    let cases: [(EventType, Listens); 19] = [
+    let cases: [(EventType, Listens); 20] = [
         (
             EventType::LivingDamageEventPre,
             listens::<LivingDamageEventPre>,
@@ -329,6 +330,7 @@ fn each_living_event_type_registers_its_own_event() {
             EventType::LivingExperienceDrop,
             listens::<LivingExperienceDropEvent>,
         ),
+        (EventType::LivingDrops, listens::<LivingDropsEvent>),
         (
             EventType::LivingShieldBlock,
             listens::<LivingShieldBlockEvent>,

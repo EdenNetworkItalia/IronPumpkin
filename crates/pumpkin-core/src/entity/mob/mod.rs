@@ -2448,6 +2448,10 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn pre_drop_death_loot(&self) {}
 
+    /// Vanilla `dropCustomDeathLoot`: `dropAllDeathLoot` calls it after the loot table, when the
+    /// mob drops loot.
+    fn drop_custom_death_loot(&self) {}
+
     fn drop_inventory(&self) {}
 
     fn can_dispenser_equip_into_slot(&self, _slot: &EquipmentSlot) -> bool {

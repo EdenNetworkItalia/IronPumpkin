@@ -32,7 +32,7 @@ use bindings::pumpkin::plugin::{
         Test, TestCallbackId, VoidCallbackId,
     },
     game_rules::{GameRule, GameRuleValue},
-    neoforge_events::MobEffectEventApplicableResult,
+    neoforge_events::{LivingDrop, MobEffectEventApplicableResult},
     player::{
         BanPlayerOptions, JavaKickOptions, KnownServerLink, ServerLink, ServerLinkLabel,
         SocketTeardownPolicy,
@@ -50,7 +50,7 @@ use bindings::pumpkin::plugin::{
 /// The events of the table "Mutators and their events" of
 /// `openspec/changes/neoforge-shaped-plugin-api/design.md`, with the name that the log shows.
 
-const EVENTS: [(EventType, &str); 32] = [
+const EVENTS: [(EventType, &str); 33] = [
     (EventType::BlockBreak, "BlockBreakEvent"),
     (EventType::Command, "CommandEvent"),
     (EventType::BlockPlace, "BlockPlaceEvent"),
@@ -73,6 +73,7 @@ const EVENTS: [(EventType, &str); 32] = [
     (EventType::EntityDeath, "EntityDeathEvent"),
     (EventType::PlayerDeath, "PlayerDeathEvent"),
     (EventType::LivingExperienceDrop, "LivingExperienceDropEvent"),
+    (EventType::LivingDrops, "LivingDropsEvent"),
     (EventType::EntityRegainHealth, "EntityRegainHealthEvent"),
     (EventType::EntityLeaveLevel, "EntityLeaveLevelEvent"),
     (EventType::LivingEntityUseItemEventStart, "LivingEntityUseItemEventStart"),
@@ -149,6 +150,18 @@ impl Field for Option<String> {
 
 /// The affected blocks of an explosion: the length, and a truncation.
 impl Field for Vec<BlockPos> {
+    fn show(&self) -> String {
+        self.len().to_string()
+    }
+
+    fn assign(&mut self, value: &str) -> Result<(), String> {
+        self.truncate(value.parse().map_err(|_| format!("not a length: {value}"))?);
+        Ok(())
+    }
+}
+
+/// The drops of a death: the length, and a truncation.
+impl Field for Vec<LivingDrop> {
     fn show(&self) -> String {
         self.len().to_string()
     }
@@ -256,6 +269,7 @@ fn with_view<R>(kind: EventType, event: &Event, run: impl FnOnce(View<'_>) -> R)
         EventType::EntityDeath => arm!(get_entity_death, set_entity_death, val, |data| (Some(&mut data.dropped_exp), None)),
         EventType::PlayerDeath => arm!(get_player_death, set_player_death, val, |data| (Some(&mut data.dropped_exp), Some(&mut data.cancelled))),
         EventType::LivingExperienceDrop => arm!(get_living_experience_drop, set_living_experience_drop, val, |data| (Some(&mut data.dropped_experience), Some(&mut data.cancelled))),
+        EventType::LivingDrops => arm!(get_living_drops, set_living_drops, val, |data| (Some(&mut data.drops), Some(&mut data.cancelled))),
         EventType::EntityRegainHealth => arm!(get_entity_regain_health, set_entity_regain_health, val, |data| (Some(&mut data.amount), Some(&mut data.cancelled))),
         EventType::EntityLeaveLevel => arm!(get_entity_leave_level, set_entity_leave_level, val, |data| (None, None)),
         EventType::LivingEntityUseItemEventStart => arm!(get_living_entity_use_item_event_start, set_living_entity_use_item_event_start, val, |data| (Some(&mut data.duration), Some(&mut data.cancelled))),

@@ -2180,6 +2180,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         get_crop_grow_event_pre,
         set_crop_grow_event_pre
     );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::living::LivingDropsEvent,
+        get_living_drops,
+        set_living_drops
+    );
 }
 
 pub struct WasmPluginEventHandler {

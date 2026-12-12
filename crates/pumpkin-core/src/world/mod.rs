@@ -35,7 +35,11 @@ pub mod collision_context;
 mod entity_index;
 mod ironpumpkin;
 pub(crate) use entity_index::EntityIndex;
-pub use ironpumpkin::{BlockCapture, BlockSnapshot};
+pub(crate) use ironpumpkin::hold_back_item_drop;
+pub use ironpumpkin::{
+    BlockCapture, BlockSnapshot, SuspendedItemDropCapture, capture_item_drops,
+    suspend_item_drop_capture,
+};
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -7939,6 +7943,9 @@ impl World {
         if stack.is_empty() {
             return;
         }
+        let Some(stack) = ironpumpkin::hold_back_item_drop(spawn_pos, stack) else {
+            return;
+        };
         let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);
         if !self.fire_item_spawn_event(&entity, &stack) {
             return;

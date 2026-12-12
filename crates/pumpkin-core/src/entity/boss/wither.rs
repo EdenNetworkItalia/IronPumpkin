@@ -671,20 +671,18 @@ impl Mob for WitherEntity {
             || damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
     }
 
-    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
-        let living = &self.mob_entity.living_entity;
-        // Vanilla `dropCustomDeathLoot` runs from `LivingEntity.die` inside the lethal hit,
-        // only with `mob_drops` on. Dropping here instead of on a later tick means a save
-        // between the hit and that tick can't lose the star; `dead` is never persisted.
-        // Two lethal hits from parallel entity ticks can both get here, so drop once.
-        if living.dead.load(Ordering::Relaxed) && !self.dropped_loot.swap(true, Ordering::SeqCst) {
-            let world = living.entity.world.load_full();
-            if world.level_info.load().game_rules.mob_drops {
-                let pos = living.entity.block_pos.load();
-                world.drop_stack(&pos, ItemStack::new(1, &Item::NETHER_STAR));
-            }
+    /// Vanilla `WitherBoss.dropCustomDeathLoot`. The death runs it inside the lethal hit and only
+    /// with `mob_drops` on, so a save between the hit and a later tick can't lose the star.
+    fn drop_custom_death_loot(&self) {
+        if !self.dropped_loot.swap(true, Ordering::SeqCst) {
+            self.mob_entity
+                .living_entity
+                .entity
+                .spawn_at_location(ItemStack::new(1, &Item::NETHER_STAR));
         }
+    }
 
+    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
         if self.destroy_blocks_tick.load(Ordering::Relaxed) <= 0 {
             self.destroy_blocks_tick.store(20, Ordering::Relaxed);
         }

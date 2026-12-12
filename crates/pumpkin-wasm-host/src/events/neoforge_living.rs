@@ -9,14 +9,15 @@ use std::sync::Arc;
 use crate::state::{FromResource, PluginHostState};
 use pumpkin_core::plugin::living::{
     CanContinueSleepingEvent, DamageReductions, DamageSource, EffectParticleModificationEvent,
-    LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
-    LivingDestroyBlockEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
+    ItemDrop, LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
+    LivingDestroyBlockEvent, LivingDropsEvent, LivingDrownEvent, LivingEntityUseItemEventStart,
     LivingEntityUseItemEventStop, LivingEntityUseItemEventTick, LivingEquipmentChangeEvent,
     LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent, LivingExperienceDropEvent,
     LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
     MobEffectEventApplicable, MobEffectEventApplicableResult,
 };
 use pumpkin_data::{item_stack::ItemStack, potion::Effect};
+use pumpkin_util::math::vector3::Vector3;
 use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 
@@ -28,7 +29,8 @@ use crate::{
         DamageReductions as WitDamageReductions, DamageSource as WitDamageSource,
         EffectParticleModificationEventData, LivingConversionEventPostData,
         LivingDamageEventPostData, LivingDamageEventPreData, LivingDestroyBlockEventData,
-        LivingDrownEventData, LivingEntityUseItemEventStartData, LivingEntityUseItemEventStopData,
+        LivingDrop as WitLivingDrop, LivingDropsEventData, LivingDrownEventData,
+        LivingEntityUseItemEventStartData, LivingEntityUseItemEventStopData,
         LivingEntityUseItemEventTickData, LivingEquipmentChangeEventData,
         LivingEventLivingJumpEventData, LivingEventLivingVisibilityEventData,
         LivingExperienceDropEventData, LivingFallEventData, LivingGetProjectileEventData,
@@ -280,6 +282,64 @@ living_event!(
     }
 );
 
+fn to_wasm_drop(state: &mut PluginHostState, drop: &ItemDrop) -> WitLivingDrop {
+    WitLivingDrop {
+        stack: add_item_stack(state, &drop.stack),
+        position: super::to_wasm_position(drop.position),
+        velocity: super::to_wasm_position(drop.velocity),
+    }
+}
+
+impl ToFromWasmEvent for LivingDropsEvent {
+    type Wit = LivingDropsEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> LivingDropsEventData {
+        LivingDropsEventData {
+            entity: add(state, self.entity.clone()),
+            source: to_wasm_damage_source(state, &self.source),
+            drops: self
+                .drops
+                .iter()
+                .map(|drop| to_wasm_drop(state, drop))
+                .collect(),
+            recently_hit: self.recently_hit,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: LivingDropsEventData, state: &mut PluginHostState) {
+        discard(state, &data.entity);
+        discard_damage_source(state, &data.source);
+        // The list that the guest hands back replaces the list of the event: the drops it kept,
+        // the drops it added and none of the drops it removed. The stack of an entry is its own
+        // or a new one. An entry at a position or with a velocity that is not finite is dropped:
+        // an item entity there is out of reach of every client.
+        self.drops = data
+            .drops
+            .into_iter()
+            .filter_map(|drop| {
+                let stack = state.take(drop.stack).ok()?;
+                let stack = stack.try_lock().ok()?.clone();
+                let position = super::from_wasm_position(drop.position);
+                let velocity = super::from_wasm_position(drop.velocity);
+                let finite = |vector: &Vector3<f64>| {
+                    vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
+                };
+                (finite(&position) && finite(&velocity)).then_some(ItemDrop {
+                    stack,
+                    position,
+                    velocity,
+                })
+            })
+            .collect();
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: LivingDropsEventData, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct LivingDropsEvent from WASM")
+    }
+}
+
 living_event!(
     LivingShieldBlockEvent,
     LivingShieldBlockEventData,
@@ -492,3 +552,13 @@ damage_source_cleanup!(
     LivingDamageEventPostData,
     LivingShieldBlockEventData
 );
+
+impl CleanupEvent for LivingDropsEventData {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        discard(state, &self.entity);
+        discard_damage_source(state, &self.source);
+        for drop in &self.drops {
+            discard(state, &drop.stack);
+        }
+    }
+}

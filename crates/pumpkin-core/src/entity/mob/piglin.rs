@@ -788,14 +788,8 @@ impl PiglinEntity {
             .try_lock()
             .map_or_else(|_| Vec::new(), |mut inv| std::mem::take(&mut *inv));
         let entity = &self.mob_entity.living_entity.entity;
-        let world = entity.world.load();
-        let pos = entity.pos.load();
         for item in items {
-            if !item.is_empty() {
-                let item_entity =
-                    ItemEntity::new(Entity::new(world.clone(), pos, &EntityType::ITEM), item);
-                world.spawn_entity(Arc::new(item_entity));
-            }
+            entity.spawn_at_location(item);
         }
     }
 
@@ -867,6 +861,11 @@ impl PiglinEntity {
 }
 
 impl Mob for PiglinEntity {
+    // The death drops the inventory inside `dropAllDeathLoot`, where `LivingDropsEvent` holds it.
+    fn drop_inventory(&self) {
+        Self::drop_inventory(self);
+    }
+
     fn get_ambient_sound(&self) -> Option<Sound> {
         Some(PiglinAi::get_sound_for_activity(self, self.activity.load()))
     }

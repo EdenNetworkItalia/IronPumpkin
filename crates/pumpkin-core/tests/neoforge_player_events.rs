@@ -36,6 +36,7 @@ use pumpkin_core::{
         },
         player::Player,
         player::advancement::PlayerAdvancement,
+        r#type::from_type,
     },
     item::{ItemBehaviour, items::bow::BowItem},
     net::{ClientPlatform, java::neoforge::NegotiatedState},
@@ -48,6 +49,7 @@ use pumpkin_core::{
         },
         entity::item_spawn::ItemSpawnEvent,
         inventory::inventory_open::InventoryOpenEvent,
+        living::{ItemDrop, LivingDropsEvent},
         player::{
             AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
             ArrowLooseEvent, ArrowNockEvent, ClientInformationUpdatedEvent, CriticalHitEvent,
@@ -55,8 +57,9 @@ use pumpkin_core::{
             PlayerContainerEvent, PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
             PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
             PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
-            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerSwitchHotbarSlotEventPost,
-            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent, UseItemOnBlockEvent,
+            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerStatisticIncrementEvent,
+            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
+            TradeWithVillagerEvent, UseItemOnBlockEvent,
             item_held::PlayerItemHeldEvent,
             player_interact_event::{InteractAction, PlayerInteractEvent},
             player_spawn_location::PlayerSpawnLocationEvent,
@@ -71,7 +74,8 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block, Enchantment,
     block_properties::{AttachFace, LeverLikeProperties},
-    data_component_impl::EnchantmentsImpl,
+    damage::DamageType,
+    data_component_impl::{EnchantmentsImpl, EquipmentSlot},
     dimension::Dimension,
     entity::EntityType,
     item::Item,
@@ -2910,6 +2914,16 @@ impl Drop for KeepInventory {
     }
 }
 
+/// The damage source of a death without an entity.
+fn out_of_world() -> pumpkin_core::plugin::living::DamageSource {
+    pumpkin_core::plugin::living::DamageSource {
+        damage_type: pumpkin_data::damage::DamageType::OUT_OF_WORLD,
+        direct_entity: None,
+        causing_entity: None,
+        source_position: None,
+    }
+}
+
 /// Puts a stack in the main inventory, in the armor and in the off hand of `player`.
 fn fill_inventory(player: &Player) {
     player
@@ -2942,7 +2956,10 @@ fn a_clone_handler_reads_an_empty_inventory_after_a_death_that_dropped_everythin
         }
     });
 
-    player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
+    player.handle_killed(
+        &pumpkin_util::text::TextComponent::text("dead"),
+        out_of_world,
+    );
     respawn_after_death(&player);
 
     assert_eq!(entries(&seen), ["0 stacks"]);
@@ -2973,7 +2990,10 @@ fn a_clone_handler_reads_the_kept_inventory_with_keep_inventory() {
         }
     });
 
-    player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
+    player.handle_killed(
+        &pumpkin_util::text::TextComponent::text("dead"),
+        out_of_world,
+    );
     respawn_after_death(&player);
 
     assert_eq!(entries(&seen), ["0 diamond,39 iron_helmet,40 shield"]);
@@ -3013,6 +3033,251 @@ fn a_death_drops_every_slot_once() {
     assert!(
         (0..=PlayerInventory::OFF_HAND_SLOT).all(|slot| player.inventory.get_slot(slot).is_empty())
     );
+}
+
+/// The names of the items of `stacks`, sorted.
+fn item_names<'a>(stacks: impl IntoIterator<Item = &'a ItemStack>) -> String {
+    let mut names: Vec<_> = stacks
+        .into_iter()
+        .map(|stack| stack.item.registry_key)
+        .collect();
+    names.sort_unstable();
+    names.join(",")
+}
+
+/// Logs each `LivingDropsEvent` of the player `name` as `drops <items> <damage type> <recently
+/// hit>`, and each `ItemSpawnEvent` near `x` as `spawn <item>`, and runs `handle` on the drops.
+fn log_player_drops(name: &'static str, x: f64, handle: fn(&mut LivingDropsEvent)) -> Log {
+    let seen = log();
+    let sink = seen.clone();
+    on::<LivingDropsEvent, _>(move |event| {
+        if event
+            .entity
+            .get_player()
+            .is_some_and(|player| player.gameprofile.name == name)
+        {
+            push(
+                &sink,
+                format!(
+                    "drops {} {} {}",
+                    item_names(event.drops.iter().map(|drop| &drop.stack)),
+                    event.source.damage_type.message_id,
+                    event.recently_hit
+                ),
+            );
+            handle(event);
+        }
+    });
+    let sink = seen.clone();
+    on::<ItemSpawnEvent, _>(move |event| {
+        if (event.position.x - x).abs() < 2.0 && event.position.z.abs() < 2.0 {
+            push(&sink, format!("spawn {}", event.item_name));
+        }
+    });
+    seen
+}
+
+/// `LivingEntity.dropAllDeathLoot` holds the drops of `Player.dropEquipment` and fires
+/// `LivingDropsEvent` once, with every inventory slot: the main slots, the armor and the off
+/// hand. A handler removes a drop and adds one, and the item entities that join the level are the
+/// list as the handler left it, each after the event.
+#[test]
+fn a_player_death_fires_the_drops_event_once_with_every_stack() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("DropsOnce");
+    place(&player, 6300.0);
+    fill_inventory(&player);
+    let seen = log_player_drops("DropsOnce", 6300.0, |event| {
+        event
+            .drops
+            .retain(|drop| drop.stack.item.id != Item::SHIELD.id);
+        event.drops.push(ItemDrop {
+            stack: ItemStack::new(3, &Item::EMERALD),
+            position: Vector3::new(6300.0, 100.0, 0.0),
+            velocity: Vector3::new(0.0, 0.2, 0.0),
+        });
+    });
+
+    player
+        .living_entity
+        .on_death(pumpkin_data::damage::DamageType::OUT_OF_WORLD, None, None);
+
+    let mut seen = entries(&seen);
+    let mut spawned = seen.split_off(1);
+    spawned.sort();
+    assert_eq!(seen, ["drops diamond,iron_helmet,shield outOfWorld false"]);
+    assert_eq!(
+        spawned,
+        ["spawn diamond", "spawn emerald", "spawn iron_helmet"]
+    );
+}
+
+/// A cancel of `LivingDropsEvent` drops nothing, and the inventory is gone.
+#[test]
+fn a_cancel_of_the_drops_event_drops_nothing_of_a_player() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("DropsCancel");
+    place(&player, 6310.0);
+    fill_inventory(&player);
+    let seen = log_player_drops("DropsCancel", 6310.0, |event| event.set_cancelled(true));
+
+    player
+        .living_entity
+        .on_death(pumpkin_data::damage::DamageType::OUT_OF_WORLD, None, None);
+
+    assert_eq!(
+        entries(&seen),
+        ["drops diamond,iron_helmet,shield outOfWorld false"]
+    );
+    assert!(
+        (0..=PlayerInventory::OFF_HAND_SLOT).all(|slot| player.inventory.get_slot(slot).is_empty())
+    );
+}
+
+/// `dropAllDeathLoot` runs with `keepInventory` too, so the event fires once with an empty list.
+#[test]
+fn the_drops_event_fires_with_an_empty_list_when_the_player_keeps_the_inventory() {
+    let _serial = support::serial();
+    let _keep = KeepInventory::on();
+    let player = support::player_with_writer("DropsKept");
+    place(&player, 6320.0);
+    fill_inventory(&player);
+    let seen = log_player_drops("DropsKept", 6320.0, |_| {});
+
+    player
+        .living_entity
+        .on_death(pumpkin_data::damage::DamageType::OUT_OF_WORLD, None, None);
+
+    assert_eq!(entries(&seen), ["drops  outOfWorld false"]);
+    assert_eq!(player.inventory.get_slot(39).item.id, Item::IRON_HELMET.id);
+}
+
+/// Logs `<tag> <items>` into `sink` for each `LivingDropsEvent` of the entity `entity_id`.
+fn log_drops_of(entity_id: i32, tag: &'static str, sink: &Log) {
+    let sink = sink.clone();
+    on::<LivingDropsEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == entity_id {
+            push(
+                &sink,
+                format!(
+                    "{tag} {}",
+                    item_names(event.drops.iter().map(|drop| &drop.stack))
+                ),
+            );
+        }
+    });
+}
+
+/// Logs `spawn <item>` for each `ItemSpawnEvent` within 3 blocks of `x` on the axis z = 0.
+fn log_spawns(x: f64) -> Log {
+    let seen = log();
+    let sink = seen.clone();
+    on::<ItemSpawnEvent, _>(move |event| {
+        if (event.position.x - x).abs() < 3.0 && event.position.z.abs() < 3.0 {
+            push(&sink, format!("spawn {}", event.item_name));
+        }
+    });
+    seen
+}
+
+/// A death inside the drop window of a player's death (a statistic handler kills a villager)
+/// fires its own `LivingDropsEvent` with its own drops, and the list of the player holds only the
+/// stacks of the player.
+#[test]
+fn a_death_inside_a_player_drop_window_gets_its_own_list() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("NestOuter");
+    place(&player, 7020.0);
+    player
+        .inventory
+        .set_slot(0, ItemStack::new(1, &Item::DIAMOND));
+    let world = support::world();
+    let villager = from_type(
+        &EntityType::VILLAGER,
+        Vector3::new(7030.5, 120.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(villager.clone());
+    villager
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .set_item_slot_and_drop_when_killed(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        );
+    let seen = log();
+    log_drops_of(player.entity_id(), "player", &seen);
+    log_drops_of(villager.get_entity().entity_id, "villager", &seen);
+    let spawned = log_spawns(7030.5);
+    let once = AtomicBool::new(false);
+    let victim = villager.clone();
+    on::<PlayerStatisticIncrementEvent, _>(move |event| {
+        if named(&event.player, "NestOuter")
+            && event.category == StatisticCategory::Dropped
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            victim.get_living_entity().unwrap().damage_with_context(
+                victim.as_ref(),
+                1000.0,
+                DamageType::OUT_OF_WORLD,
+                None,
+                None,
+                None,
+            );
+        }
+    });
+
+    player
+        .living_entity
+        .on_death(DamageType::OUT_OF_WORLD, None, None);
+
+    let mut seen = entries(&seen);
+    seen.sort();
+    assert_eq!(seen, ["player diamond", "villager diamond_sword"]);
+    assert_eq!(entries(&spawned), ["spawn diamond_sword"]);
+}
+
+/// An item that a handler drops into the world while the death of a player holds its drops back
+/// (here a statistic handler) is not a drop of the death: `Entity.captureDrops` of `NeoForge` takes
+/// only the drops of the dying entity. A cancel of the event keeps the item of the handler.
+#[test]
+fn an_item_that_a_handler_drops_inside_the_drop_window_is_not_a_drop_of_the_death() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("LeakOuter");
+    place(&player, 7040.0);
+    player
+        .inventory
+        .set_slot(0, ItemStack::new(1, &Item::DIAMOND));
+    let seen = log();
+    log_drops_of(player.entity_id(), "player", &seen);
+    let own_id = player.entity_id();
+    on::<LivingDropsEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == own_id {
+            event.set_cancelled(true);
+        }
+    });
+    let spawned = log_spawns(7060.5);
+    let once = AtomicBool::new(false);
+    on::<PlayerStatisticIncrementEvent, _>(move |event| {
+        if named(&event.player, "LeakOuter")
+            && event.category == StatisticCategory::Dropped
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            event.player.world().drop_stack(
+                &BlockPos::new(7060, 100, 0),
+                ItemStack::new(1, &Item::GOLD_INGOT),
+            );
+        }
+    });
+
+    player
+        .living_entity
+        .on_death(DamageType::OUT_OF_WORLD, None, None);
+
+    assert_eq!(entries(&seen), ["player diamond"]);
+    assert_eq!(entries(&spawned), ["spawn gold_ingot"]);
 }
 
 fn vanishing(item: &'static Item) -> ItemStack {

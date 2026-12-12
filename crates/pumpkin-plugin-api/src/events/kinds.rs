@@ -350,6 +350,7 @@ event_kinds! {
         XpOrbTargetingEventData => XpOrbTargeting, get_xp_orb_targeting, set_xp_orb_targeting;
         PlayerEventCloneData => PlayerEventClone, get_player_event_clone, set_player_event_clone;
         AdvancementEventAdvancementProgressEventData => AdvancementEventAdvancementProgress, get_advancement_event_advancement_progress, set_advancement_event_advancement_progress;
+        LivingDropsEventData => LivingDrops, get_living_drops, set_living_drops;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;

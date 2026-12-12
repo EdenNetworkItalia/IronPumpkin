@@ -184,6 +184,11 @@ impl PillagerEntity {
 }
 
 impl Mob for PillagerEntity {
+    // The death drops the inventory inside `dropAllDeathLoot`, where `LivingDropsEvent` holds it.
+    fn drop_inventory(&self) {
+        Self::drop_inventory(self);
+    }
+
     fn get_walk_target_value_in(
         &self,
         _pos: &pumpkin_util::math::position::BlockPos,

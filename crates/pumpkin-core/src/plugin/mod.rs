@@ -87,7 +87,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// that makes old binary plugins incompatible.
 // IronPumpkin: the fork's native ABI differs from upstream's, so it counts from 1_000_000 + fork
 // revision and never matches an upstream number.
-pub const PLUGIN_API_VERSION: u32 = 1_000_000 + 4;
+pub const PLUGIN_API_VERSION: u32 = 1_000_000 + 5;
 
 const PLUGIN_DIR: &str = "./plugins";
 
@@ -2528,6 +2528,8 @@ impl PluginManager {
     }
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
+        // Every blocking handler, native or Wasm, runs on this thread inside `block_on`.
+        let _suspended = crate::world::suspend_item_drop_capture();
         let dispatch = || server.runtime.block_on(dispatch);
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(dispatch);

@@ -66,10 +66,10 @@ use pumpkin_core::{
             ExplosionEventDetonate, ExplosionEventStart, ExplosionKnockbackEvent,
         },
         living::{
-            DamageContainer, LivingDamageEventPost, LivingDamageEventPre,
-            LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingExperienceDropEvent,
-            LivingKnockBackEvent, LivingShieldBlockEvent, MobEffectEventApplicable,
-            MobEffectEventApplicableResult,
+            DamageContainer, ItemDrop, LivingDamageEventPost, LivingDamageEventPre,
+            LivingDropsEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
+            LivingExperienceDropEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+            MobEffectEventApplicable, MobEffectEventApplicableResult,
         },
         player::ArrowLooseEvent,
         startup::STARTUP_HOOK,
@@ -81,6 +81,7 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block, BlockStateId, Enchantment,
     damage::DamageType,
+    data_component_impl::EquipmentSlot,
     effect::StatusEffect,
     entity::EntityType,
     game_rules::{GameRule, GameRuleValue},
@@ -124,6 +125,17 @@ parsed_field!(bool, u8, u32, i32, f32);
 
 /// The affected blocks of an explosion: the length, and a truncation.
 impl Field for Vec<BlockPos> {
+    fn show(&self) -> String {
+        self.len().to_string()
+    }
+
+    fn assign(&mut self, value: &str) {
+        self.truncate(value.parse().unwrap());
+    }
+}
+
+/// The drops of a death: the length, and a truncation.
+impl Field for Vec<ItemDrop> {
     fn show(&self) -> String {
         self.len().to_string()
     }
@@ -337,6 +349,7 @@ impl NativeMod for DispatchMod {
                 Some(&mut e.dropped_experience),
                 Some(&mut e.cancelled)
             ),
+            LivingDropsEvent => |e| (Some(&mut e.drops), Some(&mut e.cancelled)),
             EntityRegainHealthEvent => |e| (Some(&mut e.amount), Some(&mut e.cancelled)),
             EntityLeaveLevelEvent => |_e| (None, None),
             LivingEntityUseItemEventStart => |e| (Some(&mut e.duration), Some(&mut e.cancelled)),
@@ -1473,6 +1486,43 @@ fn living_experience_drop_event_of_a_kill_damage() {
         native_cancels("LivingExperienceDropEvent", || hunt(1484.5)),
         0
     );
+}
+
+/// The table row "the damage that kills" for a mob that drops items: `LivingDropsEvent`. The
+/// handlers cut the list of three drops down to one, and a cancel spawns none.
+#[test]
+fn living_drops_event_of_a_death() {
+    let _serial = setup();
+    let die = |x: f64| {
+        let villager = spawn(&EntityType::VILLAGER, x);
+        let mob = villager.get_mob().unwrap().get_mob_entity();
+        for (slot, item) in [
+            (EquipmentSlot::MAIN_HAND, &Item::DIAMOND_SWORD),
+            (EquipmentSlot::HEAD, &Item::IRON_HELMET),
+            (EquipmentSlot::FEET, &Item::IRON_BOOTS),
+        ] {
+            mob.set_item_slot_and_drop_when_killed(&slot, ItemStack::new(1, item));
+        }
+        let pos = villager.get_entity().pos.load();
+        living(&villager).damage_with_context(
+            villager.as_ref(),
+            1000.0,
+            DamageType::GENERIC,
+            None,
+            None,
+            None,
+        );
+        count_near(&EntityType::ITEM, pos)
+    };
+
+    assert_eq!(
+        chain("LivingDropsEvent", ["2", "1", "1"], true, || die(3100.5)),
+        1
+    );
+    next_run();
+    assert_eq!(wasm_cancels("LivingDropsEvent", || die(3116.5)), 0);
+    next_run();
+    assert_eq!(native_cancels("LivingDropsEvent", || die(3132.5)), 0);
 }
 
 /// The table row `LivingEntity::heal`: `EntityRegainHealthEvent` sets the amount.

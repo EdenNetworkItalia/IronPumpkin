@@ -383,6 +383,58 @@ impl LivingExperienceDropEvent {
     }
 }
 
+/// An item that a death drops: the stack with the position and the velocity of its item entity.
+///
+/// `NeoForge` hands the handlers of `LivingDropsEvent` the `ItemEntity` objects. A drop here holds
+/// what the item entity gets when it joins the level; the server builds the entity from it after
+/// the handlers ran, so a handler adds a drop without a world.
+#[derive(Clone)]
+pub struct ItemDrop {
+    pub stack: ItemStack,
+    pub position: Vector3<f64>,
+    pub velocity: Vector3<f64>,
+}
+
+/// Fires once per death of a living entity, with the items that the death drops, before they join
+/// the level.
+///
+/// `NeoForge`: `net.neoforged.neoforge.event.entity.living.LivingDropsEvent`, fired by
+/// `CommonHooks.onLivingDrops` at the end of `LivingEntity.dropAllDeathLoot`, between
+/// `captureDrops(new ArrayList<>())` and `captureDrops(null)`. `drops` holds every item that the
+/// death would spawn: the loot table, the equipment, the custom death loot and the inventory of
+/// the mob, and for a player every inventory slot. A handler removes drops from the list and adds
+/// new ones; the server spawns the list as the handlers left it, and a cancel spawns nothing.
+/// `ItemSpawnEvent` and `EntityJoinLevelEvent` fire for each drop that joins the level, after this
+/// event. `recently_hit` is `lastHurtByPlayerMemoryTime > 0`.
+///
+/// Gap: a handler cannot change the pickup delay of a drop.
+#[cancellable]
+#[derive(Event, Clone)]
+pub struct LivingDropsEvent {
+    pub entity: Arc<dyn EntityBase>,
+    pub source: DamageSource,
+    pub drops: Vec<ItemDrop>,
+    pub recently_hit: bool,
+}
+
+impl LivingDropsEvent {
+    #[must_use]
+    pub const fn new(
+        entity: Arc<dyn EntityBase>,
+        source: DamageSource,
+        drops: Vec<ItemDrop>,
+        recently_hit: bool,
+    ) -> Self {
+        Self {
+            entity,
+            source,
+            drops,
+            recently_hit,
+            cancelled: false,
+        }
+    }
+}
+
 /// Fires when a living entity that uses a shield takes a damage.
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.living.LivingShieldBlockEvent`, fired by
