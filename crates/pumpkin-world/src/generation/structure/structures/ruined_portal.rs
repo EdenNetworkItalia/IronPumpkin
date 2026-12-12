@@ -463,11 +463,7 @@ impl RuinedPortalPiece {
             self.template_position.y,
             self.template_position.z,
         ) as u64);
-        let mut context = ProcessorContext::new(
-            self.template_position,
-            self.place_settings.get_processors(),
-            &mut context_rng,
-        );
+        let mut context = ProcessorContext::new(self.template_position);
 
         let mut placed = Vec::new();
         for block in &self.template.blocks {
@@ -490,7 +486,6 @@ impl RuinedPortalPiece {
             }
 
             let mut processed_state = Some(state);
-            let mut capped_idx = 0;
             for processor in self.place_settings.get_processors() {
                 let Some(current_state) = processed_state else {
                     break;
@@ -501,7 +496,6 @@ impl RuinedPortalPiece {
                     current_state,
                     &mut block_entity_nbt,
                     &mut context,
-                    &mut capped_idx,
                     &mut context_rng,
                 );
             }

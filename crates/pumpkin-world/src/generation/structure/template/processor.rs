@@ -362,8 +362,6 @@ pub fn check_block_has_tag(block_id: BlockId, tag: &str) -> bool {
 #[derive(Default)]
 pub struct ProcessorContext<'a> {
     pub structure_start: Vector3<i32>,
-    pub capped_limits: Vec<i32>,
-    pub capped_counts: Vec<i32>,
     /// The random of vanilla `StructurePlaceSettings.setRandom`. When it is set, the processors
     /// that call `StructurePlaceSettings.getRandom` (`block_rot` and `block_age`) draw from it
     /// instead of from the random of the block position.
@@ -372,34 +370,10 @@ pub struct ProcessorContext<'a> {
 
 impl ProcessorContext<'_> {
     #[must_use]
-    pub fn new(
-        structure_start: Vector3<i32>,
-        processors: &[StructureProcessor],
-        rng: &mut impl RandomImpl,
-    ) -> Self {
-        let mut capped_limits = Vec::new();
-        let mut capped_counts = Vec::new();
-        collect_capped_limits(processors, &mut capped_limits, &mut capped_counts, rng);
+    pub const fn new(structure_start: Vector3<i32>) -> Self {
         Self {
             structure_start,
-            capped_limits,
-            capped_counts,
             settings_random: None,
-        }
-    }
-}
-
-fn collect_capped_limits(
-    processors: &[StructureProcessor],
-    limits: &mut Vec<i32>,
-    counts: &mut Vec<i32>,
-    rng: &mut impl RandomImpl,
-) {
-    for processor in processors {
-        if let StructureProcessor::Capped { limit, delegate } = processor {
-            limits.push(limit.get(rng));
-            counts.push(0);
-            collect_capped_limits(std::slice::from_ref(delegate.as_ref()), limits, counts, rng);
         }
     }
 }
@@ -414,22 +388,12 @@ impl StructureProcessor {
     ) -> Option<&'static BlockState> {
         let mut nbt = None;
         let mut context = ProcessorContext::default();
-        let mut capped_idx = 0;
         let mut rng =
             LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
-        self.process_with_context(
-            placer,
-            world_pos,
-            state,
-            &mut nbt,
-            &mut context,
-            &mut capped_idx,
-            &mut rng,
-        )
+        self.process_with_context(placer, world_pos, state, &mut nbt, &mut context, &mut rng)
     }
 
     #[must_use]
-    #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn process_with_context(
         &self,
         placer: &impl BlockPlacer,
@@ -437,7 +401,6 @@ impl StructureProcessor {
         state: &'static BlockState,
         nbt: &mut Option<NbtCompound>,
         context: &mut ProcessorContext<'_>,
-        capped_idx: &mut usize,
         rng: &mut impl RandomImpl,
     ) -> Option<&'static BlockState> {
         match self {
@@ -490,7 +453,9 @@ impl StructureProcessor {
                 }
             }
             // Gravity moves the block instead of changing it, see `place_template_with_options`.
-            Self::Gravity { .. } | Self::Nop => Some(state),
+            // Vanilla `CappedProcessor` keeps every block here and picks the blocks of its
+            // delegate over the whole piece, see `template::finalize_capped`.
+            Self::Gravity { .. } | Self::Nop | Self::Capped { .. } => Some(state),
             Self::ProtectedBlocks(tag) => {
                 let world_state_id = placer.get_block_state(&world_pos);
                 if tag.matches(world_state_id.to_block_id()) {
@@ -521,30 +486,6 @@ impl StructureProcessor {
                     return None;
                 }
                 Some(state)
-            }
-            Self::Capped { delegate, .. } => {
-                let idx = *capped_idx;
-                *capped_idx += 1;
-                if idx < context.capped_limits.len() {
-                    let limit = context.capped_limits[idx];
-                    let count = context.capped_counts[idx];
-                    if count < limit {
-                        let prev_state = state;
-                        let prev_nbt = nbt.clone();
-                        let res = delegate.process_with_context(
-                            placer, world_pos, state, nbt, context, capped_idx, rng,
-                        );
-                        if res != Some(prev_state) || *nbt != prev_nbt {
-                            context.capped_counts[idx] += 1;
-                        }
-                        return res;
-                    }
-                    Some(state)
-                } else {
-                    delegate.process_with_context(
-                        placer, world_pos, state, nbt, context, capped_idx, rng,
-                    )
-                }
             }
         }
     }
