@@ -36,6 +36,7 @@ use pumpkin_core::{
         },
         player::Player,
         player::advancement::PlayerAdvancement,
+        r#type::from_type,
     },
     item::{ItemBehaviour, items::bow::BowItem},
     net::{ClientPlatform, java::neoforge::NegotiatedState},
@@ -56,8 +57,9 @@ use pumpkin_core::{
             PlayerContainerEvent, PlayerEventBreakSpeed, PlayerEventClone, PlayerEventHarvestCheck,
             PlayerEventLoadFromFile, PlayerEventNameFormat, PlayerEventSaveToFile,
             PlayerEventStartTracking, PlayerEventStopTracking, PlayerEventTabListNameFormat,
-            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerSwitchHotbarSlotEventPost,
-            PlayerXpEventPickupXp, SweepAttackEvent, TradeWithVillagerEvent, UseItemOnBlockEvent,
+            PlayerFlyableFallEvent, PlayerRespawnEvent, PlayerStatisticIncrementEvent,
+            PlayerSwitchHotbarSlotEventPost, PlayerXpEventPickupXp, SweepAttackEvent,
+            TradeWithVillagerEvent, UseItemOnBlockEvent,
             item_held::PlayerItemHeldEvent,
             player_interact_event::{InteractAction, PlayerInteractEvent},
             player_spawn_location::PlayerSpawnLocationEvent,
@@ -72,7 +74,8 @@ use pumpkin_core::{
 use pumpkin_data::{
     Block, Enchantment,
     block_properties::{AttachFace, LeverLikeProperties},
-    data_component_impl::EnchantmentsImpl,
+    damage::DamageType,
+    data_component_impl::{EnchantmentsImpl, EquipmentSlot},
     dimension::Dimension,
     entity::EntityType,
     item::Item,
@@ -3038,6 +3041,93 @@ fn the_drops_event_fires_with_an_empty_list_when_the_player_keeps_the_inventory(
 
     assert_eq!(entries(&seen), ["drops  outOfWorld false"]);
     assert_eq!(player.inventory.get_slot(39).item.id, Item::IRON_HELMET.id);
+}
+
+/// Logs `<tag> <items>` into `sink` for each `LivingDropsEvent` of the entity `entity_id`.
+fn log_drops_of(entity_id: i32, tag: &'static str, sink: &Log) {
+    let sink = sink.clone();
+    on::<LivingDropsEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == entity_id {
+            push(
+                &sink,
+                format!(
+                    "{tag} {}",
+                    item_names(event.drops.iter().map(|drop| &drop.stack))
+                ),
+            );
+        }
+    });
+}
+
+/// Logs `spawn <item>` for each `ItemSpawnEvent` within 3 blocks of `x` on the axis z = 0.
+fn log_spawns(x: f64) -> Log {
+    let seen = log();
+    let sink = seen.clone();
+    on::<ItemSpawnEvent, _>(move |event| {
+        if (event.position.x - x).abs() < 3.0 && event.position.z.abs() < 3.0 {
+            push(&sink, format!("spawn {}", event.item_name));
+        }
+    });
+    seen
+}
+
+/// A death inside the drop window of a player's death (a statistic handler kills a villager)
+/// fires its own `LivingDropsEvent` with its own drops, and the list of the player holds only the
+/// stacks of the player.
+#[test]
+fn a_death_inside_a_player_drop_window_gets_its_own_list() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("NestOuter");
+    place(&player, 7020.0);
+    player
+        .inventory
+        .set_slot(0, ItemStack::new(1, &Item::DIAMOND));
+    let world = support::world();
+    let villager = from_type(
+        &EntityType::VILLAGER,
+        Vector3::new(7030.5, 120.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(villager.clone());
+    villager
+        .get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .set_item_slot_and_drop_when_killed(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::DIAMOND_SWORD),
+        );
+    let seen = log();
+    log_drops_of(player.entity_id(), "player", &seen);
+    log_drops_of(villager.get_entity().entity_id, "villager", &seen);
+    let spawned = log_spawns(7030.5);
+    let once = AtomicBool::new(false);
+    let victim = villager.clone();
+    on::<PlayerStatisticIncrementEvent, _>(move |event| {
+        if named(&event.player, "NestOuter")
+            && event.category == StatisticCategory::Dropped
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            victim.get_living_entity().unwrap().damage_with_context(
+                victim.as_ref(),
+                1000.0,
+                DamageType::OUT_OF_WORLD,
+                None,
+                None,
+                None,
+            );
+        }
+    });
+
+    player
+        .living_entity
+        .on_death(DamageType::OUT_OF_WORLD, None, None);
+
+    let mut seen = entries(&seen);
+    seen.sort();
+    assert_eq!(seen, ["player diamond", "villager diamond_sword"]);
+    assert_eq!(entries(&spawned), ["spawn diamond_sword"]);
 }
 
 fn vanishing(item: &'static Item) -> ItemStack {

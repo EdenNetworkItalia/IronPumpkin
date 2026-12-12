@@ -14,7 +14,10 @@ mod support;
 
 use std::{
     marker::PhantomData,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -50,6 +53,7 @@ use pumpkin_core::{
         },
     },
     server::Server,
+    world::capture_item_drops,
 };
 use pumpkin_data::{
     Block, damage::DamageType, data_component_impl::EquipmentSlot, dynamic::ContentIds,
@@ -743,6 +747,189 @@ fn a_cancel_of_the_drops_event_drops_nothing_of_a_mob() {
         .filter(|entity| entity.cast_any().downcast_ref::<ItemEntity>().is_some())
         .count();
     assert_eq!(items, 0);
+}
+
+/// Sets the difficulty of the support world and restores the old one when dropped.
+struct Difficulty(pumpkin_util::difficulty::Difficulty);
+
+impl Difficulty {
+    fn set(difficulty: pumpkin_util::difficulty::Difficulty) -> Self {
+        let world = support::world();
+        let previous = world.level_info.load().difficulty;
+        world.set_difficulty(difficulty);
+        Self(previous)
+    }
+}
+
+impl Drop for Difficulty {
+    fn drop(&mut self) {
+        support::world().set_difficulty(self.0);
+    }
+}
+
+/// `LivingEntity.die` runs `dropAllDeathLoot` only when `killedEntity` of the killer accepts the
+/// kill. A zombie on hard difficulty refuses the kill of a villager, which becomes a zombie
+/// villager: the villager drops no loot and no equipment, and no `LivingDropsEvent` fires.
+#[test]
+fn a_kill_that_the_killer_refuses_fires_no_drops_event_and_drops_nothing() {
+    let _serial = support::serial();
+    let _hard = Difficulty::set(pumpkin_util::difficulty::Difficulty::Hard);
+    let villager = villager_with_two_drops(7120.5);
+    let zombie = spawn(&EntityType::ZOMBIE, 7123.5);
+    let seen = log_drops(id(&villager), 7120.5, |_| {});
+
+    living(&villager).damage_with_context(
+        villager.as_ref(),
+        1000.0,
+        DamageType::MOB_ATTACK,
+        None,
+        Some(zombie.as_ref()),
+        Some(zombie.as_ref()),
+    );
+
+    assert!(living(&villager).dead.load(Ordering::Relaxed));
+    assert!(
+        support::world()
+            .get_entity_by_id(id(&villager))
+            .is_none_or(|entity| entity.get_entity().is_removed()),
+        "the villager did not convert, so the zombie did not refuse the kill"
+    );
+    assert!(entries(&seen).is_empty());
+}
+
+/// Logs `spawn <item>` for each `ItemSpawnEvent` within 3 blocks of `x` on the axis z = 0.
+fn log_spawns(x: f64) -> Log {
+    let seen = log();
+    let sink = seen.clone();
+    on::<ItemSpawnEvent, _>(move |event| {
+        if (event.position.x - x).abs() < 3.0 && event.position.z.abs() < 3.0 {
+            push(&sink, format!("spawn {}", event.item_name));
+        }
+    });
+    seen
+}
+
+/// Logs `<tag> <items>` into `sink` for each `LivingDropsEvent` of the entity `entity_id`.
+fn log_drops_of(entity_id: i32, tag: &'static str, sink: &Log) {
+    let sink = sink.clone();
+    on::<LivingDropsEvent, _>(move |event| {
+        if id(&event.entity) == entity_id {
+            let mut names: Vec<_> = event
+                .drops
+                .iter()
+                .map(|drop| drop.stack.item.registry_key)
+                .collect();
+            names.sort_unstable();
+            push(&sink, format!("{tag} {}", names.join(",")));
+        }
+    });
+}
+
+fn kill(entity: &Arc<dyn EntityBase>) {
+    living(entity).damage_with_context(
+        entity.as_ref(),
+        1000.0,
+        DamageType::OUT_OF_WORLD,
+        None,
+        None,
+        None,
+    );
+}
+
+fn sorted(log: &Log) -> Vec<String> {
+    let mut items = entries(log);
+    items.sort();
+    items
+}
+
+/// A panic inside an item drop capture leaves no capture on the thread: the next drop spawns.
+#[test]
+fn a_panic_inside_an_item_drop_capture_leaves_no_capture_behind() {
+    let _serial = support::serial();
+    let world = support::world();
+    let seen = log_spawns(7000.5);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        capture_item_drops(|| {
+            world.spawn_item_at(
+                Vector3::new(7000.5, 120.0, 0.5),
+                ItemStack::new(1, &Item::STICK),
+            );
+            std::panic::resume_unwind(Box::new("drop code panics"));
+        })
+    }));
+    assert!(result.is_err());
+
+    world.spawn_item_at(
+        Vector3::new(7000.5, 120.0, 0.5),
+        ItemStack::new(1, &Item::DIAMOND),
+    );
+    assert_eq!(entries(&seen), ["spawn diamond"]);
+}
+
+/// An item drop capture inside a capture gets its own list, and the outer capture keeps the
+/// drops made before and after the inner one.
+#[test]
+fn an_item_drop_capture_inside_a_capture_keeps_the_lists_apart() {
+    let _serial = support::serial();
+    let world = support::world();
+    let at = Vector3::new(7010.5, 120.0, 0.5);
+    let (inner, outer) = capture_item_drops(|| {
+        world.spawn_item_at(at, ItemStack::new(1, &Item::STICK));
+        let (_, inner) = capture_item_drops(|| {
+            world.spawn_item_at(at, ItemStack::new(1, &Item::DIAMOND));
+        });
+        world.spawn_item_at(at, ItemStack::new(1, &Item::EMERALD));
+        inner
+    });
+    let names = |drops: &[ItemDrop]| {
+        drops
+            .iter()
+            .map(|drop| drop.stack.item.registry_key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&inner), ["diamond"]);
+    assert_eq!(names(&outer), ["stick", "emerald"]);
+}
+
+/// A handler of the drops of one death kills another mob: that death fires its own event with its
+/// own drops, and both lists spawn.
+#[test]
+fn a_drops_handler_that_kills_another_mob_keeps_both_lists_apart() {
+    let _serial = support::serial();
+    let first = villager_with_two_drops(7100.5);
+    let second = villager_with_two_drops(7101.5);
+    let seen = log();
+    log_drops_of(id(&first), "first", &seen);
+    log_drops_of(id(&second), "second", &seen);
+    let victim = second.clone();
+    let first_id = id(&first);
+    let once = AtomicBool::new(false);
+    on::<LivingDropsEvent, _>(move |event| {
+        if id(&event.entity) == first_id && !once.swap(true, Ordering::SeqCst) {
+            kill(&victim);
+        }
+    });
+    let spawned = log_spawns(7100.5);
+
+    kill(&first);
+
+    assert_eq!(
+        sorted(&seen),
+        [
+            "first diamond_sword,iron_helmet",
+            "second diamond_sword,iron_helmet"
+        ]
+    );
+    assert_eq!(
+        sorted(&spawned),
+        [
+            "spawn diamond_sword",
+            "spawn diamond_sword",
+            "spawn iron_helmet",
+            "spawn iron_helmet"
+        ]
+    );
 }
 
 /// `LivingEvent.LivingJumpEvent` (`LivingEventLivingJumpEvent`) fires for the jump of a player
