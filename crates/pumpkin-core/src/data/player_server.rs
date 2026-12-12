@@ -149,28 +149,16 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
-        let result = self.storage.load_player_data(uuid);
-
-        match result {
-            Ok((should_load, data)) => {
-                if !should_load {
-                    // No data to load, continue with default data
-                    return Ok(None);
-                }
-                Ok(Some(data))
-            }
-            Err(e) => {
-                if self.storage.is_save_enabled() {
-                    // Only log as error if player data saving is enabled
-                    error!("Error loading player data for {uuid}: {e}");
-                } else {
-                    // Otherwise just log as info since it's expected
-                    debug!("Not loading player data for {uuid} (saving disabled)");
-                }
-                // Continue with default data even if there's an error
-                Ok(None)
-            }
+        if let Ok((should_load, data)) = self.storage.load_player_data(uuid) {
+            // No data to load means a new player with default data
+            return Ok(should_load.then_some(data));
         }
+        // The storage logged the path and the error and kept a copy of the unreadable file, as
+        // vanilla does. The next save moves that file to `.dat_old`.
+        error!(
+            "Player data for {uuid} is unreadable, continuing with default data. The original stays on disk."
+        );
+        Ok(None)
     }
 
     /// Extracts and saves data from a player.

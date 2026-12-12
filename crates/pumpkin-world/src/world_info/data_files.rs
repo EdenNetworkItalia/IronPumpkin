@@ -1,9 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{BufWriter, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
@@ -12,6 +10,7 @@ use pumpkin_util::math::vector2::Vector2;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::data::safe_file::{read_gzip_or_old, try_exists_with_old, write_replacing};
 use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
 };
@@ -136,7 +135,8 @@ pub fn minecraft_data_dir(level_folder: &Path) -> PathBuf {
 pub(super) fn find_overworld_data_file(level_folder: &Path, name: &str) -> Option<PathBuf> {
     let root = minecraft_data_dir(level_folder).join(name);
     // An inspection error is not absence; let the reader report it rather than use stale data.
-    match root.try_exists() {
+    // A file that only has its `_old` copy counts as existing: a crash during a save leaves that.
+    match try_exists_with_old(&root) {
         Ok(true) | Err(_) => return Some(root),
         Ok(false) => {}
     }
@@ -146,7 +146,7 @@ pub(super) fn find_overworld_data_file(level_folder: &Path, name: &str) -> Optio
         .join("minecraft")
         .join("overworld");
     let path = minecraft_data_dir(&overworld).join(name);
-    match path.try_exists() {
+    match try_exists_with_old(&path) {
         Ok(true) | Err(_) => Some(path),
         Ok(false) => None,
     }
@@ -159,44 +159,42 @@ pub fn ensure_minecraft_data_dir(level_folder: &Path) -> Result<PathBuf, WorldIn
     Ok(dir)
 }
 
+/// Saves a data file so that a crash leaves a readable file, and keeps the previous file as `_old`.
+fn write_data_file(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError> {
+    let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+    write_replacing(path, &bytes)?;
+    Ok(())
+}
+
 /// Reads weather from the root data directory, falling back to Paper's overworld directory.
 ///
-/// Returns defaults if neither file exists or the selected file cannot be opened or decoded.
+/// Returns defaults if neither file exists or the selected file and its `_old` copy cannot be read.
 /// An unreadable root file remains authoritative; it does not trigger the Paper fallback.
+#[must_use]
 pub fn read_weather(level_folder: &Path) -> WeatherData {
     let Some(path) = find_overworld_data_file(level_folder, "weather.dat") else {
         return WeatherData::default();
     };
-    match File::open(&path) {
-        Ok(f) => match read_gzip_compound_tag(f) {
-            Ok(compound) => {
-                let data_compound = compound.get_compound("data");
-                let c = data_compound.as_ref().map_or(&compound, |v| v);
-                WeatherData {
-                    clear_weather_time: c.get_int("clear_weather_time").unwrap_or(0),
-                    rain_time: c.get_int("rain_time").unwrap_or(0),
-                    thunder_time: c.get_int("thunder_time").unwrap_or(0),
-                    raining: c.get_bool("raining").unwrap_or(false),
-                    thundering: c.get_bool("thundering").unwrap_or(false),
-                    data_version: c.get_int("DataVersion").unwrap_or(0),
-                }
-            }
-            Err(e) => {
-                warn!("Failed to deserialize weather.dat, using defaults: {e}");
-                WeatherData::default()
-            }
-        },
-        Err(e) => {
-            warn!("Failed to open weather.dat, using defaults: {e}");
-            WeatherData::default()
-        }
+    // The read logs a failure and keeps a copy of the unreadable file.
+    let Ok(Some(compound)) = read_gzip_or_old(&path) else {
+        return WeatherData::default();
+    };
+    let data_compound = compound.get_compound("data");
+    let c = data_compound.as_ref().map_or(&compound, |v| v);
+    WeatherData {
+        clear_weather_time: c.get_int("clear_weather_time").unwrap_or(0),
+        rain_time: c.get_int("rain_time").unwrap_or(0),
+        thunder_time: c.get_int("thunder_time").unwrap_or(0),
+        raining: c.get_bool("raining").unwrap_or(false),
+        thundering: c.get_bool("thundering").unwrap_or(false),
+        data_version: c.get_int("DataVersion").unwrap_or(0),
     }
 }
 
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
@@ -206,8 +204,7 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_data_file(&path, root)
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -261,14 +258,7 @@ pub fn read_forced_chunks(dimension_folder: &Path) -> Vec<Vector2<i32>> {
 }
 
 fn read_ticket_storage(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    read_gzip_compound_tag(file)
-        .map(Some)
-        .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))
+    read_gzip_or_old(path).map_err(|error| WorldInfoError::DeserializationError(error.to_string()))
 }
 
 fn ticket_list(data: &NbtCompound) -> Result<&[NbtTag], WorldInfoError> {
@@ -330,7 +320,6 @@ pub fn write_forced_chunks(
 ) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
     let path = directory.join(CHUNK_TICKETS_FILE);
-    let temporary = directory.join("chunk_tickets.dat.tmp");
     let existing = read_ticket_storage(&path)?;
     let is_new = existing.is_none();
     let mut root = existing.unwrap_or_else(|| {
@@ -362,16 +351,7 @@ pub fn write_forced_chunks(
     }
     data.put_list("tickets", tickets);
     root.put_compound("data", data);
-
-    let file = File::create(&temporary)?;
-    let mut writer = BufWriter::new(file);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    drop(writer);
-    fs::rename(temporary, path)?;
-    Ok(())
+    write_data_file(&path, root)
 }
 
 #[must_use]
@@ -448,7 +428,10 @@ pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> 
             .join("world_gen_settings.dat"),
     ];
 
-    for path in paths.iter().filter(|path| path.exists()) {
+    for path in paths
+        .iter()
+        .filter(|path| try_exists_with_old(path).unwrap_or(false))
+    {
         if let Some(settings) = read_world_gen_settings_file(path) {
             return Some(settings);
         }
@@ -458,84 +441,73 @@ pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> 
 }
 
 fn read_world_gen_settings_file(path: &Path) -> Option<WorldGenSettings> {
-    match File::open(path) {
-        Ok(f) => match read_gzip_compound_tag(f) {
-            Ok(compound) => {
-                let Some(c) = world_gen_settings_payload(&compound) else {
-                    warn!("{} has no seed", path.display());
-                    return None;
-                };
-                let seed = c.get_long("seed")?;
-                let mut dimensions = std::collections::HashMap::new();
-                if let Some(dims_comp) = c.get_compound("dimensions") {
-                    for (dim_name, dim_tag) in &dims_comp.child_tags {
-                        if let NbtTag::Compound(dim_c) = dim_tag {
-                            let dim_type = dim_c.get_string("type").unwrap_or(dim_name).to_string();
-                            if let Some(gen_c) = dim_c.get_compound("generator") {
-                                let generator_type = gen_c
-                                    .get_string("type")
-                                    .unwrap_or("minecraft:noise")
-                                    .to_string();
-                                let settings = gen_c
-                                    .get_string("settings")
-                                    .map(|s| {
-                                        crate::world_info::GeneratorSettings::Reference(
-                                            s.to_string(),
-                                        )
+    // The read logs a failure and keeps a copy of the unreadable file.
+    match read_gzip_or_old(path) {
+        Ok(Some(compound)) => {
+            let Some(c) = world_gen_settings_payload(&compound) else {
+                warn!("{} has no seed", path.display());
+                return None;
+            };
+            let seed = c.get_long("seed")?;
+            let mut dimensions = std::collections::HashMap::new();
+            if let Some(dims_comp) = c.get_compound("dimensions") {
+                for (dim_name, dim_tag) in &dims_comp.child_tags {
+                    if let NbtTag::Compound(dim_c) = dim_tag {
+                        let dim_type = dim_c.get_string("type").unwrap_or(dim_name).to_string();
+                        if let Some(gen_c) = dim_c.get_compound("generator") {
+                            let generator_type = gen_c
+                                .get_string("type")
+                                .unwrap_or("minecraft:noise")
+                                .to_string();
+                            let settings = gen_c
+                                .get_string("settings")
+                                .map(|s| {
+                                    crate::world_info::GeneratorSettings::Reference(s.to_string())
+                                })
+                                .or_else(|| {
+                                    gen_c.get_compound("settings").map(|settings_c| {
+                                        let json_val =
+                                            nbt_tag_to_json(&NbtTag::Compound(settings_c.clone()));
+                                        crate::world_info::GeneratorSettings::Compound(json_val)
                                     })
-                                    .or_else(|| {
-                                        gen_c.get_compound("settings").map(|settings_c| {
-                                            let json_val = nbt_tag_to_json(&NbtTag::Compound(
-                                                settings_c.clone(),
-                                            ));
-                                            crate::world_info::GeneratorSettings::Compound(json_val)
-                                        })
-                                    });
-                                let biome_source = gen_c.get_compound("biome_source").map(|bs_c| {
-                                    let biome_type = bs_c
-                                        .get_string("type")
-                                        .unwrap_or("minecraft:multi_noise")
-                                        .to_string();
-                                    if let Some(preset) = bs_c.get_string("preset") {
-                                        crate::world_info::BiomeSource::WithPreset {
-                                            preset: preset.to_string(),
-                                            biome_type,
-                                        }
-                                    } else if let Some(biome) = bs_c.get_string("biome") {
-                                        crate::world_info::BiomeSource::Fixed {
-                                            biome: biome.to_string(),
-                                            biome_type,
-                                        }
-                                    } else {
-                                        crate::world_info::BiomeSource::Simple { biome_type }
-                                    }
                                 });
-                                dimensions.insert(
-                                    dim_name.to_string(),
-                                    crate::world_info::Dimension {
-                                        generator: crate::world_info::Generator {
-                                            settings,
-                                            biome_source,
-                                            generator_type,
-                                        },
-                                        dimension_type: dim_type,
+                            let biome_source = gen_c.get_compound("biome_source").map(|bs_c| {
+                                let biome_type = bs_c
+                                    .get_string("type")
+                                    .unwrap_or("minecraft:multi_noise")
+                                    .to_string();
+                                if let Some(preset) = bs_c.get_string("preset") {
+                                    crate::world_info::BiomeSource::WithPreset {
+                                        preset: preset.to_string(),
+                                        biome_type,
+                                    }
+                                } else if let Some(biome) = bs_c.get_string("biome") {
+                                    crate::world_info::BiomeSource::Fixed {
+                                        biome: biome.to_string(),
+                                        biome_type,
+                                    }
+                                } else {
+                                    crate::world_info::BiomeSource::Simple { biome_type }
+                                }
+                            });
+                            dimensions.insert(
+                                dim_name.to_string(),
+                                crate::world_info::Dimension {
+                                    generator: crate::world_info::Generator {
+                                        settings,
+                                        biome_source,
+                                        generator_type,
                                     },
-                                );
-                            }
+                                    dimension_type: dim_type,
+                                },
+                            );
                         }
                     }
                 }
-                Some(WorldGenSettings { seed, dimensions })
             }
-            Err(e) => {
-                warn!("Failed to deserialize {}: {e}", path.display());
-                None
-            }
-        },
-        Err(e) => {
-            warn!("Failed to open {}: {e}", path.display());
-            None
+            Some(WorldGenSettings { seed, dimensions })
         }
+        Ok(None) | Err(_) => None,
     }
 }
 
@@ -558,7 +530,6 @@ pub fn write_world_gen_settings(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
-    let file = File::create(&path)?;
     let mut inner = NbtCompound::new();
     inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
@@ -606,8 +577,7 @@ pub fn write_world_gen_settings(
 
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_data_file(&path, root)
 }
 
 #[must_use]
@@ -668,25 +638,19 @@ pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
 
 /// Reads gamerules from the root data directory, falling back to Paper's overworld directory.
 ///
-/// Missing or invalid rules retain their defaults. File access or decoding failures also
-/// return defaults rather than falling back from an unreadable root file to a Paper copy.
+/// Missing or invalid rules retain their defaults. File access or decoding failures of the file
+/// and its `_old` copy also return defaults rather than falling back from an unreadable root file
+/// to a Paper copy.
+#[must_use]
 pub fn read_game_rules(level_folder: &Path) -> GameRuleRegistry {
     let Some(path) = find_overworld_data_file(level_folder, "game_rules.dat") else {
         return GameRuleRegistry::default();
     };
 
-    match File::open(&path) {
-        Ok(f) => match read_gzip_compound_tag(f) {
-            Ok(compound) => game_rules_from_nbt(&compound),
-            Err(e) => {
-                warn!("Failed to parse game_rules.dat: {e}");
-                GameRuleRegistry::default()
-            }
-        },
-        Err(e) => {
-            warn!("Failed to open game_rules.dat: {e}");
-            GameRuleRegistry::default()
-        }
+    // The read logs a failure and keeps a copy of the unreadable file.
+    match read_gzip_or_old(&path) {
+        Ok(Some(compound)) => game_rules_from_nbt(&compound),
+        Ok(None) | Err(_) => GameRuleRegistry::default(),
     }
 }
 
@@ -698,31 +662,16 @@ pub fn write_game_rules(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("game_rules.dat");
 
-    let compound = game_rules_to_nbt(level, data_version);
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(compound, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_data_file(&path, game_rules_to_nbt(level, data_version))
 }
 
+#[must_use]
 pub fn read_world_clocks(level_folder: &Path) -> WorldClocksData {
     let path = minecraft_data_dir(level_folder).join("world_clocks.dat");
-    if !path.exists() {
-        return WorldClocksData::default();
-    }
-
-    match File::open(&path) {
-        Ok(f) => match read_gzip_compound_tag(f) {
-            Ok(compound) => world_clocks_from_nbt(&compound),
-            Err(e) => {
-                warn!("Failed to parse world_clocks.dat: {e}");
-                WorldClocksData::default()
-            }
-        },
-        Err(e) => {
-            warn!("Failed to open world_clocks.dat: {e}");
-            WorldClocksData::default()
-        }
+    // The read logs a failure and keeps a copy of the unreadable file.
+    match read_gzip_or_old(&path) {
+        Ok(Some(compound)) => world_clocks_from_nbt(&compound),
+        Ok(None) | Err(_) => WorldClocksData::default(),
     }
 }
 
@@ -768,50 +717,39 @@ pub fn write_world_clocks(
     let mut root = NbtCompound::new();
     root.put_compound("data", inner);
 
-    let file = File::create(&path)?;
-
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_data_file(&path, root)
 }
 
 /// Reads trader spawn settings, preferring root data over Paper's overworld copy.
 ///
 /// Accepts current and legacy field names in wrapped or unwrapped payloads. Missing data
-/// and file access or decoding failures use defaults without bypassing an existing root file.
+/// and file access or decoding failures of the file and its `_old` copy use defaults without
+/// bypassing an existing root file.
+#[must_use]
 pub fn read_wandering_trader(level_folder: &Path) -> WanderingTraderData {
     let Some(path) = find_overworld_data_file(level_folder, "wandering_trader.dat") else {
         return WanderingTraderData::default();
     };
-    match File::open(&path) {
-        Ok(f) => match read_gzip_compound_tag(f) {
-            Ok(compound) => {
-                let data_compound = compound.get_compound("data");
-                let c = data_compound.as_ref().map_or(&compound, |v| v);
-                let data_version = compound
-                    .get_int("DataVersion")
-                    .or_else(|| c.get_int("DataVersion"))
-                    .unwrap_or(0);
-                WanderingTraderData {
-                    spawn_delay: c
-                        .get_int("spawn_delay")
-                        .or_else(|| c.get_int("WanderingTraderSpawnDelay"))
-                        .unwrap_or(24_000),
-                    spawn_chance: c
-                        .get_int("spawn_chance")
-                        .or_else(|| c.get_int("WanderingTraderSpawnChance"))
-                        .unwrap_or(25),
-                    data_version,
-                }
-            }
-            Err(e) => {
-                warn!("Failed to deserialize wandering_trader.dat, using defaults: {e}");
-                WanderingTraderData::default()
-            }
-        },
-        Err(e) => {
-            warn!("Failed to open wandering_trader.dat, using defaults: {e}");
-            WanderingTraderData::default()
-        }
+    // The read logs a failure and keeps a copy of the unreadable file.
+    let Ok(Some(compound)) = read_gzip_or_old(&path) else {
+        return WanderingTraderData::default();
+    };
+    let data_compound = compound.get_compound("data");
+    let c = data_compound.as_ref().map_or(&compound, |v| v);
+    let data_version = compound
+        .get_int("DataVersion")
+        .or_else(|| c.get_int("DataVersion"))
+        .unwrap_or(0);
+    WanderingTraderData {
+        spawn_delay: c
+            .get_int("spawn_delay")
+            .or_else(|| c.get_int("WanderingTraderSpawnDelay"))
+            .unwrap_or(24_000),
+        spawn_chance: c
+            .get_int("spawn_chance")
+            .or_else(|| c.get_int("WanderingTraderSpawnChance"))
+            .unwrap_or(25),
+        data_version,
     }
 }
 
@@ -821,15 +759,13 @@ pub fn write_wandering_trader(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("wandering_trader.dat");
-    let file = File::create(&path)?;
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("spawn_delay", data.spawn_delay);
     data_comp.put_int("spawn_chance", data.spawn_chance);
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+    write_data_file(&path, root)
 }
 
 pub fn write_custom_boss_events_stub(
@@ -925,23 +861,14 @@ impl Default for RandomSequencesData {
     }
 }
 
-/// Reads `random_sequences.dat`. A missing or unreadable file gives the defaults. An entry with no
-/// valid `source` is skipped.
+/// Reads `random_sequences.dat`. A missing file, or an unreadable file with an unreadable `_old`
+/// copy, gives the defaults. An entry with no valid `source` is skipped.
 #[must_use]
 pub fn read_random_sequences(level_folder: &Path) -> RandomSequencesData {
     let path = minecraft_data_dir(level_folder).join("random_sequences.dat");
-    if !path.exists() {
+    // The read logs a failure and keeps a copy of the unreadable file.
+    let Ok(Some(compound)) = read_gzip_or_old(&path) else {
         return RandomSequencesData::default();
-    }
-    let compound = match File::open(&path)
-        .map_err(|e| e.to_string())
-        .and_then(|f| read_gzip_compound_tag(f).map_err(|e| e.to_string()))
-    {
-        Ok(compound) => compound,
-        Err(e) => {
-            warn!("Failed to read random_sequences.dat, using defaults: {e}");
-            return RandomSequencesData::default();
-        }
     };
     let data_compound = compound.get_compound("data");
     let c = data_compound.as_ref().map_or(&compound, |v| v);
@@ -971,9 +898,6 @@ pub fn read_random_sequences(level_folder: &Path) -> RandomSequencesData {
     data
 }
 
-/// The number of saves of `random_sequences.dat`, for the name of a temporary file.
-static SAVES: AtomicU64 = AtomicU64::new(0);
-
 /// Writes `random_sequences.dat`. The file is complete or unchanged: a crash during the write
 /// leaves the old file.
 pub fn write_random_sequences(
@@ -1001,27 +925,7 @@ pub fn write_random_sequences(
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", inner);
 
-    // The whole file is in memory before any file exists, so a failed write never leaves a
-    // truncated file under the final name. The temporary name is unique, so two saves at once
-    // never share a file.
-    let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-    let path = dir.join("random_sequences.dat");
-    let path_new = dir.join(format!(
-        "random_sequences.dat_new.{}.{}",
-        std::process::id(),
-        SAVES.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| {
-        let mut file = File::create(&path_new)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        fs::rename(&path_new, &path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&path_new);
-    }
-    Ok(written?)
+    write_data_file(&dir.join("random_sequences.dat"), root)
 }
 
 pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
@@ -1154,20 +1058,9 @@ fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
 #[must_use]
 pub fn read_raids(dimension_folder: &Path) -> RaidsData {
     let path = minecraft_data_dir(dimension_folder).join(RAIDS_FILE);
-    let file = match File::open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RaidsData::default(),
-        Err(error) => {
-            warn!("Failed to open {}: {error}", path.display());
-            return RaidsData::default();
-        }
-    };
-    let root = match read_gzip_compound_tag(file) {
-        Ok(root) => root,
-        Err(error) => {
-            warn!("Failed to parse {}: {error}", path.display());
-            return RaidsData::default();
-        }
+    // The read logs a failure and keeps a copy of the unreadable file.
+    let Ok(Some(root)) = read_gzip_or_old(&path) else {
+        return RaidsData::default();
     };
     let Some(data) = root.get_compound("data") else {
         warn!("{} missing 'data' compound, using defaults", path.display());
@@ -1195,7 +1088,6 @@ pub fn read_raids(dimension_folder: &Path) -> RaidsData {
 pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
     let path = directory.join(RAIDS_FILE);
-    let temporary = directory.join(format!("raids.dat.{}.tmp", uuid::Uuid::new_v4()));
 
     let mut raids_list = Vec::with_capacity(data.raids.len());
     for entry in &data.raids {
@@ -1230,21 +1122,7 @@ pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), Worl
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
     root.put_compound("data", inner);
 
-    let write_result = (|| -> Result<(), WorldInfoError> {
-        let file = File::create(&temporary)?;
-        let mut writer = BufWriter::new(file);
-        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        drop(writer);
-        fs::rename(&temporary, &path)?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    write_result
+    write_data_file(&path, root)
 }
 
 #[cfg(test)]
@@ -1329,7 +1207,10 @@ mod random_sequences_tests {
         assert_eq!(inner.get_bool("include_world_seed"), Some(false));
         assert_eq!(inner.get_bool("include_sequence_id"), Some(false));
         assert_eq!(read_random_sequences(dir.path()), data);
-        assert_eq!(files_of(&dir), ["random_sequences.dat"]);
+        assert_eq!(
+            files_of(&dir),
+            ["random_sequences.dat", "random_sequences.dat_old"]
+        );
     }
 
     fn files_of(dir: &TempDir) -> Vec<String> {
@@ -1342,7 +1223,7 @@ mod random_sequences_tests {
     }
 
     /// Two saves at once never share a temporary file: each save leaves a whole file, and no
-    /// temporary file stays.
+    /// temporary file stays. The files are the file and its `_old` copy.
     #[test]
     fn saves_at_the_same_time_leave_one_whole_file() {
         let dir = TempDir::new().unwrap();
@@ -1373,7 +1254,10 @@ mod random_sequences_tests {
                 .values()
                 .all(|(lo, _)| *lo == i64::from(data.salt))
         );
-        assert_eq!(files_of(&dir), ["random_sequences.dat"]);
+        assert_eq!(
+            files_of(&dir),
+            ["random_sequences.dat", "random_sequences.dat_old"]
+        );
     }
 
     #[test]
