@@ -378,6 +378,47 @@ fn a_plugin_edits_the_drops_of_a_death() {
     assert!(!event.cancelled);
 }
 
+/// An entry with a position or a velocity that is not finite would put an item entity where
+/// nothing can follow it: the host drops that entry and keeps the others.
+#[test]
+fn a_plugin_cannot_hand_back_a_drop_at_a_position_or_velocity_that_is_not_finite() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let drops = plugin::<LivingDropsEvent, _>(|data, state| {
+        let (position, velocity) = (data.drops[0].position, data.drops[0].velocity);
+        for (position_x, velocity_y) in [(f64::NAN, 0.2), (1.0, f64::INFINITY)] {
+            let stack = state
+                .add(Arc::new(tokio::sync::Mutex::new(ItemStack::new(
+                    1,
+                    &Item::EMERALD,
+                ))))
+                .expect("new stack");
+            let mut wit_drop = WitDrop {
+                stack,
+                position,
+                velocity,
+            };
+            wit_drop.position.0 = position_x;
+            wit_drop.velocity.1 = velocity_y;
+            data.drops.push(wit_drop);
+        }
+    });
+    let event = LivingDropsEvent::new(
+        zombie.clone(),
+        source(&zombie),
+        vec![ItemDrop {
+            stack: ItemStack::new(1, &Item::DIAMOND),
+            position: Vector3::new(1.0, 2.0, 3.0),
+            velocity: Vector3::new(0.0, 0.2, 0.0),
+        }],
+        false,
+    );
+
+    let event = fire(&drops, event);
+
+    let kept: Vec<_> = event.drops.iter().map(|drop| drop.stack.item.id).collect();
+    assert_eq!(kept, [Item::DIAMOND.id]);
+}
+
 #[test]
 fn a_plugin_cancels_an_experience_drop_and_replaces_a_projectile() {
     let zombie = mob(&EntityType::ZOMBIE);
