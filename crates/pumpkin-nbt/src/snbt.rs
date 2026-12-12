@@ -147,7 +147,7 @@ fn quote_and_escape(text: &str, out: &mut String) {
     out.push(quote);
 }
 
-/// `Double.toString`, which prints the shortest digits that read back as the same value.
+/// `Double.toString`.
 fn java_double_string(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
@@ -155,11 +155,10 @@ fn java_double_string(value: f64) -> String {
     if value.is_infinite() {
         return if value < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
     }
-    java_decimal(
-        &format!("{value:e}"),
-        value == 0.0,
-        value.is_sign_negative(),
-    )
+    let (digits, exponent) = java_digits(&format!("{:e}", value.abs()), value, |text| {
+        text.parse::<f64>().is_ok_and(|parsed| parsed == value.abs())
+    });
+    java_decimal(&digits, exponent, value == 0.0, value.is_sign_negative())
 }
 
 /// `Float.toString`.
@@ -170,24 +169,84 @@ fn java_float_string(value: f32) -> String {
     if value.is_infinite() {
         return if value < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
     }
-    java_decimal(
-        &format!("{value:e}"),
-        value == 0.0,
-        value.is_sign_negative(),
-    )
+    let (digits, exponent) = java_digits(
+        &format!("{:e}", value.abs()),
+        f64::from(value),
+        |text| text.parse::<f32>().is_ok_and(|parsed| parsed == value.abs()),
+    );
+    java_decimal(&digits, exponent, value == 0.0, value.is_sign_negative())
 }
 
-/// Lays out the `{:e}` text of a finite number as Java does: plain decimal from 1e-3 up to
-/// 1e7, computerized scientific notation outside.
-fn java_decimal(scientific: &str, zero: bool, negative: bool) -> String {
+/// The digits and the exponent of the decimal that `Double.toString` and `Float.toString` select
+/// (JDK 19 and later): of the decimals with the fewest digits that read back as the value, and
+/// with at least two digits, the one closest to the exact value, a tie going to the even digit.
+/// `shortest` is the `{:e}` text of the value, which has the fewest digits but not always the
+/// closest or the even ones.
+fn java_digits(shortest: &str, value: f64, reads_back: impl Fn(&str) -> bool) -> (String, i32) {
+    let (digits, exponent) = split_scientific(shortest);
+    if value == 0.0 {
+        return (digits, exponent);
+    }
+    let len = digits.len().max(2);
+    // 800 digits hold the exact value of every double.
+    let (exact, exact_exponent) = split_scientific(&format!("{:.800e}", value.abs()));
+    let (floor, rest) = exact.split_at(len);
+    let ceil = increment(floor);
+    let ceil_exponent = exact_exponent + i32::from(ceil.len() > len);
+    let floor = (floor.to_owned(), exact_exponent);
+    let ceil = (ceil[..len].to_owned(), ceil_exponent);
+    let half = rest.as_bytes()[0].cmp(&b'5').then_with(|| {
+        if rest[1..].bytes().any(|digit| digit != b'0') {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    let floor_is_even = (floor.0.as_bytes()[len - 1] - b'0') % 2 == 0;
+    let candidates = match half {
+        std::cmp::Ordering::Less => [floor, ceil],
+        std::cmp::Ordering::Greater => [ceil, floor],
+        std::cmp::Ordering::Equal if floor_is_even => [floor, ceil],
+        std::cmp::Ordering::Equal => [ceil, floor],
+    };
+    candidates
+        .into_iter()
+        .find(|(digits, exponent)| reads_back(&format!("0.{digits}e{}", exponent + 1)))
+        .unwrap_or((digits, exponent))
+}
+
+/// The digits and the exponent of a `{:e}` text, without its sign.
+fn split_scientific(text: &str) -> (String, i32) {
+    let unsigned = text.trim_start_matches('-');
+    let (mantissa, exponent) = unsigned.split_once('e').unwrap_or((unsigned, "0"));
+    let digits = mantissa.chars().filter(char::is_ascii_digit).collect();
+    (digits, exponent.parse().unwrap_or(0))
+}
+
+/// A string of decimal digits plus one in its last place, one digit longer on a carry out.
+fn increment(digits: &str) -> String {
+    let mut bytes = digits.as_bytes().to_vec();
+    for digit in bytes.iter_mut().rev() {
+        if *digit == b'9' {
+            *digit = b'0';
+        } else {
+            *digit += 1;
+            return String::from_utf8(bytes).unwrap_or_default();
+        }
+    }
+    bytes.insert(0, b'1');
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// Lays out the digits of a finite number as Java does: plain decimal from 1e-3 up to 1e7,
+/// computerized scientific notation outside.
+fn java_decimal(digits: &str, exponent: i32, zero: bool, negative: bool) -> String {
     let sign = if negative { "-" } else { "" };
     if zero {
         return format!("{sign}0.0");
     }
-    let unsigned = scientific.trim_start_matches('-');
-    let (mantissa, exponent) = unsigned.split_once('e').unwrap_or((unsigned, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
     if (-3..7).contains(&exponent) {
         if exponent >= 0 {
             let whole_len = exponent as usize + 1;
@@ -535,6 +594,44 @@ mod tests {
         assert_eq!(float(0.1), "0.1f");
         assert_eq!(float(3.0e10), "3.0E10f");
         assert_eq!(float(-2.5), "-2.5f");
+    }
+
+    /// Each line of the fixture is a float (`f`) or a double (`d`) by its bits in hex, then the
+    /// text of `Float.toString` or `Double.toString` as the JVM of the vanilla 26.3 server
+    /// (Java 25) prints it. The values cover subnormals, decimal ties, the range limits, powers
+    /// of ten, `Infinity`, `NaN` and random bits. A finite value reads back as the same bits.
+    #[test]
+    fn writes_numbers_like_java_to_string() {
+        for line in include_str!("snbt_java_numbers.txt").lines() {
+            let mut fields = line.split(' ');
+            let (kind, bits, java) = (fields.next(), fields.next(), fields.next());
+            let (Some(kind), Some(bits), Some(java)) = (kind, bits, java) else {
+                panic!("bad fixture line {line}");
+            };
+            let (tag, suffix) = if kind == "f" {
+                let bits = u32::from_str_radix(bits, 16).unwrap();
+                (NbtTag::Float(f32::from_bits(bits)), 'f')
+            } else {
+                let bits = u64::from_str_radix(bits, 16).unwrap();
+                (NbtTag::Double(f64::from_bits(bits)), 'd')
+            };
+            let text = to_snbt(&tag);
+            assert_eq!(text, format!("{java}{suffix}"), "{line}");
+            let finite = match tag {
+                NbtTag::Float(value) => value.is_finite(),
+                NbtTag::Double(value) => value.is_finite(),
+                _ => false,
+            };
+            if finite {
+                let read = parse_snbt(&text);
+                let same_bits = match (&read, &tag) {
+                    (Some(NbtTag::Float(a)), NbtTag::Float(b)) => a.to_bits() == b.to_bits(),
+                    (Some(NbtTag::Double(a)), NbtTag::Double(b)) => a.to_bits() == b.to_bits(),
+                    _ => false,
+                };
+                assert!(same_bits, "{line} read back as {read:?}");
+            }
+        }
     }
 
     #[test]
