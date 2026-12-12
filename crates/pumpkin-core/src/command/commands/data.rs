@@ -89,118 +89,113 @@ pub const ERROR_ENTITY_INVALID: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_DATA_ENTITY_INVALID,
 );
 
+/// Vanilla `TextComponentTagVisitor.MAX_DEPTH`: a list or compound this deep prints folded.
+const DISPLAY_MAX_DEPTH: usize = 64;
+/// Vanilla `TextComponentTagVisitor.MAX_LENGTH`: the elements of an array that print.
+const DISPLAY_MAX_LENGTH: usize = 128;
+
+/// The `/data get` print of `tag`, as vanilla `NbtUtils.toPrettyComponent`: one text whose
+/// children are the tokens, so the text stays two levels deep however deep the tag is.
 #[must_use]
-pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
-    let folded = TextComponent::text("<...>").color_named(NamedColor::Gray);
+pub fn snbt_colorful_display(tag: &NbtTag) -> TextComponent {
+    let mut tokens = Vec::new();
+    append_display(&mut tokens, tag, 0);
+    tokens
+        .into_iter()
+        .fold(TextComponent::empty(), TextComponent::add_child)
+}
+
+/// Vanilla `TextComponentTagVisitor.accept`. `depth` counts the lists and compounds around `tag`.
+fn append_display(out: &mut Vec<TextComponent>, tag: &NbtTag, depth: usize) {
+    let plain = |text: &'static str| TextComponent::text(text);
+    let colored = |text: String, color: NamedColor| TextComponent::text(text).color_named(color);
+    let folded = || plain("<...>").color_named(NamedColor::Gray);
+    let suffix = |text: &'static str| plain(text).color_named(NamedColor::Red);
+    let number = |value: String| colored(value, NamedColor::Gold);
     match tag {
-        NbtTag::End => TextComponent::text(""),
-        NbtTag::Byte(value) => TextComponent::text(format!("{value}"))
-            .color_named(NamedColor::Gold)
-            .add_child(TextComponent::text("b").color_named(NamedColor::Red)),
-        NbtTag::Short(value) => TextComponent::text(format!("{value}"))
-            .color_named(NamedColor::Gold)
-            .add_child(TextComponent::text("s").color_named(NamedColor::Red)),
-        NbtTag::Int(value) => TextComponent::text(format!("{value}")).color_named(NamedColor::Gold),
-        NbtTag::Long(value) => TextComponent::text(format!("{value}"))
-            .color_named(NamedColor::Gold)
-            .add_child(TextComponent::text("L").color_named(NamedColor::Red)),
-        NbtTag::Float(value) => TextComponent::text(format!("{value}"))
-            .color_named(NamedColor::Gold)
-            .add_child(TextComponent::text("f").color_named(NamedColor::Red)),
-        NbtTag::Double(value) => TextComponent::text(format!("{value}"))
-            .color_named(NamedColor::Gold)
-            .add_child(TextComponent::text("d").color_named(NamedColor::Red)),
-        NbtTag::ByteArray(value) => {
-            let mut content = TextComponent::text("[")
-                .add_child(TextComponent::text("B").color_named(NamedColor::Red))
-                .add_child(TextComponent::text("; "));
-
-            for (index, byte) in value.iter().take(128).enumerate() {
-                content = content
-                    .add_child(TextComponent::text(format!("{byte}")))
-                    .add_child(TextComponent::text("b").color_named(NamedColor::Red));
-                if index < value.len() - 1 {
-                    content = content.add_child(TextComponent::text(", "));
-                }
-            }
-
-            if value.len() > 128 {
-                content = content.add_child(folded);
-            }
-
-            content.add_child(TextComponent::text("]"))
-        }
+        NbtTag::End => {}
+        NbtTag::Byte(value) => out.extend([number(value.to_string()), suffix("b")]),
+        NbtTag::Short(value) => out.extend([number(value.to_string()), suffix("s")]),
+        NbtTag::Int(value) => out.push(number(value.to_string())),
+        NbtTag::Long(value) => out.extend([number(value.to_string()), suffix("L")]),
+        NbtTag::Float(value) => out.extend([number(value.to_string()), suffix("f")]),
+        NbtTag::Double(value) => out.extend([number(value.to_string()), suffix("d")]),
         NbtTag::String(value) => {
             let escaped = value.replace('"', "\\\"");
-            TextComponent::text(format!("\"{escaped}\"")).color_named(NamedColor::Green)
+            out.push(colored(format!("\"{escaped}\""), NamedColor::Green));
         }
-        NbtTag::List(value) => {
-            let mut content = TextComponent::text("[");
-            for (index, tag) in value.iter().take(128).enumerate() {
-                content = content.add_child(snbt_colorful_display(tag, 0));
-                if index < value.len() - 1 {
-                    content = content.add_child(TextComponent::text(", "));
+        NbtTag::ByteArray(values) => append_array(out, "B", values, |value| {
+            [number(value.to_string()), suffix("b")]
+        }),
+        NbtTag::IntArray(values) => {
+            append_array(out, "I", values, |value| [number(value.to_string())]);
+        }
+        NbtTag::LongArray(values) => append_array(out, "L", values, |value| {
+            [number(value.to_string()), suffix("L")]
+        }),
+        NbtTag::List(values) if values.is_empty() => out.push(plain("[]")),
+        NbtTag::Compound(compound) if compound.child_tags.is_empty() => out.push(plain("{}")),
+        NbtTag::List(_) if depth >= DISPLAY_MAX_DEPTH => {
+            out.extend([plain("["), folded(), plain("]")]);
+        }
+        NbtTag::Compound(_) if depth >= DISPLAY_MAX_DEPTH => {
+            out.extend([plain("{"), folded(), plain("}")]);
+        }
+        NbtTag::List(values) => {
+            out.push(plain("["));
+            for (index, value) in values.iter().take(DISPLAY_MAX_LENGTH).enumerate() {
+                if index != 0 {
+                    out.push(plain(", "));
                 }
+                append_display(out, value, depth + 1);
             }
-            if value.len() > 128 {
-                content = content.add_child(folded);
+            if values.len() > DISPLAY_MAX_LENGTH {
+                out.extend([plain(", "), folded()]);
             }
-            content.add_child(TextComponent::text("]"))
+            out.push(plain("]"));
         }
-        NbtTag::Compound(value) => {
-            let mut content = TextComponent::text("{");
-            let mut keys: Vec<&Box<str>> = value.child_tags.keys().collect();
+        NbtTag::Compound(compound) => {
+            out.push(plain("{"));
+            let mut keys: Vec<&Box<str>> = compound.child_tags.keys().collect();
             keys.sort();
-            for (index, key) in keys.into_iter().take(128).enumerate() {
-                let tag = &value.child_tags[key];
-                content = content
-                    .add_child(
-                        TextComponent::text(format!("{key}: ")).color_named(NamedColor::Aqua),
-                    )
-                    .add_child(snbt_colorful_display(tag, 0));
-                if index < value.child_tags.len() - 1 {
-                    content = content.add_child(TextComponent::text(", "));
+            for (index, key) in keys.iter().take(DISPLAY_MAX_LENGTH).enumerate() {
+                if index != 0 {
+                    out.push(plain(", "));
                 }
+                out.extend([colored(key.to_string(), NamedColor::Aqua), plain(": ")]);
+                append_display(out, &compound.child_tags[*key], depth + 1);
             }
-            if value.child_tags.len() > 128 {
-                content = content.add_child(folded);
+            if keys.len() > DISPLAY_MAX_LENGTH {
+                out.extend([plain(", "), folded()]);
             }
-            content.add_child(TextComponent::text("}"))
-        }
-        NbtTag::IntArray(value) => {
-            let mut content = TextComponent::text("[")
-                .add_child(TextComponent::text("I").color_named(NamedColor::Red))
-                .add_child(TextComponent::text("; "));
-            for (index, int) in value.iter().take(128).enumerate() {
-                content = content
-                    .add_child(TextComponent::text(format!("{int}")).color_named(NamedColor::Gold));
-                if index < value.len() - 1 {
-                    content = content.add_child(TextComponent::text(", "));
-                }
-            }
-            if value.len() > 128 {
-                content = content.add_child(folded);
-            }
-            content.add_child(TextComponent::text("]"))
-        }
-        NbtTag::LongArray(value) => {
-            let mut content = TextComponent::text("[")
-                .add_child(TextComponent::text("L").color_named(NamedColor::Red))
-                .add_child(TextComponent::text("; "));
-            for (index, long) in value.iter().take(128).enumerate() {
-                content = content
-                    .add_child(TextComponent::text(format!("{long}")).color_named(NamedColor::Gold))
-                    .add_child(TextComponent::text("L").color_named(NamedColor::Red));
-                if index < value.len() - 1 {
-                    content = content.add_child(TextComponent::text(", "));
-                }
-            }
-            if value.len() > 128 {
-                content = content.add_child(folded);
-            }
-            content.add_child(TextComponent::text("]"))
+            out.push(plain("}"));
         }
     }
+}
+
+/// Vanilla `TextComponentTagVisitor.visitByteArray`, `visitIntArray` and `visitLongArray`.
+fn append_array<T, const N: usize>(
+    out: &mut Vec<TextComponent>,
+    prefix: &'static str,
+    values: &[T],
+    element: impl Fn(&T) -> [TextComponent; N],
+) {
+    out.extend([
+        TextComponent::text("["),
+        TextComponent::text(prefix).color_named(NamedColor::Red),
+        TextComponent::text(";"),
+    ]);
+    for (index, value) in values.iter().take(DISPLAY_MAX_LENGTH).enumerate() {
+        out.push(TextComponent::text(" "));
+        out.extend(element(value));
+        if index != values.len() - 1 {
+            out.push(TextComponent::text(","));
+        }
+    }
+    if values.len() > DISPLAY_MAX_LENGTH {
+        out.push(TextComponent::text("<...>").color_named(NamedColor::Gray));
+    }
+    out.push(TextComponent::text("]"));
 }
 
 // ---------------- DATA ACCESSOR ABSTRACTION ----------------
@@ -269,10 +264,7 @@ impl DataAccessor for EntityDataAccessor {
         TextComponent::translate_cross(
             translation::java::COMMANDS_DATA_ENTITY_QUERY,
             translation::java::COMMANDS_DATA_ENTITY_QUERY,
-            [
-                self.entity.get_display_name(),
-                snbt_colorful_display(data, 0),
-            ],
+            [self.entity.get_display_name(), snbt_colorful_display(data)],
         )
     }
 
@@ -344,7 +336,7 @@ impl DataAccessor for BlockDataAccessor {
                 TextComponent::text(self.pos.0.x.to_string()),
                 TextComponent::text(self.pos.0.y.to_string()),
                 TextComponent::text(self.pos.0.z.to_string()),
-                snbt_colorful_display(data, 0),
+                snbt_colorful_display(data),
             ],
         )
     }
@@ -411,7 +403,7 @@ impl DataAccessor for StorageDataAccessor {
             translation::java::COMMANDS_DATA_STORAGE_QUERY,
             [
                 TextComponent::text(self.id.clone()),
-                snbt_colorful_display(data, 0),
+                snbt_colorful_display(data),
             ],
         )
     }
@@ -1029,3 +1021,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
 
     dispatcher.register(data_cmd);
 }
+
+#[cfg(test)]
+#[path = "data_ironpumpkin_tests.rs"]
+mod ironpumpkin_tests;
