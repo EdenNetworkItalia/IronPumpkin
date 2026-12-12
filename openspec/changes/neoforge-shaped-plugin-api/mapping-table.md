@@ -60,7 +60,7 @@ How to read it:
 | `ServerStoppedEvent` | 36 | event class | `pumpkin_core::plugin::server::ServerStoppedEvent` | supported |
 | `PlayerTickEvent` | 36 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `LevelTickEvent.Post` | 32 | event class | `pumpkin_core::plugin::world::LevelTickEventPost` (fires while the game is frozen too; the worlds tick in parallel) | supported |
-| `LivingDropsEvent` | 31 | event class | `event-bus.event::living-drops-event` | supported |
+| `LivingDropsEvent` | 31 | event class | `pumpkin_core::plugin::living::LivingDropsEvent` | supported |
 | `InterModEnqueueEvent` | 31 | event class | `NativeMod::inter_mod_enqueue` (`imc::InterModEnqueue::send`) | supported |
 | `NewRegistryEvent` | 31 | event class | `event-bus` doc, not supported | planned |
 | `LevelEvent.Unload` | 30 | event class | `event-bus.event::level-event-unload` | supported |
@@ -1344,7 +1344,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 | `net.neoforged.neoforge.event.entity.living.LivingDamageEvent` | 38 | same | fields in the subclass records of `event-bus` (abstract) |
 | `net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent` | 37 | same | `event-bus.event::living-incoming-damage-event` |
 | `net.neoforged.neoforge.event.tick.PlayerTickEvent` | 36 | same | fields in the subclass records of `event-bus` (abstract) |
-| `net.neoforged.neoforge.event.entity.living.LivingDropsEvent` | 31 | same | `event-bus.event::living-drops-event` |
+| `net.neoforged.neoforge.event.entity.living.LivingDropsEvent` | 31 | same | `event-bus.event::living-drops` (`event-type` case, record `living-drops-event-data`) |
 | `net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent` | 29 | same | `NativeMod::entity_attribute_creation` |
 | `net.neoforged.neoforge.event.entity.player.PlayerEvent$PlayerLoggedOutEvent` | 28 | same | `event-bus.event::player-event-player-logged-out-event` |
 | `net.neoforged.neoforge.event.entity.player.PlayerInteractEvent$LeftClickBlock` | 27 | same | `pumpkin_core::plugin::player::PlayerInteractEvent` (action `LeftClickBlock`, `left_click_action`) |
