@@ -787,6 +787,23 @@ fn count_near(entity_type: &EntityType, pos: Vector3<f64>) -> usize {
         .count()
 }
 
+/// The experience points of the orbs near `pos`: the value of an orb times the orbs merged into
+/// it, so the sum does not depend on how the orbs merge.
+fn orb_points_near(pos: Vector3<f64>) -> i32 {
+    support::world()
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| entity.get_entity().pos.load().squared_distance_to_vec(&pos) < 4.0)
+        .filter_map(|entity| {
+            entity
+                .cast_any()
+                .downcast_ref::<pumpkin_core::entity::experience_orb::ExperienceOrbEntity>()
+        })
+        .map(|orb| orb.value() * orb.count())
+        .sum()
+}
+
 /// The table row `World::break_block`, and the first scenario of "One dispatch for native and
 /// Wasm handlers": a native handler at `High` cancels, and the Wasm handler at `Normal` gets the
 /// event cancelled.
@@ -1418,7 +1435,7 @@ fn player_death_event_of_player_kill() {
 }
 
 /// The table row "the damage that kills" for a mob that a player kills:
-/// `LivingExperienceDropEvent`. 12 points are 4 orbs (7, 3, 1, 1).
+/// `LivingExperienceDropEvent`. The test sums the points: the two orbs of value 1 can merge.
 #[test]
 fn living_experience_drop_event_of_a_kill_damage() {
     let _serial = setup();
@@ -1434,7 +1451,7 @@ fn living_experience_drop_event_of_a_kill_damage() {
             Some(killer.as_ref()),
             Some(killer.as_ref()),
         );
-        count_near(&EntityType::EXPERIENCE_ORB, pos)
+        orb_points_near(pos)
     };
 
     assert_eq!(
@@ -1444,7 +1461,7 @@ fn living_experience_drop_event_of_a_kill_damage() {
             true,
             || hunt(1452.5)
         ),
-        4
+        12
     );
     next_run();
     assert_eq!(
