@@ -71,7 +71,6 @@ impl JavaClient {
         let mut item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
         let item_id = item.item.id;
-        player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
 
         let entity = &player.get_entity();
         let world = entity.world.load_full();
@@ -138,6 +137,7 @@ impl JavaClient {
                 server,
             );
             if result.consumes_action() {
+                player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
                 sync_used_hand_item(player, hand, slot_index, &before, item);
 
@@ -190,6 +190,12 @@ impl JavaClient {
             if player.gamemode.load() != GameMode::Creative {
                 item.decrement(1);
             }
+        }
+
+        // `onPlaceItemIntoWorld` awards `Stats.ITEM_USED` when the use consumed the action and no
+        // handler cancelled the placement, and `ItemStack.useOn` only for a consumed action.
+        if item_result.consumes_action() || should_try_decrement {
+            player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
         }
 
         if item_result.consumes_action() || !item.are_equal(&before) {

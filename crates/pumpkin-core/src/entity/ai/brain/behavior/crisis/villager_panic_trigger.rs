@@ -54,7 +54,7 @@ impl Behavior for VillagerPanicTrigger {
         if tick.time % 100 == 0
             && let Some(villager) = tick.mob.cast_any().downcast_ref::<VillagerEntity>()
         {
-            villager.spawn_golem_if_needed(tick.state, tick.world, tick.time, 3);
+            villager.spawn_golem_if_needed(tick, 3, |_| {});
         }
     }
 

@@ -3253,29 +3253,29 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             ))
         })?;
 
-        if let Some(command) = message.strip_prefix('/') {
-            let command = command.to_owned();
-            run_blocking(accessor, move || {
+        // The command fires `CommandEvent`, and the broadcast fires the chat events: both can
+        // reach a Wasm handler, so both run through `run_blocking`.
+        run_blocking(accessor, move || {
+            if let Some(command) = message.strip_prefix('/') {
                 let dispatcher = server.command_dispatcher.load();
                 let source = player.get_command_source(&server);
-                dispatcher.handle_command(&source, &command);
-            })
-            .await?;
-        } else {
-            let config = &server.advanced_config;
-            let decorated = pumpkin_util::text::TextComponent::chat_decorated(
-                &config.chat.format,
-                &player.gameprofile.name,
-                &message,
-            );
-            server.broadcast_message(
-                &decorated,
-                &pumpkin_util::text::TextComponent::text(player.gameprofile.name.clone()),
-                0,
-                None,
-            );
-        }
-        Ok(())
+                dispatcher.handle_command(&source, command);
+            } else {
+                let config = &server.advanced_config;
+                let decorated = pumpkin_util::text::TextComponent::chat_decorated(
+                    &config.chat.format,
+                    &player.gameprofile.name,
+                    &message,
+                );
+                server.broadcast_message(
+                    &decorated,
+                    &pumpkin_util::text::TextComponent::text(player.gameprofile.name.clone()),
+                    0,
+                    None,
+                );
+            }
+        })
+        .await
     }
 
     async fn send_equipment_change(
@@ -3322,10 +3322,12 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             pumpkin_util::Hand::Left => PlayerInventory::OFF_HAND_SLOT,
         };
 
-        player.inventory().set_stack(slot, stack.clone());
-        player.sync_hand_slot(slot, stack);
-
-        Ok(())
+        // `sync_hand_slot` reads item stacks through the item hooks, which fire events.
+        run_blocking(accessor, move || {
+            player.inventory().set_stack(slot, stack.clone());
+            player.sync_hand_slot(slot, stack);
+        })
+        .await
     }
 
     async fn set_inventory_item(
@@ -3341,11 +3343,12 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         };
         let player = accessor.get_res(&player)?;
 
-        player.inventory().set_stack(slot as usize, stack.clone());
-
-        player.sync_hand_slot(slot as usize, stack);
-
-        Ok(())
+        // `sync_hand_slot` reads item stacks through the item hooks, which fire events.
+        run_blocking(accessor, move || {
+            player.inventory().set_stack(slot as usize, stack.clone());
+            player.sync_hand_slot(slot as usize, stack);
+        })
+        .await
     }
 
     async fn damage_item_in_slot(

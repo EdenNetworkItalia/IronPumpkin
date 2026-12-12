@@ -19,7 +19,7 @@ const ENTRY_CONDITIONS: [(MemoryModuleId, MemoryStatus); 2] = [
 
 pub struct WorkAtPoi {
     last_check: i64,
-    use_workstation: Option<fn(&mut BrainTick<'_>, &VillagerEntity)>,
+    use_workstation: Option<fn(&mut BrainTick<'_>)>,
 }
 
 impl WorkAtPoi {
@@ -32,9 +32,7 @@ impl WorkAtPoi {
     }
 
     #[must_use]
-    pub const fn with_workstation(
-        use_workstation: fn(&mut BrainTick<'_>, &VillagerEntity),
-    ) -> Self {
+    pub const fn with_workstation(use_workstation: fn(&mut BrainTick<'_>)) -> Self {
         Self {
             last_check: 0,
             use_workstation: Some(use_workstation),
@@ -80,17 +78,23 @@ impl Behavior for WorkAtPoi {
         };
         villager.play_work_sound();
         if let Some(use_workstation) = self.use_workstation {
-            use_workstation(tick, villager);
+            use_workstation(tick);
         }
-        let day = tick
-            .world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .query_day();
-        if villager.should_restock(tick.time, day) {
-            villager.restock(tick.time);
-        }
+        // The workstation runs after the callback, and the restock follows it.
+        let (world, time) = (tick.world.clone(), tick.time);
+        tick.defer(move |mob| {
+            let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() else {
+                return;
+            };
+            let day = world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .query_day();
+            if villager.should_restock(time, day) {
+                villager.restock(time);
+            }
+        });
     }
 
     fn can_still_use(&mut self, tick: &mut BrainTick<'_>) -> bool {

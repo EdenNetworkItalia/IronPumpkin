@@ -1,15 +1,12 @@
-use std::sync::Arc;
-
 use pumpkin_data::entity::EntityType;
 
 use crate::entity::EntityBase;
-use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::brain::memory::types;
 use crate::entity::ai::brain::sensing::golem::golem_detected;
+use crate::entity::ai::brain::{BrainState, BrainTick};
 use crate::entity::mob::spawn::EntitySpawnReason;
 use crate::entity::passive::iron_golem::IronGolemEntity;
 use crate::entity::spawn_util::{SpawnStrategy, try_spawn_mob};
-use crate::world::World;
 
 use super::VillagerEntity;
 
@@ -29,14 +26,18 @@ impl VillagerEntity {
         slept_recently && !state.has_memory_value(types::GOLEM_DETECTED_RECENTLY.id())
     }
 
+    /// Vanilla `spawnGolemIfNeeded`. The agreement reads the brains in the callback, and the spawn
+    /// runs after it, outside the brain lock: the spawn fires events. `then` runs after the
+    /// spawn and the golem memories, before the next Brain callback.
     pub fn spawn_golem_if_needed(
         &self,
-        state: &mut BrainState,
-        world: &Arc<World>,
-        timestamp: i64,
+        tick: &mut BrainTick<'_>,
         villagers_needed_to_agree: i32,
+        then: impl FnOnce(&mut BrainTick<'_>) + Send + 'static,
     ) {
-        if !self.wants_to_spawn_golem(state, timestamp) {
+        let timestamp = tick.time;
+        if !self.wants_to_spawn_golem(tick.state, timestamp) {
+            then(tick);
             return;
         }
         let search_box = self.get_entity().bounding_box.load().expand(
@@ -44,7 +45,8 @@ impl VillagerEntity {
             VILLAGER_SEARCH_INFLATE,
             VILLAGER_SEARCH_INFLATE,
         );
-        let nearby_villagers: Vec<_> = world
+        let nearby_villagers: Vec<_> = tick
+            .world
             .get_entities_at_box(&search_box)
             .into_iter()
             .filter(|entity| entity.get_entity().entity_type == &EntityType::VILLAGER)
@@ -56,7 +58,7 @@ impl VillagerEntity {
                 break;
             }
             let wants_golem = if entity.get_entity().entity_id == self_id {
-                self.wants_to_spawn_golem(state, timestamp)
+                self.wants_to_spawn_golem(tick.state, timestamp)
             } else if let Some(villager) = entity.cast_any().downcast_ref::<Self>() {
                 villager.mob_entity.with_brain(villager, |brain| {
                     villager.wants_to_spawn_golem(brain, timestamp)
@@ -69,33 +71,45 @@ impl VillagerEntity {
             }
         }
         if agreeing < villagers_needed_to_agree as usize {
+            then(tick);
             return;
         }
-        let block_position = self.get_entity().block_pos.load();
-        if try_spawn_mob(
-            &EntityType::IRON_GOLEM,
-            IronGolemEntity::new,
-            EntitySpawnReason::MobSummoned,
-            world,
-            &block_position,
-            GOLEM_SPAWN_ATTEMPTS,
-            GOLEM_SPAWN_RANGE_XZ,
-            GOLEM_SPAWN_RANGE_Y,
-            SpawnStrategy::LegacyIronGolem,
-            false,
-        )
-        .is_none()
-        {
-            return;
-        }
-        for entity in &nearby_villagers {
-            if entity.get_entity().entity_id == self_id {
-                golem_detected(state);
-            } else if let Some(villager) = entity.cast_any().downcast_ref::<Self>() {
-                villager
-                    .mob_entity
-                    .with_brain(villager, |brain| golem_detected(brain));
-            }
-        }
+        let world = tick.world.clone();
+        tick.defer_with_update(
+            move |mob| {
+                if try_spawn_mob(
+                    &EntityType::IRON_GOLEM,
+                    IronGolemEntity::new,
+                    EntitySpawnReason::MobSummoned,
+                    &world,
+                    &mob.get_entity().block_pos.load(),
+                    GOLEM_SPAWN_ATTEMPTS,
+                    GOLEM_SPAWN_RANGE_XZ,
+                    GOLEM_SPAWN_RANGE_Y,
+                    SpawnStrategy::LegacyIronGolem,
+                    false,
+                )
+                .is_none()
+                {
+                    return false;
+                }
+                for entity in &nearby_villagers {
+                    if entity.get_entity().entity_id != self_id
+                        && let Some(villager) = entity.cast_any().downcast_ref::<Self>()
+                    {
+                        villager
+                            .mob_entity
+                            .with_brain(villager, |brain| golem_detected(brain));
+                    }
+                }
+                true
+            },
+            move |tick, spawned| {
+                if spawned {
+                    golem_detected(tick.state);
+                }
+                then(tick);
+            },
+        );
     }
 }

@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -15,18 +15,19 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::{Entity, player::Player};
-use crate::world::{World, game_event::GameEventContext};
+use crate::entity::{Entity, EntityBase, player::Player};
+use crate::world::game_event::GameEventContext;
 
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
     drops_claimed: AtomicBool,
-    /// The world and the id of the vehicle whose `container_close` game event a close emits, set
-    /// by a chest vehicle when a player opens it (`MinecartChest.stopOpen`,
-    /// `AbstractChestBoat.stopOpen`).
-    close_event: Mutex<Option<(Weak<World>, i32)>>,
+    /// The entities with an open screen of a chest vehicle, each with the vehicle it opened
+    /// (`MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`). A close emits `container_close`
+    /// only for a registered viewer, so a cancelled open emits none. The vehicle stays here until
+    /// the screen closes, so that a vehicle removed meanwhile still gives its position.
+    viewers: Mutex<Vec<(i32, Arc<dyn EntityBase>)>>,
 }
 
 impl MinecartInventory {
@@ -36,7 +37,7 @@ impl MinecartInventory {
             size,
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
-            close_event: Mutex::new(None),
+            viewers: Mutex::new(Vec::new()),
         }
     }
 
@@ -144,28 +145,27 @@ impl MinecartInventory {
     }
 
     /// `MinecartChest.stopOpen`: `container_close` at the vehicle, caused by the closing entity.
+    /// The vehicle gives its position also after its removal, as `position()` does.
     fn emit_container_close(&self, closer: Option<i32>) {
-        let Some((world, vehicle_id)) = self
-            .close_event
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-        else {
+        let Some(closer) = closer else {
             return;
         };
-        let Some(world) = world.upgrade() else {
-            return;
+        let vehicle = {
+            let mut viewers = self
+                .viewers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(index) = viewers.iter().position(|(viewer, _)| *viewer == closer) else {
+                return;
+            };
+            viewers.remove(index).1
         };
-        let (Some(vehicle), closer) = (
-            world.get_entity_by_id(vehicle_id),
-            closer.and_then(|id| world.get_entity_by_id(id)),
-        ) else {
-            return;
-        };
+        let entity = vehicle.get_entity();
+        let world = entity.world.load();
         world.emit_game_event_with_context(
             GameEvent::ContainerClose.name(),
-            vehicle.get_entity().pos.load(),
-            &GameEventContext::of_entity(closer.as_deref()),
+            entity.pos.load(),
+            &GameEventContext::of_entity(world.get_entity_by_id(closer).as_deref()),
         );
     }
 }
@@ -294,13 +294,16 @@ pub fn open(
             None,
         )
         .is_some();
-    // Set once the screen is open, so that a cancelled open closes without an event.
-    if opened && !hopper {
-        *inventory
-            .close_event
+    // Registered once the screen is open, so that a cancelled open closes without an event.
+    if opened
+        && !hopper
+        && let Some(vehicle) = entity.world.load().get_entity_by_id(entity.entity_id)
+    {
+        inventory
+            .viewers
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((Arc::downgrade(&entity.world.load_full()), entity.entity_id));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((player.entity_id(), vehicle));
     }
     opened
 }

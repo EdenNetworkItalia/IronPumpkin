@@ -393,9 +393,8 @@ fn try_place_powder_snow(
     if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
         return None;
     }
-    if !target_state.is_air() && !target_state.is_liquid() {
-        world.break_block(&target_pos, None, BlockFlags::NOTIFY_ALL);
-    }
+    // `BlockItem.place` overwrites a replaceable block with one `setBlock`: no break, no drops,
+    // and one snapshot for the place event.
     world.set_block_state(
         &target_pos,
         Block::POWDER_SNOW.default_state.id,

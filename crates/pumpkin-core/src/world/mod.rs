@@ -1216,31 +1216,42 @@ impl World {
         }
 
         for (pos, records) in groups {
-            let chunk = if records.is_empty() {
-                let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
-                    continue;
+            loop {
+                let chunk = if records.is_empty() {
+                    let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
+                        break;
+                    };
+                    chunk
+                } else {
+                    self.level.get_entity_chunk(pos).await
                 };
-                chunk
-            } else {
-                self.level.get_entity_chunk(pos).await
-            };
-            let mut data = chunk
-                .data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if unloading {
-                // An activation that fires its events now must not make the entities live.
-                chunk.activation.store(0, Ordering::Release);
-            }
-            let live = chunk.live.load(Relaxed);
-            if !live && records.is_empty() {
-                continue;
-            }
-            merge_entity_records(&mut data, live, records);
-            chunk.mark_dirty(true);
-            if unloading {
-                // The records are now authoritative, even while the chunk stays cached for I/O.
-                chunk.live.store(false, Ordering::Release);
+                #[cfg(test)]
+                tests::save_window(&chunk).await;
+                let mut data = chunk
+                    .data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // The cleanup evicts a chunk under this lock and nothing writes it after: get
+                // the chunk again, from the cache or from the disk it was written to.
+                if chunk.evicted.load(Relaxed) {
+                    continue;
+                }
+                if unloading {
+                    // An activation that fires its events now must not make the entities live.
+                    chunk.activation.store(0, Ordering::Release);
+                }
+                let live = chunk.live.load(Relaxed);
+                if !live && records.is_empty() {
+                    break;
+                }
+                merge_entity_records(&mut data, live, records);
+                chunk.mark_dirty(true);
+                if unloading {
+                    // The records are now authoritative, even while the chunk stays cached for
+                    // I/O.
+                    chunk.live.store(false, Ordering::Release);
+                }
+                break;
             }
         }
     }
@@ -10322,6 +10333,33 @@ mod tests {
         }
     }
 
+    type SavePause = (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    );
+
+    static SAVE_PAUSES: std::sync::Mutex<Vec<(usize, SavePause)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Runs the pause a test registered for `chunk`, between the save's get of the chunk and
+    /// its data lock.
+    pub(super) async fn save_window(chunk: &pumpkin_world::level::SyncEntityChunk) {
+        let key = std::sync::Arc::as_ptr(chunk) as usize;
+        let pause = {
+            let mut pauses = SAVE_PAUSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pauses
+                .iter()
+                .position(|(chunk, _)| *chunk == key)
+                .map(|index| pauses.swap_remove(index).1)
+        };
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+    }
+
     /// Caches an entity chunk at `pos` whose saved records, on disk too, hold one cow.
     async fn cached_chunk_with_saved_cow(
         world: &std::sync::Arc<super::World>,
@@ -10423,6 +10461,62 @@ mod tests {
         assert_eq!(chunk.data.lock().unwrap().len(), 1);
         assert!(world.entities.load().is_empty());
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// A save that gets a clean, dormant entity chunk and loses it to the cleanup before it
+    /// locks the chunk's data writes its records into the reloaded chunk, not the evicted one.
+    /// Vanilla `EntityStorage.storeEntities` writes the chunk's entities to the storage whether
+    /// the section is still cached or not.
+    #[tokio::test]
+    async fn entity_save_merges_into_the_reloaded_chunk_after_an_eviction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use crate::entity::{Entity, EntityBase, passive::cow::CowEntity};
+        use pumpkin_data::entity::EntityType;
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = cached_chunk_with_saved_cow(&world, pos).await;
+        let moved: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.0, 1.5),
+            &EntityType::COW,
+        ));
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        SAVE_PAUSES
+            .lock()
+            .unwrap()
+            .push((Arc::as_ptr(&chunk) as usize, (entered_tx, release_rx)));
+        let save = {
+            let world = world.clone();
+            tokio::spawn(async move {
+                world
+                    .save_entities_by_chunk(&[moved], std::iter::empty(), false)
+                    .await;
+            })
+        };
+        entered_rx.await?;
+
+        world.level.clean_entity_chunks([pos]);
+        while world.level.get_entity_chunk_sync(&pos).is_some() {
+            tokio::task::yield_now().await;
+        }
+        assert!(chunk.evicted.load(std::sync::atomic::Ordering::Relaxed));
+        release_tx.send(()).map_err(|()| "save gone")?;
+        save.await?;
+        world.level.shutdown().await;
+
+        let reopened = test_world(&folder);
+        let saved = reopened.level.get_entity_chunk(pos).await;
+        let records = saved.data.lock().unwrap().len();
+        reopened.level.shutdown().await;
+        assert_eq!(records, 2);
         Ok(())
     }
 
