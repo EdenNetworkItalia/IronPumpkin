@@ -38,6 +38,7 @@ use crate::{
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
     data_component_impl::{EquipmentSlot, EquipmentType, EquippableImpl},
+    dynamic::ContentIds,
     screen::WindowType,
     sound::Sound,
     statistic::StatisticCategory,
@@ -162,8 +163,8 @@ pub trait InventoryPlayer: Send + Sync {
     }
 
     /// The ids that the client of the player gets for custom content.
-    fn content_ids(&self) -> pumpkin_data::dynamic::ContentIds {
-        pumpkin_data::dynamic::ContentIds::Real
+    fn content_ids(&self) -> ContentIds {
+        ContentIds::Real
     }
 
     /// Gets the player's experience level.
@@ -598,9 +599,13 @@ pub trait ScreenHandler: Send + Sync {
     fn check_slot_updates(&mut self, slot: usize, stack: ItemStack) {
         let behaviour = self.get_behaviour_mut();
         if !behaviour.disable_sync {
+            let ids = behaviour
+                .sync_handler
+                .as_ref()
+                .map_or(ContentIds::Real, |sync_handler| sync_handler.content_ids());
             let prev_stack = &mut behaviour.previous_tracked_stacks[slot];
 
-            if !prev_stack.is_in_sync(&stack) {
+            if !prev_stack.is_in_sync(&stack, ids) {
                 prev_stack.set_received_stack(stack.clone());
                 let next_revision = behaviour.next_revision();
                 if let Some(sync_handler) = behaviour.sync_handler.as_ref() {
@@ -618,7 +623,14 @@ pub trait ScreenHandler: Send + Sync {
                 .cursor_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !behaviour.previous_cursor_stack.is_in_sync(&cursor_stack) {
+            let ids = behaviour
+                .sync_handler
+                .as_ref()
+                .map_or(ContentIds::Real, |sync_handler| sync_handler.content_ids());
+            if !behaviour
+                .previous_cursor_stack
+                .is_in_sync(&cursor_stack, ids)
+            {
                 behaviour
                     .previous_cursor_stack
                     .set_received_stack(cursor_stack.clone());

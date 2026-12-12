@@ -949,22 +949,17 @@ impl OptionalItemStackHash {
     }
 
     /// `HashedStack.matches`: the item, the count and `HashedPatchMap.matches` of the patch.
+    ///
+    /// A client hashes a stack in the form of its connection: a `Real` client with the custom
+    /// id and the mod components, a `Display` client with the display id and no mod components.
     #[must_use]
-    pub fn hash_equals(&self, other: &ItemStack) -> bool {
+    pub fn hash_equals(&self, other: &ItemStack, ids: ContentIds) -> bool {
         let Some(hash) = &self.0 else {
             return other.is_empty();
         };
-        if hash.count != other.item_count.into() {
-            return false;
-        }
-        // A `Real` client hashes the custom id and the mod components, any other client the
-        // display id and no mod components.
-        [ContentIds::Display, ContentIds::Real]
-            .into_iter()
-            .any(|ids| {
-                hash.item_id == other.item.to_java_network_id(ids).into()
-                    && hash.components.matches(other, ids)
-            })
+        hash.count == other.item_count.into()
+            && hash.item_id == other.item.to_java_network_id(ids).into()
+            && hash.components.matches(other, ids)
     }
 }
 
@@ -1107,11 +1102,20 @@ mod tests {
         // `PotDecorations.CODEC` with one side, an `ItemStackTemplate.CODEC` map with its id.
         let expected = map_hash("back", map_hash("id", string_hash("minecraft:brick"))) as i32;
         let pot = DataComponent::PotDecorations;
-        assert!(client_hash(&Item::DECORATED_POT, pot, expected).hash_equals(&stack));
-        assert!(!client_hash(&Item::DECORATED_POT, pot, expected ^ 1).hash_equals(&stack));
+        assert!(
+            client_hash(&Item::DECORATED_POT, pot, expected)
+                .hash_equals(&stack, ContentIds::Display)
+        );
+        assert!(
+            !client_hash(&Item::DECORATED_POT, pot, expected ^ 1)
+                .hash_equals(&stack, ContentIds::Display)
+        );
         // The same number of components with another type does not match.
         let other = DataComponent::Damage;
-        assert!(!client_hash(&Item::DECORATED_POT, other, expected).hash_equals(&stack));
+        assert!(
+            !client_hash(&Item::DECORATED_POT, other, expected)
+                .hash_equals(&stack, ContentIds::Display)
+        );
     }
 
     /// A creative slot stack in the 26.3 shape: a bundle that holds `levels` bundles inside
@@ -1540,7 +1544,7 @@ mod tests {
         // Item, count, no added hash, then `damage` removed twice.
         let bytes = [vec![1], var_ints(&[sword, 1, 0, 2, damage, damage])].concat();
         let hash = OptionalItemStackHash::read(&mut bytes.as_slice()).unwrap();
-        assert!(hash.hash_equals(&stack));
+        assert!(hash.hash_equals(&stack, ContentIds::Display));
     }
 
     /// The last added hash of a repeated component type is the one that counts.
@@ -1568,8 +1572,8 @@ mod tests {
             .concat()
         };
         let read = |bytes: Vec<u8>| OptionalItemStackHash::read(&mut bytes.as_slice()).unwrap();
-        assert!(read(bytes(hash ^ 1, hash)).hash_equals(&stack));
-        assert!(!read(bytes(hash, hash ^ 1)).hash_equals(&stack));
+        assert!(read(bytes(hash ^ 1, hash)).hash_equals(&stack, ContentIds::Display));
+        assert!(!read(bytes(hash, hash ^ 1)).hash_equals(&stack, ContentIds::Display));
     }
 
     /// A block predicate decodes with its ids in a list. `ExtraCodecs.compactListCodec` hashes
@@ -2034,7 +2038,7 @@ mod tests {
                 ],
                 Vec::new(),
             )
-            .hash_equals(&added_twice)
+            .hash_equals(&added_twice, ContentIds::Display)
         );
         assert!(
             hash_of(
@@ -2044,15 +2048,21 @@ mod tests {
                 ],
                 Vec::new(),
             )
-            .hash_equals(&added_twice)
+            .hash_equals(&added_twice, ContentIds::Display)
         );
 
         let removed_twice = stack_of(vec![
             (DataComponent::Damage, None),
             (DataComponent::Damage, None),
         ]);
-        assert!(!hash_of(Vec::new(), vec![damage_id, max_damage_id]).hash_equals(&removed_twice));
-        assert!(hash_of(Vec::new(), vec![damage_id, damage_id]).hash_equals(&removed_twice));
+        assert!(
+            !hash_of(Vec::new(), vec![damage_id, max_damage_id])
+                .hash_equals(&removed_twice, ContentIds::Display)
+        );
+        assert!(
+            hash_of(Vec::new(), vec![damage_id, damage_id])
+                .hash_equals(&removed_twice, ContentIds::Display)
+        );
     }
 
     #[test]
@@ -2076,7 +2086,7 @@ mod tests {
             },
         }));
 
-        assert!(!hash.hash_equals(&stack));
+        assert!(!hash.hash_equals(&stack, ContentIds::Display));
     }
 
     #[test]
@@ -2100,7 +2110,7 @@ mod tests {
         }));
 
         // The client decodes the patch into a map, so the 257 entries reach it as one.
-        assert!(hash.hash_equals(&stack));
+        assert!(hash.hash_equals(&stack, ContentIds::Display));
     }
 
     // The writer bounds the number of entries, not their distinctness.

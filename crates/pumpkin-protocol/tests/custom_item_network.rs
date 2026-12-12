@@ -206,7 +206,7 @@ fn vanilla_item_stack_bytes_are_unchanged() {
 }
 
 #[test]
-fn client_hash_of_display_item_matches_custom_stack() {
+fn client_hash_of_the_item_id_follows_the_connection_mode() {
     let ruby = ruby();
     let hash_of = |item_id: u16| {
         let bytes = [
@@ -220,12 +220,18 @@ fn client_hash_of_display_item_matches_custom_stack() {
         OptionalItemStackHash::read(&mut Cursor::new(bytes)).unwrap()
     };
     let custom = ItemStack::new(3, ruby);
-    assert!(hash_of(Item::DIAMOND.id).hash_equals(&custom));
-    // A `Real` client hashes the custom id.
-    assert!(hash_of(ruby.id).hash_equals(&custom));
-    assert!(!hash_of(Item::EMERALD.id).hash_equals(&custom));
-    assert!(hash_of(Item::DIAMOND.id).hash_equals(&ItemStack::new(3, &Item::DIAMOND)));
-    assert!(!hash_of(ruby.id).hash_equals(&ItemStack::new(3, &Item::DIAMOND)));
+    let diamond = ItemStack::new(3, &Item::DIAMOND);
+    // A `Display` client hashes the display id, a `Real` client the custom id.
+    assert!(hash_of(Item::DIAMOND.id).hash_equals(&custom, ContentIds::Display));
+    assert!(!hash_of(ruby.id).hash_equals(&custom, ContentIds::Display));
+    assert!(hash_of(ruby.id).hash_equals(&custom, ContentIds::Real));
+    assert!(!hash_of(Item::DIAMOND.id).hash_equals(&custom, ContentIds::Real));
+    assert!(!hash_of(Item::EMERALD.id).hash_equals(&custom, ContentIds::Display));
+    assert!(!hash_of(Item::EMERALD.id).hash_equals(&custom, ContentIds::Real));
+    for ids in [ContentIds::Display, ContentIds::Real] {
+        assert!(hash_of(Item::DIAMOND.id).hash_equals(&diamond, ids));
+        assert!(!hash_of(ruby.id).hash_equals(&diamond, ids));
+    }
 }
 
 /// A diamond stack with the `test:charge` mod component set to the int 7.
@@ -263,10 +269,14 @@ fn client_hash_of_mod_component_matches_like_custom_data() {
         OptionalItemStackHash::read(&mut Cursor::new(bytes)).unwrap()
     };
     // A `Real` client hashes the mod component.
-    assert!(hash_of(&[(charge, int_seven_hash())]).hash_equals(&stack));
-    assert!(!hash_of(&[(charge, int_seven_hash() ^ 1)]).hash_equals(&stack));
+    let real = ContentIds::Real;
+    assert!(hash_of(&[(charge, int_seven_hash())]).hash_equals(&stack, real));
+    assert!(!hash_of(&[(charge, int_seven_hash() ^ 1)]).hash_equals(&stack, real));
+    assert!(!hash_of(&[]).hash_equals(&stack, real));
     // A `Display` client never gets the mod component.
-    assert!(hash_of(&[]).hash_equals(&stack));
+    let display = ContentIds::Display;
+    assert!(hash_of(&[]).hash_equals(&stack, display));
+    assert!(!hash_of(&[(charge, int_seven_hash())]).hash_equals(&stack, display));
 }
 
 #[test]
