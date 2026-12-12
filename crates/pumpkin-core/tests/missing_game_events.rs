@@ -1211,6 +1211,76 @@ fn a_chest_vehicle_removed_with_its_screen_open_emits_container_close_where_it_s
     }
 }
 
+/// The server closes the screen of a chest vehicle that is removed or out of reach on the next
+/// player tick, and `container_close` comes then, not when the client closes the screen
+/// (`ServerPlayer.doTick` -> `AbstractContainerMenu.stillValid` ->
+/// `ContainerEntity.isChestVehicleStillValid`: not removed, within the entity interaction range
+/// plus 4 blocks of the bounding box).
+#[test]
+fn a_chest_vehicle_screen_closes_on_the_next_player_tick_when_the_vehicle_is_gone_or_far() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("VehicleScreenTicker");
+    let player_id = player.living_entity.entity.entity_id;
+    let screen_open = || {
+        player
+            .current_screen_handler
+            .lock()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .window_type()
+            .is_some()
+    };
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let name = entity_type.resource_name;
+        let x = 36_500.0 + 10.0 * index as f64;
+        let player_at = |z: f64| {
+            player
+                .living_entity
+                .entity
+                .set_pos(Vector3::new(x, 100.0, z));
+        };
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        let seen = watch(x);
+
+        // In reach: the tick keeps the screen.
+        player_at(2.0);
+        assert!(open_chest_vehicle(&vehicle, &player), "{name}");
+        taken(&seen);
+        player.tick(support::server());
+        assert!(screen_open(), "{name}: in reach");
+        assert!(taken(&seen).is_empty(), "{name}: in reach");
+
+        // Out of reach: the tick closes it and the vehicle emits the close.
+        player_at(30.0);
+        player.tick(support::server());
+        assert!(!screen_open(), "{name}: far");
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}: far"
+        );
+
+        // Removed: the same, at the place where the vehicle stood.
+        player_at(2.0);
+        assert!(open_chest_vehicle(&vehicle, &player), "{name}");
+        taken(&seen);
+        vehicle.get_entity().remove();
+        player.tick(support::server());
+        assert!(!screen_open(), "{name}: removed");
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}: removed"
+        );
+    }
+}
+
 /// `EnderDragon.tickDeath` removes the dragon and then emits `entity_die` on the tick where
 /// `dragonDeathTime` reaches 200. The event has the dragon as its cause and no earlier tick emits it.
 #[test]
