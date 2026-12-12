@@ -361,9 +361,14 @@ mod tests {
             };
             if finite {
                 let read = parse_snbt(&text);
+                // The reader loads `-0.0` as `0.0`, as `TagParser` does.
                 let same_bits = match (&read, &tag) {
-                    (Some(NbtTag::Float(a)), NbtTag::Float(b)) => a.to_bits() == b.to_bits(),
-                    (Some(NbtTag::Double(a)), NbtTag::Double(b)) => a.to_bits() == b.to_bits(),
+                    (Some(NbtTag::Float(a)), NbtTag::Float(b)) => {
+                        a.to_bits() == (b + 0.0).to_bits()
+                    }
+                    (Some(NbtTag::Double(a)), NbtTag::Double(b)) => {
+                        a.to_bits() == (b + 0.0).to_bits()
+                    }
                     _ => false,
                 };
                 assert!(same_bits, "{line} read back as {read:?}");
@@ -466,6 +471,13 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(parse_snbt(text), Some(expected), "{text}");
         }
+        // `TagParser` reads `{d:-0.0d,e:-0.0f}` as `{d:0.0d,e:0.0f}`. `NbtTag` equality does not
+        // tell the zeros apart, so the bits are compared.
+        let Some(NbtTag::Compound(zeros)) = parse_snbt("{d:-0.0d,e:-0.0f}") else {
+            panic!("not a compound");
+        };
+        assert!(matches!(zeros.get("d"), Some(NbtTag::Double(d)) if d.to_bits() == 0));
+        assert!(matches!(zeros.get("e"), Some(NbtTag::Float(e)) if e.to_bits() == 0));
     }
 
     /// Each text is one that vanilla `TagParser.parseFully` rejects.

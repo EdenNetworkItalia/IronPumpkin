@@ -396,13 +396,14 @@ impl NbtTag {
                 let long = reader.get_i64()?;
                 Ok(Self::Long(long))
             }
+            // `FloatTag.valueOf` and `DoubleTag.valueOf` load a signed zero as `0.0`.
             FLOAT_ID => {
                 let float = reader.get_f32()?;
-                Ok(Self::Float(float))
+                Ok(Self::Float(if float == 0.0 { 0.0 } else { float }))
             }
             DOUBLE_ID => {
                 let double = reader.get_f64()?;
-                Ok(Self::Double(double))
+                Ok(Self::Double(if double == 0.0 { 0.0 } else { double }))
             }
             BYTE_ARRAY_ID => {
                 let len = reader.get_i32()?;

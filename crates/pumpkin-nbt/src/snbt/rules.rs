@@ -370,7 +370,8 @@ impl SnbtParser<'_> {
             None | Some(TypeSuffix::Double) => match buffer.parse::<f64>() {
                 Err(_) => self.store_dynamic_error(&NUMBER_PARSE_FAILURE, "Invalid float literal"),
                 Ok(value) if value.is_finite() => {
-                    return Some(NbtTag::Double(value));
+                    // `NbtOps.createDouble` makes a `DoubleTag.valueOf`, which is `0.0` for `-0.0`.
+                    return Some(NbtTag::Double(if value == 0.0 { 0.0 } else { value }));
                 }
                 Ok(_) => self.store_simple_error(&INFINITY_NOT_ALLOWED),
             },
@@ -379,7 +380,8 @@ impl SnbtParser<'_> {
                     self.store_dynamic_error(&NUMBER_PARSE_FAILURE, "Invalid float literal");
                 }
                 Ok(value) if value.is_finite() => {
-                    return Some(NbtTag::Float(value));
+                    // `NbtOps.createFloat` makes a `FloatTag.valueOf`, which is `0.0` for `-0.0`.
+                    return Some(NbtTag::Float(if value == 0.0 { 0.0 } else { value }));
                 }
                 Ok(_) => self.store_simple_error(&INFINITY_NOT_ALLOWED),
             },
