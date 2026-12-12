@@ -1631,6 +1631,9 @@ pub enum LeashTick {
     CloseRange(Arc<dyn EntityBase>),
 }
 
+/// A saved `CustomName` that does not decode, with the name its load set.
+type KeptCustomName = Box<(Arc<Option<TextComponent>>, NbtTag)>;
+
 /// Represents a non-living Entity (e.g. Item, Egg, Snowball...)
 #[repr(C)]
 pub struct Entity {
@@ -1755,7 +1758,7 @@ pub struct Entity {
     pub custom_name: ArcSwap<Option<TextComponent>>,
     /// A saved `CustomName` that does not decode, with the name its load set: the tag is written
     /// back while the entity keeps that name.
-    kept_custom_name: std::sync::Mutex<Option<Box<(Arc<Option<TextComponent>>, NbtTag)>>>,
+    kept_custom_name: std::sync::Mutex<Option<KeptCustomName>>,
     /// Indicates whether the entity's custom name is visible
     pub custom_name_visible: AtomicBool,
     pub blocks_building: bool,
@@ -6998,28 +7001,8 @@ impl Entity {
         nbt.put_bool("OnGround", self.on_ground.load(Relaxed));
         nbt.put_bool("Invulnerable", self.invulnerable.load(Relaxed));
         nbt.put_int("PortalCooldown", self.portal_cooldown.load(Relaxed) as i32);
-        let custom_name = self.custom_name.load_full();
-        let kept_custom_name = self
-            .kept_custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .filter(|kept| Arc::ptr_eq(&kept.0, &custom_name))
-            .map(|kept| kept.1.clone());
-        if let Some(tag) = kept_custom_name {
-            nbt.put("CustomName", tag);
-        } else if let Some(custom_name) = &*custom_name {
-            let mut tag = custom_name
-                .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3);
-            // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
-            if let NbtTag::String(text) = &tag
-                && text.starts_with('{')
-            {
-                let mut literal = NbtCompound::new();
-                literal.put_string("text", text.to_string());
-                tag = NbtTag::Compound(literal);
-            }
-            nbt.put("CustomName", tag);
+        if let Some(custom_name) = self.saved_custom_name() {
+            nbt.put("CustomName", custom_name);
         }
         if self.custom_name_visible.load(Relaxed) {
             nbt.put_bool("CustomNameVisible", true);
@@ -7113,6 +7096,34 @@ impl Entity {
                 self.last_sent_head_yaw.store(yaw_byte, Relaxed);
             }
         }
+    }
+
+    /// The `CustomName` tag to save: the kept tag while the entity keeps the name its load set.
+    fn saved_custom_name(&self) -> Option<NbtTag> {
+        let custom_name = self.custom_name.load_full();
+        let kept = self
+            .kept_custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|kept| Arc::ptr_eq(&kept.0, &custom_name))
+            .map(|kept| kept.1.clone());
+        if kept.is_some() {
+            return kept;
+        }
+        let mut tag = custom_name
+            .as_ref()
+            .as_ref()?
+            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3);
+        // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
+        if let NbtTag::String(text) = &tag
+            && text.starts_with('{')
+        {
+            let mut literal = NbtCompound::new();
+            literal.put_string("text", text.to_string());
+            tag = NbtTag::Compound(literal);
+        }
+        Some(tag)
     }
 
     pub fn read_nbt_non_mut(&self, nbt: &NbtCompound) {

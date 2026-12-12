@@ -38,10 +38,8 @@ fn saved_line(sign: &NbtCompound, side: &str, line: usize) -> NbtTag {
 }
 
 fn plain_text(message: &str) -> String {
-    serde_json::from_str::<TextComponent>(message).map_or_else(
-        |error| format!("<{error}>"),
-        |component| component.get_text(),
-    )
+    serde_json::from_str::<TextComponent>(message)
+        .map_or_else(|error| format!("<{error}>"), TextComponent::get_text)
 }
 
 /// A sign that vanilla 26.3 saved with a deep line, loaded and saved. Vanilla reads text up to

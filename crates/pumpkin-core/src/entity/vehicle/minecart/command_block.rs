@@ -42,11 +42,11 @@ pub struct CommandBlockMinecart {
     track_output: AtomicBool,
     last_output: StdMutex<Option<TextComponent>>,
     /// A saved `LastOutput` that does not decode, written back while the output stays.
-    kept_last_output: StdMutex<Option<NbtTag>>,
+    kept_last_output: StdMutex<Option<Box<NbtTag>>>,
     command: StdMutex<String>,
     custom_name: StdMutex<Option<TextComponent>>,
     /// A saved `CustomName` that does not decode, written back in its place.
-    kept_custom_name: StdMutex<Option<NbtTag>>,
+    kept_custom_name: StdMutex<Option<Box<NbtTag>>>,
 }
 
 impl CommandBlockMinecart {
@@ -241,10 +241,12 @@ impl CommandBlockMinecart {
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_string("Command", self.get_command());
         nbt.put_int("SuccessCount", self.get_success_count());
-        let saved = |text: &StdMutex<Option<TextComponent>>, kept: &StdMutex<Option<NbtTag>>| {
+        let saved = |text: &StdMutex<Option<TextComponent>>,
+                     kept: &StdMutex<Option<Box<NbtTag>>>| {
             kept.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
+                .as_deref()
+                .cloned()
                 .or_else(|| {
                     text.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -288,7 +290,8 @@ impl CommandBlockMinecart {
         *self
             .kept_custom_name
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept_custom_name.flatten();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            kept_custom_name.flatten().map(Box::new);
 
         let track_output = nbt.get_bool("TrackOutput").unwrap_or(true);
         self.track_output.store(track_output, Ordering::Relaxed);
@@ -303,7 +306,8 @@ impl CommandBlockMinecart {
         *self
             .kept_last_output
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept_last_output.flatten();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            kept_last_output.flatten().map(Box::new);
 
         let update_last = nbt.get_bool("UpdateLastExecution").unwrap_or(true);
         self.update_last_execution

@@ -85,32 +85,27 @@ fn component_to_json(component: &TextComponent) -> Box<str> {
 /// String tags are literal text unless the sign allows op features, where they may be
 /// component JSON written by an older Pumpkin version.
 fn nbt_message_to_json(tag: &NbtTag, allow_op_features: bool) -> (Box<str>, Option<KeptMessage>) {
-    match tag {
-        NbtTag::String(value) => {
-            if allow_op_features && let Ok(component) = serde_json::from_str::<TextComponent>(value)
-            {
-                return (component_to_json(&component), None);
-            }
-            (
-                component_to_json(&TextComponent::text(value.to_string())),
-                None,
-            )
+    if let NbtTag::String(value) = tag {
+        if allow_op_features && let Ok(component) = serde_json::from_str::<TextComponent>(value) {
+            return (component_to_json(&component), None);
         }
-        _ => {
-            if let Some(component) = TextComponent::try_from_nbt(tag) {
-                let json = component_to_json(&component);
-                if serde_json::from_str::<TextComponent>(&json).is_ok() {
-                    return (json, None);
-                }
-            }
-            let json = component_to_json(&TextComponent::empty());
-            let kept = KeptMessage {
-                tag: tag.clone(),
-                json: json.clone(),
-            };
-            (json, Some(kept))
+        return (
+            component_to_json(&TextComponent::text(value.to_string())),
+            None,
+        );
+    }
+    if let Some(component) = TextComponent::try_from_nbt(tag) {
+        let json = component_to_json(&component);
+        if serde_json::from_str::<TextComponent>(&json).is_ok() {
+            return (json, None);
         }
     }
+    let json = component_to_json(&TextComponent::empty());
+    let kept = KeptMessage {
+        tag: tag.clone(),
+        json: json.clone(),
+    };
+    (json, Some(kept))
 }
 
 /// The saved tag of each line: the kept tag while the line holds the text its load gave it.
