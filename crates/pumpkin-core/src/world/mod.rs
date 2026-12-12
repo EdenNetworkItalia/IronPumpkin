@@ -1633,7 +1633,7 @@ impl World {
         }
         self.level_info.store(Arc::new(new_info));
         if let Some(server) = self.server.upgrade() {
-            crate::plugin::level_events::game_rule_changed(&server, rule, || {
+            crate::plugin::level_events::game_rule_changed(&server, rule, Some(self), || {
                 self.get_game_rule(rule)
             });
             if *rule == GameRule::SpectatorsGenerateChunks {
@@ -8624,6 +8624,11 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(block_pos)
             .cloned()
+    }
+
+    /// This world as the server lists it.
+    pub(crate) fn shared(&self) -> Option<Arc<Self>> {
+        self.weak_self().and_then(|weak| weak.upgrade())
     }
 
     fn weak_self(&self) -> Option<Weak<Self>> {

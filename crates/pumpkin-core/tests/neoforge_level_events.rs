@@ -32,6 +32,7 @@ use pumpkin_core::{
         item::ItemEntity,
         mob::enderman::EndermanEntity,
         player::Player,
+        r#type::from_type,
     },
     item::{
         ItemBehaviour,
@@ -59,6 +60,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Property,
+    attributes::Attributes,
     biome::Spawner,
     block_properties::{
         CactusLikeProperties, CampfireLikeProperties, DispenserLikeProperties, Facing,
@@ -1457,7 +1459,8 @@ fn rule_value(value: &GameRuleValue<i64, bool>) -> String {
 }
 
 /// `GameRuleChangedEvent` fires after `World::set_game_rule` and after the `/gamerule` command,
-/// with the new value.
+/// with the new value. The rule of one world carries that world, and the rule of the server
+/// (the command) carries none.
 #[test]
 fn one_event_per_fire_site_game_rule_changed_event() {
     let _serial = support::serial();
@@ -1465,7 +1468,17 @@ fn one_event_per_fire_site_game_rule_changed_event() {
     let seen_by_handler = seen.clone();
     on::<GameRuleChangedEvent, _>(move |event| {
         if event.rule == GameRule::KeepInventory {
-            push(&seen_by_handler, rule_value(&event.value));
+            push(
+                &seen_by_handler,
+                format!(
+                    "{} {}",
+                    rule_value(&event.value),
+                    event
+                        .world
+                        .as_ref()
+                        .map_or("server", |world| world.dimension.minecraft_name)
+                ),
+            );
         }
     });
 
@@ -1477,7 +1490,13 @@ fn one_event_per_fire_site_game_rule_changed_event() {
         &format!("gamerule {} false", GameRule::KeepInventory),
     );
 
-    assert_eq!(entries(&seen), ["true", "false"]);
+    assert_eq!(
+        entries(&seen),
+        [
+            format!("true {}", support::world().dimension.minecraft_name),
+            "false server".to_owned()
+        ]
+    );
 }
 
 fn center(pos: BlockPos) -> Vector3<f64> {
@@ -1703,6 +1722,59 @@ fn change_a_settable_field_explosion_knockback_event() {
     // explosion stays far below 7.
     let velocity = item.get_entity().velocity.load();
     assert!(velocity.y >= 7.0 && velocity.x < 1.0, "{velocity:?}");
+}
+
+/// The knockback that `ExplosionKnockbackEvent` carries includes the factor
+/// `1 - EXPLOSION_KNOCKBACK_RESISTANCE` of the pushed entity, as `ServerExplosion.hurtEntities`
+/// computes `knockbackPower` before `EventHooks.getExplosionKnockback`.
+#[test]
+fn the_knockback_of_an_explosion_event_includes_the_explosion_knockback_resistance() {
+    let _serial = support::serial();
+    let pos = spot(134);
+    dirt_at(pos);
+    let world = support::world();
+    // Two pigs the same distance from the center, on both sides of it.
+    let at = |dx: f64| center(pos.up()) + Vector3::new(dx, -0.5, 0.0);
+    let plain = from_type(&EntityType::PIG, at(1.5), &world, uuid::Uuid::new_v4());
+    let resistant = from_type(&EntityType::PIG, at(-1.5), &world, uuid::Uuid::new_v4());
+    resistant
+        .get_living_entity()
+        .unwrap()
+        .set_attribute_base(&Attributes::EXPLOSION_KNOCKBACK_RESISTANCE, 0.75);
+    assert!(world.spawn_entity(plain.clone()));
+    assert!(world.spawn_entity(resistant.clone()));
+    let (plain_id, resistant_id) = (
+        plain.get_entity().entity_id,
+        resistant.get_entity().entity_id,
+    );
+    let pushes = Arc::new(Mutex::new(Vec::new()));
+    let pushed_by_handler = pushes.clone();
+    on::<ExplosionKnockbackEvent, _>(move |event| {
+        let id = event.entity.get_entity().entity_id;
+        if id == plain_id || id == resistant_id {
+            pushed_by_handler
+                .lock()
+                .unwrap()
+                .push((id, event.knockback.x.abs()));
+        }
+    });
+
+    explode(pos.up());
+
+    let pushes = pushes.lock().unwrap().clone();
+    let push_of = |wanted| {
+        pushes
+            .iter()
+            .find(|(id, _)| *id == wanted)
+            .map(|(_, push)| *push)
+            .unwrap()
+    };
+    let (plain, resistant) = (push_of(plain_id), push_of(resistant_id));
+    assert!(plain > 0.0, "{pushes:?}");
+    assert!(
+        (resistant - plain * 0.25).abs() < plain * 0.01,
+        "{pushes:?}"
+    );
 }
 
 /// `ChunkWatchEvent.UnWatch` (`ChunkWatchEventUnWatch`) fires for each chunk that leaves the

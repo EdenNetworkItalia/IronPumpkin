@@ -261,15 +261,19 @@ fn a_plugin_receives_the_rule_and_value_of_a_game_rule_change() {
 
     fire(
         &manager,
-        GameRuleChangedEvent::new(GameRule::KeepInventory, GameRuleValue::Bool(true)),
+        GameRuleChangedEvent::new(GameRule::KeepInventory, GameRuleValue::Bool(true), None),
     );
     fire(
         &manager,
-        GameRuleChangedEvent::new(GameRule::RandomTickSpeed, GameRuleValue::Int(7)),
+        GameRuleChangedEvent::new(GameRule::RandomTickSpeed, GameRuleValue::Int(7), None),
     );
     fire(
         &manager,
-        GameRuleChangedEvent::new(GameRule::WaterSourceConversion, GameRuleValue::Bool(false)),
+        GameRuleChangedEvent::new(
+            GameRule::WaterSourceConversion,
+            GameRuleValue::Bool(false),
+            None,
+        ),
     );
 
     assert_eq!(
