@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -17,6 +17,9 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, EntityBase, player::Player};
 use crate::world::game_event::GameEventContext;
+
+/// The `buffer` of `ContainerEntity.isChestVehicleStillValid`.
+const CHEST_VEHICLE_RANGE_BUFFER: f64 = 4.0;
 
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
@@ -229,7 +232,21 @@ impl Clearable for MinecartInventory {
     }
 }
 
+/// Vanilla `ContainerEntity.isChestVehicleStillValid`: the vehicle exists and the bounding box is
+/// within the entity interaction range plus 4 blocks of the eyes. A block container uses the
+/// block interaction range instead (`Container.stillValidBlockEntity`).
+fn chest_vehicle_still_valid(vehicle: &Weak<dyn EntityBase>, player: &dyn InventoryPlayer) -> bool {
+    let Some(player) = player.as_any().downcast_ref::<Player>() else {
+        return false;
+    };
+    vehicle.upgrade().is_some_and(|vehicle| {
+        !vehicle.get_entity().is_removed()
+            && player.can_interact_with_entity(vehicle.as_ref(), CHEST_VEHICLE_RANGE_BUFFER)
+    })
+}
+
 struct MinecartScreenFactory {
+    vehicle: Option<Weak<dyn EntityBase>>,
     inventory: Arc<MinecartInventory>,
     title: TextComponent,
     hopper: bool,
@@ -246,11 +263,16 @@ impl ScreenHandlerFactory for MinecartScreenFactory {
             return None;
         }
         let inventory: Arc<dyn Inventory> = self.inventory.clone();
-        let handler = if self.hopper {
+        let mut handler = if self.hopper {
             create_hopper(sync_id, player_inventory, inventory, player)
         } else {
             create_generic_9x3(sync_id, player_inventory, inventory, player)
         };
+        if let Some(vehicle) = self.vehicle.clone() {
+            handler.validity_check = Some(Box::new(move |player| {
+                chest_vehicle_still_valid(&vehicle, player)
+            }));
+        }
         Some(Arc::new(Mutex::new(handler)) as SharedScreenHandler)
     }
 
@@ -284,9 +306,11 @@ pub fn open(
         });
     }
 
+    let vehicle = entity.world.load().get_entity_by_id(entity.entity_id);
     let opened = player
         .open_handled_screen(
             &MinecartScreenFactory {
+                vehicle: vehicle.as_ref().map(Arc::downgrade),
                 inventory: inventory.clone(),
                 title: entity.custom_name.load().as_ref().clone().unwrap_or(title),
                 hopper,
@@ -297,7 +321,7 @@ pub fn open(
     // Registered once the screen is open, so that a cancelled open closes without an event.
     if opened
         && !hopper
-        && let Some(vehicle) = entity.world.load().get_entity_by_id(entity.entity_id)
+        && let Some(vehicle) = vehicle
     {
         inventory
             .viewers
