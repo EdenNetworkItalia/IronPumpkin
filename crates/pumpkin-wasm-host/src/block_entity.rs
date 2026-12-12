@@ -443,8 +443,8 @@ impl HostSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.front_text.set_color(new_text.get_color());
-        (*sign.front_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.front_text
+            .replace_messages(new_text.get_messages(false));
         Ok(())
     }
 
@@ -464,8 +464,8 @@ impl HostSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.back_text.set_color(new_text.get_color());
-        (*sign.back_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.back_text
+            .replace_messages(new_text.get_messages(false));
         Ok(())
     }
 
@@ -669,8 +669,8 @@ impl HostHangingSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.front_text.set_color(new_text.get_color());
-        (*sign.front_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.front_text
+            .replace_messages(new_text.get_messages(false));
         Ok(())
     }
 
@@ -693,8 +693,8 @@ impl HostHangingSignBlockEntity for PluginHostState {
             Ordering::Relaxed,
         );
         sign.back_text.set_color(new_text.get_color());
-        (*sign.back_text.messages.lock_ignore_poison())
-            .clone_from(&new_text.messages.lock_ignore_poison());
+        sign.back_text
+            .replace_messages(new_text.get_messages(false));
         Ok(())
     }
 

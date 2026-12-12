@@ -1748,6 +1748,9 @@ pub struct Entity {
     pub portal_manager: std::sync::Mutex<Option<PortalProcessor>>,
     /// Custom name for the entity
     pub custom_name: ArcSwap<Option<TextComponent>>,
+    /// A saved `CustomName` that does not decode, with the name its load set: the tag is written
+    /// back while the entity keeps that name.
+    kept_custom_name: std::sync::Mutex<Option<Box<(Arc<Option<TextComponent>>, NbtTag)>>>,
     /// Indicates whether the entity's custom name is visible
     pub custom_name_visible: AtomicBool,
     pub blocks_building: bool,
@@ -2042,6 +2045,7 @@ impl Entity {
             portal_cooldown: AtomicU32::new(0),
             portal_manager: std::sync::Mutex::new(None),
             custom_name: ArcSwap::new(Arc::new(None)),
+            kept_custom_name: std::sync::Mutex::new(None),
             custom_name_visible: AtomicBool::new(false),
             blocks_building: false,
             silent: AtomicBool::new(false),
@@ -6989,7 +6993,17 @@ impl Entity {
         nbt.put_bool("OnGround", self.on_ground.load(Relaxed));
         nbt.put_bool("Invulnerable", self.invulnerable.load(Relaxed));
         nbt.put_int("PortalCooldown", self.portal_cooldown.load(Relaxed) as i32);
-        if let Some(custom_name) = &**self.custom_name.load() {
+        let custom_name = self.custom_name.load_full();
+        let kept_custom_name = self
+            .kept_custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|kept| Arc::ptr_eq(&kept.0, &custom_name))
+            .map(|kept| kept.1.clone());
+        if let Some(tag) = kept_custom_name {
+            nbt.put("CustomName", tag);
+        } else if let Some(custom_name) = &*custom_name {
             let mut tag = custom_name
                 .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3);
             // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
@@ -7130,15 +7144,25 @@ impl Entity {
             // apart by version); the writer never emits a literal starting with '{'.
             let component = match name {
                 NbtTag::String(json) if json.starts_with('{') => {
-                    pumpkin_util::serde_json::from_str(json)
-                        .unwrap_or_else(|_| TextComponent::from_nbt(name))
+                    pumpkin_util::serde_json::from_str(json).ok()
                 }
-                _ => TextComponent::from_nbt(name),
-            };
+                _ => None,
+            }
+            .or_else(|| TextComponent::try_from_nbt(name));
+            let kept = component.is_none();
             // set_custom_name also updates the synced tracked data
-            self.set_custom_name(component);
+            self.set_custom_name(component.unwrap_or_else(TextComponent::empty));
+            *self
+                .kept_custom_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                kept.then(|| Box::new((self.custom_name.load_full(), name.clone())));
         } else {
             self.clear_custom_name();
+            *self
+                .kept_custom_name
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
         let custom_name_visible = nbt.get_bool("CustomNameVisible").unwrap_or(false);
         if self.custom_name_visible.load(Relaxed) != custom_name_visible {
@@ -7862,3 +7886,7 @@ mod cross_dimension_teleport_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "entity_ironpumpkin_tests.rs"]
+mod ironpumpkin_tests;

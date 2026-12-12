@@ -1436,10 +1436,28 @@ impl TextComponent {
     /// Parses a text component from its NBT representation
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Self {
+        Self::try_from_nbt(tag).unwrap_or_else(Self::empty)
+    }
+
+    /// Parses a text component from its NBT representation, or `None` when the tag is malformed
+    /// or nested deeper than the text bounds.
+    #[must_use]
+    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
         if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
-            return Self::empty();
+            return None;
         }
-        Self::deserialize(nbt_de::TagDeserializer(tag)).unwrap_or_else(|_| Self::empty())
+        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
+    }
+
+    /// Reads a saved text component. A tag that does not decode reads as empty text and comes
+    /// back with it, for the holder to write back unchanged until the text changes: vanilla reads
+    /// text up to the NBT depth limit, deeper than the server's text bounds.
+    #[must_use]
+    pub fn from_saved_nbt(
+        tag: &pumpkin_nbt::tag::NbtTag,
+    ) -> (Self, Option<pumpkin_nbt::tag::NbtTag>) {
+        Self::try_from_nbt(tag)
+            .map_or_else(|| (Self::empty(), Some(tag.clone())), |text| (text, None))
     }
 
     /// Creates a new text component with plain text content.

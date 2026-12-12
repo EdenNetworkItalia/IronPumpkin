@@ -36,7 +36,21 @@ pub struct SignText {
     color: AtomicI8,
     pub messages: Arc<Mutex<[Box<str>; 4]>>,
     pub filtered_messages: Arc<Mutex<[Box<str>; 4]>>,
+    kept: Arc<Mutex<KeptMessages>>,
 }
+
+/// A saved line that the server cannot hold as JSON: malformed, nested deeper than the text
+/// bounds, or deeper than the 128 levels that `serde_json` reads. The line holds empty text, and
+/// its tag is written back unchanged while the line keeps that text, so a vanilla server, which
+/// reads up to the NBT depth limit, still shows it.
+#[derive(Clone)]
+struct KeptMessage {
+    tag: NbtTag,
+    json: Box<str>,
+}
+
+/// The kept lines of `messages` and of `filtered_messages`.
+type KeptMessages = [[Option<KeptMessage>; SignText::LINES]; 2];
 
 impl Clone for SignText {
     fn clone(&self) -> Self {
@@ -45,6 +59,7 @@ impl Clone for SignText {
             color: AtomicI8::new(self.color.load(Ordering::Relaxed)),
             messages: self.messages.clone(),
             filtered_messages: self.filtered_messages.clone(),
+            kept: self.kept.clone(),
         }
     }
 }
@@ -56,6 +71,7 @@ impl Default for SignText {
             color: AtomicI8::new(DyeColor::Black as i8),
             messages: Arc::new(Mutex::new(Self::empty_messages())),
             filtered_messages: Arc::new(Mutex::new(Self::empty_messages())),
+            kept: Arc::default(),
         }
     }
 }
@@ -64,21 +80,49 @@ fn component_to_json(component: &TextComponent) -> Box<str> {
     Box::from(component.to_json_for_version(&CURRENT_MC_VERSION))
 }
 
-/// Converts a stored NBT message to JSON.
+/// Converts a stored NBT message to JSON, and keeps the tag of a message that JSON cannot hold.
 ///
 /// String tags are literal text unless the sign allows op features, where they may be
 /// component JSON written by an older Pumpkin version.
-fn nbt_message_to_json(tag: &NbtTag, allow_op_features: bool) -> Box<str> {
+fn nbt_message_to_json(tag: &NbtTag, allow_op_features: bool) -> (Box<str>, Option<KeptMessage>) {
     match tag {
         NbtTag::String(value) => {
             if allow_op_features && let Ok(component) = serde_json::from_str::<TextComponent>(value)
             {
-                return component_to_json(&component);
+                return (component_to_json(&component), None);
             }
-            component_to_json(&TextComponent::text(value.to_string()))
+            (
+                component_to_json(&TextComponent::text(value.to_string())),
+                None,
+            )
         }
-        _ => component_to_json(&TextComponent::from_nbt(tag)),
+        _ => {
+            if let Some(component) = TextComponent::try_from_nbt(tag) {
+                let json = component_to_json(&component);
+                if serde_json::from_str::<TextComponent>(&json).is_ok() {
+                    return (json, None);
+                }
+            }
+            let json = component_to_json(&TextComponent::empty());
+            let kept = KeptMessage {
+                tag: tag.clone(),
+                json: json.clone(),
+            };
+            (json, Some(kept))
+        }
     }
+}
+
+/// The saved tag of each line: the kept tag while the line holds the text its load gave it.
+fn saved_lines(lines: &[Box<str>; 4], kept: &[Option<KeptMessage>; 4]) -> Vec<NbtTag> {
+    lines
+        .iter()
+        .zip(kept)
+        .map(|(line, kept)| match kept {
+            Some(kept) if kept.json == *line => kept.tag.clone(),
+            _ => json_message_to_nbt(line),
+        })
+        .collect()
 }
 
 /// Converts a stored JSON message to NBT, writing parsed components as compounds.
@@ -122,28 +166,17 @@ impl From<SignText> for NbtTag {
         );
         nbt.put_string("color", value.get_color().name().to_string());
 
-        let messages = value
-            .messages
+        let [kept_messages, kept_filtered] = value
+            .kept
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        nbt.put_list(
-            "messages",
-            messages.iter().map(|s| json_message_to_nbt(s)).collect(),
-        );
-
-        let filtered_messages = value
-            .filtered_messages
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *filtered_messages != *messages {
-            nbt.put_list(
-                "filtered_messages",
-                filtered_messages
-                    .iter()
-                    .map(|s| json_message_to_nbt(s))
-                    .collect(),
-            );
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let messages = saved_lines(&value.get_messages(false), &kept_messages);
+        let filtered_messages = saved_lines(&value.get_messages(true), &kept_filtered);
+        if filtered_messages != messages {
+            nbt.put_list("filtered_messages", filtered_messages);
         }
+        nbt.put_list("messages", messages);
 
         Self::Compound(nbt)
     }
@@ -163,48 +196,34 @@ impl SignText {
         };
         let has_glowing_text = nbt.get_bool("has_glowing_text").unwrap_or(false);
         let color = nbt.get_string("color").unwrap_or("black");
-        let messages: Vec<Box<str>> = nbt.get_list("messages").map_or_else(Vec::new, |list| {
-            list.iter()
-                .map(|tag| nbt_message_to_json(tag, allow_op_features))
-                .collect()
-        });
-        let get_message =
-            |i: usize| -> Box<str> { messages.get(i).cloned().unwrap_or_else(|| Box::from("")) };
-
-        let parsed_messages = [
-            get_message(0),
-            get_message(1),
-            get_message(2),
-            get_message(3),
-        ];
-
-        let filtered_messages: Option<Vec<Box<str>>> =
-            nbt.get_list("filtered_messages").map(|list| {
-                list.iter()
-                    .map(|tag| nbt_message_to_json(tag, allow_op_features))
-                    .collect()
+        let read_lines = |key: &str, kept: &mut [Option<KeptMessage>; 4]| {
+            let list = nbt.get_list(key)?;
+            Some(std::array::from_fn(|i| {
+                list.get(i).map_or_else(
+                    || Box::from(""),
+                    |tag| {
+                        let (json, kept_line) = nbt_message_to_json(tag, allow_op_features);
+                        kept[i] = kept_line;
+                        json
+                    },
+                )
+            }))
+        };
+        let [mut kept_messages, mut kept_filtered] = KeptMessages::default();
+        let parsed_messages =
+            read_lines("messages", &mut kept_messages).unwrap_or_else(Self::empty_messages);
+        let parsed_filtered =
+            read_lines("filtered_messages", &mut kept_filtered).unwrap_or_else(|| {
+                kept_filtered.clone_from(&kept_messages);
+                parsed_messages.clone()
             });
-
-        let parsed_filtered = filtered_messages.map_or_else(
-            || parsed_messages.clone(),
-            |filtered| {
-                let get_filtered = |i: usize| -> Box<str> {
-                    filtered.get(i).cloned().unwrap_or_else(|| Box::from(""))
-                };
-                [
-                    get_filtered(0),
-                    get_filtered(1),
-                    get_filtered(2),
-                    get_filtered(3),
-                ]
-            },
-        );
 
         Self {
             has_glowing_text: AtomicBool::new(has_glowing_text),
             color: AtomicI8::new(DyeColor::by_name(color).unwrap_or(DyeColor::Black).id() as i8),
             messages: Arc::new(Mutex::new(parsed_messages)),
             filtered_messages: Arc::new(Mutex::new(parsed_filtered)),
+            kept: Arc::new(Mutex::new([kept_messages, kept_filtered])),
         }
     }
 }
@@ -230,6 +249,7 @@ impl SignText {
             color: AtomicI8::new(color.id() as i8),
             messages: Arc::new(Mutex::new(messages)),
             filtered_messages: Arc::new(Mutex::new(filtered)),
+            kept: Arc::default(),
         }
     }
 
@@ -286,6 +306,25 @@ impl SignText {
         self.filtered_messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)[index] = filtered;
+        for kept in self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter_mut()
+        {
+            kept[index] = None;
+        }
+    }
+
+    /// Replaces the raw lines and drops the saved tags kept for them.
+    pub fn replace_messages(&self, messages: [Box<str>; 4]) {
+        *self
+            .messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = messages;
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0] = Default::default();
     }
 
     #[must_use]
@@ -341,6 +380,12 @@ impl SignText {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *filtered = new_messages;
+        drop(filtered);
+
+        *self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = KeptMessages::default();
     }
 }
 
@@ -1018,3 +1063,7 @@ mod tests {
         assert!(!sign.allow_op_features.load(Ordering::Relaxed));
     }
 }
+
+#[cfg(test)]
+#[path = "sign_ironpumpkin_tests.rs"]
+mod ironpumpkin_tests;

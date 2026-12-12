@@ -62,6 +62,8 @@ pub struct MannequinEntity {
     main_hand: AtomicU8,
     immovable: AtomicBool,
     description: Mutex<TextComponent>,
+    /// A saved description that does not decode, written back while the description stays.
+    kept_description: Mutex<Option<NbtTag>>,
     hide_description: AtomicBool,
 }
 
@@ -75,6 +77,7 @@ impl MannequinEntity {
             main_hand: AtomicU8::new(MAIN_HAND_RIGHT),
             immovable: AtomicBool::new(false),
             description: Mutex::new(default_description()),
+            kept_description: Mutex::new(None),
             hide_description: AtomicBool::new(false),
         })
     }
@@ -161,6 +164,10 @@ impl MannequinEntity {
             .description
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = description;
+        *self
+            .kept_description
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.sync_description();
     }
 
@@ -236,7 +243,14 @@ impl EntityBase for MannequinEntity {
         nbt.put_bool("immovable", self.get_immovable());
 
         if let Some(description) = self.get_description() {
-            if description != default_description() {
+            if let Some(kept) = self
+                .kept_description
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+            {
+                nbt.put("description", kept);
+            } else if description != default_description() {
                 nbt.put(
                     "description",
                     description.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
@@ -280,10 +294,15 @@ impl EntityBase for MannequinEntity {
         self.set_immovable(nbt.get_bool("immovable").unwrap_or(false));
 
         let hide_description = nbt.get_bool("hide_description").unwrap_or(false);
-        let description = nbt
-            .get("description")
-            .map_or_else(default_description, TextComponent::from_nbt);
+        let (description, kept) = nbt.get("description").map_or_else(
+            || (default_description(), None),
+            TextComponent::from_saved_nbt,
+        );
         self.set_description_state(description, hide_description);
+        *self
+            .kept_description
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept;
     }
 
     fn remove_custom_nbt(&self, removed: &[Box<str>]) {

@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use pumpkin_data::tracked_data;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     PermissionLvl, math::vector2::Vector2, text::TextComponent, version::JavaMinecraftVersion,
 };
@@ -41,8 +41,12 @@ pub struct CommandBlockMinecart {
     success_count: AtomicI32,
     track_output: AtomicBool,
     last_output: StdMutex<Option<TextComponent>>,
+    /// A saved `LastOutput` that does not decode, written back while the output stays.
+    kept_last_output: StdMutex<Option<NbtTag>>,
     command: StdMutex<String>,
     custom_name: StdMutex<Option<TextComponent>>,
+    /// A saved `CustomName` that does not decode, written back in its place.
+    kept_custom_name: StdMutex<Option<NbtTag>>,
 }
 
 impl CommandBlockMinecart {
@@ -58,8 +62,10 @@ impl CommandBlockMinecart {
             success_count: AtomicI32::new(0),
             track_output: AtomicBool::new(true),
             last_output: StdMutex::new(None),
+            kept_last_output: StdMutex::new(None),
             command: StdMutex::new(String::new()),
             custom_name: StdMutex::new(None),
+            kept_custom_name: StdMutex::new(None),
         }
     }
 
@@ -93,6 +99,10 @@ impl CommandBlockMinecart {
             .last_output
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = output;
+        *self
+            .kept_last_output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     #[must_use]
@@ -231,30 +241,25 @@ impl CommandBlockMinecart {
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_string("Command", self.get_command());
         nbt.put_int("SuccessCount", self.get_success_count());
-        if let Some(custom_name) = self
-            .custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            nbt.put(
-                "CustomName",
-                custom_name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
-            );
+        let saved = |text: &StdMutex<Option<TextComponent>>, kept: &StdMutex<Option<NbtTag>>| {
+            kept.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .or_else(|| {
+                    text.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .as_ref()
+                        .map(|text| text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3))
+                })
+        };
+        if let Some(custom_name) = saved(&self.custom_name, &self.kept_custom_name) {
+            nbt.put("CustomName", custom_name);
         }
         let track_output = self.is_track_output();
         nbt.put_bool("TrackOutput", track_output);
-        if track_output
-            && let Some(last_output) = self
-                .last_output
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
+        if track_output && let Some(last_output) = saved(&self.last_output, &self.kept_last_output)
         {
-            nbt.put(
-                "LastOutput",
-                last_output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
-            );
+            nbt.put("LastOutput", last_output);
         }
         let update_last = self.update_last_execution.load(Ordering::Relaxed);
         nbt.put_bool("UpdateLastExecution", update_last);
@@ -272,20 +277,33 @@ impl CommandBlockMinecart {
             nbt.get_string("Command").unwrap_or("").to_string();
         self.success_count
             .store(nbt.get_int("SuccessCount").unwrap_or(0), Ordering::Relaxed);
+        let (custom_name, kept_custom_name) = nbt
+            .get("CustomName")
+            .map(TextComponent::from_saved_nbt)
+            .unzip();
         *self
             .custom_name
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nbt.get("CustomName").map(TextComponent::from_nbt);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = custom_name;
+        *self
+            .kept_custom_name
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept_custom_name.flatten();
 
         let track_output = nbt.get_bool("TrackOutput").unwrap_or(true);
         self.track_output.store(track_output, Ordering::Relaxed);
-        let last_output = if track_output {
-            nbt.get("LastOutput").map(TextComponent::from_nbt)
+        let (last_output, kept_last_output) = if track_output {
+            nbt.get("LastOutput")
+                .map(TextComponent::from_saved_nbt)
+                .unzip()
         } else {
-            None
+            (None, None)
         };
         self.set_last_output(last_output);
+        *self
+            .kept_last_output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = kept_last_output.flatten();
 
         let update_last = nbt.get_bool("UpdateLastExecution").unwrap_or(true);
         self.update_last_execution
