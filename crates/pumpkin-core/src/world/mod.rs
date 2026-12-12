@@ -5868,6 +5868,28 @@ impl World {
             .contains(&pos)
     }
 
+    /// The full chunks in the square of `radius` chunks around `center`, under one lock.
+    pub(crate) fn full_entity_chunks_around(
+        &self,
+        center: Vector2<i32>,
+        radius: i32,
+    ) -> Vec<Vector2<i32>> {
+        let full_chunks = self
+            .full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut chunks = Vec::new();
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let pos = Vector2::new(center.x + dx, center.y + dz);
+                if full_chunks.contains(&pos) {
+                    chunks.push(pos);
+                }
+            }
+        }
+        chunks
+    }
+
     /// Makes the entities of the chunk live if the chunk is full.
     fn activate_full_entity_chunk(self: &Arc<Self>, chunk: &pumpkin_world::level::SyncEntityChunk) {
         let Some(entities) = self.activate_saved_entities(chunk, true) else {
