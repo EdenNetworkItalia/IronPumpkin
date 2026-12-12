@@ -20,6 +20,9 @@ use crate::{
     slot::NormalSlot,
 };
 
+/// Tells whether a player may keep the screen open, as vanilla `Container.stillValid` does.
+pub type ContainerValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
+
 /// Creates a generic 9x3 container (single chest).
 ///
 /// Used for single chests, ender chests, and similar containers.
@@ -113,6 +116,8 @@ pub struct GenericContainerScreenHandler {
     pub columns: u8,
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
+    /// The `stillValid` rule of the container. `None` keeps the screen open.
+    pub validity_check: Option<ContainerValidityCheck>,
     viewer_registered: bool,
     /// Whether a spectator holds the screen open and has not closed it yet.
     spectator_open: bool,
@@ -145,6 +150,7 @@ impl GenericContainerScreenHandler {
             rows,
             columns,
             is_spectator,
+            validity_check: None,
             viewer_registered: !is_spectator,
             spectator_open: is_spectator,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
@@ -181,6 +187,12 @@ impl ScreenHandler for GenericContainerScreenHandler {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        self.validity_check
+            .as_ref()
+            .is_none_or(|check| check(player))
     }
 
     fn get_behaviour(&self) -> &ScreenHandlerBehaviour {

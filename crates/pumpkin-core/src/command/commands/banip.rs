@@ -7,8 +7,8 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::client_parsed::MessageArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
+use crate::command::argument_types::message::MessageArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::{CommandErrorType, LiteralCommandErrorType};
@@ -125,7 +125,7 @@ impl CommandExecutor for BanIpExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let target = StringArgumentType::get(context, "target")?;
         let reason = if self.has_reason {
-            Some(StringArgumentType::get(context, "reason")?.to_string())
+            Some(MessageArgumentType::get_text(context, "reason")?.to_string())
         } else {
             None
         };
