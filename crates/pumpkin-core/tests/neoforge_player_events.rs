@@ -2562,6 +2562,115 @@ fn a_cancelled_right_click_block_does_not_count_as_used() {
     );
 }
 
+fn used_count(player: &Player, item: &Item) -> i32 {
+    player.get_stat(StatisticCategory::Used, i32::from(item.id))
+}
+
+/// `ServerPlayerGameMode.useItemOn` awards no `Stats.ITEM_USED` for a consumed block use;
+/// `CauldronInteractions.emptyBucket` awards it once, so the filled cauldron counts one use.
+#[test]
+fn a_cauldron_use_counts_the_used_statistic_once() {
+    let _serial = support::serial();
+    let target = use_spot(30);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::CAULDRON);
+    let player = item_user(
+        "CauldronUser",
+        ItemStack::new(1, &Item::WATER_BUCKET),
+        target,
+    );
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(support::world().get_block(&target), &Block::WATER_CAULDRON);
+    assert_eq!(used_count(&player, &Item::WATER_BUCKET), 1);
+}
+
+/// `SpawnEggItem.use` awards `Stats.ITEM_USED` itself, and `ServerPlayerGameMode.useItem` awards
+/// nothing: a spawn egg used on water counts one use.
+#[test]
+fn a_spawn_egg_used_on_water_counts_the_used_statistic_once() {
+    let _serial = support::serial();
+    let spot = use_spot(31);
+    // The player stands 2.5 blocks west of `spot` and looks east at eye height.
+    let water = BlockPos::new(spot.0.x - 1, spot.0.y + 1, spot.0.z);
+    block_at(water.down(), &Block::STONE);
+    block_at(water, &Block::WATER);
+    let player = item_user("EggUser", ItemStack::new(1, &Item::PIG_SPAWN_EGG), spot);
+
+    use_item_facing_east(&player);
+
+    assert!(
+        player.inventory().held_item().is_empty(),
+        "the egg spawned its mob"
+    );
+    assert_eq!(used_count(&player, &Item::PIG_SPAWN_EGG), 1);
+}
+
+/// An item with no use of its own awards nothing: `ServerPlayerGameMode.useItem` counts no use
+/// for a stick.
+#[test]
+fn an_item_without_a_use_counts_no_used_statistic() {
+    let _serial = support::serial();
+    let spot = use_spot(32);
+    let player = item_user("StickUser", ItemStack::new(1, &Item::STICK), spot);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(used_count(&player, &Item::STICK), 0);
+}
+
+/// `Consumable.onConsume` awards `Stats.ITEM_USED` when the player finishes eating, not when the
+/// use starts.
+#[test]
+fn a_consumed_item_counts_the_used_statistic_when_it_finishes() {
+    let _serial = support::serial();
+    let spot = use_spot(33);
+    let player = item_user("Eater", ItemStack::new(1, &Item::APPLE), spot);
+    let apple = player.inventory().held_item();
+    player
+        .living_entity
+        .set_active_hand(pumpkin_util::Hand::Right, apple, 32);
+    assert_eq!(used_count(&player, &Item::APPLE), 0, "the use only started");
+
+    player
+        .living_entity
+        .item_use_time
+        .store(1, Ordering::Relaxed);
+    EntityBase::tick(player.as_ref(), player.as_ref(), support::server());
+
+    assert_eq!(used_count(&player, &Item::APPLE), 1);
+}
+
+/// `TntBlock.useItemOn` awards `Stats.ITEM_USED` for the flint and steel that primes the TNT.
+#[test]
+fn a_primed_tnt_counts_the_used_statistic_of_the_igniter() {
+    let _serial = support::serial();
+    let target = use_spot(34);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::TNT);
+    let player = item_user("Igniter", ItemStack::new(1, &Item::FLINT_AND_STEEL), target);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(support::world().get_block(&target), &Block::AIR, "primed");
+    assert_eq!(used_count(&player, &Item::FLINT_AND_STEEL), 1);
+}
+
+/// `ComposterBlock.useItemOn` awards `Stats.ITEM_USED` for the compostable item.
+#[test]
+fn a_composter_use_counts_the_used_statistic_once() {
+    let _serial = support::serial();
+    let target = use_spot(35);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::COMPOSTER);
+    let player = item_user("Composter", ItemStack::new(1, &Item::WHEAT_SEEDS), target);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(used_count(&player, &Item::WHEAT_SEEDS), 1);
+}
+
 /// `CommonHooks.onPlaceItemIntoWorld` calls `onPlace` for every snapshot, also for a block set
 /// with `UPDATE_SKIP_ON_PLACE`. `IronPumpkin` keeps the difference: its callers set
 /// `SKIP_BLOCK_ADDED_CALLBACK` to avoid work of their own `placed` (the restore of a TNT after a

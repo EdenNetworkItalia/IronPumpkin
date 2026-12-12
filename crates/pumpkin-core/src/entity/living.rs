@@ -5409,6 +5409,10 @@ impl EntityBase for LivingEntity {
                 }
 
                 if let Some(player) = caller.get_player() {
+                    // `Consumable.onConsume` awards `Stats.ITEM_USED` with the trigger.
+                    if item.get_data_component::<ConsumableImpl>().is_some() {
+                        player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
+                    }
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
                             item_id: pumpkin_data::dynamic::namespaced_name(item.item.registry_key)
