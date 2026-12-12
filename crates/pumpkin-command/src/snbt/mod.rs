@@ -5,6 +5,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
+use crate::argument_types::nbt_path::ERROR_DATA_TOO_DEEP;
 use crate::errors::command_syntax_error::{CommandSyntaxError, CommandSyntaxErrorContext};
 use crate::errors::error_types::{CommandErrorType, LITERAL_INCORRECT};
 use crate::parser::{Parser, ParserErrors};
@@ -13,6 +14,7 @@ use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use pumpkin_codecs::Number;
 use pumpkin_data::translation;
+use pumpkin_nbt::MAX_NBT_DEPTH;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 
@@ -53,6 +55,8 @@ pub const EXPECTED_INTEGER_TYPE: CommandErrorType<0> = CommandErrorType::new(
 pub struct SnbtParser<'r, 's> {
     reader: &'r mut StringReader<'s>,
     errors: ParserErrors,
+    depth: usize,
+    too_deep: bool,
 }
 
 //
@@ -66,6 +70,8 @@ impl SnbtParser<'_, '_> {
             let mut parser = SnbtParser {
                 reader,
                 errors: ParserErrors::default(),
+                depth: 0,
+                too_deep: false,
             };
 
             let literal = parser.parse();
@@ -112,6 +118,8 @@ impl SnbtParser<'_, '_> {
             let mut parser = SnbtParser {
                 reader: &mut reader,
                 errors: ParserErrors::default(),
+                depth: 0,
+                too_deep: false,
             };
 
             let _ = parser.parse();
@@ -192,6 +200,21 @@ impl SnbtParser<'_, '_> {
                 Some(parser.reader.string()[start..end].to_string())
             }
         })
+    }
+
+    /// Parses a nested value one level deeper, failing the whole parse past [`MAX_NBT_DEPTH`].
+    fn nested<T>(&mut self, rule: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.depth >= MAX_NBT_DEPTH {
+            // The depth error ends the parse, so it replaces an error stored at the same cursor.
+            self.too_deep = true;
+            self.errors.command_error = None;
+            self.store_simple_error(&ERROR_DATA_TOO_DEEP);
+            return None;
+        }
+        self.depth += 1;
+        let result = rule(self);
+        self.depth -= 1;
+        result
     }
 
     /// Parses a value, and if unsuccessful, reverts back to what the state initially was.
