@@ -10641,6 +10641,11 @@ mod tests {
         };
         // The earlier update holds the change that made the chunk full.
         entered_rx.await?;
+        // A tree without the hold passes the timeout below under load: check the hold itself.
+        let held = matches!(
+            world.full_entity_chunks.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
         world.set_chunk_forced_for_test(pos, false);
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
         let later = {
@@ -10661,6 +10666,10 @@ mod tests {
 
         let full = world.is_entity_chunk_full(pos);
         world.level.shutdown().await;
+        assert!(
+            held,
+            "the earlier update released the full chunks before its watchers changed"
+        );
         assert!(
             !overtook,
             "the later update applied its changes before the earlier one"
