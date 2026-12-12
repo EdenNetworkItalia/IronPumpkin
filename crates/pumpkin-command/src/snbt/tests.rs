@@ -542,7 +542,14 @@ fn the_deepest_snbt_reads_back_from_binary() {
                 "{a:".repeat(limit - 1),
                 "}".repeat(limit - 1)
             );
-            for snbt in [maps, lists, mixed, int_array, int_arrays] {
+            // A list with mixed element types is written with a wrapper compound around each
+            // element (vanilla `ListTag.wrapIfNeeded`), one level more than it holds in memory.
+            let mixed_types = format!(
+                "{}[1,\"x\",{{b:1}}]{}",
+                "{a:".repeat(limit - 2),
+                "}".repeat(limit - 2)
+            );
+            for snbt in [maps, lists, mixed, int_array, int_arrays, mixed_types] {
                 let Ok(NbtTag::Compound(root)) = parse(&snbt) else {
                     panic!("the parser accepts {limit} levels");
                 };
