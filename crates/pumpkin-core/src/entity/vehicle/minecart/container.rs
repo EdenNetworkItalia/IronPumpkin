@@ -27,6 +27,9 @@ pub struct MinecartInventory {
     /// by a chest vehicle when a player opens it (`MinecartChest.stopOpen`,
     /// `AbstractChestBoat.stopOpen`).
     close_event: Mutex<Option<(Weak<World>, i32)>>,
+    /// The entities with an open screen of the vehicle. A close emits `container_close` only for
+    /// one of them, so a cancelled open (`InventoryOpenEvent`) emits none.
+    viewers: Mutex<Vec<i32>>,
 }
 
 impl MinecartInventory {
@@ -37,6 +40,7 @@ impl MinecartInventory {
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
             close_event: Mutex::new(None),
+            viewers: Mutex::new(Vec::new()),
         }
     }
 
@@ -145,6 +149,19 @@ impl MinecartInventory {
 
     /// `MinecartChest.stopOpen`: `container_close` at the vehicle, caused by the closing entity.
     fn emit_container_close(&self, closer: Option<i32>) {
+        let Some(closer_id) = closer else {
+            return;
+        };
+        {
+            let mut viewers = self
+                .viewers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(index) = viewers.iter().position(|viewer| *viewer == closer_id) else {
+                return;
+            };
+            viewers.remove(index);
+        }
         let Some((world, vehicle_id)) = self
             .close_event
             .lock()
@@ -296,6 +313,11 @@ pub fn open(
         .is_some();
     // Set once the screen is open, so that a cancelled open closes without an event.
     if opened && !hopper {
+        inventory
+            .viewers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(player.entity_id());
         *inventory
             .close_event
             .lock()

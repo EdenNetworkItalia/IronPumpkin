@@ -13,7 +13,10 @@ mod support;
 
 use std::{
     marker::PhantomData,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,7 @@ use pumpkin_core::{
     },
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
+        inventory::inventory_open::InventoryOpenEvent,
         world::{GenericGameEvent, PlayLevelSoundEventAtPosition},
     },
     server::Server,
@@ -1087,5 +1091,85 @@ fn a_shelf_mushroom_plays_its_bounce_sound_only_on_a_bounce_and_before_the_event
     assert_eq!(
         *log.lock().unwrap(),
         ["block.shelf_mushroom.bounce", "bounce"]
+    );
+}
+
+/// Opens the screen of a chest boat or a chest minecart for `player`, as a player does.
+fn open_chest_vehicle(
+    vehicle: &Arc<dyn EntityBase>,
+    player: &Arc<pumpkin_core::entity::player::Player>,
+) -> bool {
+    vehicle
+        .cast_any()
+        .downcast_ref::<pumpkin_core::entity::vehicle::boat::BoatEntity>()
+        .map_or_else(
+            || vehicle.interact(player, &mut ItemStack::EMPTY.clone()),
+            |boat| boat.open_custom_inventory_screen(player),
+        )
+}
+
+/// An `InventoryOpenEvent` that a handler cancels opens no screen, so it has no
+/// `stopOpen` and emits no `container_close`, also after an earlier successful open of the same
+/// chest vehicle (`ChestMenu.removed` -> `MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`).
+#[test]
+fn a_cancelled_open_of_a_chest_vehicle_emits_no_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let viewer = support::player("VehicleOpener");
+    let viewer_id = viewer.living_entity.entity.entity_id;
+    let refused = support::player("CancelledOpener");
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let count = cancels.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<InventoryOpenEvent, _>(
+            Arc::new(Blocking(
+                move |event: &mut InventoryOpenEvent| {
+                    if event.player.gameprofile.name == "CancelledOpener" {
+                        event.cancelled = true;
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_200.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        for player in [&viewer, &refused] {
+            player
+                .living_entity
+                .entity
+                .set_pos(Vector3::new(x, 100.0, 2.0));
+        }
+        let seen = watch(x);
+        let name = entity_type.resource_name;
+
+        assert!(open_chest_vehicle(&vehicle, &viewer), "{name}");
+        taken(&seen);
+        // A chest minecart reports a consumed interaction whether or not a screen opened.
+        open_chest_vehicle(&vehicle, &refused);
+        assert!(taken(&seen).is_empty(), "{name}: a cancel while open");
+
+        viewer.on_handled_screen_closed();
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(viewer_id), None)],
+            "{name}"
+        );
+        open_chest_vehicle(&vehicle, &refused);
+        assert!(taken(&seen).is_empty(), "{name}: a cancel after a close");
+    }
+    assert_eq!(
+        cancels.load(Ordering::Relaxed),
+        4,
+        "each open reached the handler"
     );
 }
