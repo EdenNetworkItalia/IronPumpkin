@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_core::world::portal::PortalType;
+use pumpkin_core::world::{BlockCapture, portal::PortalType};
 use pumpkin_core::{
     entity::{
         Entity, EntityBase,
@@ -2560,6 +2560,38 @@ fn a_cancelled_right_click_block_does_not_count_as_used() {
         player.get_stat(StatisticCategory::Used, i32::from(Item::IRON_AXE.id)),
         0
     );
+}
+
+/// `CommonHooks.onPlaceItemIntoWorld` calls `onPlace` for every snapshot, also for a block set
+/// with `UPDATE_SKIP_ON_PLACE`. `IronPumpkin` keeps the difference: its callers set
+/// `SKIP_BLOCK_ADDED_CALLBACK` to avoid work of their own `placed` (the restore of a TNT after a
+/// cancelled priming must not prime it again), so the replay skips `placed` for that flag. A
+/// powered TNT set without the flag primes in the replay, which shows the setup works.
+#[test]
+fn the_replay_of_a_capture_keeps_skipping_placed_for_the_skip_flag() {
+    let _serial = support::serial();
+    let world = support::world();
+    for (spot, flags, primed) in [
+        (23, BlockFlags::NOTIFY_ALL, true),
+        (
+            24,
+            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            false,
+        ),
+    ] {
+        let tnt = use_spot(spot);
+        block_at(tnt.down(), &Block::STONE);
+        block_at(tnt, &Block::AIR);
+        block_at(tnt.east(), &Block::REDSTONE_BLOCK);
+
+        let capture = BlockCapture::start();
+        world.set_block_state(&tnt, Block::TNT.default_state.id, flags);
+        let snapshots = capture.finish();
+        assert_eq!(snapshots.len(), 1);
+        world.apply_captured_block_updates(&snapshots);
+
+        assert_eq!(world.get_block(&tnt) == &Block::AIR, primed, "{flags:?}");
+    }
 }
 
 /// Stone at eye height of a player that stands 2.5 blocks west of it, with air in front of it.
