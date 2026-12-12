@@ -1723,20 +1723,24 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     }
 }
 
+/// Builds the entity with `build` and spawns it, both in `run_blocking`: the constructor fires
+/// `EntityEventEntityConstructing`, and the spawn fires the spawn events.
 async fn spawn_entity_with_rotation(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     world: Arc<pumpkin_core::world::World>,
-    entity: Arc<dyn pumpkin_core::entity::EntityBase>,
+    build: impl FnOnce(&Arc<pumpkin_core::world::World>) -> Arc<dyn pumpkin_core::entity::EntityBase>
+    + Send
+    + 'static,
     yaw: f32,
     pitch: f32,
 ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
-    entity.get_entity().set_rotation(yaw, pitch);
-    let spawned = Arc::clone(&entity);
-    let registered = run_blocking(accessor, move || world.spawn_entity(spawned)).await?;
-    if !registered {
-        return Ok(None);
-    }
-    accessor.add_res(entity).map(Some)
+    let spawned = run_blocking(accessor, move || {
+        let entity = build(&world);
+        entity.get_entity().set_rotation(yaw, pitch);
+        world.spawn_entity(Arc::clone(&entity)).then_some(entity)
+    })
+    .await?;
+    spawned.map(|entity| accessor.add_res(entity)).transpose()
 }
 
 impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<PluginHostState> {
@@ -1788,14 +1792,18 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
 
         let internal_type = super::entity::from_wit_entity_type(entity_type)?;
         let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
-        let entity = pumpkin_core::entity::r#type::from_type(
-            internal_type,
-            pos,
-            &world,
-            uuid::Uuid::new_v4(),
-        );
-        let spawned_entity = Arc::clone(&entity);
-        run_blocking(accessor, move || world.spawn_entity(spawned_entity)).await?;
+        // The constructor of the entity fires `EntityEventEntityConstructing`.
+        let entity = run_blocking(accessor, move || {
+            let entity = pumpkin_core::entity::r#type::from_type(
+                internal_type,
+                pos,
+                &world,
+                uuid::Uuid::new_v4(),
+            );
+            world.spawn_entity(Arc::clone(&entity));
+            entity
+        })
+        .await?;
         accessor.add_res(entity)
     }
 
@@ -2047,21 +2055,22 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let stack = accessor.take_res(item)?.lock().await.clone();
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let pos_vec = super::events::from_wasm_position(pos);
-        let entity = pumpkin_core::entity::Entity::new(
-            Arc::clone(&world),
-            pos_vec,
-            &pumpkin_data::entity::EntityType::ITEM,
-        );
-        let item_entity: Arc<dyn pumpkin_core::entity::EntityBase> =
-            Arc::new(pumpkin_core::entity::item::ItemEntity::new_with_velocity(
-                entity,
-                stack,
-                pumpkin_util::math::vector3::Vector3::default(),
-                pumpkin_core::entity::item::ItemEntity::DEFAULT_PICKUP_DELAY,
-            ));
-        let spawned = Arc::clone(&item_entity);
-        run_blocking(accessor, move || {
-            world.spawn_entity(spawned);
+        // The constructor of the entity fires `EntityEventEntityConstructing`.
+        let item_entity = run_blocking(accessor, move || {
+            let entity = pumpkin_core::entity::Entity::new(
+                Arc::clone(&world),
+                pos_vec,
+                &pumpkin_data::entity::EntityType::ITEM,
+            );
+            let item_entity: Arc<dyn pumpkin_core::entity::EntityBase> =
+                Arc::new(pumpkin_core::entity::item::ItemEntity::new_with_velocity(
+                    entity,
+                    stack,
+                    pumpkin_util::math::vector3::Vector3::default(),
+                    pumpkin_core::entity::item::ItemEntity::DEFAULT_PICKUP_DELAY,
+                ));
+            world.spawn_entity(Arc::clone(&item_entity));
+            item_entity
         })
         .await?;
         accessor.add_res(item_entity)
@@ -2082,16 +2091,17 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             pos_vec.y + 0.5 + rand::random_range(-0.25..0.25) - height,
             pos_vec.z + 0.5 + rand::random_range(-0.25..0.25),
         );
-        let entity = pumpkin_core::entity::Entity::new(
-            Arc::clone(&world),
-            natural_pos,
-            &pumpkin_data::entity::EntityType::ITEM,
-        );
-        let item_entity: Arc<dyn pumpkin_core::entity::EntityBase> =
-            Arc::new(pumpkin_core::entity::item::ItemEntity::new(entity, stack));
-        let spawned = Arc::clone(&item_entity);
-        run_blocking(accessor, move || {
-            world.spawn_entity(spawned);
+        // The constructor of the entity fires `EntityEventEntityConstructing`.
+        let item_entity = run_blocking(accessor, move || {
+            let entity = pumpkin_core::entity::Entity::new(
+                Arc::clone(&world),
+                natural_pos,
+                &pumpkin_data::entity::EntityType::ITEM,
+            );
+            let item_entity: Arc<dyn pumpkin_core::entity::EntityBase> =
+                Arc::new(pumpkin_core::entity::item::ItemEntity::new(entity, stack));
+            world.spawn_entity(Arc::clone(&item_entity));
+            item_entity
         })
         .await?;
         accessor.add_res(item_entity)
@@ -2144,8 +2154,14 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let internal_type = super::entity::from_wit_entity_type(entity_type)?;
         let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
         let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
-        let entity = pumpkin_core::entity::r#type::from_type(internal_type, pos, &world, uuid);
-        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
+        spawn_entity_with_rotation(
+            accessor,
+            world,
+            move |world| pumpkin_core::entity::r#type::from_type(internal_type, pos, world, uuid),
+            yaw,
+            pitch,
+        )
+        .await
     }
 
     async fn spawn_item_with_uuid(
@@ -2160,15 +2176,23 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let stack = accessor.take_res(item)?.lock().await.clone();
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let pos_vec = super::events::from_wasm_position(pos);
-        let base = pumpkin_core::entity::Entity::from_uuid(
-            <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id),
-            Arc::clone(&world),
-            pos_vec,
-            &pumpkin_data::entity::EntityType::ITEM,
-        );
-        let entity: Arc<dyn pumpkin_core::entity::EntityBase> =
-            Arc::new(pumpkin_core::entity::item::ItemEntity::new(base, stack));
-        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
+        let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
+        spawn_entity_with_rotation(
+            accessor,
+            world,
+            move |world| {
+                let base = pumpkin_core::entity::Entity::from_uuid(
+                    uuid,
+                    Arc::clone(world),
+                    pos_vec,
+                    &pumpkin_data::entity::EntityType::ITEM,
+                );
+                Arc::new(pumpkin_core::entity::item::ItemEntity::new(base, stack))
+            },
+            yaw,
+            pitch,
+        )
+        .await
     }
 
     async fn spawn_experience_orb_with_uuid(
@@ -2182,19 +2206,28 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let pos_vec = super::events::from_wasm_position(pos);
-        let base = pumpkin_core::entity::Entity::from_uuid(
-            <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id),
-            Arc::clone(&world),
-            pos_vec,
-            &pumpkin_data::entity::EntityType::EXPERIENCE_ORB,
-        );
-        let entity: Arc<dyn pumpkin_core::entity::EntityBase> = Arc::new(
-            pumpkin_core::entity::experience_orb::ExperienceOrbEntity::new(
-                base,
-                amount.min(i32::MAX as u32),
-            ),
-        );
-        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
+        let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
+        spawn_entity_with_rotation(
+            accessor,
+            world,
+            move |world| {
+                let base = pumpkin_core::entity::Entity::from_uuid(
+                    uuid,
+                    Arc::clone(world),
+                    pos_vec,
+                    &pumpkin_data::entity::EntityType::EXPERIENCE_ORB,
+                );
+                Arc::new(
+                    pumpkin_core::entity::experience_orb::ExperienceOrbEntity::new(
+                        base,
+                        amount.min(i32::MAX as u32),
+                    ),
+                )
+            },
+            yaw,
+            pitch,
+        )
+        .await
     }
 }
 

@@ -23,7 +23,7 @@ use bindings::{
     exports::pumpkin::plugin::{gametest_callbacks, metadata},
 };
 use bindings::pumpkin::plugin::{
-    common::BlockPos,
+    common::{BlockPos, Hand},
     entity_types::EntityType,
     event::{EventPriority, EventType, RawPacket},
     item_stack::ItemStack,
@@ -39,7 +39,8 @@ use bindings::pumpkin::plugin::{
     },
     sounds::{Sound, SoundCategory},
     statistics::{CustomStatistic, StatisticCategory},
-    status_effect::StatusEffectType,
+    status_effect::{StatusEffectInstance, StatusEffectType},
+    uuid,
     world::{BlockDirection, EquipmentSlot, MobData, ShulkerData},
 };
 use bindings::pumpkin::plugin::{
@@ -88,7 +89,7 @@ const EVENTS: [(EventType, &str); 32] = [
 /// handler listens, and it logs only while the test arms it: other tests also fire these events.
 /// `PlayerEventClone` is here because `respawn_player` fires it, not an import.
 
-const IMPORT_EVENTS: [(EventType, &str); 14] = [
+const IMPORT_EVENTS: [(EventType, &str); 16] = [
     (EventType::PlayerOpenSign, "PlayerOpenSignEvent"),
     (EventType::PlayerVelocity, "PlayerVelocityEvent"),
     (EventType::EntityKnockback, "EntityKnockbackEvent"),
@@ -103,7 +104,13 @@ const IMPORT_EVENTS: [(EventType, &str); 14] = [
     (EventType::PlayerEventTabListNameFormat, "PlayerEventTabListNameFormat"),
     (EventType::PlayerPermissionCheck, "PlayerPermissionCheckEvent"),
     (EventType::PlayerEventClone, "PlayerEventClone"),
+    (EventType::ServerBroadcast, "ServerBroadcastEvent"),
+    (EventType::EntityEventEntityConstructing, "EntityEventEntityConstructing"),
 ];
+
+/// The entries of [`IMPORT_EVENTS`] before the lazy ones. A guest registers the lazy entries on
+/// `listen`: every test would otherwise pay a Wasm handler for each broadcast and each entity.
+const EAGER_IMPORT_EVENTS: usize = 14;
 
 /// A field that the test reads and sets as text, the same text as the native side.
 trait Field {
@@ -283,6 +290,8 @@ fn with_view<R>(kind: EventType, event: &Event, run: impl FnOnce(View<'_>) -> R)
             ));
             Some(run((Some(&mut shown), None)))
         }
+        EventType::ServerBroadcast => arm!(get_server_broadcast, set_server_broadcast, val, |data| (None, Some(&mut data.cancelled))),
+        EventType::EntityEventEntityConstructing => arm!(get_entity_event_entity_constructing, set_entity_event_entity_constructing, ref, |data| (None, None)),
         EventType::PlayerPermissionCheck => arm!(get_player_permission_check, set_player_permission_check, val, |data| (None, None)),
         _ => None,
     }
@@ -685,6 +694,40 @@ async fn ordered(words: &[&str]) -> Result<String, String> {
                 .set_stack(0, Some(ItemStack::new("minecraft:stone", 1)))
                 .await;
         }
+        // `jukebox-record <name> <x> <y> <z>` and `jukebox-record-inventory ...`: a clear, then a
+        // record in slot 0 of the jukebox, through the container and through its inventory.
+        "jukebox-record" | "jukebox-record-inventory" => {
+            let coordinate = |index: usize| {
+                words
+                    .get(index)
+                    .and_then(|text| text.parse::<i32>().ok())
+                    .ok_or("jukebox-record <name> <x> <y> <z>")
+            };
+            let pos = BlockPos {
+                x: coordinate(2)?,
+                y: coordinate(3)?,
+                z: coordinate(4)?,
+            };
+            let world = server
+                .get_all_worlds()
+                .into_iter()
+                .next()
+                .ok_or("no world")?;
+            let Some(BlockEntityType::JukeboxBlockEntity(jukebox)) = world.get_block_entity(pos)
+            else {
+                return Err("no jukebox".to_owned());
+            };
+            let container = jukebox.get_container();
+            let record = Some(ItemStack::new("minecraft:music_disc_cat", 1));
+            if *case == "jukebox-record" {
+                container.clear();
+                container.set_stack(0, record).await;
+            } else {
+                let inventory = container.get_inventory();
+                inventory.clear().await;
+                inventory.set_item(0, record).await;
+            }
+        }
         _ => return Err(format!("not an ordered case: {case}")),
     }
     Ok(String::new())
@@ -882,6 +925,97 @@ async fn import(words: &[&str]) -> Result<String, String> {
     Ok(String::new())
 }
 
+/// `async-import <group> ...`: calls one group of async imports in one guest call. The imports
+/// fire events that a Wasm handler listens to, so the call hangs unless the host runs the work in
+/// `run_blocking`. The groups: `inventory <name>`, `effects <x> <y> <z>`, `chat <name>` and
+/// `spawn <x> <y> <z>`.
+async fn async_import(words: &[&str]) -> Result<String, String> {
+    let server = STATE
+        .with_borrow(|state| state.context.as_ref().map(Context::get_server))
+        .ok_or("no context")?;
+    let world = server
+        .get_all_worlds()
+        .into_iter()
+        .next()
+        .ok_or("no world")?;
+    let position = |x: &str, y: &str, z: &str| -> Result<(f64, f64, f64), String> {
+        let coordinate = |text: &str| text.parse::<f64>().map_err(|_| format!("not a number: {text}"));
+        Ok((coordinate(x)?, coordinate(y)?, coordinate(z)?))
+    };
+    let stone = |count: u8| Some(ItemStack::new("minecraft:stone", count));
+    match words {
+        // The player inventory arms: they sync the slot to the client.
+        ["inventory", name] => {
+            let player = server
+                .get_player_by_name(name)
+                .ok_or_else(|| format!("no player {name}"))?;
+            let hotbar = player.get_inventory();
+            hotbar.set_item_in_hand(Hand::Right, stone(1)).await;
+            hotbar.set_storage_contents(vec![stone(2), stone(3)]).await;
+            player.set_inventory_item(4, stone(4)).await;
+            player.set_item_in_hand(Hand::Left, stone(5)).await;
+            let inventory = hotbar.as_inventory();
+            inventory.set_item(5, stone(6)).await;
+            inventory.add_item(ItemStack::new("minecraft:stone", 7)).await;
+            inventory.add_items(vec![ItemStack::new("minecraft:stone", 8)]).await;
+            inventory.remove_item(5).await;
+            inventory.remove_item_stack(ItemStack::new("minecraft:stone", 1)).await;
+            inventory.remove_matching(ItemStack::new("minecraft:stone", 1)).await;
+            inventory.remove_by_id("minecraft:stone".to_owned(), 1).await;
+            inventory.remove_all_by_id("minecraft:stone".to_owned()).await;
+            inventory.clear().await;
+        }
+        // An effect on a pig.
+        ["effects", x, y, z] => {
+            let pig = world.spawn_entity(EntityType::Pig, position(x, y, z)?).await;
+            let living = pig.as_living().ok_or("a pig is not living")?;
+            living
+                .add_effect(StatusEffectInstance {
+                    effect_type: StatusEffectType::Speed,
+                    duration: 200,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                })
+                .await;
+            living.clear_effects().await;
+        }
+        ["chat", name] => {
+            let player = server
+                .get_player_by_name(name)
+                .ok_or_else(|| format!("no player {name}"))?;
+            player.chat("a message of the async import group".to_owned()).await;
+        }
+        // Each import builds an entity, and the constructor fires its event.
+        ["spawn", x, y, z] => {
+            let at = position(x, y, z)?;
+            world.spawn_entity(EntityType::Pig, at).await;
+            world
+                .spawn_entity_with_uuid(EntityType::Pig, at, uuid::generate(), 0.0, 0.0)
+                .await;
+            world
+                .spawn_item_with_uuid(
+                    at,
+                    ItemStack::new("minecraft:stone", 1),
+                    uuid::generate(),
+                    0.0,
+                    0.0,
+                )
+                .await;
+            world
+                .spawn_experience_orb_with_uuid(at, 3, uuid::generate(), 0.0, 0.0)
+                .await;
+            world.drop_item(at, ItemStack::new("minecraft:stone", 1)).await;
+            world
+                .drop_item_naturally(at, ItemStack::new("minecraft:stone", 1))
+                .await;
+        }
+        _ => return Err(format!("not an async import group: {words:?}")),
+    }
+    Ok(String::new())
+}
+
 struct Component;
 
 impl Guest for Component {
@@ -892,7 +1026,11 @@ impl Guest for Component {
             context.register_event(handler_id(index, 0), *kind, EventPriority::High, true);
             context.register_event(handler_id(index, 1), *kind, EventPriority::Normal, true);
         }
-        for (index, (kind, _)) in IMPORT_EVENTS.iter().enumerate() {
+        for (index, (kind, _)) in IMPORT_EVENTS
+            .iter()
+            .enumerate()
+            .take(EAGER_IMPORT_EVENTS)
+        {
             let id = handler_id(EVENTS.len() + index, 0);
             context.register_event(id, *kind, EventPriority::High, true);
         }
@@ -995,6 +1133,22 @@ impl Guest for Component {
             ["sound", rest @ ..] => sound(rest).await?,
             ["order", rest @ ..] => order(rest).await?,
             ["import", rest @ ..] => import(rest).await?,
+            ["listen"] => {
+                STATE.with_borrow(|state| {
+                    let context = state.context.as_ref().ok_or("no context")?;
+                    for (index, (kind, _)) in IMPORT_EVENTS
+                        .iter()
+                        .enumerate()
+                        .skip(EAGER_IMPORT_EVENTS)
+                    {
+                        let id = handler_id(EVENTS.len() + index, 0);
+                        context.register_event(id, *kind, EventPriority::High, true);
+                    }
+                    Ok::<(), &str>(())
+                })?;
+                String::new()
+            }
+            ["async-import", rest @ ..] => async_import(rest).await?,
             ["arm"] => {
                 STATE.with_borrow_mut(|state| state.armed = true);
                 String::new()
