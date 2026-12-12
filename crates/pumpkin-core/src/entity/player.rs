@@ -8170,6 +8170,13 @@ impl Player {
         }
     }
 
+    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which also
+    /// restarts the attack cooldown. Pumpkin keeps no swing state, so the swing always starts.
+    pub fn swing_and_reset_attack_strength(&self, hand: Hand, all: bool) {
+        self.swing_hand(hand, all);
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    }
+
     /// Start using an item (e.g. drawing a bow)
     pub fn start_using_item(&self, hand: Hand) {
         self.using_item.store(true, Ordering::Relaxed);
