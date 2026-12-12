@@ -178,6 +178,9 @@ impl EntityBase for EnderDragonPart {
     }
 
     fn damage(&self, source: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {
+        if self.entity.is_invulnerable_to(&damage_type, None) {
+            return false;
+        }
         let world = self.entity.world.load();
         if let Some(dragon_base) = world
             .entities
@@ -868,6 +871,9 @@ impl Mob for EnderDragonEntity {
     fn is_monster_class(&self) -> bool {
         false
     }
+
+    /// Vanilla `EnderDragon.checkDespawn` does nothing, and `NeoForge` adds no event to it.
+    fn mob_check_despawn(&self) {}
 
     fn mob_can_use_portal(&self) -> bool {
         false

@@ -46,6 +46,7 @@ use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::item::items::spawn_egg::prepare_egg_mob;
 use crate::plugin::api::events::block::block_shear_entity::BlockShearEntityEvent;
+use crate::plugin::api::events::block::tnt_prime::TNTPrimeEvent;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
@@ -930,7 +931,8 @@ impl DispenserBlock {
 
         let ignited = Self::try_ignite_explosive_entities(ctx.world, &front)
             || Ignition::ignite_dispensed(ctx.world, front, front_block, item)
-            || (front_block == &Block::TNT && TNTBlock::prime(ctx.world, &front));
+            || (front_block == &Block::TNT
+                && TNTBlock::prime(ctx.world, &front, TNTPrimeEvent::ITEM));
 
         if ignited {
             // `damage_item` already consumes the tool from the stack when it breaks.

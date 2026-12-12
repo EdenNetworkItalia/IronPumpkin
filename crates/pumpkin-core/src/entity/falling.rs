@@ -329,8 +329,18 @@ impl EntityBase for FallingEntity {
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         None
     }
-    fn damage(&self, _caller: &dyn EntityBase, _amount: f32, _damage_type: DamageType) -> bool {
-        false
+    /// Vanilla `FallingBlockEntity.hurtServer`: no damage, only the invulnerability check and
+    /// the hurt mark.
+    fn damage_with_context(
+        &self,
+        _caller: &dyn EntityBase,
+        _amount: f32,
+        damage_type: DamageType,
+        _position: Option<pumpkin_util::math::vector3::Vector3<f64>>,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        super::projectile::projectile_hurt_server(&self.entity, &damage_type, cause)
     }
 
     fn get_gravity(&self) -> f64 {

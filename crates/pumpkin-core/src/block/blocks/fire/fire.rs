@@ -18,6 +18,7 @@ use crate::block::{
     BlockBehaviour, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
     OnEntityCollisionArgs, OnScheduledTickArgs, PlacedArgs,
 };
+use crate::plugin::api::events::block::tnt_prime::TNTPrimeEvent;
 use crate::world::World;
 use crate::world::portal::nether::NetherPortal;
 
@@ -161,7 +162,7 @@ impl FireBlock {
 
             // The TNT was already replaced above, so `prime` would find no TNT here.
             if old_block == &Block::TNT {
-                TNTBlock::spawn_primed(world, pos, None);
+                TNTBlock::spawn_primed(world, pos, None, TNTPrimeEvent::FIRE);
             }
         }
     }

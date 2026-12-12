@@ -1411,19 +1411,27 @@ impl MobEntity {
         None
     }
 
-    pub fn check_despawn(&self, mob: &dyn Mob) {
-        let entity = &self.living_entity.entity;
-
-        match crate::plugin::entity_events::mob_despawn(entity) {
+    /// `EventHooks.checkMobDespawn`: fires `MobDespawnEvent` and applies its result. `true`
+    /// when the event decided and the vanilla check is skipped.
+    pub fn despawn_event_decides(&self, mob: &dyn Mob) -> bool {
+        match crate::plugin::entity_events::mob_despawn(&self.living_entity.entity) {
             crate::plugin::level::MobDespawnResult::Allow => {
                 mob.get_entity().remove();
-                return;
+                true
             }
             crate::plugin::level::MobDespawnResult::Deny => {
                 self.living_entity.no_action_time.store(0, Relaxed);
-                return;
+                true
             }
-            crate::plugin::level::MobDespawnResult::Default => {}
+            crate::plugin::level::MobDespawnResult::Default => false,
+        }
+    }
+
+    pub fn check_despawn(&self, mob: &dyn Mob) {
+        let entity = &self.living_entity.entity;
+
+        if self.despawn_event_decides(mob) {
+            return;
         }
 
         let world = entity.world.load();
@@ -2298,6 +2306,14 @@ pub trait Mob: EntityBase + Send + Sync {
             && !entity.has_vehicle()
             && self.get_mob_entity().living_entity.is_alive()
             && entity.pose.load() != pumpkin_data::entity::EntityPose::Sleeping
+    }
+
+    /// See [`EntityBase::check_despawn`]. Vanilla `Mob.checkDespawn`.
+    fn mob_check_despawn(&self)
+    where
+        Self: Sized,
+    {
+        self.get_mob_entity().check_despawn(self);
     }
 
     /// See [`EntityBase::can_use_portal`].
@@ -3514,7 +3530,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn check_despawn(&self) {
-        self.get_mob_entity().check_despawn(self);
+        self.mob_check_despawn();
     }
 
     #[allow(clippy::too_many_lines)]

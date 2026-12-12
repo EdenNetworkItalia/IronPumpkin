@@ -21,8 +21,10 @@ use std::{
 
 use pumpkin_core::{
     block::{
-        BlockBehaviour, BlockHitResult, OnScheduledTickArgs, RandomTickArgs,
-        blocks::redstone::dispenser::DispenserBlock, entities::dispenser::DispenserBlockEntity,
+        BlockBehaviour, BlockHitResult, BrokenArgs, OnNeighborUpdateArgs, OnProjectileHitArgs,
+        OnScheduledTickArgs, RandomTickArgs, UseWithItemArgs,
+        blocks::{fire::fire::FireBlock, redstone::dispenser::DispenserBlock, tnt::TNTBlock},
+        entities::dispenser::DispenserBlockEntity,
         registry::BlockActionResult,
     },
     command::CommandSender,
@@ -43,6 +45,7 @@ use pumpkin_core::{
         block::{
             block_break::BlockBreakEvent, block_exp::BlockExpEvent,
             block_multi_place::BlockMultiPlaceEvent, block_place::BlockPlaceEvent,
+            tnt_prime::TNTPrimeEvent,
         },
         entity::entity_explode::EntityExplodeEvent,
         level::{
@@ -60,14 +63,15 @@ use pumpkin_core::{
     world::{ExplosionInteraction, chunker, natural_spawner},
 };
 use pumpkin_data::{
-    Block, BlockDirection, BlockStateId, Property,
+    Block, BlockDirection, BlockState, BlockStateId, Property,
     attributes::Attributes,
     biome::Spawner,
     block_properties::{
         CactusLikeProperties, CampfireLikeProperties, DispenserLikeProperties, Facing,
-        KelpLikeProperties, NoteBlockLikeProperties, StickyPistonLikeProperties,
+        KelpLikeProperties, NoteBlockLikeProperties, StickyPistonLikeProperties, TntLikeProperties,
         WheatLikeProperties,
     },
+    data_component_impl::EquipmentSlot,
     dimension::Dimension,
     entity::{EntityType, MobCategory},
     fluid::Fluid,
@@ -77,6 +81,7 @@ use pumpkin_data::{
 };
 use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 use pumpkin_util::{
+    GameMode,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     permission::PermissionLvl,
 };
@@ -746,20 +751,28 @@ fn cancel_entity_tick_event_pre_of_a_rider_keeps_its_age() {
 /// A zombie at `pos` in a chunk that the world ticks, and a player 200 blocks east of it: the
 /// zombie is beyond the despawn distance of its category (128 blocks) from every player.
 fn far_zombie(pos: BlockPos, player: &str) -> Arc<dyn EntityBase> {
+    far_mob(&EntityType::ZOMBIE, pos, player)
+}
+
+/// Like [`far_zombie`] for any mob type.
+fn far_mob(entity_type: &'static EntityType, pos: BlockPos, player: &str) -> Arc<dyn EntityBase> {
     load(pos);
     let world = support::world();
     world.set_chunk_forced(pos.chunk_position(), true);
-    let zombie = from_type(
-        &EntityType::ZOMBIE,
-        center(pos),
-        &world,
-        uuid::Uuid::new_v4(),
-    );
-    assert!(world.spawn_entity(zombie.clone()));
+    let mob = from_type(entity_type, center(pos), &world, uuid::Uuid::new_v4());
+    assert!(world.spawn_entity(mob.clone()));
     support::player(player)
         .get_entity()
         .set_pos(center(pos) + Vector3::new(200.0, 0.0, 0.0));
-    zombie
+    mob
+}
+
+fn idle_ticks(mob: &Arc<dyn EntityBase>) -> &std::sync::atomic::AtomicI32 {
+    &mob.get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .living_entity
+        .no_action_time
 }
 
 fn is_live(entity: &Arc<dyn EntityBase>) -> bool {
@@ -846,6 +859,79 @@ fn the_despawn_check_runs_once_per_tick() {
 
     assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert!(!is_live(&zombie));
+}
+
+/// `EnderDragon.checkDespawn` is empty, and `NeoForge` does not patch it: a dragon far from
+/// every player stays, and no `MobDespawnEvent` fires for it, where `Mob.checkDespawn` removes
+/// a mob beyond the despawn distance of its category.
+#[test]
+fn the_ender_dragon_has_no_despawn_check() {
+    let _serial = support::serial();
+    let dragon = far_mob(&EntityType::ENDER_DRAGON, spot(153), "DespawnDragonFar");
+    let id = dragon.get_entity().entity_id;
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counted = checks.clone();
+    on::<MobDespawnEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            event.result = MobDespawnResult::Allow;
+        }
+    });
+
+    dragon.check_despawn();
+
+    assert!(is_live(&dragon));
+    assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+/// `WitherBoss.checkDespawn` resets `noActionTime` at every check, with or without a player in
+/// the no-despawn distance, and never removes the wither by distance.
+#[test]
+fn the_wither_resets_its_idle_time_at_every_despawn_check() {
+    let _serial = support::serial();
+    let wither = far_mob(&EntityType::WITHER, spot(154), "DespawnWitherFar");
+    idle_ticks(&wither).store(700, std::sync::atomic::Ordering::Relaxed);
+
+    wither.check_despawn();
+
+    assert!(is_live(&wither));
+    assert_eq!(
+        idle_ticks(&wither).load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+/// `NeoForge` patches `WitherBoss.checkDespawn` with `EventHooks.checkMobDespawn`, as
+/// `Mob.checkDespawn`: `Allow` removes the wither and skips the vanilla check.
+#[test]
+fn the_wither_fires_the_mob_despawn_event() {
+    let _serial = support::serial();
+    let wither = far_mob(&EntityType::WITHER, spot(155), "DespawnWitherEvent");
+    let id = wither.get_entity().entity_id;
+    on::<MobDespawnEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            event.result = MobDespawnResult::Allow;
+        }
+    });
+
+    wither.check_despawn();
+
+    assert!(!is_live(&wither));
+}
+
+/// `WitherBoss.checkDespawn` removes a wither on Peaceful: the type is not allowed there.
+#[test]
+fn a_wither_is_removed_on_peaceful() {
+    let _serial = support::serial();
+    let wither = far_mob(&EntityType::WITHER, spot(156), "DespawnWitherPeaceful");
+    let world = support::world();
+    let before = world.level_info.load().difficulty;
+    world.set_difficulty(pumpkin_util::difficulty::Difficulty::Peaceful);
+
+    world.tick(support::server());
+
+    world.set_difficulty(before);
+    assert!(!is_live(&wither));
 }
 
 /// Uses the note block at `pos` with `player`, as a right click without an item.
@@ -2583,4 +2669,174 @@ fn a_bamboo_of_height_16_does_not_fire_pre() {
     let (pre, _) = crop_pre_watch(top, top, CropGrowResult::Default);
     random_tick_at(top);
     assert!(entries(&pre).is_empty(), "{:?}", entries(&pre));
+}
+
+/// The reason of every `TNTPrimeEvent` at `pos`.
+fn tnt_prime_reasons(pos: BlockPos) -> Log {
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<TNTPrimeEvent, _>(move |event| {
+        if event.block_pos == pos {
+            push(&seen_by_handler, event.prime_reason.clone());
+        }
+    });
+    seen
+}
+
+/// Vanilla `TntBlock.neighborChanged` primes a powered TNT.
+#[test]
+fn a_powered_tnt_primes_with_the_cause_redstone() {
+    let _serial = support::serial();
+    let pos = spot(160);
+    set(pos, Block::TNT.default_state.id);
+    set(pos.down(), Block::REDSTONE_BLOCK.default_state.id);
+    let seen = tnt_prime_reasons(pos);
+
+    TNTBlock.on_neighbor_update(OnNeighborUpdateArgs {
+        world: &support::world(),
+        block: &Block::TNT,
+        position: &pos,
+        source_block: &Block::REDSTONE_BLOCK,
+        notify: false,
+    });
+
+    assert_eq!(entries(&seen), ["REDSTONE"]);
+}
+
+/// `FlintAndSteelDispenseItemBehavior` primes a TNT in front of the dispenser.
+#[test]
+fn a_dispenser_primes_a_tnt_with_the_cause_item() {
+    let _serial = support::serial();
+    let dispenser = spot(161);
+    let seen = tnt_prime_reasons(dispenser.up());
+    flint_and_steel_dispenser_at(dispenser, Block::TNT.default_state.id);
+
+    dispense(dispenser);
+
+    assert_eq!(entries(&seen), ["ITEM"]);
+}
+
+/// `TntBlock.useItemOn` primes a TNT for a player with a flint and steel or a fire charge.
+#[test]
+fn a_player_primes_a_tnt_with_the_cause_player() {
+    let _serial = support::serial();
+    let player = builder("TntLighter");
+    for (slot, item) in [(162, &Item::FLINT_AND_STEEL), (163, &Item::FIRE_CHARGE)] {
+        let pos = spot(slot);
+        set(pos, Block::TNT.default_state.id);
+        let seen = tnt_prime_reasons(pos);
+        let mut stack = ItemStack::new(1, item);
+
+        TNTBlock.use_with_item(UseWithItemArgs {
+            server: support::server(),
+            world: &support::world(),
+            block: &Block::TNT,
+            position: &pos,
+            player: &player,
+            hit: &BlockHitResult {
+                face: &BlockDirection::Up,
+                cursor_pos: &Vector3::new(0.5, 1.0, 0.5),
+            },
+            item_stack: &mut stack,
+            equipment_slot: &EquipmentSlot::MAIN_HAND,
+        });
+
+        assert_eq!(entries(&seen), ["PLAYER"], "{}", item.registry_key);
+    }
+}
+
+/// `TntBlock.playerWillDestroy` primes an unstable TNT that a survival player breaks.
+#[test]
+fn a_player_breaking_an_unstable_tnt_primes_it_with_the_cause_player() {
+    let _serial = support::serial();
+    let player = builder("TntBreaker");
+    player.set_gamemode(GameMode::Survival);
+    let pos = spot(164);
+    let unstable = TntLikeProperties { r#unstable: true }.to_state_id(&Block::TNT);
+    set(pos, unstable);
+    let seen = tnt_prime_reasons(pos);
+
+    TNTBlock.broken(BrokenArgs {
+        block: &Block::TNT,
+        player: &player,
+        position: &pos,
+        server: support::server(),
+        world: &support::world(),
+        state: BlockState::from_id(unstable),
+    });
+
+    assert_eq!(entries(&seen), ["PLAYER"]);
+}
+
+/// `TntBlock.onProjectileHit` primes a TNT that a burning projectile hits.
+#[test]
+fn a_burning_projectile_primes_a_tnt_with_the_cause_projectile() {
+    let _serial = support::serial();
+    let pos = spot(165);
+    set(pos, Block::TNT.default_state.id);
+    let seen = tnt_prime_reasons(pos);
+    let arrow = from_type(
+        &EntityType::ARROW,
+        center(pos),
+        &support::world(),
+        uuid::Uuid::new_v4(),
+    );
+    arrow.set_on_fire_for(5.0);
+
+    TNTBlock.on_projectile_hit(OnProjectileHitArgs {
+        server: support::server(),
+        world: &support::world(),
+        block: &Block::TNT,
+        state: Block::TNT.default_state,
+        position: &pos,
+        projectile: arrow.as_ref(),
+        hit_pos: &center(pos),
+    });
+
+    assert_eq!(entries(&seen), ["PROJECTILE"]);
+}
+
+/// `TntBlock.wasExploded` primes a TNT that an explosion destroys. The primed TNT is the one of
+/// the explosion, with a random short fuse.
+#[test]
+fn an_exploded_tnt_primes_with_the_cause_explosion() {
+    let _serial = support::serial();
+    let pos = spot(166);
+    set(pos, Block::TNT.default_state.id);
+    set(pos.east(), Block::AIR.default_state.id);
+    let seen = tnt_prime_reasons(pos);
+
+    support::world().explode(center(pos.east()), 4.0, ExplosionInteraction::Tnt);
+
+    assert_eq!(entries(&seen), ["EXPLOSION"]);
+}
+
+/// `FireBlock.checkBurnOut` primes a TNT that burns. The fire sits on netherrack, which burns
+/// forever, and ticks until it reaches the TNT.
+#[test]
+fn a_burning_tnt_primes_with_the_cause_fire() {
+    let _serial = support::serial();
+    let pos = spot(167);
+    let fire = pos.east();
+    set(pos, Block::TNT.default_state.id);
+    set(fire.down(), Block::NETHERRACK.default_state.id);
+    set(fire, Block::FIRE.default_state.id);
+    // The fire spreads only near a player.
+    support::player("TntFireWatcher")
+        .get_entity()
+        .set_pos(center(fire));
+    let seen = tnt_prime_reasons(pos);
+
+    for _ in 0..2000 {
+        if !entries(&seen).is_empty() {
+            break;
+        }
+        FireBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &support::world(),
+            block: &Block::FIRE,
+            position: &fire,
+        });
+    }
+
+    assert_eq!(entries(&seen), ["FIRE"]);
 }

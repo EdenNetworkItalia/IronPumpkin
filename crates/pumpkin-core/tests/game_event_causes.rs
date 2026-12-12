@@ -162,7 +162,8 @@ fn a_block_event_has_the_acting_entity_and_the_state() {
     assert!(TNTBlock::prime_by(
         &world,
         &pos,
-        Some(&player.living_entity.entity)
+        Some(&player.living_entity.entity),
+        "PLAYER"
     ));
     assert_eq!(taken(&seen), [("prime_fuse".to_owned(), Some(id), None)]);
 }
