@@ -3321,6 +3321,17 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
+    /// Vanilla `OwnableEntity.getOwner`: the owner of a tamed animal, a horse or a vex.
+    fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
+        let uuid = self.get_owner_uuid()?;
+        let world = self.get_entity().world.load();
+        world.get_entity_by_uuid(uuid).or_else(|| {
+            world
+                .get_player_by_uuid(uuid)
+                .map(|player| player as Arc<dyn EntityBase>)
+        })
+    }
+
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
