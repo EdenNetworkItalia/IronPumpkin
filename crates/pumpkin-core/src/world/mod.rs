@@ -6974,6 +6974,8 @@ impl World {
     /// entities. A player that watches a chunk does not keep them. A chunk that is full again at the
     /// end gets its entities back, as vanilla `PersistentEntitySectionManager.updateChunkStatus`
     /// loads a chunk that is visible again.
+    /// A ride with a player stays live and out of the records, as
+    /// `PersistentEntitySectionManager.storeChunkSections` saves only what `shouldBeSaved` takes.
     pub async fn remove_entities_in_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -7011,7 +7013,7 @@ impl World {
             let mut new_entities = (**current_entities).clone();
             new_entities.retain(|entity| {
                 let pos = saved_chunk_pos(entity.as_ref());
-                if chunks_set.contains(&pos) {
+                if chunks_set.contains(&pos) && !rides_with_player(entity) {
                     entities_to_remove.push(entity.clone());
                     false
                 } else {
@@ -10273,6 +10275,23 @@ fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
         .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
 }
 
+/// Vanilla `Entity.shouldBeSaved` for a ride: no passenger of a player, and no ride whose root
+/// vehicle has exactly one player passenger (`hasExactlyOnePlayerPassenger`).
+fn rides_with_player(entity: &Arc<dyn EntityBase>) -> bool {
+    let mut root = entity.clone();
+    while let Some(vehicle) = root.get_entity().get_vehicle() {
+        if vehicle.get_player().is_some() {
+            return true;
+        }
+        root = vehicle;
+    }
+    self_and_passengers(&root)
+        .iter()
+        .filter(|rider| rider.get_player().is_some())
+        .count()
+        == 1
+}
+
 fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {
     saving_vehicle(entity).is_some()
 }
@@ -12362,6 +12381,153 @@ mod tests {
         assert_eq!(copies, 1);
         assert!(live);
         assert!(cached);
+        Ok(())
+    }
+
+    /// Vanilla `Entity.shouldBeSaved` keeps a vehicle with exactly one player
+    /// passenger, so `PersistentEntitySectionManager.processChunkUnload` leaves it live.
+    #[tokio::test]
+    async fn a_boat_that_carries_a_player_stays_when_its_chunk_leaves_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        // The view of a spectator that generates no chunks.
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.update_active_chunks();
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rider")?;
+        player.get_entity().set_pos(position);
+        let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+        assert!(world.spawn_entity(boat.clone()));
+        let rider: Arc<dyn EntityBase> = player.clone();
+        assert!(boat.get_entity().add_passenger(boat.clone(), rider));
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let removed = boat.get_entity().is_removed();
+        let rides_removed = player
+            .get_entity()
+            .get_vehicle()
+            .is_some_and(|vehicle| vehicle.get_entity().is_removed());
+        server.shutdown().await;
+        assert!(
+            !removed,
+            "the boat that carries a player was unloaded (player still rides it: {rides_removed})"
+        );
+        Ok(())
+    }
+
+    /// Vanilla `Entity.shouldBeSaved` is false for every passenger, so
+    /// `PersistentEntitySectionManager.processChunkUnload` leaves an entity that rides a player
+    /// live.
+    #[tokio::test]
+    async fn an_entity_that_rides_a_player_stays_when_its_chunk_leaves_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        // The view of a spectator that generates no chunks.
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.update_active_chunks();
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Carrier")?;
+        player.get_entity().set_pos(position);
+        let cow = from_type(&EntityType::COW, position, &world, Uuid::new_v4());
+        assert!(world.spawn_entity(cow.clone()));
+        let vehicle: Arc<dyn EntityBase> = player.clone();
+        assert!(
+            player
+                .get_entity()
+                .add_passenger_forced(vehicle, cow.clone())
+        );
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let removed = cow.get_entity().is_removed();
+        server.shutdown().await;
+        assert!(!removed, "the entity that rides a player was unloaded");
+        Ok(())
+    }
+
+    /// A ride with a player that stayed live in a chunk below FULL goes on as one live copy
+    /// when the chunk is full again, and unloads with the chunk once the player dismounts.
+    #[tokio::test]
+    async fn a_ride_kept_with_its_player_unloads_once_the_player_dismounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.update_active_chunks();
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        player.get_entity().set_pos(position);
+        let uuid = Uuid::new_v4();
+        let boat = from_type(&EntityType::OAK_BOAT, position, &world, uuid);
+        assert!(world.spawn_entity(boat.clone()));
+        let rider: Arc<dyn EntityBase> = player.clone();
+        assert!(boat.get_entity().add_passenger(boat.clone(), rider));
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+        let kept = !boat.get_entity().is_removed();
+
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+        let copies = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .count();
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let live = chunk.live.load(Ordering::Acquire);
+
+        boat.get_entity().remove_passenger(player.entity_id());
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+        let unloaded = boat.get_entity().is_removed();
+        let records = chunk
+            .data
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| record.get_uuid("UUID") == Some(uuid))
+            .count();
+        server.shutdown().await;
+        assert!(kept, "the boat that carries a player was unloaded");
+        assert_eq!(copies, 1, "the boat is not live once");
+        assert!(live, "the chunk that is full again has no live entities");
+        assert!(unloaded, "the boat stayed live after its player dismounted");
+        assert_eq!(records, 1, "the unload did not save the boat once");
         Ok(())
     }
 
