@@ -77,6 +77,7 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
+    statistic::StatisticCategory,
 };
 use pumpkin_inventory::{
     SimpleInventory,
@@ -2454,6 +2455,58 @@ fn a_cancelled_powder_snow_bucket_keeps_the_air_and_the_bucket() {
         [format!("place powder_snow air stone {front}")]
     );
     assert_eq!(support::world().get_block(&front), &Block::AIR);
+    assert_eq!(
+        player.inventory().held_item().item,
+        &Item::POWDER_SNOW_BUCKET
+    );
+}
+
+/// `SolidBucketItem` extends `BlockItem`: on a replaceable block (a plant) `BlockItem.place`
+/// overwrites it with one `setBlock`, and `onPlaceItemIntoWorld` posts one `EntityPlaceEvent`
+/// whose replaced state is the plant. A break before the placement would add a second snapshot
+/// and post `EntityMultiPlaceEvent`.
+#[test]
+fn a_powder_snow_bucket_on_a_plant_posts_one_place_event() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(18));
+    block_at(front.down(), &Block::GRASS_BLOCK);
+    block_at(front, &Block::SHORT_GRASS);
+    let player = item_user(
+        "SnowOnPlant",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowOnPlant", false);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place powder_snow short_grass stone {front}")]
+    );
+    assert_eq!(support::world().get_block(&front), &Block::POWDER_SNOW);
+    assert_eq!(player.inventory().held_item().item, &Item::BUCKET);
+}
+
+/// A cancel of the place event restores the plant that the powder snow replaced and keeps the
+/// bucket full.
+#[test]
+fn a_cancelled_powder_snow_bucket_keeps_the_plant() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(19));
+    block_at(front.down(), &Block::GRASS_BLOCK);
+    block_at(front, &Block::SHORT_GRASS);
+    let player = item_user(
+        "SnowPlantCanceller",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowPlantCanceller", true);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
+    assert_eq!(support::world().get_block(&front), &Block::SHORT_GRASS);
     assert_eq!(
         player.inventory().held_item().item,
         &Item::POWDER_SNOW_BUCKET
