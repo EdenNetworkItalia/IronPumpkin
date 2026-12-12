@@ -6,6 +6,7 @@ use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -197,7 +198,7 @@ impl ItemFrameEntity {
     pub fn get_frame_item_stack_with_data(&self) -> ItemStack {
         let mut stack = self.get_frame_item_stack();
         if let Some(custom_name) = self.entity.custom_name.load().as_ref().clone() {
-            stack.set_custom_name(custom_name.to_pretty_console());
+            stack.set_data_component(CustomNameImpl { name: custom_name });
         }
         stack
     }

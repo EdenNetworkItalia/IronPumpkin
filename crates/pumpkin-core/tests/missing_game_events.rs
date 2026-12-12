@@ -1360,6 +1360,41 @@ fn a_chest_vehicle_screen_closes_on_the_next_player_tick_when_the_vehicle_is_gon
     }
 }
 
+/// An item frame that drops or is picked keeps its styled custom name as the `custom_name`
+/// component of the frame item (`ItemFrame.getFrameItemStackWithData` sets `CUSTOM_NAME` to the
+/// component, not to its plain text).
+#[test]
+fn the_item_of_an_item_frame_keeps_its_styled_custom_name() {
+    use pumpkin_core::entity::decoration::item_frame::ItemFrameEntity;
+    use pumpkin_data::data_component_impl::CustomNameImpl;
+    use pumpkin_util::text::{TextComponent, color::NamedColor};
+
+    let _serial = support::serial();
+    let world = support::world();
+    let frame = spawn(
+        &world,
+        &EntityType::ITEM_FRAME,
+        Vector3::new(37_600.0, 100.0, 0.5),
+    );
+    let name = TextComponent::text("Gallery").color_named(NamedColor::Gold);
+    frame.get_entity().set_custom_name(name.clone());
+    let frame = frame.cast_any().downcast_ref::<ItemFrameEntity>().unwrap();
+
+    for (what, stack) in [
+        ("the drop", frame.get_frame_item_stack_with_data()),
+        ("the pick result", frame.get_pick_result()),
+    ] {
+        assert_eq!(stack.get_item().id, Item::ITEM_FRAME.id, "{what}");
+        assert_eq!(
+            stack
+                .get_data_component::<CustomNameImpl>()
+                .map(|c| &c.name),
+            Some(&name),
+            "{what}"
+        );
+    }
+}
+
 /// Whether `player` has a screen open, besides its own inventory.
 fn has_open_screen(player: &pumpkin_core::entity::player::Player) -> bool {
     player
