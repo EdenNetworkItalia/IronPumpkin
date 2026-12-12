@@ -2513,6 +2513,55 @@ fn a_cancelled_powder_snow_bucket_keeps_the_plant() {
     );
 }
 
+/// `onPlaceItemIntoWorld` awards `Stats.ITEM_USED` only when no handler cancelled the placement:
+/// a stripped log counts one use, a cancelled strip counts none.
+#[test]
+fn a_cancelled_item_use_does_not_count_as_used() {
+    let _serial = support::serial();
+    let used =
+        |player: &Player| player.get_stat(StatisticCategory::Used, i32::from(Item::IRON_AXE.id));
+    for (name, slot, cancel, expected) in [
+        ("AxeCounter", 20, false, 1),
+        ("AxeCancelCounter", 21, true, 0),
+    ] {
+        let target = use_spot(slot);
+        block_at(target.down(), &Block::DIRT);
+        block_at(target, &Block::OAK_LOG);
+        let player = item_user(name, ItemStack::new(1, &Item::IRON_AXE), target);
+        let seen = log_place_events(name, cancel);
+
+        use_item_on(&player, &use_on_top(target, 1));
+
+        assert_eq!(entries(&seen).len(), 1, "{name}: {:?}", entries(&seen));
+        assert_eq!(used(&player), expected, "{name}");
+    }
+}
+
+/// `ServerPlayerGameMode.useItemOn` returns the cancellation result of a cancelled
+/// `RightClickBlock` before any item use, so the item counts no use.
+#[test]
+fn a_cancelled_right_click_block_does_not_count_as_used() {
+    let _serial = support::serial();
+    let target = use_spot(22);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let player = item_user("ClickCanceller", ItemStack::new(1, &Item::IRON_AXE), target);
+    on::<PlayerInteractEvent, _>(|event| {
+        if named(&event.player, "ClickCanceller") && event.action == InteractAction::RightClickBlock
+        {
+            event.set_cancelled(true);
+        }
+    });
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(support::world().get_block(&target), &Block::OAK_LOG);
+    assert_eq!(
+        player.get_stat(StatisticCategory::Used, i32::from(Item::IRON_AXE.id)),
+        0
+    );
+}
+
 /// Stone at eye height of a player that stands 2.5 blocks west of it, with air in front of it.
 /// Returns the stone and the air.
 fn powder_snow_wall(spot: BlockPos) -> (BlockPos, BlockPos) {
