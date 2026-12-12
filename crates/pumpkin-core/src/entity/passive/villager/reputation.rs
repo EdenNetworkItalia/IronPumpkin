@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use pumpkin_data::attributes::Attributes;
@@ -8,9 +7,8 @@ use uuid::Uuid;
 use super::{GossipType, VillagerEntity};
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::types;
-use crate::entity::ai::brain::{BrainState, VisibilityContext};
+use crate::entity::ai::brain::{BrainTick, VisibilityContext};
 use crate::entity::mob::Mob;
-use crate::world::World;
 
 use crate::entity::ai::brain::behavior::poi_walk::release_poi::release_poi;
 
@@ -50,36 +48,44 @@ impl VillagerEntity {
         self.refresh_trading_player_prices(Some(source));
     }
 
+    /// Vanilla `gossip`. The golem spawn runs after the callback, and `then` after it, before
+    /// the next Brain callback.
     pub fn gossip(
         &self,
-        state: &mut BrainState,
-        world: &Arc<World>,
+        tick: &mut BrainTick<'_>,
         target: &Self,
-        timestamp: i64,
+        then: impl FnOnce(&mut BrainTick<'_>) + Send + 'static,
     ) {
+        let timestamp = tick.time;
         let last_gossip_time = self.last_gossip_share_time.load(Relaxed);
         let target_last_gossip_time = target.last_gossip_share_time.load(Relaxed);
-        if (timestamp < last_gossip_time || timestamp >= last_gossip_time + GOSSIP_COOLDOWN)
+        if !((timestamp < last_gossip_time || timestamp >= last_gossip_time + GOSSIP_COOLDOWN)
             && (timestamp < target_last_gossip_time
-                || timestamp >= target_last_gossip_time + GOSSIP_COOLDOWN)
+                || timestamp >= target_last_gossip_time + GOSSIP_COOLDOWN))
         {
-            let source = target
-                .gossips
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let new_gossip = self
-                .gossips
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .transfer_from(&source, &mut self.get_random(), MAX_GOSSIP_TOPICS);
-            self.last_gossip_share_time.store(timestamp, Relaxed);
-            target.last_gossip_share_time.store(timestamp, Relaxed);
-            self.spawn_golem_if_needed(state, world, timestamp, 5);
-            if new_gossip > 0 {
-                self.refresh_trading_player_prices(None);
-            }
+            then(tick);
+            return;
         }
+        let source = target
+            .gossips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let new_gossip = self
+            .gossips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .transfer_from(&source, &mut self.get_random(), MAX_GOSSIP_TOPICS);
+        self.last_gossip_share_time.store(timestamp, Relaxed);
+        target.last_gossip_share_time.store(timestamp, Relaxed);
+        self.spawn_golem_if_needed(tick, 5, move |tick| {
+            if new_gossip > 0
+                && let Some(villager) = tick.mob.cast_any().downcast_ref::<Self>()
+            {
+                villager.refresh_trading_player_prices(None);
+            }
+            then(tick);
+        });
     }
 
     pub(super) fn maybe_decay_gossip(&self, game_time: i64) {

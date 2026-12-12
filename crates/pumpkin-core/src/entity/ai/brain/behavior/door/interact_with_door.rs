@@ -8,7 +8,6 @@ use rustc_hash::FxHashSet;
 use super::super::OneShot;
 use crate::block::blocks::doors::DoorBlock;
 use crate::entity::EntityBase;
-use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::brain::memory::{GlobalPos, MemoryStatus, types};
 use crate::entity::mob::Mob;
 use crate::world::World;
@@ -60,42 +59,64 @@ pub fn create() -> OneShot {
                 return false;
             };
 
-            let mut doors = tick.state.get(types::DOORS_TO_CLOSE).cloned();
-            let from_block = tick.world.get_block_and_state_id(&from_pos).0;
-            if is_mob_interactable_door(from_block) {
-                if !DoorBlock::is_open(tick.world, &from_pos) {
-                    DoorBlock::set_open(tick.world, &from_pos, true, Some(tick.mob.get_entity()));
-                }
-                doors = Some(remember_door_to_close(
-                    tick.state, doors, dimension, from_pos,
-                ));
-            }
-
-            let to_pos = next_pos;
-            let to_block = tick.world.get_block_and_state_id(&to_pos).0;
-            if is_mob_interactable_door(to_block) && !DoorBlock::is_open(tick.world, &to_pos) {
-                DoorBlock::set_open(tick.world, &to_pos, true, Some(tick.mob.get_entity()));
-                doors = Some(remember_door_to_close(tick.state, doors, dimension, to_pos));
-            }
-
-            if let Some(door_set) = doors.as_mut() {
-                let nearest_entities = tick
-                    .state
-                    .get(types::NEAREST_LIVING_ENTITIES)
-                    .map(Vec::as_slice);
-                close_doors_that_i_have_opened_or_passed_through(
-                    tick.world,
-                    tick.mob,
-                    Some(from_pos),
-                    Some(to_pos),
-                    door_set,
-                    nearest_entities,
-                );
-            }
-            tick.state.set_optional(types::DOORS_TO_CLOSE, doors);
+            let doors = tick.state.get(types::DOORS_TO_CLOSE).cloned();
+            let nearest_entities = tick.state.get(types::NEAREST_LIVING_ENTITIES).cloned();
+            let world = tick.world.clone();
+            // A door changes block states, which fires events: the doors open and close after
+            // the callback, and the memory takes the doors left to close.
+            tick.defer_with_update(
+                move |mob| {
+                    open_and_close_doors(
+                        &world,
+                        mob,
+                        dimension,
+                        from_pos,
+                        next_pos,
+                        doors,
+                        nearest_entities.as_deref(),
+                    )
+                },
+                |tick, doors| tick.state.set_optional(types::DOORS_TO_CLOSE, doors),
+            );
             true
         },
     )
+}
+
+fn open_and_close_doors(
+    world: &Arc<World>,
+    body: &dyn Mob,
+    dimension: &'static Dimension,
+    from_pos: BlockPos,
+    to_pos: BlockPos,
+    mut doors: Option<FxHashSet<GlobalPos>>,
+    nearest_entities: Option<&[Arc<dyn EntityBase>]>,
+) -> Option<FxHashSet<GlobalPos>> {
+    let from_block = world.get_block_and_state_id(&from_pos).0;
+    if is_mob_interactable_door(from_block) {
+        if !DoorBlock::is_open(world, &from_pos) {
+            DoorBlock::set_open(world, &from_pos, true, Some(body.get_entity()));
+        }
+        doors = Some(remember_door_to_close(doors, dimension, from_pos));
+    }
+
+    let to_block = world.get_block_and_state_id(&to_pos).0;
+    if is_mob_interactable_door(to_block) && !DoorBlock::is_open(world, &to_pos) {
+        DoorBlock::set_open(world, &to_pos, true, Some(body.get_entity()));
+        doors = Some(remember_door_to_close(doors, dimension, to_pos));
+    }
+
+    if let Some(door_set) = doors.as_mut() {
+        close_doors_that_i_have_opened_or_passed_through(
+            world,
+            body,
+            Some(from_pos),
+            Some(to_pos),
+            door_set,
+            nearest_entities,
+        );
+    }
+    doors
 }
 
 const fn cooldown_decision(same_node: bool, remaining_cooldown: i32) -> (i32, bool) {
@@ -213,24 +234,13 @@ fn is_door_too_far_away(
 }
 
 fn remember_door_to_close(
-    state: &mut BrainState,
     doors: Option<FxHashSet<GlobalPos>>,
     dimension: &'static Dimension,
     door_pos: BlockPos,
 ) -> FxHashSet<GlobalPos> {
-    let global_door_pos = GlobalPos::new(dimension, door_pos);
-    doors.map_or_else(
-        || {
-            let mut set = FxHashSet::default();
-            set.insert(global_door_pos);
-            state.set(types::DOORS_TO_CLOSE, set.clone());
-            set
-        },
-        |mut set| {
-            set.insert(global_door_pos);
-            set
-        },
-    )
+    let mut set = doors.unwrap_or_default();
+    set.insert(GlobalPos::new(dimension, door_pos));
+    set
 }
 
 #[cfg(test)]

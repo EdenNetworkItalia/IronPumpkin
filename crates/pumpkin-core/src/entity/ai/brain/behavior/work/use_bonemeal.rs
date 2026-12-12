@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
@@ -13,6 +13,7 @@ use super::super::super::memory::walk_target::WalkTarget;
 use super::super::super::memory::{MemoryModuleId, MemoryStatus, types};
 use super::super::timed::Behavior;
 use super::harvest_farmland::{is_crop_block, is_max_age};
+use crate::entity::mob::Mob;
 use crate::entity::passive::villager::VillagerEntity;
 use crate::item::items::bone_meal::BoneMealItem;
 use crate::world::World;
@@ -27,21 +28,39 @@ const ENTRY_CONDITIONS: [(MemoryModuleId, MemoryStatus); 2] = [
     (types::WALK_TARGET.id(), MemoryStatus::ValueAbsent),
 ];
 
+/// The next crop and the next work cycle that a bone meal sets after its growth.
+type Grown = Arc<Mutex<Option<(Option<BlockPos>, i64)>>>;
+
 pub struct UseBonemeal {
     next_work_cycle_time: i64,
     last_bonemealing_session: i64,
     time_worked_so_far: i32,
     crop_pos: Option<BlockPos>,
+    /// The growth runs after the callback, so its update leaves the fields here for the next one.
+    grown: Grown,
 }
 
 impl UseBonemeal {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             next_work_cycle_time: 0,
             last_bonemealing_session: 0,
             time_worked_so_far: 0,
             crop_pos: None,
+            grown: Grown::default(),
+        }
+    }
+
+    fn apply_grown(&mut self) {
+        if let Some((crop_pos, next_work_cycle_time)) = self
+            .grown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            self.crop_pos = crop_pos;
+            self.next_work_cycle_time = next_work_cycle_time;
         }
     }
 
@@ -60,17 +79,56 @@ impl UseBonemeal {
         }
         reservoir_pick(&candidates, &mut tick.mob.get_random())
     }
+}
 
-    fn set_current_crop_as_target(&self, tick: &mut BrainTick<'_>) {
-        if let Some(pos) = self.crop_pos {
-            let tracker: Arc<dyn PositionTracker> = Arc::new(BlockPosTracker::new(pos));
-            tick.state.set(types::LOOK_TARGET, Arc::clone(&tracker));
-            tick.state.set(
-                types::WALK_TARGET,
-                WalkTarget::new(tracker, SPEED_MODIFIER, 1),
-            );
+fn set_crop_as_target(tick: &mut BrainTick<'_>, crop_pos: Option<BlockPos>) {
+    if let Some(pos) = crop_pos {
+        let tracker: Arc<dyn PositionTracker> = Arc::new(BlockPosTracker::new(pos));
+        tick.state.set(types::LOOK_TARGET, Arc::clone(&tracker));
+        tick.state.set(
+            types::WALK_TARGET,
+            WalkTarget::new(tracker, SPEED_MODIFIER, 1),
+        );
+    }
+}
+
+/// `BoneMealItem.growCrop` with the first bone meal of the inventory. The growth fires events
+/// that can read the inventory, so it grows with a copy and takes the bone meal after it, as
+/// vanilla shrinks the stack after the growth.
+fn grow_crop(world: &Arc<World>, mob: &dyn Mob, target_pos: BlockPos) -> bool {
+    let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() else {
+        return false;
+    };
+    let bone_meal = {
+        let inventory = villager
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inventory
+            .iter()
+            .position(|stack| stack.item.id == Item::BONE_MEAL.id)
+            .map(|index| (index, inventory[index].clone()))
+    };
+    let Some((index, mut stack)) = bone_meal else {
+        return false;
+    };
+    if !BoneMealItem::grow_crop(&mut stack, world, &target_pos) {
+        return false;
+    }
+    if let Some(slot) = villager
+        .inventory
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(index)
+        .filter(|slot| slot.item.id == Item::BONE_MEAL.id)
+    {
+        slot.decrement(1);
+        if slot.item_count == 0 {
+            slot.clear();
         }
     }
+    world.sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target_pos, 15);
+    true
 }
 
 impl Behavior for UseBonemeal {
@@ -79,6 +137,7 @@ impl Behavior for UseBonemeal {
     }
 
     fn check_extra_start_conditions(&mut self, tick: &mut BrainTick<'_>) -> bool {
+        self.apply_grown();
         let tick_count = i64::from(
             tick.mob
                 .get_entity()
@@ -102,11 +161,13 @@ impl Behavior for UseBonemeal {
     }
 
     fn can_still_use(&mut self, _tick: &mut BrainTick<'_>) -> bool {
+        self.apply_grown();
         self.time_worked_so_far < BONEMEALING_DURATION && self.crop_pos.is_some()
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
-        self.set_current_crop_as_target(tick);
+        self.apply_grown();
+        set_crop_as_target(tick, self.crop_pos);
         tick.mob.get_mob_entity().set_item_slot(
             &EquipmentSlot::MAIN_HAND,
             ItemStack::new(1, &Item::BONE_MEAL),
@@ -116,6 +177,7 @@ impl Behavior for UseBonemeal {
     }
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
+        self.apply_grown();
         tick.mob
             .get_mob_entity()
             .set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
@@ -128,6 +190,7 @@ impl Behavior for UseBonemeal {
     }
 
     fn tick(&mut self, tick: &mut BrainTick<'_>) {
+        self.apply_grown();
         let Some(target_pos) = self.crop_pos else {
             return;
         };
@@ -137,24 +200,21 @@ impl Behavior for UseBonemeal {
         {
             return;
         }
-        let Some(villager) = tick.mob.cast_any().downcast_ref::<VillagerEntity>() else {
-            return;
-        };
-        let mut inventory = villager
-            .inventory
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = inventory
-            .iter()
-            .position(|stack| stack.item.id == Item::BONE_MEAL.id)
-            && BoneMealItem::grow_crop(&mut inventory[index], tick.world, &target_pos)
-        {
-            tick.world
-                .sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target_pos, 15);
-            self.crop_pos = Self::pick_next_target(tick);
-            self.set_current_crop_as_target(tick);
-            self.next_work_cycle_time = tick.time + WORK_CYCLE_INTERVAL;
-        }
+        let world = tick.world.clone();
+        let grown = self.grown.clone();
+        tick.defer_with_update(
+            move |mob| grow_crop(&world, mob, target_pos),
+            move |tick, grew| {
+                if grew {
+                    let crop_pos = Self::pick_next_target(tick);
+                    set_crop_as_target(tick, crop_pos);
+                    *grown
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some((crop_pos, tick.time + WORK_CYCLE_INTERVAL));
+                }
+            },
+        );
         self.time_worked_so_far += 1;
     }
 

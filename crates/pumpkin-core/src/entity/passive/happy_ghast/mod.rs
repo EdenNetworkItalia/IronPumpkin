@@ -267,12 +267,9 @@ impl HappyGhastEntity {
         );
         goal_selector.add_goal(5, Box::new(RandomFloatAroundGoal::with_distance(16)));
 
-        self.mob_entity.with_brain(self, |brain| {
-            let world = self.get_entity().world.load();
-            let time = self.get_entity().tick_count.load(Ordering::Relaxed) as i64;
-            brain.stop_all(&world, self, time);
-            brain.clear_memories();
-        });
+        self.mob_entity.stop_all_behaviors(self);
+        self.mob_entity
+            .with_brain(self, |brain| brain.clear_memories());
     }
 
     pub fn baby_ghast_setup(&self) {

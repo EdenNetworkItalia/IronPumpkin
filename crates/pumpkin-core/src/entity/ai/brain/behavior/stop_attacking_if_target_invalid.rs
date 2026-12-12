@@ -17,7 +17,7 @@ pub fn create() -> OneShot {
 
 #[must_use]
 pub fn create_with_callback(
-    on_target_erased: impl Fn(&BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
+    on_target_erased: impl Fn(&mut BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
 ) -> OneShot {
     create_with(|_, _| false, on_target_erased, false)
 }
@@ -27,7 +27,7 @@ pub fn create_with_callback(
 #[must_use]
 pub fn create_with_target_events(
     is_invalid_target: impl FnMut(&BrainTick<'_>, &Arc<dyn EntityBase>) -> bool + Send + Sync + 'static,
-    on_target_erased: impl Fn(&BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
+    on_target_erased: impl Fn(&mut BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
 ) -> OneShot {
     create_with(is_invalid_target, on_target_erased, true)
 }
@@ -37,7 +37,7 @@ fn create_with(
     + Send
     + Sync
     + 'static,
-    on_target_erased: impl Fn(&BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
+    on_target_erased: impl Fn(&mut BrainTick<'_>, &Arc<dyn EntityBase>) + Send + Sync + 'static,
     fire_target_event: bool,
 ) -> OneShot {
     let on_target_erased = Arc::new(on_target_erased);
@@ -79,20 +79,40 @@ fn create_with(
                             {
                                 return;
                             }
+                            let queued = tick.state.effects.len();
                             if approved.is_none() {
                                 on_target_erased(tick, &target);
                             }
-                            tick.state.set_optional(types::ATTACK_TARGET, approved);
+                            after_callback_effects(tick, queued, move |tick| {
+                                tick.state.set_optional(types::ATTACK_TARGET, approved);
+                            });
                         },
                     );
                 } else {
+                    let queued = tick.state.effects.len();
                     on_target_erased(tick, &target);
-                    tick.state.erase(types::ATTACK_TARGET.id());
+                    after_callback_effects(tick, queued, |tick| {
+                        tick.state.erase(types::ATTACK_TARGET.id());
+                    });
                 }
             }
             true
         },
     )
+}
+
+/// Vanilla runs `onTargetErased` before it changes the target. A callback that defers an effect,
+/// because the effect fires events, changes the target after the effect.
+fn after_callback_effects(
+    tick: &mut BrainTick<'_>,
+    queued: usize,
+    change: impl FnOnce(&mut BrainTick<'_>) + Send + 'static,
+) {
+    if tick.state.effects.len() > queued {
+        tick.defer_with_update(|_| (), move |tick, ()| change(tick));
+    } else {
+        change(tick);
+    }
 }
 
 #[cfg(test)]

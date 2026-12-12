@@ -31,15 +31,22 @@ pub fn create() -> WorkAtPoi {
     WorkAtPoi::with_workstation(use_workstation)
 }
 
-fn use_workstation(tick: &mut BrainTick<'_>, villager: &VillagerEntity) {
+/// The bread, the composter and their item spawns fire events: they run after the callback.
+fn use_workstation(tick: &mut BrainTick<'_>) {
     let Some(job_site) = tick.state.get(types::JOB_SITE).copied() else {
         return;
     };
-    let (block, state) = tick.world.get_block_and_state(&job_site.pos);
-    if block == &Block::COMPOSTER {
-        make_bread(villager);
-        compost_items(tick.world, villager, job_site.pos, state.id);
-    }
+    let world = tick.world.clone();
+    tick.defer(move |mob| {
+        let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() else {
+            return;
+        };
+        let (block, state) = world.get_block_and_state(&job_site.pos);
+        if block == &Block::COMPOSTER {
+            make_bread(villager);
+            compost_items(&world, villager, job_site.pos, state.id);
+        }
+    });
 }
 
 fn make_bread(villager: &VillagerEntity) {
@@ -92,18 +99,30 @@ fn compost_items(
     let original_state_id = state_id;
     let mut total_items_to_use = TOTAL_ITEMS_TO_USE;
     let mut items_seen_so_far: HashMap<u16, i32> = HashMap::new();
-    let mut inventory = villager
+    let container_size = villager
         .inventory
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let container_size = inventory.len();
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len();
     let mut temp_state_id = state_id;
 
+    // An insert changes the block, which fires events that can read the inventory: each insert
+    // works on a copy of the slot, and the slot shrinks after it, as vanilla shrinks the stack
+    // after the block change.
+    let slot = |i: usize| {
+        villager
+            .inventory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+    };
     for i in (0..container_size).rev() {
         if total_items_to_use <= 0 {
             break;
         }
-        let item_stack = &mut inventory[i];
+        let item_stack = slot(i);
         if !villager_can_compost(item_stack.item) {
             continue;
         }
@@ -115,13 +134,18 @@ fn compost_items(
         if items_to_use > 0 {
             total_items_to_use -= items_to_use;
             for _ in 0..items_to_use {
+                let mut inserted = slot(i);
+                let count_before = inserted.item_count;
                 temp_state_id = ComposterBlock::insert_item(
                     Some(villager),
                     temp_state_id,
                     world,
-                    item_stack,
+                    &mut inserted,
                     &pos,
                 );
+                if inserted.item_count < count_before {
+                    shrink_slot(villager, i, inserted.item);
+                }
                 if ComposterLikeProperties::from_state_id(temp_state_id).level == 7 {
                     spawn_composter_fill_effects(world, &pos, original_state_id, temp_state_id);
                     return;
@@ -131,6 +155,21 @@ fn compost_items(
     }
 
     spawn_composter_fill_effects(world, &pos, original_state_id, temp_state_id);
+}
+
+fn shrink_slot(villager: &VillagerEntity, index: usize, item: &'static Item) {
+    let mut inventory = villager
+        .inventory
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = inventory.get_mut(index)
+        && slot.item.id == item.id
+    {
+        slot.decrement(1);
+        if slot.item_count == 0 {
+            slot.clear();
+        }
+    }
 }
 
 fn items_to_use(total_item_count: i32, total_items_to_use: i32, stack_size: i32) -> i32 {
