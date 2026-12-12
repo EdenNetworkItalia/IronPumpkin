@@ -537,9 +537,8 @@ fn potions(value: &NbtTag) -> Decoded {
         let entries = map(v)?;
         let mut out = NbtCompound::new();
         for (name, value) in &entries.child_tags {
-            let NbtTag::String(id) = identifier(&NbtTag::String(name.clone()))? else {
-                unreachable!("an identifier is a string");
-            };
+            let id = parse_identifier(name)
+                .ok_or_else(|| format!("Not a valid resource location: {name}"))?;
             if !Registry::MobEffect.contains(&id) {
                 return Err(format!("Unknown registry key: {id}"));
             }

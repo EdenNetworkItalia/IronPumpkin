@@ -100,6 +100,12 @@ pub const EXPECTED_STRING_UUID: CommandErrorType<0> = CommandErrorType::new(
     translation::java::SNBT_PARSER_EXPECTED_STRING_UUID,
 );
 
+/// A failed parse that the grammar gave no error for, which it should never do.
+const PARSING_FAILED_WITHOUT_ERRORS: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::COMMAND_FAILED,
+    translation::java::COMMAND_FAILED,
+);
+
 /// Parses SNBT for commands.
 pub struct SnbtParser;
 
@@ -123,10 +129,6 @@ impl SnbtParser {
                 tracing::error!(
                     "Failed to parse SNBT, while having zero errors to report (report this to Pumpkin): {}",
                     reader.string()
-                );
-                const PARSING_FAILED_WITHOUT_ERRORS: CommandErrorType<0> = CommandErrorType::new(
-                    translation::java::COMMAND_FAILED,
-                    translation::java::COMMAND_FAILED,
                 );
                 PARSING_FAILED_WITHOUT_ERRORS.create(reader)
             },

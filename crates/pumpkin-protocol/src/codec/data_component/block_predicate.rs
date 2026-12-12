@@ -815,7 +815,7 @@ mod tests {
             negative.clone(),
             [vec![1, 0, 1], negative.clone(), vec![0, 0, 0]].concat(),
             [vec![1, 0, 0, 0], negative.clone(), vec![0]].concat(),
-            [vec![1, 0, 0, 0, 0], negative.clone()].concat(),
+            [vec![1, 0, 0, 0, 0], negative].concat(),
         ] {
             assert!(read(&bytes).is_err(), "{bytes:02x?}");
         }
@@ -871,7 +871,7 @@ mod tests {
                 "components",
                 field("minecraft:creative_slot_lock", nothing.clone()),
             ),
-            field("predicates", field("minecraft:nothing", nothing.clone())),
+            field("predicates", field("minecraft:nothing", nothing)),
             text("minecraft:stone"),
         ] {
             assert!(CanPlaceOnImpl::read_data(&saved).is_none(), "{saved:?}");
