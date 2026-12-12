@@ -6365,6 +6365,9 @@ impl Player {
         if gamemode == GameMode::Spectator {
             self.release_shoulders();
             let entity = self.get_entity();
+            if let Some(vehicle) = entity.get_vehicle() {
+                vehicle.get_entity().remove_passenger(entity.entity_id);
+            }
             if entity.is_fall_flying() {
                 entity.set_fall_flying(false);
             }
@@ -10644,6 +10647,47 @@ mod tests {
             4
         );
         server.shutdown().await;
+        Ok(())
+    }
+    /// Vanilla `ServerPlayer.setGameMode` calls `stopRiding` when the player becomes a
+    /// spectator.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_that_becomes_a_spectator_stops_riding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::{
+            GameMode,
+            math::{vector2::Vector2, vector3::Vector3},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Ghost")?;
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        player.get_entity().set_pos(position);
+        let boat = from_type(
+            &EntityType::OAK_BOAT,
+            position,
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(boat.clone()));
+        let rider: Arc<dyn EntityBase> = player.clone();
+        assert!(boat.get_entity().add_passenger(boat.clone(), rider));
+
+        assert!(player.set_gamemode(GameMode::Spectator));
+
+        let riding = player.get_entity().has_vehicle();
+        let carried = boat.get_entity().has_passengers();
+        server.shutdown().await;
+        assert!(!riding, "the spectator still rides the boat");
+        assert!(!carried, "the boat still carries the spectator");
         Ok(())
     }
 }
