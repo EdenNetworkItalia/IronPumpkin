@@ -262,4 +262,23 @@ mod tests {
         }
         Ok(())
     }
+
+    /// Vanilla `EntitySelector.findEntities` reads a bare UUID with `ServerLevel.getEntity`, which
+    /// returns players as well as other entities, so `/kill <player-uuid>` kills the player.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_uuid_finds_the_player() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (source_player, _source_peer) = java_sound_recipient(&server, &world, "UuidSource")?;
+        let (victim, _victim_peer) = java_sound_recipient(&server, &world, "UuidVictim")?;
+        source_player.permission_lvl.store(PermissionLvl::Two);
+        let source = source_player.get_command_source(&server).with_silent();
+        let dispatcher = server.command_dispatcher.load();
+
+        let uuid = victim.gameprofile.id;
+        let killed = dispatcher.execute_input(&format!("kill {uuid}"), &source);
+        assert!(matches!(killed, Ok(1)), "{killed:?}");
+        Ok(())
+    }
 }

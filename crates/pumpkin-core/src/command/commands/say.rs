@@ -3,7 +3,7 @@ use pumpkin_util::text::TextComponent;
 use tracing::info;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::client_parsed::MessageArgumentType;
+use crate::command::argument_types::message::MessageArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
@@ -20,8 +20,7 @@ struct Executor;
 
 impl CommandExecutor for Executor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let msg = context.get_argument::<String>(ARG_MESSAGE)?;
-        let message = TextComponent::text(msg.clone());
+        let message = MessageArgumentType::get_message(context, ARG_MESSAGE)?;
 
         // Vanilla's `PlayerList#broadcastSystemMessage` also writes the announcement to the server
         // log. Log the message plugins accepted: not at all when `ServerBroadcastEvent` cancels

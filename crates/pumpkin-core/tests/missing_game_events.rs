@@ -1028,6 +1028,76 @@ fn a_painting_that_a_creative_player_breaks_drops_no_item() {
     }
 }
 
+/// `Painting.dropItem` drops the painting only when the `entity_drops` game rule is on, and copies
+/// the custom name of the painting onto the item.
+#[test]
+fn a_painting_drop_follows_the_entity_drops_rule_and_keeps_the_custom_name() {
+    use pumpkin_core::entity::item::ItemEntity;
+    use pumpkin_data::{
+        data_component_impl::CustomNameImpl,
+        game_rules::{GameRule, GameRuleValue},
+    };
+    use pumpkin_util::text::TextComponent;
+
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("NamedPaintingBreaker");
+    player.gamemode.store(GameMode::Survival);
+    let name = TextComponent::text("Mona");
+
+    for (index, (rule, named)) in [(false, true), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_700.0 + 20.0 * index as f64;
+        place(&world, BlockPos::new(x as i32, 99, 0), &Block::STONE);
+        let painting = spawn(&world, &EntityType::PAINTING, Vector3::new(x, 100.0, 0.5));
+        if named {
+            painting.get_entity().set_custom_name(name.clone());
+        }
+        assert!(world.set_game_rule(&GameRule::EntityDrops, GameRuleValue::Bool(rule)));
+
+        painting.damage_with_context(
+            painting.as_ref(),
+            1.0,
+            DamageType::GENERIC_KILL,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        );
+        assert!(painting.get_entity().is_removed());
+
+        let dropped: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| (entity.get_entity().pos.load().x - x).abs() < 3.0)
+            .filter_map(|entity| {
+                entity
+                    .cast_any()
+                    .downcast_ref::<ItemEntity>()
+                    .map(|item| item.get_item_stack().lock().unwrap().clone())
+            })
+            .collect();
+        assert_eq!(
+            dropped.len(),
+            usize::from(rule),
+            "rule {rule}, named {named}"
+        );
+        if let Some(stack) = dropped.first() {
+            assert_eq!(stack.get_item().id, Item::PAINTING.id);
+            assert_eq!(
+                stack
+                    .get_data_component::<CustomNameImpl>()
+                    .map(|c| &c.name),
+                named.then_some(&name),
+                "rule {rule}, named {named}"
+            );
+        }
+    }
+    assert!(world.set_game_rule(&GameRule::EntityDrops, GameRuleValue::Bool(true)));
+}
+
 /// `ShelfMushroomBlock.bounceOn` plays the bounce sound, and `Entity.restituteMovementAfterCollisions`
 /// calls it only when the entity bounced, before `gameEvent(BOUNCE)`: a fall slower than gravity
 /// is silent, and a bounce plays the sound first.
@@ -1207,6 +1277,76 @@ fn a_chest_vehicle_removed_with_its_screen_open_emits_container_close_where_it_s
             taken(&seen),
             [("container_close".to_owned(), Some(player_id), None)],
             "{name}"
+        );
+    }
+}
+
+/// The server closes the screen of a chest vehicle that is removed or out of reach on the next
+/// player tick, and `container_close` comes then, not when the client closes the screen
+/// (`ServerPlayer.doTick` -> `AbstractContainerMenu.stillValid` ->
+/// `ContainerEntity.isChestVehicleStillValid`: not removed, within the entity interaction range
+/// plus 4 blocks of the bounding box).
+#[test]
+fn a_chest_vehicle_screen_closes_on_the_next_player_tick_when_the_vehicle_is_gone_or_far() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("VehicleScreenTicker");
+    let player_id = player.living_entity.entity.entity_id;
+    let screen_open = || {
+        player
+            .current_screen_handler
+            .lock()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .window_type()
+            .is_some()
+    };
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let name = entity_type.resource_name;
+        let x = 36_500.0 + 10.0 * index as f64;
+        let player_at = |z: f64| {
+            player
+                .living_entity
+                .entity
+                .set_pos(Vector3::new(x, 100.0, z));
+        };
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        let seen = watch(x);
+
+        // In reach: the tick keeps the screen.
+        player_at(2.0);
+        assert!(open_chest_vehicle(&vehicle, &player), "{name}");
+        taken(&seen);
+        player.tick(support::server());
+        assert!(screen_open(), "{name}: in reach");
+        assert!(taken(&seen).is_empty(), "{name}: in reach");
+
+        // Out of reach: the tick closes it and the vehicle emits the close.
+        player_at(30.0);
+        player.tick(support::server());
+        assert!(!screen_open(), "{name}: far");
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}: far"
+        );
+
+        // Removed: the same, at the place where the vehicle stood.
+        player_at(2.0);
+        assert!(open_chest_vehicle(&vehicle, &player), "{name}");
+        taken(&seen);
+        vehicle.get_entity().remove();
+        player.tick(support::server());
+        assert!(!screen_open(), "{name}: removed");
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}: removed"
         );
     }
 }
