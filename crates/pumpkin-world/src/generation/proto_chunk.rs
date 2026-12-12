@@ -1697,6 +1697,7 @@ impl ProtoChunk {
                 }
             }
         }
+        super::blender::generate_border_ticks(cache);
 
         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
     }

@@ -300,3 +300,48 @@ fn air_neighbour_in_chunk(chunk: &ProtoChunk, pos: Vector3<i32>) -> Option<Vecto
                 && chunk.get_block_state(neighbour) == Block::AIR.default_state.id
         })
 }
+
+/// Vanilla `Blender.generateBorderTicks`: a chunk of the old generation marks its leaves and
+/// fluids one block below, at, and one block above the bottom and the top of the old area, and
+/// up to the `MOTION_BLOCKING` height in the border columns next to a chunk of the new
+/// generation. Waterlogged leaves get two marks.
+#[test]
+fn the_blender_marks_the_border_of_the_old_generation() {
+    use crate::generation::blender::{blending_data::BlendingData, generate_border_ticks};
+    use pumpkin_data::block_properties::OakLeavesLikeProperties;
+
+    let leaves = Block::OAK_LEAVES.default_state;
+    let mut waterlogged = OakLeavesLikeProperties::from_state_id(leaves.id);
+    waterlogged.waterlogged = true;
+    let waterlogged = BlockState::from_id(waterlogged.to_state_id(&Block::OAK_LEAVES));
+
+    let mut chunk = chunk_with(|_| Block::AIR.default_state);
+    chunk.set_block_state(3, 0, 3, leaves);
+    chunk.set_block_state(5, -1, 5, Block::WATER.default_state);
+    chunk.set_block_state(0, 100, 7, leaves);
+    chunk.set_block_state(8, 100, 8, leaves);
+    chunk.set_block_state(15, 50, 3, waterlogged);
+
+    // A chunk of the new generation marks nothing.
+    generate_border_ticks(&mut chunk);
+    assert!(marked(&chunk).is_empty());
+
+    chunk.blending_data = Some(BlendingData {
+        min_y: 0,
+        max_y: 256,
+        heights: Vec::new(),
+        densities: Vec::new(),
+        biomes: Vec::new(),
+    });
+    generate_border_ticks(&mut chunk);
+    assert_eq!(
+        marked(&chunk),
+        [
+            Vector3::new(5, -1, 5),
+            Vector3::new(3, 0, 3),
+            Vector3::new(15, 50, 3),
+            Vector3::new(15, 50, 3),
+            Vector3::new(0, 100, 7),
+        ]
+    );
+}
