@@ -104,6 +104,9 @@ pub enum ScoreboardProvider {
 #[derive(Clone)]
 pub enum InventoryProvider {
     Generic(Arc<dyn pumpkin_inventory::Inventory>),
+    /// The inventory of a jukebox: its changes fire game events, so the calls that return nothing
+    /// run through the deferred queue, in call order with the jukebox imports.
+    Jukebox(Arc<dyn pumpkin_inventory::Inventory>),
     PlayerMain(Arc<Player>),
     PlayerEnderChest(Arc<Player>),
 }

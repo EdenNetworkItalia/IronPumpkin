@@ -502,15 +502,17 @@ pub fn piston_post(
     });
 }
 
-/// Fires `GameRuleChangedEvent` after `rule` changed to `value`.
+/// Fires `GameRuleChangedEvent` after `rule` changed to `value`, in `world` or, with `None`, in
+/// the rules of the server.
 pub fn game_rule_changed(
     server: &Arc<Server>,
     rule: &GameRule,
+    world: Option<&World>,
     value: impl FnOnce() -> GameRuleValue<i64, bool>,
 ) {
-    server
-        .plugin_manager
-        .fire_blocking_with(server, || GameRuleChangedEvent::new(rule.clone(), value()));
+    server.plugin_manager.fire_blocking_with(server, || {
+        GameRuleChangedEvent::new(rule.clone(), value(), world.and_then(World::shared))
+    });
 }
 
 /// Fires `ExplosionEventStart` and returns whether a handler cancelled the explosion.

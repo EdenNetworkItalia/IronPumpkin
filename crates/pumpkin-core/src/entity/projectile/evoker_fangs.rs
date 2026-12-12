@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicI32, Ordering},
+};
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityStatus;
@@ -33,6 +36,11 @@ impl EvokerFangsEntity {
 }
 
 impl EntityBase for EvokerFangsEntity {
+    /// Vanilla `EvokerFangs.getOwner`.
+    fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
+        self.owner.get(&self.entity.world.load())
+    }
+
     fn write_custom_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
         nbt.put_int("Warmup", self.warmup_delay_ticks.load(Ordering::Relaxed));
         self.owner.write_nbt(nbt, "Owner");

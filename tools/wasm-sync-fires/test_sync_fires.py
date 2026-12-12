@@ -79,11 +79,16 @@ impl HostPlayerWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn wrapped(accessor: &Accessor) -> wasmtime::Result<()> {
         run_blocking(accessor, move || open_sign("")).await
     }
+
+    async fn builder(accessor: &Accessor) -> wasmtime::Result<()> {
+        spawn_entity_with_rotation(accessor, world, move |w| open_sign(""), 0.0, 0.0).await
+    }
 }
 """
         found = self.scan(host, CORE_SOURCE)
         self.assertIn("async HostPlayer.direct", found)
         self.assertNotIn("async HostPlayer.wrapped", found)
+        self.assertNotIn("async HostPlayer.builder", found)
 
     def test_an_async_function_is_no_path(self):
         found = self.scan(HOST_SOURCE.replace("open_sign(text)", "later()"), CORE_SOURCE)

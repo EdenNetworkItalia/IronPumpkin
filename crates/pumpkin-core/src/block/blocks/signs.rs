@@ -648,6 +648,11 @@ impl BlockBehaviour for SignBlock {
                         crate::entity::player::advancement::trigger::AdvancementTrigger::GlowedSign,
                     );
                 }
+                args.player.increment_stat(
+                    pumpkin_data::statistic::StatisticCategory::Used,
+                    i32::from(args.item_stack.item.id),
+                    1,
+                );
                 if !args.player.has_infinite_materials() {
                     args.item_stack.decrement(1);
                 }

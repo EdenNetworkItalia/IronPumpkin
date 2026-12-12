@@ -65,13 +65,34 @@ pub struct ScheduledTick<T> {
     pub value: T,
 }
 
+/// Vanilla `SavedTick`: a scheduled tick as a chunk saves it. The delay is the trigger tick minus
+/// the game time (`ScheduledTick.toSavedTick`), so it is negative for a tick that is overdue.
+#[derive(Clone)]
+pub struct SavedTick<T> {
+    pub delay: i32,
+    pub priority: TickPriority,
+    pub position: BlockPos,
+    pub value: T,
+}
+
+impl<T> SavedTick<T> {
+    /// The delay as the pump chunk format stores it, in one byte. An overdue tick saves as 0,
+    /// which runs on the next step like any overdue tick, and loses only its age.
+    #[must_use]
+    pub fn pump_delay(&self) -> u8 {
+        u8::try_from(self.delay.clamp(0, i32::from(u8::MAX))).unwrap_or(u8::MAX)
+    }
+}
+
 #[derive(Clone)]
 pub struct OrderedTick<T> {
     /// The ticks since the trigger tick: more than 0 for a tick that waited in a loaded chunk
     /// that did not block tick.
     pub ticks_overdue: u64,
     pub priority: TickPriority,
-    pub sub_tick_order: u64,
+    /// Vanilla `ScheduledTick.subTickOrder`. A loaded tick takes a negative order, so it runs
+    /// before a tick scheduled after the load.
+    pub sub_tick_order: i64,
 
     pub position: BlockPos,
     pub value: T,
@@ -117,7 +138,7 @@ impl<T> Ord for OrderedTick<T> {
     }
 }
 
-impl<T> ScheduledTick<T>
+impl<T> SavedTick<T>
 where
     T: ToResourceLocation,
 {
@@ -127,14 +148,14 @@ where
         nbt.put_int("x", self.position.0.x);
         nbt.put_int("y", self.position.0.y);
         nbt.put_int("z", self.position.0.z);
-        nbt.put_int("t", self.delay as i32);
+        nbt.put_int("t", self.delay);
         nbt.put_int("p", self.priority as i32);
         nbt.put_string("i", self.value.to_resource_location());
         nbt
     }
 }
 
-impl<T> ScheduledTick<T>
+impl<T> SavedTick<T>
 where
     T: FromResourceLocation,
 {
@@ -143,7 +164,7 @@ where
         let x = nbt.get_int("x")?;
         let y = nbt.get_int("y")?;
         let z = nbt.get_int("z")?;
-        let delay = nbt.get_int("t")? as u8;
+        let delay = nbt.get_int("t")?;
         let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
         let res_loc_str = nbt.get_string("i")?;
         let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;

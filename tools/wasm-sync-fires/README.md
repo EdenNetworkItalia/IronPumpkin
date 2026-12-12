@@ -19,7 +19,8 @@ check, so `sync_fires.tsv` records those imports.
 The scan also lists the async imports (`impl Host*WithStore<PluginHostState>`) that reach a
 blocking fire outside `run_blocking` and `in_active_context`. wasmtime polls the future of an
 async import outside the re-entry context of the guest call, so such a fire hangs too. The scan
-blanks the arguments of `run_blocking` and `in_active_context` and every `async` block, so an
+blanks the arguments of `run_blocking`, `in_active_context` and `spawn_entity_with_rotation`
+(which runs its builder closure in `run_blocking`) and every `async` block, so an
 async block that does not run through them is a miss. These rows start with `async `.
 
 `sync_fires.tsv` records each import that the scan finds and its disposition. The check fails when
@@ -56,5 +57,13 @@ The scan builds a call graph from function names, without types:
   `false positive` rows of the list record these.
 - A call through a trait object (`dyn BlockBehaviour`, `dyn Inventory`) joins every function of
   that name, if the name has four definitions or fewer.
+
+- The scan ignores the name `new`. An entity constructor (`Entity::new`, `Entity::from_uuid`)
+  fires `EntityEventEntityConstructing`, so an async import that builds an entity must build it
+  inside `run_blocking`. `from_uuid` and `from_type` are found; `Entity::new` is not.
+- A call through a trait object with more than four implementations is invisible. The player
+  inventory path (`sync_hand_slot`, then the screen handler sync) ends in such calls, so the scan
+  no longer finds the inventory imports. Each async import that changes a player inventory runs
+  its work in `run_blocking` by rule, not because the scan finds it.
 
 Thus the scan does not prove that an import cannot hang. It catches a new direct path to a fire.

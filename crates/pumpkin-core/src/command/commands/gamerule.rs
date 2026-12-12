@@ -59,7 +59,7 @@ impl CommandExecutor for SetIntExecutor {
         }
 
         context.server().level_info.store(Arc::new(new_info));
-        level_events::game_rule_changed(context.server(), &self.0, || {
+        level_events::game_rule_changed(context.server(), &self.0, None, || {
             GameRuleValue::Int(arg_value)
         });
 
@@ -92,7 +92,7 @@ impl CommandExecutor for SetBoolExecutor {
         }
 
         context.server().level_info.store(Arc::new(new_info));
-        level_events::game_rule_changed(context.server(), &self.0, || {
+        level_events::game_rule_changed(context.server(), &self.0, None, || {
             GameRuleValue::Bool(arg_value)
         });
 

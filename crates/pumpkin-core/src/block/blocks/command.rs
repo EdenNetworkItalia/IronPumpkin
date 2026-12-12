@@ -6,8 +6,8 @@ use crate::command::CommandSender;
 use crate::entity::EntityBase;
 use crate::{
     block::{
-        BlockBehaviour, BlockMetadata, CanPlaceAtArgs, NormalUseArgs, OnNeighborUpdateArgs,
-        OnPlaceArgs, OnScheduledTickArgs, PlacedArgs, registry::BlockActionResult,
+        BlockBehaviour, BlockMetadata, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
+        OnScheduledTickArgs, PlacedArgs, registry::BlockActionResult,
     },
     server::Server,
     world::World,
@@ -19,7 +19,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CBlockEntityData;
 
-use pumpkin_util::{GameMode, math::position::BlockPos};
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 use tracing::warn;
 
@@ -364,16 +364,6 @@ impl BlockBehaviour for CommandBlock {
 
         args.world
             .update_neighbour_for_output_signal(args.position, block);
-    }
-
-    fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        if let Some(player) = args.player
-            && player.gamemode.load() == GameMode::Creative
-        {
-            return true;
-        }
-
-        false
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {

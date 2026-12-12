@@ -1065,17 +1065,23 @@ impl LivingEntity {
         if planned == 0 {
             return None;
         }
-        let approved = item
-            .get_item_stack()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        // The stack that the handlers saw: nobody else can change it between the event and the
+        // take, so a pickup that no handler sees copies nothing.
+        let mut approved = None;
         if self.entity.world.load().cancelled_by_plugin(|| {
-            crate::plugin::api::events::entity::entity_pickup_item::EntityPickupItemEvent::new(
-                self.entity.entity_id,
-                approved.item.registry_key.to_string(),
-                planned,
-            )
+            let stack = item
+                .get_item_stack()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let event =
+                crate::plugin::api::events::entity::entity_pickup_item::EntityPickupItemEvent::new(
+                    self.entity.entity_id,
+                    stack.item.registry_key.to_string(),
+                    planned,
+                );
+            approved = Some(stack);
+            event
         }) {
             return None;
         }
@@ -1091,7 +1097,9 @@ impl LivingEntity {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if ground.is_empty()
                 || item.get_entity().is_removed()
-                || !ground.are_items_and_components_equal(&approved)
+                || approved
+                    .as_ref()
+                    .is_some_and(|approved| !ground.are_items_and_components_equal(approved))
             {
                 return None;
             }
@@ -1712,17 +1720,14 @@ impl LivingEntity {
             return false;
         }
 
-        let mut effect_event =
+        if self.entity.world.load().cancelled_by_plugin(|| {
             crate::plugin::api::events::entity::entity_potion_effect::EntityPotionEffectEvent::new(
                 self.entity.entity_id,
                 effect.effect_type.translation_key.to_string(),
                 effect.duration,
                 effect.amplifier,
-            );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
-            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
-        }
-        if effect_event.cancelled {
+            )
+        }) {
             return false;
         }
 
@@ -3380,14 +3385,14 @@ impl LivingEntity {
             if let Some(player) = dyn_self.get_player() {
                 if let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
                     && let Some(server) = world.server.upgrade()
-                {
-                    let mut event =
+                    && let Some(event) = server.plugin_manager.fire_blocking_with(&server, || {
                         crate::plugin::api::events::entity::entity_death::PlayerDeathEvent::new(
                             player_arc,
                             final_death_message.clone(),
                             0,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
+                        )
+                    })
+                {
                     if event.cancelled {
                         return;
                     }
@@ -5409,6 +5414,10 @@ impl EntityBase for LivingEntity {
                 }
 
                 if let Some(player) = caller.get_player() {
+                    // `Consumable.onConsume` awards `Stats.ITEM_USED` with the trigger.
+                    if item.get_data_component::<ConsumableImpl>().is_some() {
+                        player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
+                    }
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
                             item_id: pumpkin_data::dynamic::namespaced_name(item.item.registry_key)

@@ -2887,6 +2887,138 @@ fn a_clear_then_a_set_stack_of_a_chest_keep_their_order() {
     assert_eq!(stack.item.registry_key, "stone");
 }
 
+/// Calls the async import group `group` of `dispatch-guest`, and fails when the call does not
+/// return. An async import that fires its event outside `run_blocking` hangs: wasmtime polls its
+/// future outside the re-entry context of the guest call, so the Wasm handler of the event waits
+/// for the root admission that the guest call holds.
+fn async_import_returns(group: &str) {
+    ipc(GUEST, "arm");
+    assert_eq!(ipc_returns(&format!("async-import {group}")), "");
+}
+
+/// The player inventory imports fire the item hooks when they sync a slot to the client. A Wasm
+/// handler of both item events listens, and the calls return.
+#[test]
+fn a_plugin_changes_a_player_inventory_while_wasm_handlers_listen_to_the_item_events() {
+    let _serial = setup();
+    let player = support::player("AsyncInventoryPlayer");
+
+    async_import_returns("inventory AsyncInventoryPlayer");
+
+    assert!(
+        (0..36).all(|slot| player.inventory().get_stack(slot).is_empty()),
+        "the last import cleared the inventory"
+    );
+}
+
+/// `living-entity.add-effect` fires `EntityPotionEffectEvent`, and `clear-effects` fires the
+/// particle event of the removed effect. The handlers of the calling plugin get both.
+#[test]
+fn a_plugin_adds_and_clears_effects_while_wasm_handlers_listen_to_the_effect_events() {
+    let _serial = setup();
+
+    async_import_returns("effects 1800.5 120 0.5");
+
+    assert!(
+        !guest_log(GUEST, "EntityPotionEffectEvent").is_empty(),
+        "the handler of the calling plugin ran"
+    );
+}
+
+/// `player.chat` broadcasts the message, which fires `ServerBroadcastEvent`.
+#[test]
+fn a_plugin_chats_as_a_player_while_a_wasm_handler_listens_to_the_broadcast_event() {
+    let _serial = setup();
+    let _player = support::player("AsyncChatPlayer");
+    ipc(GUEST, "listen");
+
+    async_import_returns("chat AsyncChatPlayer");
+
+    assert_eq!(guest_log(GUEST, "ServerBroadcastEvent"), ["W1 - false"]);
+}
+
+/// The v0.2 imports that spawn an entity build it first. The constructor fires
+/// `EntityEventEntityConstructing`: the six imports spawn six entities.
+#[test]
+fn a_plugin_spawns_entities_while_a_wasm_handler_listens_to_the_constructing_event() {
+    let _serial = setup();
+    ipc(GUEST, "listen");
+
+    async_import_returns("spawn 1802.5 120 0.5");
+
+    let constructed = guest_log(GUEST, "EntityEventEntityConstructing");
+    assert!(
+        constructed.len() >= 6,
+        "each spawn import built an entity: {constructed:?}"
+    );
+}
+
+/// Waits until `jukebox` holds a record, and checks that it still holds one a while later: a
+/// deferred call that runs out of order would clear it.
+fn assert_jukebox_keeps_its_record(
+    jukebox: &pumpkin_core::block::entities::jukebox::JukeboxBlockEntity,
+) {
+    let start = std::time::Instant::now();
+    while jukebox.get_record().is_empty() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "the jukebox holds no record"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(jukebox.get_record().item.registry_key, "music_disc_cat");
+}
+
+/// A `clear`, then a `set-stack`, of a jukebox in one guest call: the calls keep their order, so
+/// the jukebox holds the record at the end. `set-stack` defers like `clear`, because a jukebox
+/// fires the game event of the record.
+#[test]
+fn a_clear_then_a_set_stack_of_a_jukebox_keep_their_order() {
+    let _serial = setup();
+    let _player = support::player("JukeboxRecordPlayer");
+    let pos = spot(509);
+    load(pos);
+    set(pos, &Block::JUKEBOX);
+    let jukebox = Arc::new(pumpkin_core::block::entities::jukebox::JukeboxBlockEntity::new(pos));
+    support::world().add_block_entity(jukebox.clone());
+
+    ipc(GUEST, "arm");
+    assert_eq!(
+        ipc_returns(&format!(
+            "ordered jukebox-record JukeboxRecordPlayer {} {} {}",
+            pos.0.x, pos.0.y, pos.0.z
+        )),
+        ""
+    );
+
+    assert_jukebox_keeps_its_record(&jukebox);
+}
+
+/// The same order through the generic inventory of the jukebox: `inventory.clear`, then
+/// `inventory.set-item`.
+#[test]
+fn a_clear_then_a_set_item_of_a_jukebox_inventory_keep_their_order() {
+    let _serial = setup();
+    let _player = support::player("JukeboxInventoryPlayer");
+    let pos = spot(510);
+    load(pos);
+    set(pos, &Block::JUKEBOX);
+    let jukebox = Arc::new(pumpkin_core::block::entities::jukebox::JukeboxBlockEntity::new(pos));
+    support::world().add_block_entity(jukebox.clone());
+
+    ipc(GUEST, "arm");
+    assert_eq!(
+        ipc_returns(&format!(
+            "ordered jukebox-record-inventory JukeboxInventoryPlayer {} {} {}",
+            pos.0.x, pos.0.y, pos.0.z
+        )),
+        ""
+    );
+
+    assert_jukebox_keeps_its_record(&jukebox);
+}
+
 /// A stop, then a start, of a jukebox in one guest call: the deferred calls keep their order, so
 /// the jukebox plays at the end.
 #[test]

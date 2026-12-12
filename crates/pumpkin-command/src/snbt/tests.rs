@@ -489,3 +489,35 @@ fn arrays() {
         []
     );
 }
+
+/// Vanilla `NbtAccounter.pushDepth` rejects the 513th nested compound or list. `SnbtGrammar`
+/// has no bound of its own, so the parser applies the same limit before it recurses.
+#[test]
+fn nesting_deeper_than_the_limit_is_rejected() {
+    const TOO_DEEP: &str = "Resulting NBT too deeply nested";
+    let limit = pumpkin_nbt::MAX_NBT_DEPTH;
+
+    // A Tokio worker thread has a 2 MiB stack.
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let lists = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+            let maps = |n: usize| format!("{}1{}", "{a:".repeat(n), "}".repeat(n));
+            let calls = |n: usize| format!("{}1{}", "bool(".repeat(n), ")".repeat(n));
+
+            assert!(parse(&lists(limit)).is_ok());
+            assert!(parse(&maps(limit)).is_ok());
+            assert!(parse(&calls(limit)).is_ok());
+
+            assert_parse_err!(&lists(limit + 1), TOO_DEEP, limit, []);
+            assert_parse_err!(&maps(limit + 1), TOO_DEEP, 3 * limit, []);
+            assert_parse_err!(&calls(limit + 1), TOO_DEEP, 5 * limit + 4, []);
+
+            // A command packet holds at most 32767 characters.
+            assert_parse_err!(&"[".repeat(32_767), TOO_DEEP, limit, []);
+            assert_parse_err!(&"{a:".repeat(10_922), TOO_DEEP, 3 * limit, []);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

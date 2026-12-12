@@ -592,6 +592,16 @@ pub fn update_tag_source(name: &str) -> UpdateTagSource {
     }
 }
 
+/// Vanilla `BlockEntityType.onlyOpCanSetNbt`: the types in `BlockEntityTypes.OP_ONLY_CUSTOM_DATA`,
+/// whose item data only a game master applies.
+#[must_use]
+pub fn only_op_can_set_nbt(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("minecraft:").unwrap_or(name),
+        "command_block" | "lectern" | "sign" | "hanging_sign" | "mob_spawner" | "trial_spawner"
+    )
+}
+
 #[must_use]
 pub fn has_block_block_entity(block: &Block) -> bool {
     BLOCK_ENTITY_TYPES.contains(&block.name)

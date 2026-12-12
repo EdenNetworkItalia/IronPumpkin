@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeSet,
     path::PathBuf,
-    str::FromStr,
     sync::{
         Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -14,7 +13,6 @@ use pumpkin_data::{
     structures::StructureKeys,
 };
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation};
 use rustc_hash::FxHashMap;
 use tracing::{error, warn};
 
@@ -31,7 +29,7 @@ use crate::{
         structure::start::{StructureStart, unpack_chunk_pos},
     },
     level::LevelFolder,
-    tick::{ScheduledTick, TickPriority, scheduler::ChunkTickScheduler},
+    tick::{SavedTick, TickPriority, scheduler::ChunkTickScheduler},
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -252,26 +250,6 @@ fn extract_u8_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[u8]>> {
         }
         _ => None,
     }
-}
-
-fn parse_scheduled_tick<T>(nbt: &pumpkin_nbt::compound::NbtCompound) -> Option<ScheduledTick<T>>
-where
-    T: FromResourceLocation,
-{
-    let x = nbt.get_int("x")?;
-    let y = nbt.get_int("y")?;
-    let z = nbt.get_int("z")?;
-    let delay = nbt.get_int("t")? as u8;
-    let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
-    let res_loc_str = nbt.get_string("i")?;
-    let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
-    let value = T::from_resource_location(&res_loc)?;
-    Some(ScheduledTick {
-        delay,
-        priority,
-        position: BlockPos::new(x, y, z),
-        value,
-    })
 }
 
 /// The schema version of `SignsOpFlagFix` in `DataFixers`.
@@ -601,7 +579,7 @@ impl ChunkData {
         if let Some(list) = root_tag.get_list("block_ticks") {
             for tag in list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = parse_scheduled_tick::<&'static Block>(compound)
+                    && let Some(tick) = SavedTick::<&'static Block>::from_nbt_compound(compound)
                 {
                     block_ticks.push(tick);
                 }
@@ -612,7 +590,7 @@ impl ChunkData {
         if let Some(list) = root_tag.get_list("fluid_ticks") {
             for tag in list {
                 if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = parse_scheduled_tick::<&'static Fluid>(compound)
+                    && let Some(tick) = SavedTick::<&'static Fluid>::from_nbt_compound(compound)
                 {
                     fluid_ticks.push(tick);
                 }
@@ -856,30 +834,20 @@ impl ChunkData {
         }
         root_compound.put_list("sections", sections_list);
 
-        let mut block_ticks_list = Vec::new();
-        for tick in self.block_ticks.to_vec() {
-            let mut tick_comp = NbtCompound::new();
-            tick_comp.put_int("x", tick.position.0.x);
-            tick_comp.put_int("y", tick.position.0.y);
-            tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
-            tick_comp.put_int("p", tick.priority as i32);
-            tick_comp.put_string("i", tick.value.to_resource_location());
-            block_ticks_list.push(NbtTag::Compound(tick_comp));
-        }
+        let block_ticks_list = self
+            .block_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| NbtTag::Compound(tick.to_nbt_compound()))
+            .collect();
         root_compound.put_list("block_ticks", block_ticks_list);
 
-        let mut fluid_ticks_list = Vec::new();
-        for tick in self.fluid_ticks.to_vec() {
-            let mut tick_comp = NbtCompound::new();
-            tick_comp.put_int("x", tick.position.0.x);
-            tick_comp.put_int("y", tick.position.0.y);
-            tick_comp.put_int("z", tick.position.0.z);
-            tick_comp.put_int("t", tick.delay as i32);
-            tick_comp.put_int("p", tick.priority as i32);
-            tick_comp.put_string("i", tick.value.to_resource_location());
-            fluid_ticks_list.push(NbtTag::Compound(tick_comp));
-        }
+        let fluid_ticks_list = self
+            .fluid_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| NbtTag::Compound(tick.to_nbt_compound()))
+            .collect();
         root_compound.put_list("fluid_ticks", fluid_ticks_list);
 
         let mut block_entities_list = Vec::new();
@@ -1057,7 +1025,7 @@ impl ChunkData {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            out.put_u8(tick.pump_delay());
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(tick.value.id.as_u16());
         }
@@ -1068,7 +1036,7 @@ impl ChunkData {
             out.put_i32(tick.position.0.x);
             out.put_i32(tick.position.0.y);
             out.put_i32(tick.position.0.z);
-            out.put_u8(tick.delay);
+            out.put_u8(tick.pump_delay());
             out.put_i8(tick.priority as i32 as i8);
             out.put_u16(tick.value.id);
         }
@@ -1256,8 +1224,8 @@ impl ChunkData {
             if let Ok(priority) = TickPriority::try_from(priority)
                 && let Some(block_id) = BlockId::new(raw_id)
             {
-                block_ticks.push(ScheduledTick {
-                    delay,
+                block_ticks.push(SavedTick {
+                    delay: i32::from(delay),
                     priority,
                     position: BlockPos::new(x, y, z),
                     value: Block::from_id(block_id),
@@ -1287,8 +1255,8 @@ impl ChunkData {
             if let Ok(priority) = TickPriority::try_from(priority)
                 && let Some(fluid) = Fluid::from_id(raw_id)
             {
-                fluid_ticks.push(ScheduledTick {
-                    delay,
+                fluid_ticks.push(SavedTick {
+                    delay: i32::from(delay),
                     priority,
                     position: BlockPos::new(x, y, z),
                     value: fluid,

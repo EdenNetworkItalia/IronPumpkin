@@ -1487,6 +1487,37 @@ fn a_success_cancellation_result_swings_the_arm_without_the_action() {
     wait_for_swings(&mut peer, player.entity_id(), 2);
 }
 
+/// A swing for the result of a use resets the attack strength, as `swingAndResetAttackStrength`
+/// does in `handleUseItem`: a `Success` result resets it, a `Fail` result swings nothing and
+/// keeps it.
+#[test]
+fn swinging_for_a_use_resets_the_attack_strength() {
+    let _serial = support::serial();
+    let player = stone_holder("StrengthSwinger");
+    let result = Arc::new(Mutex::new(InteractionResult::Fail));
+    let chosen = result.clone();
+    on::<PlayerInteractEvent, _>(move |event| {
+        if named(&event.player, "StrengthSwinger") {
+            event.cancellation_result = *chosen.lock().unwrap();
+            event.set_cancelled(true);
+        }
+    });
+    let use_item = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+
+    player.last_attacked_ticks.store(30, Ordering::Relaxed);
+    java_client(&player).handle_use_item(&player, &use_item, support::server());
+    assert_eq!(player.last_attacked_ticks.load(Ordering::Relaxed), 30);
+
+    *result.lock().unwrap() = InteractionResult::Success;
+    java_client(&player).handle_use_item(&player, &use_item, support::server());
+    assert_eq!(player.last_attacked_ticks.load(Ordering::Relaxed), 0);
+}
+
 /// `RightClickItem` does not fire while the item waits on its use cooldown:
 /// `ServerPlayerGameMode.useItem` returns `PASS` before `CommonHooks.onItemRightClick`.
 #[test]
@@ -2560,6 +2591,115 @@ fn a_cancelled_right_click_block_does_not_count_as_used() {
         player.get_stat(StatisticCategory::Used, i32::from(Item::IRON_AXE.id)),
         0
     );
+}
+
+fn used_count(player: &Player, item: &Item) -> i32 {
+    player.get_stat(StatisticCategory::Used, i32::from(item.id))
+}
+
+/// `ServerPlayerGameMode.useItemOn` awards no `Stats.ITEM_USED` for a consumed block use;
+/// `CauldronInteractions.emptyBucket` awards it once, so the filled cauldron counts one use.
+#[test]
+fn a_cauldron_use_counts_the_used_statistic_once() {
+    let _serial = support::serial();
+    let target = use_spot(30);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::CAULDRON);
+    let player = item_user(
+        "CauldronUser",
+        ItemStack::new(1, &Item::WATER_BUCKET),
+        target,
+    );
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(support::world().get_block(&target), &Block::WATER_CAULDRON);
+    assert_eq!(used_count(&player, &Item::WATER_BUCKET), 1);
+}
+
+/// `SpawnEggItem.use` awards `Stats.ITEM_USED` itself, and `ServerPlayerGameMode.useItem` awards
+/// nothing: a spawn egg used on water counts one use.
+#[test]
+fn a_spawn_egg_used_on_water_counts_the_used_statistic_once() {
+    let _serial = support::serial();
+    let spot = use_spot(31);
+    // The player stands 2.5 blocks west of `spot` and looks east at eye height.
+    let water = BlockPos::new(spot.0.x - 1, spot.0.y + 1, spot.0.z);
+    block_at(water.down(), &Block::STONE);
+    block_at(water, &Block::WATER);
+    let player = item_user("EggUser", ItemStack::new(1, &Item::PIG_SPAWN_EGG), spot);
+
+    use_item_facing_east(&player);
+
+    assert!(
+        player.inventory().held_item().is_empty(),
+        "the egg spawned its mob"
+    );
+    assert_eq!(used_count(&player, &Item::PIG_SPAWN_EGG), 1);
+}
+
+/// An item with no use of its own awards nothing: `ServerPlayerGameMode.useItem` counts no use
+/// for a stick.
+#[test]
+fn an_item_without_a_use_counts_no_used_statistic() {
+    let _serial = support::serial();
+    let spot = use_spot(32);
+    let player = item_user("StickUser", ItemStack::new(1, &Item::STICK), spot);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(used_count(&player, &Item::STICK), 0);
+}
+
+/// `Consumable.onConsume` awards `Stats.ITEM_USED` when the player finishes eating, not when the
+/// use starts.
+#[test]
+fn a_consumed_item_counts_the_used_statistic_when_it_finishes() {
+    let _serial = support::serial();
+    let spot = use_spot(33);
+    let player = item_user("Eater", ItemStack::new(1, &Item::APPLE), spot);
+    let apple = player.inventory().held_item();
+    player
+        .living_entity
+        .set_active_hand(pumpkin_util::Hand::Right, apple, 32);
+    assert_eq!(used_count(&player, &Item::APPLE), 0, "the use only started");
+
+    player
+        .living_entity
+        .item_use_time
+        .store(1, Ordering::Relaxed);
+    EntityBase::tick(player.as_ref(), player.as_ref(), support::server());
+
+    assert_eq!(used_count(&player, &Item::APPLE), 1);
+}
+
+/// `TntBlock.useItemOn` awards `Stats.ITEM_USED` for the flint and steel that primes the TNT.
+#[test]
+fn a_primed_tnt_counts_the_used_statistic_of_the_igniter() {
+    let _serial = support::serial();
+    let target = use_spot(34);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::TNT);
+    let player = item_user("Igniter", ItemStack::new(1, &Item::FLINT_AND_STEEL), target);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(support::world().get_block(&target), &Block::AIR, "primed");
+    assert_eq!(used_count(&player, &Item::FLINT_AND_STEEL), 1);
+}
+
+/// `ComposterBlock.useItemOn` awards `Stats.ITEM_USED` for the compostable item.
+#[test]
+fn a_composter_use_counts_the_used_statistic_once() {
+    let _serial = support::serial();
+    let target = use_spot(35);
+    block_at(target.down(), &Block::STONE);
+    block_at(target, &Block::COMPOSTER);
+    let player = item_user("Composter", ItemStack::new(1, &Item::WHEAT_SEEDS), target);
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(used_count(&player, &Item::WHEAT_SEEDS), 1);
 }
 
 /// `CommonHooks.onPlaceItemIntoWorld` calls `onPlace` for every snapshot, also for a block set

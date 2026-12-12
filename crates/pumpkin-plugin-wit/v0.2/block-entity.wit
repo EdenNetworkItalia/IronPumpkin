@@ -27,17 +27,22 @@ interface block-entity {
         get-size: func() -> u32;
         is-empty: func() -> bool;
         get-stack: func(slot: u32) -> option<item-stack>;
+        /// Sets the stack in `slot`. For a jukebox, the record fires the `generic-game-event`, so
+        /// the call applies after the guest call returns, in call order with `clear`,
+        /// `start-playing` and `stop-playing`. For another container it applies at once. A read in
+        /// the same guest call may see the old or the new value.
         set-stack: async func(slot: u32, stack: option<item-stack>);
         /// Removes the stack in `slot` and returns it. For a jukebox, the stop of the record fires
-        /// the `generic-game-event` of `jukebox_stop_play`. Inside a guest call, every event fired
-        /// during this call reaches native handlers only: a Wasm handler does not get it.
+        /// the `generic-game-event` of `jukebox_stop_play`. The result needs the removal, so it
+        /// runs at once, before the jukebox calls that the same guest call deferred. Inside a
+        /// guest call, every event fired during this call reaches native handlers only: a Wasm
+        /// handler does not get it.
         remove-stack: func(slot: u32) -> option<item-stack>;
         /// Removes every stack. For a jukebox, the clear applies after the guest call returns, in
-        /// call order with `start-playing` and `stop-playing`, so that a handler of the
-        /// `generic-game-event` of `jukebox_stop_play` can run. `set-stack` and `remove-stack` run
-        /// at once, so on a jukebox a `set-stack` after `clear` in the same guest call is cleared.
-        /// A read in the same guest call may see the old or the new value: work that reaches no
-        /// Wasm handler runs at once.
+        /// call order with `set-stack`, `start-playing` and `stop-playing`, so that a handler of
+        /// the `generic-game-event` of `jukebox_stop_play` can run. `remove-stack` runs at once,
+        /// before them. A read in the same guest call may see the old or the new value: work that
+        /// reaches no Wasm handler runs at once.
         clear: func();
     }
 
@@ -96,7 +101,7 @@ interface block-entity {
         /// see the old or the new value: work that reaches no Wasm handler runs at once.
         stop-playing: func();
         /// Starts the record. The start applies after the guest call returns, in call order with
-        /// `stop-playing` and a jukebox `clear`. A read in the same guest call may see the old or
+        /// `stop-playing`, `clear` and `set-stack` of the jukebox. A read in the same guest call may see the old or
         /// the new value: work that reaches no Wasm handler runs at once.
         start-playing: func(length-in-ticks: u64);
     }

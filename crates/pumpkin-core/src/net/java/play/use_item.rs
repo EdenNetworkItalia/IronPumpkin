@@ -47,9 +47,7 @@ impl JavaClient {
             return;
         }
 
-        let (item_id, _item) = (item_in_hand.item.id, item_in_hand.item);
-        player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
-
+        // `ServerPlayerGameMode.useItem` awards no `Stats.ITEM_USED`: the item use does.
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());
         let (use_yaw, use_pitch) = if self.version.load() >= JavaMinecraftVersion::V_1_21 {
             (use_item.yaw, use_item.pitch)
@@ -125,6 +123,9 @@ impl JavaClient {
             {
                 return;
             }
+
+            // `Equippable.swapWithEquipmentSlot` awards `Stats.ITEM_USED` for the swap.
+            player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
 
             let equipped = if held.item_count <= 1 {
                 let swapped_to_eq = if gamemode == GameMode::Creative {
