@@ -5,8 +5,7 @@ use pumpkin_util::text::TextComponent;
 use tracing::info;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::client_parsed::MessageArgumentType;
-use crate::command::argument_types::core::string::StringArgumentType;
+use crate::command::argument_types::message::MessageArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
@@ -18,19 +17,16 @@ struct MeExecutor;
 
 impl CommandExecutor for MeExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let msg = StringArgumentType::get(context, "action")?;
+        let msg = MessageArgumentType::get_message(context, "action")?;
         let sender = &context.source;
         let server = sender.server();
 
         // Vanilla's `PlayerList#broadcastChatMessage` writes the decorated emote to the server log
         // through `MinecraftServer#logChatMessage`. Log the message plugins accepted: not at all
         // when `ServerBroadcastEvent` cancels the broadcast, and with their edits otherwise.
-        if let Some((message, sender)) = server.broadcast_message(
-            &TextComponent::text(msg.to_string()),
-            &context.source.display_name,
-            EMOTE_COMMAND,
-            None,
-        ) {
+        if let Some((message, sender)) =
+            server.broadcast_message(&msg, &context.source.display_name, EMOTE_COMMAND, None)
+        {
             info!(
                 "{}",
                 TextComponent::translate_cross(

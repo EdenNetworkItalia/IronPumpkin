@@ -4,9 +4,8 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 use pumpkin_util::text::TextComponent;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
-use crate::command::argument_types::client_parsed::MessageArgumentType;
-use crate::command::argument_types::core::string::StringArgumentType;
 use crate::command::argument_types::entity::EntityArgumentType;
+use crate::command::argument_types::message::MessageArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::Redirection;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -23,10 +22,9 @@ struct MsgExecutor;
 impl CommandExecutor for MsgExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = EntityArgumentType::get_players(context, "targets")?;
-        let msg = StringArgumentType::get(context, "message")?;
+        let msg_text = MessageArgumentType::get_message(context, "message")?;
 
         let sender_name = &context.source.display_name;
-        let msg_text = TextComponent::text(msg.to_string());
 
         if let Some(player) = context.source.player_or_none() {
             for target in &targets {
