@@ -675,6 +675,43 @@ mod tests {
         }
     }
 
+    /// `NbtPredicate.CODEC` prints the compound with `StringTagVisitor`, which writes an
+    /// infinite or NaN number as `Infinityd` or `NaNf` and quotes an empty key. The saved form,
+    /// the wire and the hash come from the vanilla decoder on these bytes.
+    #[test]
+    fn nbt_predicates_with_infinite_values_save_and_hash_like_vanilla() {
+        for (wire, saved, hash) in [
+            (
+                "010000010a060001617ff0000000000000000000",
+                r#"{nbt:"{a:Infinityd}"}"#,
+                -996_797_021,
+            ),
+            (
+                "010000010a06000161fff0000000000000000000",
+                r#"{nbt:"{a:-Infinityd}"}"#,
+                -349_406_402,
+            ),
+            (
+                "010000010a050001617fc00000000000",
+                r#"{nbt:"{a:NaNf}"}"#,
+                2_054_907_671,
+            ),
+            (
+                "010000010a03000000000001000000",
+                r#"{nbt:'{"":1}'}"#,
+                937_287_958,
+            ),
+        ] {
+            let decoded = read(&unhex(wire)).unwrap();
+            assert_eq!(decoded.write_data(), parse_snbt(saved).unwrap(), "{saved}");
+            assert_eq!(decoded.get_hash(), hash, "{saved}");
+            assert_eq!(
+                write_component(decoded.as_ref(), ContentIds::Display),
+                unhex(wire)
+            );
+        }
+    }
+
     #[test]
     fn unknown_ids_are_decode_errors() {
         let unknown_component = i32::from(DataComponent::COUNT);
