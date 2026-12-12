@@ -87,7 +87,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// that makes old binary plugins incompatible.
 // IronPumpkin: the fork's native ABI differs from upstream's, so it counts from 1_000_000 + fork
 // revision and never matches an upstream number.
-pub const PLUGIN_API_VERSION: u32 = 1_000_000 + 4;
+pub const PLUGIN_API_VERSION: u32 = 1_000_000 + 5;
 
 const PLUGIN_DIR: &str = "./plugins";
 
