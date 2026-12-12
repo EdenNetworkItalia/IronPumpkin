@@ -104,9 +104,20 @@ impl DataComponentImpl for EntityDataImpl {
     default_impl!(EntityData);
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BucketEntityDataImpl {
     pub nbt: Option<NbtCompound>,
+}
+/// `CustomData.equals` compares the tags, and `CustomData.EMPTY` is an empty tag, so no tag and
+/// an empty tag are equal.
+impl PartialEq for BucketEntityDataImpl {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.nbt, &other.nbt) {
+            (Some(a), Some(b)) => a == b,
+            (Some(tag), None) | (None, Some(tag)) => tag.is_empty(),
+            (None, None) => true,
+        }
+    }
 }
 #[allow(non_upper_case_globals)]
 pub const BucketEntityDataImpl: BucketEntityDataImpl = BucketEntityDataImpl { nbt: None };
@@ -137,9 +148,18 @@ impl DataComponentImpl for BucketEntityDataImpl {
 pub struct ContainerImpl {
     pub items: Vec<(u8, crate::item_stack::ItemStack)>,
 }
+/// `ItemContainerContents.equals` compares the lists of templates, which `fromSlots` builds from
+/// the filled slots: the same slots hold equal stacks.
 impl PartialEq for ContainerImpl {
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    fn eq(&self, other: &Self) -> bool {
+        let (ours, theirs) = (self.filled_slots(), other.filled_slots());
+        ours.len() == theirs.len()
+            && ours
+                .iter()
+                .zip(&theirs)
+                .all(|((slot, stack), (other_slot, other_stack))| {
+                    slot == other_slot && stack.are_equal(other_stack)
+                })
     }
 }
 impl Eq for ContainerImpl {}

@@ -319,3 +319,85 @@ fn a_stack_created_from_a_template_is_cleaned() {
     assert!(made.patch.is_empty());
     assert_eq!(made.item, &Item::IRON_SWORD);
 }
+
+fn shulker_box_with(items: Vec<(u8, ItemStack)>) -> ItemStack {
+    use crate::data_component_impl::ContainerImpl;
+
+    let mut stack = ItemStack::new(1, &Item::SHULKER_BOX);
+    stack.patch.push((
+        DataComponent::Container,
+        Some(ContainerImpl { items }.to_dyn()),
+    ));
+    stack
+}
+
+/// `ItemContainerContents.equals` compares the lists of templates: the same slots hold equal
+/// stacks. A stack with a container equals its clone, and the order of the entries, a repeated
+/// slot and an empty stack do not matter, as `fromSlots` builds the list.
+#[test]
+fn a_stack_with_a_container_equals_its_clone() {
+    let stone = || ItemStack::new(5, &Item::STONE);
+    let full = shulker_box_with(vec![(0, stone()), (4, ItemStack::new(2, &Item::DIAMOND))]);
+    assert!(full.are_equal(&full.clone()));
+
+    let reordered = shulker_box_with(vec![
+        (4, ItemStack::new(2, &Item::DIAMOND)),
+        (0, ItemStack::new(1, &Item::DIRT)),
+        (0, stone()),
+        (7, ItemStack::EMPTY.clone()),
+    ]);
+    assert!(full.are_equal(&reordered));
+
+    for other in [
+        shulker_box_with(vec![(0, stone())]),
+        shulker_box_with(vec![(1, stone()), (4, ItemStack::new(2, &Item::DIAMOND))]),
+        shulker_box_with(vec![(0, stone()), (4, ItemStack::new(3, &Item::DIAMOND))]),
+        shulker_box_with(vec![(0, stone()), (4, ItemStack::new(2, &Item::EMERALD))]),
+    ] {
+        assert!(!full.are_equal(&other));
+    }
+}
+
+/// The shulker box has an empty `container` by default, so the cleanup drops an empty one.
+#[test]
+fn an_empty_container_is_the_default_of_a_shulker_box() {
+    use crate::data_component_impl::ContainerImpl;
+
+    let empty = shulker_box_with(vec![(3, ItemStack::EMPTY.clone())]);
+    let stack = ItemStack::new_with_component(1, &Item::SHULKER_BOX, empty.patch);
+    assert!(stack.patch.is_empty());
+    let mut stack = ItemStack::new(1, &Item::SHULKER_BOX);
+    stack.set_data_component(ContainerImpl { items: Vec::new() });
+    assert!(stack.patch.is_empty());
+}
+
+/// `CustomData.EMPTY` is the default of `bucket_entity_data`, and `CustomData.equals` compares
+/// the tags, so an empty compound is the default and a filled one is not.
+#[test]
+fn an_empty_bucket_entity_data_is_the_default_of_a_bucket() {
+    use crate::data_component_impl::BucketEntityDataImpl;
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let read = |tag: NbtTag| BucketEntityDataImpl::read_data(&tag).unwrap().to_dyn();
+    let stack = ItemStack::new_with_component(
+        1,
+        &Item::PUFFERFISH_BUCKET,
+        vec![(
+            DataComponent::BucketEntityData,
+            Some(read(NbtTag::Compound(NbtCompound::new()))),
+        )],
+    );
+    assert!(stack.patch.is_empty());
+
+    let mut filled = NbtCompound::new();
+    filled.put_int("Age", 1);
+    let stack = ItemStack::new_with_component(
+        1,
+        &Item::PUFFERFISH_BUCKET,
+        vec![(
+            DataComponent::BucketEntityData,
+            Some(read(NbtTag::Compound(filled))),
+        )],
+    );
+    assert_eq!(patch_ids(&stack), [(DataComponent::BucketEntityData, true)]);
+}
