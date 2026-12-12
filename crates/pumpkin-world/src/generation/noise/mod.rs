@@ -59,6 +59,7 @@ pub enum BlockStateSampler {
 }
 
 impl BlockStateSampler {
+    /// The state, and vanilla `Aquifer.shouldScheduleFluidUpdate` for it.
     pub fn sample(
         &mut self,
         router: &mut ChunkNoiseRouter,
@@ -67,12 +68,13 @@ impl BlockStateSampler {
         density: f32,
         veins: Option<&VeinSample>,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> Option<&'static BlockState> {
+    ) -> (Option<&'static BlockState>, bool) {
         match self {
-            Self::Aquifer(aquifer) => aquifer.apply(router, pos, density, height_estimator).0,
-            Self::Ore(ore) => {
-                veins.and_then(|veins| ore.sample(router, ore_random_deriver, pos, veins))
-            }
+            Self::Aquifer(aquifer) => aquifer.apply(router, pos, density, height_estimator),
+            Self::Ore(ore) => (
+                veins.and_then(|veins| ore.sample(router, ore_random_deriver, pos, veins)),
+                false,
+            ),
         }
     }
 }
@@ -95,20 +97,21 @@ impl ChainedBlockStateSampler {
         density: f32,
         veins: Option<&VeinSample>,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> Option<&'static BlockState> {
+    ) -> (Option<&'static BlockState>, bool) {
         for sampler in &mut self.samplers {
-            if let Some(state) = sampler.sample(
+            let sample = sampler.sample(
                 router,
                 ore_random_deriver,
                 pos,
                 density,
                 veins,
                 height_estimator,
-            ) {
-                return Some(state);
+            );
+            if sample.0.is_some() {
+                return sample;
             }
         }
-        None
+        (None, false)
     }
 }
 
@@ -203,6 +206,7 @@ impl<'a> ChunkNoiseGenerator<'a> {
         ChunkDensities { density, veins }
     }
 
+    /// The state at `pos`, and whether vanilla `Aquifer.shouldScheduleFluidUpdate` holds for it.
     pub fn sample_block_state(
         &mut self,
         ore_random_deriver: &XoroshiroSplitter,
@@ -210,7 +214,7 @@ impl<'a> ChunkNoiseGenerator<'a> {
         density: f32,
         veins: Option<&VeinSample>,
         height_estimator: &mut SurfaceHeightEstimateSampler,
-    ) -> Option<&'static BlockState> {
+    ) -> (Option<&'static BlockState>, bool) {
         self.state_sampler.sample(
             &mut self.router,
             ore_random_deriver,

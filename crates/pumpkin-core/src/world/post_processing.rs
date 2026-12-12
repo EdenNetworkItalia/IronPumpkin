@@ -548,4 +548,95 @@ mod tests {
         }
         Ok(())
     }
+
+    #[tokio::test]
+    async fn marked_aquifer_fluid_flows_when_the_chunk_becomes_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `NoiseBasedChunkGenerator.doFill` marks the water that
+        // `Aquifer.shouldScheduleFluidUpdate` names, and `LevelChunk.postProcessGeneration` runs
+        // its fluid tick: the fluid spreads. Without the marks no fluid of the chunk moves.
+        use pumpkin_data::{dimension::Dimension, fluid::Fluid};
+        use pumpkin_util::{math::vector3::Vector3, world_seed::Seed};
+        use pumpkin_world::{
+            ProtoChunk,
+            generation::{generator::WorldGenerator, get_world_gen},
+        };
+
+        let world_gen = get_world_gen(
+            Seed(0),
+            Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let WorldGenerator::Noise(generator) = &*world_gen else {
+            return Err("seed 0 has no noise generator".into());
+        };
+        let noise_chunk = |chunk_x: i32, chunk_z: i32| {
+            let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
+            chunk.step_to_biomes(generator);
+            chunk.set_structure_starts(generator);
+            chunk.set_structure_references(generator);
+            chunk.step_to_noise(generator);
+            chunk
+        };
+        // A chunk with a marked water or lava source next to the air of the chunk and without
+        // a fluid below. A source with a source below does not spread in Pumpkin: `try_flow` takes the
+        // source below for a hole, where vanilla `FlowingFluid.spread` spreads to the sides.
+        let has_flowing_mark = |chunk: &ProtoChunk| {
+            let in_chunk = |n: &Vector3<i32>| n.x >> 4 == chunk.x && n.z >> 4 == chunk.z;
+            chunk
+                .post_processing
+                .positions(chunk.x, chunk.z, -4)
+                .any(|pos| {
+                    let below = Vector3::new(pos.0.x, pos.0.y - 1, pos.0.z);
+                    let state = chunk.get_block_state(&pos.0);
+                    (state == Block::WATER.default_state.id
+                        || state == Block::LAVA.default_state.id)
+                        && Fluid::of_block_state(chunk.get_block_state(&below)).id
+                            == Fluid::EMPTY.id
+                        && [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+                            .into_iter()
+                            .map(|(dx, dy, dz)| {
+                                Vector3::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz)
+                            })
+                            .any(|n| {
+                                in_chunk(&n)
+                                    && chunk.get_block_state(&n) == Block::AIR.default_state.id
+                            })
+                })
+        };
+        let chunk_pos = (-12..12)
+            .flat_map(|x| (-12..12).map(move |z| Vector2::new(x, z)))
+            .find(|pos| has_flowing_mark(&noise_chunk(pos.x, pos.y)))
+            .ok_or("no marked water next to air")?;
+
+        let mut flowing = Vec::new();
+        for keep_marks in [true, false] {
+            let mut chunk = noise_chunk(chunk_pos.x, chunk_pos.y);
+            if !keep_marks {
+                chunk.post_processing = PostProcessing::default();
+            }
+            let folder = tempfile::tempdir()?;
+            let world = world(&folder);
+            run_marks_of(&world, chunk_pos, full_chunk(chunk)?);
+            let mut count = 0;
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in -64..320 {
+                        let pos = BlockPos::new((chunk_pos.x << 4) + x, y, (chunk_pos.y << 4) + z);
+                        let fluid = Fluid::of_block_state(world.get_block_state_id(&pos)).id;
+                        if fluid == Fluid::FLOWING_WATER.id || fluid == Fluid::FLOWING_LAVA.id {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            world.level.shutdown().await;
+            flowing.push(count);
+        }
+        assert!(flowing[0] > 0, "the marked fluid did not flow");
+        assert_eq!(flowing[1], 0, "a fluid flowed without a mark");
+        Ok(())
+    }
 }

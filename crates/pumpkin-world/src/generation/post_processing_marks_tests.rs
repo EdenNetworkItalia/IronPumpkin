@@ -225,3 +225,78 @@ fn a_structure_piece_block_marks_its_post_process_position() {
     );
     assert_eq!(marked(&chunk), [Vector3::new(2, 65, 3)]);
 }
+
+/// The overworld proto chunk at `(chunk_x, chunk_z)` of seed 0 after the noise stage.
+fn noise_chunk(chunk_x: i32, chunk_z: i32) -> ProtoChunk {
+    let world_gen = crate::generation::get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
+    chunk.step_to_biomes(generator);
+    chunk.set_structure_starts(generator);
+    chunk.set_structure_references(generator);
+    chunk.step_to_noise(generator);
+    chunk
+}
+
+/// Vanilla `NoiseBasedChunkGenerator.doFill` marks a fluid where
+/// `Aquifer.NoiseBasedAquifer.computeSubstance` sets `shouldScheduleFluidUpdate`: the water of
+/// one aquifer next to another aquifer or to the air of a cave. The full chunk ticks it, so it
+/// flows.
+#[test]
+fn noise_marks_the_aquifer_fluids_that_flow() {
+    let mut flowing = Vec::new();
+    let mut stats = Vec::new();
+    for (chunk_x, chunk_z) in (-6..6).flat_map(|x| (-6..6).map(move |z| (x, z))) {
+        if !flowing.is_empty() {
+            break;
+        }
+        let chunk = noise_chunk(chunk_x, chunk_z);
+        let marks = marked(&chunk);
+        let water = marks
+            .iter()
+            .filter(|pos| chunk.get_block_state(pos) == Block::WATER.default_state.id)
+            .count();
+        stats.push((marks.len(), water));
+        for pos in marks {
+            let state = chunk.get_block_state(&pos);
+            assert!(
+                pumpkin_data::fluid::Fluid::of_block_state(state).id
+                    != pumpkin_data::fluid::Fluid::EMPTY.id,
+                "a mark without fluid at {pos:?}"
+            );
+            if state == Block::WATER.default_state.id
+                && air_neighbour_in_chunk(&chunk, pos).is_some()
+            {
+                flowing.push(pos);
+            }
+        }
+    }
+    let (marks, water) = stats
+        .iter()
+        .fold((0, 0), |(m, w), (marks, water)| (m + marks, w + water));
+    assert!(
+        !flowing.is_empty(),
+        "no marked water next to air in {} chunks, {marks} marks, {water} on water",
+        stats.len()
+    );
+}
+
+/// An air block of the same chunk below `pos` or beside it, where water at `pos` flows.
+fn air_neighbour_in_chunk(chunk: &ProtoChunk, pos: Vector3<i32>) -> Option<Vector3<i32>> {
+    [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+        .into_iter()
+        .map(|(dx, dy, dz)| Vector3::new(pos.x + dx, pos.y + dy, pos.z + dz))
+        .find(|neighbour| {
+            neighbour.x >> 4 == chunk.x
+                && neighbour.z >> 4 == chunk.z
+                && chunk.get_block_state(neighbour) == Block::AIR.default_state.id
+        })
+}

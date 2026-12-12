@@ -362,12 +362,17 @@ mod tests {
             let (x, y, z, expected_state) =
                 find_aquifer_carve_state(run, |state, schedule| state.is_liquid() && schedule)
                     .expect("expected scheduled aquifer fluid in test chunk");
-            let old_tick_count = run.chunk.fluid_ticks.len();
-
+            // Vanilla `applyCarvingMask` marks the fluid for post-processing.
             carve_at(run, x, y, z, Block::STONE.default_state, expected_state.id);
-            assert_eq!(run.chunk.fluid_ticks.len(), old_tick_count + 1);
-            let pos = run.chunk.fluid_ticks.last().unwrap().position.0;
-            assert_eq!((pos.x, pos.y, pos.z), (x, y, z));
+            let min_section_y = i32::from(run.chunk.bottom_y()) >> 4;
+            let marks: Vec<_> = run
+                .chunk
+                .post_processing
+                .positions(run.chunk.x, run.chunk.z, min_section_y)
+                .map(|pos| (pos.0.x, pos.0.y, pos.0.z))
+                .collect();
+            assert!(marks.contains(&(x, y, z)), "{marks:?}");
+            assert!(run.chunk.fluid_ticks.is_empty());
         });
     }
 
