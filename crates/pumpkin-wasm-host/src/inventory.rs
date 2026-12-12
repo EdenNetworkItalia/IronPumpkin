@@ -1,4 +1,4 @@
-use super::AccessorExt;
+use super::{AccessorExt, DeferHost};
 use crate::pumpkin::plugin::inventory::{HostInventoryWithStore, HostPlayerInventoryWithStore};
 
 use std::sync::Arc;
@@ -28,7 +28,7 @@ const fn from_wasm_hand(hand: WitHand) -> pumpkin_util::Hand {
 
 fn provider_size(provider: &InventoryProvider) -> usize {
     match provider {
-        InventoryProvider::Generic(inv) => inv.size(),
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.size(),
         InventoryProvider::PlayerMain(_) => 36,
         InventoryProvider::PlayerEnderChest(_) => 27,
     }
@@ -36,7 +36,9 @@ fn provider_size(provider: &InventoryProvider) -> usize {
 
 fn provider_max_stack_size(provider: &InventoryProvider) -> u8 {
     match provider {
-        InventoryProvider::Generic(inv) => inv.get_max_count_per_stack(),
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
+            inv.get_max_count_per_stack()
+        }
         InventoryProvider::PlayerMain(player) => player.inventory().get_max_count_per_stack(),
         InventoryProvider::PlayerEnderChest(player) => {
             player.ender_chest_inventory().get_max_count_per_stack()
@@ -49,7 +51,7 @@ fn provider_get_slot(
     slot: usize,
 ) -> pumpkin_data::item_stack::ItemStack {
     match provider {
-        InventoryProvider::Generic(inv) => inv.get_stack(slot),
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.get_stack(slot),
         InventoryProvider::PlayerMain(player) => {
             if slot < 36 {
                 player.inventory().get_stack(slot)
@@ -73,7 +75,7 @@ fn provider_set_slot(
     stack: pumpkin_data::item_stack::ItemStack,
 ) {
     match provider {
-        InventoryProvider::Generic(inv) => {
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
             inv.set_stack(slot, stack);
         }
         InventoryProvider::PlayerMain(player) => {
@@ -144,13 +146,118 @@ fn insert_into_provider(
     if stack.is_empty() { None } else { Some(stack) }
 }
 
+fn provider_remove_item(
+    provider: &InventoryProvider,
+    slot: usize,
+) -> Option<pumpkin_data::item_stack::ItemStack> {
+    let removed = match provider {
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.remove_stack(slot),
+        InventoryProvider::PlayerMain(player) => {
+            if slot >= 36 {
+                return None;
+            }
+            let removed = player.inventory().get_stack(slot);
+            player
+                .inventory()
+                .set_stack(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+            player.sync_hand_slot(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+            removed
+        }
+        InventoryProvider::PlayerEnderChest(player) => {
+            if slot >= 27 {
+                return None;
+            }
+            let removed = player.ender_chest_inventory().get_stack(slot);
+            player
+                .ender_chest_inventory()
+                .set_stack(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+            removed
+        }
+    };
+    if removed.is_empty() {
+        None
+    } else {
+        Some(removed)
+    }
+}
+
+fn provider_clear(provider: &InventoryProvider) {
+    match provider {
+        InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.clear(),
+        InventoryProvider::PlayerMain(player) => {
+            for slot in 0..36 {
+                player
+                    .inventory()
+                    .set_stack(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+                player.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                    (slot as i32).into(),
+                    &ItemStackSerializer::from(pumpkin_data::item_stack::ItemStack::EMPTY.clone()),
+                ));
+            }
+            player.sync_hand_slot(
+                player.inventory().get_selected_slot() as usize,
+                pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+            );
+        }
+        InventoryProvider::PlayerEnderChest(player) => player.ender_chest_inventory().clear(),
+    }
+}
+
+/// Removes up to the count of `target` from the slots, last slot first. Returns what is left of
+/// `target`.
+fn remove_stack_from_provider(
+    provider: &InventoryProvider,
+    mut target: pumpkin_data::item_stack::ItemStack,
+) -> pumpkin_data::item_stack::ItemStack {
+    for slot in (0..provider_size(provider)).rev() {
+        if target.is_empty() {
+            break;
+        }
+        let mut existing = provider_get_slot(provider, slot);
+        if !existing.is_empty() && existing.are_items_and_components_equal(&target) {
+            let to_remove = existing.item_count.min(target.item_count);
+            existing.decrement(to_remove);
+            target.decrement(to_remove);
+            provider_set_slot(provider, slot, existing);
+        }
+    }
+    target
+}
+
+/// Removes `amount` items for which `matches` holds, first slot first. Returns what is left of
+/// `amount`.
+fn remove_from_provider(
+    provider: &InventoryProvider,
+    mut remaining: u32,
+    matches: impl Fn(&pumpkin_data::item_stack::ItemStack) -> bool,
+) -> u32 {
+    for slot in 0..provider_size(provider) {
+        if remaining == 0 {
+            break;
+        }
+        let mut existing = provider_get_slot(provider, slot);
+        if !existing.is_empty() && matches(&existing) {
+            let take = u32::from(existing.item_count).min(remaining);
+            existing.decrement(take as u8);
+            remaining -= take;
+            let updated = if existing.is_empty() {
+                pumpkin_data::item_stack::ItemStack::EMPTY.clone()
+            } else {
+                existing
+            };
+            provider_set_slot(provider, slot, updated);
+        }
+    }
+    remaining
+}
+
 impl InventoryHost for PluginHostState {}
 
 impl HostInventory for PluginHostState {
     fn get_size(&mut self, res: Resource<WitInventory>) -> wasmtime::Result<u32> {
         let provider = self.get(&res)?;
         let size = match provider {
-            InventoryProvider::Generic(inv) => inv.size() as u32,
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.size() as u32,
             InventoryProvider::PlayerMain(_) => 36,
             InventoryProvider::PlayerEnderChest(_) => 27,
         };
@@ -160,7 +267,7 @@ impl HostInventory for PluginHostState {
     fn is_empty(&mut self, res: Resource<WitInventory>) -> wasmtime::Result<bool> {
         let provider = self.get(&res)?;
         let empty = match provider {
-            InventoryProvider::Generic(inv) => inv.is_empty(),
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => inv.is_empty(),
             InventoryProvider::PlayerMain(player) => {
                 let inv = player.inventory();
                 (0..36).all(|slot| inv.get_stack(slot).is_empty())
@@ -180,7 +287,7 @@ impl HostInventory for PluginHostState {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let provider = self.get(&res)?;
         let stack = match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
                 let s = inv.get_stack(slot as usize);
                 if s.is_empty() { None } else { Some(s) }
             }
@@ -240,7 +347,7 @@ impl HostInventory for PluginHostState {
         let is_matching =
             |key: &str| key == item_id || key.strip_prefix("minecraft:") == Some(&item_id);
         match provider {
-            InventoryProvider::Generic(inv) => {
+            InventoryProvider::Generic(inv) | InventoryProvider::Jukebox(inv) => {
                 for slot in 0..inv.size() {
                     let s = inv.get_stack(slot);
                     if !s.is_empty() && is_matching(s.item.registry_key) {
@@ -347,26 +454,18 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         };
 
         let provider = accessor.get_res(&res)?;
-        match provider {
-            // A jukebox fires the game event of the record here.
-            InventoryProvider::Generic(inv) => {
-                crate::run_blocking(accessor, move || inv.set_stack(slot as usize, stack)).await?;
-            }
-            InventoryProvider::PlayerMain(player) => {
-                if slot < 36 {
-                    player.inventory().set_stack(slot as usize, stack.clone());
-                    player.sync_hand_slot(slot as usize, stack);
-                }
-            }
-            InventoryProvider::PlayerEnderChest(player) => {
-                if slot < 27 {
-                    player
-                        .ender_chest_inventory()
-                        .set_stack(slot as usize, stack);
-                }
-            }
+        // A jukebox fires the game event of the record here: it returns nothing, so it defers.
+        if let InventoryProvider::Jukebox(inv) = provider {
+            return accessor.with(|mut host| {
+                host.get().defer("inventory set-item", move || {
+                    inv.set_stack(slot as usize, stack);
+                })
+            });
         }
-        Ok(())
+        crate::run_blocking(accessor, move || {
+            provider_set_slot(&provider, slot as usize, stack);
+        })
+        .await
     }
 
     async fn remove_item(
@@ -375,48 +474,15 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         slot: u32,
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let provider = accessor.get_res(&res)?;
-        let old_stack = match provider {
-            // A jukebox fires the game event of the stop here.
-            InventoryProvider::Generic(inv) => {
-                let s =
-                    crate::run_blocking(accessor, move || inv.remove_stack(slot as usize)).await?;
-                if s.is_empty() { None } else { Some(s) }
-            }
-            InventoryProvider::PlayerMain(player) => {
-                if slot < 36 {
-                    let s = player.inventory().get_stack(slot as usize);
-                    player.inventory().set_stack(
-                        slot as usize,
-                        pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-                    );
-                    player.sync_hand_slot(
-                        slot as usize,
-                        pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-                    );
-                    if s.is_empty() { None } else { Some(s) }
-                } else {
-                    None
-                }
-            }
-            InventoryProvider::PlayerEnderChest(player) => {
-                if slot < 27 {
-                    let s = player.ender_chest_inventory().get_stack(slot as usize);
-                    player.ender_chest_inventory().set_stack(
-                        slot as usize,
-                        pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-                    );
-                    if s.is_empty() { None } else { Some(s) }
-                } else {
-                    None
-                }
-            }
-        };
-
-        if let Some(stack) = old_stack {
-            Ok(Some(accessor.add_res(Arc::new(Mutex::new(stack)))?))
-        } else {
-            Ok(None)
-        }
+        // A jukebox fires the game event of the stop here. The result needs the removal, so it
+        // runs at once.
+        let old_stack = crate::run_blocking(accessor, move || {
+            provider_remove_item(&provider, slot as usize)
+        })
+        .await?;
+        old_stack
+            .map(|stack| accessor.add_res(Arc::new(Mutex::new(stack))))
+            .transpose()
     }
 
     async fn clear(
@@ -424,33 +490,12 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         res: Resource<WitInventory>,
     ) -> wasmtime::Result<()> {
         let provider = accessor.get_res(&res)?;
-        match provider {
-            // A jukebox fires the game event of the stop here.
-            InventoryProvider::Generic(inv) => {
-                crate::run_blocking(accessor, move || inv.clear()).await?;
-            }
-            InventoryProvider::PlayerMain(player) => {
-                for slot in 0..36 {
-                    player
-                        .inventory()
-                        .set_stack(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
-                    player.try_send_slot_set_packet(&CSetPlayerInventory::new(
-                        (slot as i32).into(),
-                        &ItemStackSerializer::from(
-                            pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-                        ),
-                    ));
-                }
-                player.sync_hand_slot(
-                    player.inventory().get_selected_slot() as usize,
-                    pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-                );
-            }
-            InventoryProvider::PlayerEnderChest(player) => {
-                player.ender_chest_inventory().clear();
-            }
+        // A jukebox fires the game event of the stop here: it returns nothing, so it defers.
+        if let InventoryProvider::Jukebox(inv) = provider {
+            return accessor
+                .with(|mut host| host.get().defer("inventory clear", move || inv.clear()));
         }
-        Ok(())
+        crate::run_blocking(accessor, move || provider_clear(&provider)).await
     }
 
     // Fixme: this method causes an unnecessary amount of resource table lookups
@@ -486,12 +531,11 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
         let stack = accessor.take_res(item)?.lock().await.clone();
         let provider = accessor.get_res(&res)?;
-        let leftover = insert_into_provider(&provider, stack);
-        if let Some(leftover) = leftover {
-            Ok(Some(accessor.add_res(Arc::new(Mutex::new(leftover)))?))
-        } else {
-            Ok(None)
-        }
+        let leftover =
+            crate::run_blocking(accessor, move || insert_into_provider(&provider, stack)).await?;
+        leftover
+            .map(|leftover| accessor.add_res(Arc::new(Mutex::new(leftover))))
+            .transpose()
     }
 
     async fn add_items(
@@ -500,14 +544,21 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         items: Vec<Resource<WitHostItemStack>>,
     ) -> wasmtime::Result<Vec<Resource<WitHostItemStack>>> {
         let provider = accessor.get_res(&res)?;
-        let mut leftovers = Vec::new();
+        let mut stacks = Vec::with_capacity(items.len());
         for item_res in items {
-            let stack = accessor.take_res(item_res)?.lock().await.clone();
-            if let Some(leftover) = insert_into_provider(&provider, stack) {
-                leftovers.push(accessor.add_res(Arc::new(Mutex::new(leftover)))?);
-            }
+            stacks.push(accessor.take_res(item_res)?.lock().await.clone());
         }
-        Ok(leftovers)
+        let leftovers = crate::run_blocking(accessor, move || {
+            stacks
+                .into_iter()
+                .filter_map(|stack| insert_into_provider(&provider, stack))
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        leftovers
+            .into_iter()
+            .map(|leftover| accessor.add_res(Arc::new(Mutex::new(leftover))))
+            .collect()
     }
 
     async fn remove_item_stack(
@@ -515,25 +566,15 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         res: Resource<WitInventory>,
         item: Resource<WitHostItemStack>,
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
-        let mut target = accessor.take_res(item)?.lock().await.clone();
+        let target = accessor.take_res(item)?.lock().await.clone();
         if target.is_empty() {
             return Ok(None);
         }
         let provider = accessor.get_res(&res)?;
-        let size = provider_size(&provider);
-
-        for slot in (0..size).rev() {
-            if target.is_empty() {
-                break;
-            }
-            let mut existing = provider_get_slot(&provider, slot);
-            if !existing.is_empty() && existing.are_items_and_components_equal(&target) {
-                let to_remove = existing.item_count.min(target.item_count);
-                existing.decrement(to_remove);
-                target.decrement(to_remove);
-                provider_set_slot(&provider, slot, existing);
-            }
-        }
+        let target = crate::run_blocking(accessor, move || {
+            remove_stack_from_provider(&provider, target)
+        })
+        .await?;
 
         if target.is_empty() {
             Ok(None)
@@ -568,28 +609,13 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
             return Ok(0);
         }
         let provider = accessor.get_res(&res)?;
-        let size = provider_size(&provider);
-        let mut remaining = u32::from(target.item_count);
-
-        for slot in 0..size {
-            if remaining == 0 {
-                break;
-            }
-            let mut existing = provider_get_slot(&provider, slot);
-            if !existing.is_empty() && existing.are_items_and_components_equal(&target) {
-                let take = u32::from(existing.item_count).min(remaining);
-                existing.decrement(take as u8);
-                remaining -= take;
-                let updated = if existing.is_empty() {
-                    pumpkin_data::item_stack::ItemStack::EMPTY.clone()
-                } else {
-                    existing
-                };
-                provider_set_slot(&provider, slot, updated);
-            }
-        }
-
-        Ok(remaining)
+        let remaining = u32::from(target.item_count);
+        crate::run_blocking(accessor, move || {
+            remove_from_provider(&provider, remaining, |existing| {
+                existing.are_items_and_components_equal(&target)
+            })
+        })
+        .await
     }
 
     async fn remove_by_id(
@@ -602,28 +628,12 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
             return Ok(0);
         }
         let provider = accessor.get_res(&res)?;
-        let size = provider_size(&provider);
-        let mut remaining = amount;
-
-        for slot in 0..size {
-            if remaining == 0 {
-                break;
-            }
-            let mut existing = provider_get_slot(&provider, slot);
-            if !existing.is_empty() && item_id_matches(existing.item.registry_key, &item_id) {
-                let take = u32::from(existing.item_count).min(remaining);
-                existing.decrement(take as u8);
-                remaining -= take;
-                let updated = if existing.is_empty() {
-                    pumpkin_data::item_stack::ItemStack::EMPTY.clone()
-                } else {
-                    existing
-                };
-                provider_set_slot(&provider, slot, updated);
-            }
-        }
-
-        Ok(remaining)
+        crate::run_blocking(accessor, move || {
+            remove_from_provider(&provider, amount, |existing| {
+                item_id_matches(existing.item.registry_key, &item_id)
+            })
+        })
+        .await
     }
 
     async fn remove_all_by_id(
@@ -632,22 +642,22 @@ impl HostInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
         item_id: String,
     ) -> wasmtime::Result<u32> {
         let provider = accessor.get_res(&res)?;
-        let size = provider_size(&provider);
-        let mut removed = 0u32;
-
-        for slot in 0..size {
-            let existing = provider_get_slot(&provider, slot);
-            if !existing.is_empty() && item_id_matches(existing.item.registry_key, &item_id) {
-                removed += u32::from(existing.item_count);
-                provider_set_slot(
-                    &provider,
-                    slot,
-                    pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
-                );
+        crate::run_blocking(accessor, move || {
+            let mut removed = 0u32;
+            for slot in 0..provider_size(&provider) {
+                let existing = provider_get_slot(&provider, slot);
+                if !existing.is_empty() && item_id_matches(existing.item.registry_key, &item_id) {
+                    removed += u32::from(existing.item_count);
+                    provider_set_slot(
+                        &provider,
+                        slot,
+                        pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
+                    );
+                }
             }
-        }
-
-        Ok(removed)
+            removed
+        })
+        .await
     }
 
     async fn first_matching(
@@ -966,6 +976,57 @@ fn update_cursor_stack(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = stack.clone();
 }
 
+/// Puts `stack` into the inventory of `player`: the selected slot, the off hand and the storage
+/// slots merge first, then empty storage slots take the rest. Returns what did not fit.
+fn give_to_player(
+    player: &pumpkin_core::entity::player::Player,
+    mut stack: pumpkin_data::item_stack::ItemStack,
+) -> pumpkin_data::item_stack::ItemStack {
+    let inv = player.inventory();
+    let max_per_slot = stack
+        .get_max_stack_size()
+        .min(inv.get_max_count_per_stack());
+
+    if max_per_slot > 1 && stack.get_damage() == 0 {
+        let selected = inv.get_selected_slot() as usize;
+        let priority_slots = [selected, PlayerInventory::OFF_HAND_SLOT];
+        for slot in priority_slots.into_iter().chain(0..36) {
+            if stack.is_empty() {
+                break;
+            }
+            let mut existing = inv.get_stack(slot);
+            if !existing.is_empty()
+                && existing.item_count < max_per_slot
+                && existing.are_items_and_components_equal(&stack)
+            {
+                let transfer = stack.item_count.min(max_per_slot - existing.item_count);
+                if transfer > 0 {
+                    existing.increment(transfer);
+                    stack.decrement(transfer);
+                    inv.set_stack(slot, existing.clone());
+                    player.sync_hand_slot(slot, existing);
+                }
+            }
+        }
+    }
+
+    for slot in 0..36 {
+        if stack.is_empty() {
+            break;
+        }
+        let existing = inv.get_stack(slot);
+        if existing.is_empty() {
+            let transfer = stack.item_count.min(max_per_slot);
+            if transfer > 0 {
+                let inserted = stack.split(transfer);
+                inv.set_stack(slot, inserted.clone());
+                player.sync_hand_slot(slot, inserted);
+            }
+        }
+    }
+    stack
+}
+
 impl HostPlayerInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> {
     async fn give_item(
         accessor: &Accessor<PluginHostState, Self>,
@@ -973,64 +1034,27 @@ impl HostPlayerInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> 
         item: Resource<WitHostItemStack>,
         drop_leftover: bool,
     ) -> wasmtime::Result<Option<Resource<WitHostItemStack>>> {
-        let mut stack = accessor.take_res(item)?.lock().await.clone();
+        let stack = accessor.take_res(item)?.lock().await.clone();
         if stack.is_empty() {
             return Ok(None);
         }
         let player = accessor.get_res(&res)?;
-        let inv = player.inventory();
-        let max_per_slot = stack
-            .get_max_stack_size()
-            .min(inv.get_max_count_per_stack());
-
-        if max_per_slot > 1 && stack.get_damage() == 0 {
-            let selected = inv.get_selected_slot() as usize;
-            let priority_slots = [selected, PlayerInventory::OFF_HAND_SLOT];
-            for slot in priority_slots.into_iter().chain(0..36) {
-                if stack.is_empty() {
-                    break;
-                }
-                let mut existing = inv.get_stack(slot);
-                if !existing.is_empty()
-                    && existing.item_count < max_per_slot
-                    && existing.are_items_and_components_equal(&stack)
-                {
-                    let transfer = stack.item_count.min(max_per_slot - existing.item_count);
-                    if transfer > 0 {
-                        existing.increment(transfer);
-                        stack.decrement(transfer);
-                        inv.set_stack(slot, existing.clone());
-                        player.sync_hand_slot(slot, existing);
-                    }
-                }
+        // `sync_hand_slot` reads item stacks through the item hooks, which fire events, and the
+        // drop of the leftover fires the item events: the whole call runs in `run_blocking`.
+        let leftover = super::run_blocking(accessor, move || {
+            let leftover = give_to_player(&player, stack);
+            if drop_leftover && !leftover.is_empty() {
+                player.drop_item(leftover);
+                return pumpkin_data::item_stack::ItemStack::EMPTY.clone();
             }
-        }
+            leftover
+        })
+        .await?;
 
-        for slot in 0..36 {
-            if stack.is_empty() {
-                break;
-            }
-            let existing = inv.get_stack(slot);
-            if existing.is_empty() {
-                let transfer = stack.item_count.min(max_per_slot);
-                if transfer > 0 {
-                    let inserted = stack.split(transfer);
-                    inv.set_stack(slot, inserted.clone());
-                    player.sync_hand_slot(slot, inserted);
-                }
-            }
-        }
-
-        if stack.is_empty() {
-            Ok(None)
-        } else if drop_leftover {
-            super::run_blocking(accessor, move || {
-                player.drop_item(stack);
-            })
-            .await?;
+        if leftover.is_empty() {
             Ok(None)
         } else {
-            Ok(Some(accessor.add_res(Arc::new(Mutex::new(stack)))?))
+            Ok(Some(accessor.add_res(Arc::new(Mutex::new(leftover)))?))
         }
     }
 
@@ -1071,10 +1095,12 @@ impl HostPlayerInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> 
             pumpkin_util::Hand::Left => PlayerInventory::OFF_HAND_SLOT,
         };
 
-        player.inventory().set_stack(slot, stack.clone());
-        player.sync_hand_slot(slot, stack);
-
-        Ok(())
+        // `sync_hand_slot` reads item stacks through the item hooks, which fire events.
+        crate::run_blocking(accessor, move || {
+            player.inventory().set_stack(slot, stack.clone());
+            player.sync_hand_slot(slot, stack);
+        })
+        .await
     }
 
     async fn set_storage_contents(
@@ -1084,19 +1110,25 @@ impl HostPlayerInventoryWithStore<PluginHostState> for HasSelf<PluginHostState> 
     ) -> wasmtime::Result<()> {
         let player = accessor.get_res(&res)?;
         let mut items = items.into_iter();
-        for (slot, item) in items.by_ref().take(36).enumerate() {
-            let stack = if let Some(item_res) = item {
+        let mut stacks = Vec::with_capacity(36);
+        for item in items.by_ref().take(36) {
+            stacks.push(if let Some(item_res) = item {
                 accessor.take_res(item_res)?.lock().await.clone()
             } else {
                 pumpkin_data::item_stack::ItemStack::EMPTY.clone()
-            };
-            player.inventory().set_stack(slot, stack.clone());
-            player.sync_hand_slot(slot, stack);
+            });
         }
         for extra in items.flatten() {
             accessor.take_res(extra)?;
         }
-        Ok(())
+        // `sync_hand_slot` reads item stacks through the item hooks, which fire events.
+        crate::run_blocking(accessor, move || {
+            for (slot, stack) in stacks.into_iter().enumerate() {
+                player.inventory().set_stack(slot, stack.clone());
+                player.sync_hand_slot(slot, stack);
+            }
+        })
+        .await
     }
 
     async fn set_armor_contents(

@@ -285,8 +285,14 @@ impl HostContainerBlockEntity for PluginHostState {
         &mut self,
         res: Resource<ContainerBlockEntity>,
     ) -> wasmtime::Result<Resource<crate::pumpkin::plugin::inventory::Inventory>> {
-        let inventory = self.get(&res)?.inventory.clone();
-        self.add(crate::state::InventoryProvider::Generic(inventory))
+        let container = self.get(&res)?;
+        let inventory = container.inventory.clone();
+        let provider = if is_jukebox(container) {
+            crate::state::InventoryProvider::Jukebox(inventory)
+        } else {
+            crate::state::InventoryProvider::Generic(inventory)
+        };
+        self.add(provider)
     }
 
     fn get_size(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<u32> {
@@ -352,13 +358,22 @@ impl HostContainerBlockEntityWithStore<PluginHostState> for HasSelf<PluginHostSt
         slot: u32,
         stack_res: Option<Resource<WitHostItemStack>>,
     ) -> wasmtime::Result<()> {
-        let inventory = accessor.get_res(&res)?.inventory.clone();
+        let container = accessor.get_res(&res)?;
         let stack = match stack_res {
             Some(stack_res) => accessor.take_res(stack_res)?.lock().await.clone(),
             None => pumpkin_data::item_stack::ItemStack::EMPTY.clone(),
         };
+        let inventory = container.inventory.clone();
 
-        // A jukebox fires the game event of the record here.
+        // A jukebox fires the game event of the record here. It returns nothing, so it defers, in
+        // call order with the deferred `clear`, `start-playing` and `stop-playing`.
+        if is_jukebox(&container) {
+            return accessor.with(|mut host| {
+                host.get().defer("container set-stack", move || {
+                    inventory.set_stack(slot as usize, stack);
+                })
+            });
+        }
         crate::run_blocking(accessor, move || inventory.set_stack(slot as usize, stack)).await
     }
 }
