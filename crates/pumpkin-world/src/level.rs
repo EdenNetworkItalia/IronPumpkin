@@ -26,7 +26,7 @@ use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, flui
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
 use rustc_hash::{FxBuildHasher, FxHashSet};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 use std::time::Duration;
 use std::{
     path::PathBuf,
@@ -440,6 +440,7 @@ impl Level {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
+                    evicted: AtomicBool::new(false),
                     activation: std::sync::atomic::AtomicU64::new(0),
                     dirty: AtomicBool::new(false),
                 })
@@ -663,18 +664,27 @@ impl Level {
                     .chunk_loading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if loading.ticket.contains_key(&pos)
-                    || saved_chunk.live.load(Ordering::Acquire)
-                    || saved_chunk.activation.load(Ordering::Acquire) != 0
-                    || saved_chunk.is_dirty()
-                {
+                if loading.ticket.contains_key(&pos) {
                     continue;
                 }
 
                 if let Entry::Occupied(entry) = level.loaded_entity_chunks.entry(pos)
                     && Arc::ptr_eq(entry.get(), &saved_chunk)
                 {
-                    entry.remove();
+                    // An activation holds the data lock until it claims the chunk or its
+                    // entities are live.
+                    let _data = match saved_chunk.data.try_lock() {
+                        Ok(data) => data,
+                        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                        Err(TryLockError::WouldBlock) => continue,
+                    };
+                    if !saved_chunk.live.load(Ordering::Acquire)
+                        && saved_chunk.activation.load(Ordering::Acquire) == 0
+                        && !saved_chunk.is_dirty()
+                    {
+                        saved_chunk.evicted.store(true, Ordering::Relaxed);
+                        entry.remove();
+                    }
                 }
             }
         });
@@ -1114,6 +1124,7 @@ impl Level {
                             z: pos.y,
                             data: std::sync::Mutex::new(Vec::new()),
                             live: AtomicBool::new(false),
+                            evicted: AtomicBool::new(false),
                             activation: std::sync::atomic::AtomicU64::new(0),
                             dirty: AtomicBool::new(false),
                         }),
