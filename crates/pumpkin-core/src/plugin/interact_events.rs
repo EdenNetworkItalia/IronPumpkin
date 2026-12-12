@@ -102,8 +102,8 @@ pub fn use_item_on_block(
 /// every player.
 pub fn swing_for(player: &Player, hand: Hand, result: InteractionResult) {
     match result {
-        InteractionResult::Success => player.swing_hand(hand, false),
-        InteractionResult::SuccessServer => player.swing_hand(hand, true),
+        InteractionResult::Success => player.swing_and_reset_attack_strength(hand, false),
+        InteractionResult::SuccessServer => player.swing_and_reset_attack_strength(hand, true),
         _ => {}
     }
 }

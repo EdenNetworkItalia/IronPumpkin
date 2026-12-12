@@ -1649,7 +1649,7 @@ impl World {
         }
         self.level_info.store(Arc::new(new_info));
         if let Some(server) = self.server.upgrade() {
-            crate::plugin::level_events::game_rule_changed(&server, rule, || {
+            crate::plugin::level_events::game_rule_changed(&server, rule, Some(self), || {
                 self.get_game_rule(rule)
             });
             if *rule == GameRule::SpectatorsGenerateChunks {
@@ -2583,7 +2583,10 @@ impl World {
                                 tickable[index].0.get_entity().entity_id,
                             );
                             set_turn_order(index);
-                            tick_entity(tickable[index].0, server, tick_events);
+                            tickable[index].0.check_despawn();
+                            if !tickable[index].0.get_entity().is_removed() {
+                                tick_entity(tickable[index].0, server, tick_events);
+                            }
                         }
                     }
                     order::set_entity_order(None);
@@ -2615,8 +2618,15 @@ impl World {
                     discard_peaceful_mob(index);
                     continue;
                 }
-                // Vanilla still checks despawn at the rider's own slot. Its gameplay
-                // tick happens when its vehicle reaches the passenger tree.
+                // Vanilla checks despawn at the entity's own slot, before the rider skip
+                // and before `EntityTickEvent.Pre`, so a cancelled tick still despawns.
+                set_turn_order(index);
+                entity.check_despawn();
+                if base.is_removed() {
+                    continue;
+                }
+                // A rider's gameplay tick happens when its vehicle reaches the passenger
+                // tree.
                 if base.get_vehicle().is_some_and(|vehicle| {
                     // A plugin can mount an entity on a player. A root player runs in
                     // the player phase, so its passenger still needs a list turn.
@@ -8674,6 +8684,11 @@ impl World {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(block_pos)
             .cloned()
+    }
+
+    /// This world as the server lists it.
+    pub(crate) fn shared(&self) -> Option<Arc<Self>> {
+        self.weak_self().and_then(|weak| weak.upgrade())
     }
 
     fn weak_self(&self) -> Option<Weak<Self>> {

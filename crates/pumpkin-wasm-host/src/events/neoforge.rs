@@ -660,14 +660,17 @@ impl ToFromWasmEvent for ChunkWatchEventUnWatch {
 impl ToFromWasmEvent for GameRuleChangedEvent {
     type Wit = GameRuleChangedEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> GameRuleChangedEventData {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> GameRuleChangedEventData {
         GameRuleChangedEventData {
             rule: to_wit_game_rule(&self.rule),
             value: to_wit_game_rule_value(&self.value),
+            target_world: self.world.clone().map(|world| add(state, world)),
         }
     }
 
-    fn apply_wasm_event(&mut self, _data: GameRuleChangedEventData, _state: &mut PluginHostState) {}
+    fn apply_wasm_event(&mut self, data: GameRuleChangedEventData, state: &mut PluginHostState) {
+        data.cleanup_event(state);
+    }
 
     fn from_wasm_event(_data: GameRuleChangedEventData, _state: &mut PluginHostState) -> Self {
         panic!("Cannot construct GameRuleChangedEvent from WASM")
@@ -892,7 +895,7 @@ neoforge_cleanup!(ChunkWatchEventUnWatchData {
     player,
     target_world
 });
-neoforge_cleanup!(GameRuleChangedEventData {});
+neoforge_cleanup!(GameRuleChangedEventData { target_world });
 neoforge_cleanup!(LevelEventPotentialSpawnsData { target_world });
 neoforge_cleanup!(EntityTickEventPreData { entity });
 neoforge_cleanup!(EntityTickEventPostData { entity });

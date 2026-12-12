@@ -6504,7 +6504,7 @@ impl Player {
     }
 
     /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
-    /// spectator, creative tool and adventure `can_break` restrictions.
+    /// spectator, creative tool, game master block and adventure `can_break` restrictions.
     pub(crate) fn cannot_mine_block(
         &self,
         server: Option<&Server>,
@@ -6515,6 +6515,8 @@ impl Player {
         let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
         !can_mine_item
             || gamemode == GameMode::Spectator
+            // Vanilla `ServerPlayerGameMode.destroyBlock`.
+            || (crate::block::is_game_master_block(block) && !self.can_use_game_master_blocks())
             || (gamemode == GameMode::Creative
                 && held
                     .get_data_component::<pumpkin_data::data_component_impl::ToolImpl>()
@@ -8171,6 +8173,13 @@ impl Player {
         } else {
             world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
         }
+    }
+
+    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which also
+    /// restarts the attack cooldown. Pumpkin keeps no swing state, so the swing always starts.
+    pub fn swing_and_reset_attack_strength(&self, hand: Hand, all: bool) {
+        self.swing_hand(hand, all);
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
     }
 
     /// Start using an item (e.g. drawing a bow)

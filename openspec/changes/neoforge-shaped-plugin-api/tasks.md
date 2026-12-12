@@ -76,7 +76,7 @@ Every event task has the performance guardrail as a verification line: no eviden
 - [x] 2.41 (#184) Extension interfaces as one inventory row per hook, with the demand of the modpack scan; verify: the script reruns with no diff, `mapping_status.py --check`
 - [x] 2.42 (#185) Damage container, permission nodes, transfer handlers and the other remaining packages; verify: a test per handler and per reduction kind
 - [x] 2.43 (#186) Block and item event gaps of the wave 4 review; verify: a test per fix
-- [ ] 2.44 (#187) Damage, cause, explosion and tick gaps of the wave 4 review; verify: a test per fix
+- [x] 2.44 (#187) Damage, cause, explosion and tick gaps of the wave 4 review; verify: a test per fix
 - [x] 2.45 (#188) Registration and registry gaps of the wave 4 review; verify: a test per fix
 - [x] 2.46 (#151) Component hashes and nested item stack templates like vanilla; verify: hashes against the decompiled `HashOps`, template bytes from the decompiled codecs
 - [x] 2.47 (#162) The hopper and the dropper ask the mod block capability before the entity containers; verify: the minecart test, the `hopper_tick` bench

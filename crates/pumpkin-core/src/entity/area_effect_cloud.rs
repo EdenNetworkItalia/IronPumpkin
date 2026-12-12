@@ -154,6 +154,11 @@ impl AreaEffectCloudEntity {
 }
 
 impl EntityBase for AreaEffectCloudEntity {
+    /// Vanilla `AreaEffectCloud.getOwner`.
+    fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
+        self.owner.get(&self.entity.world.load())
+    }
+
     fn init_data_tracker(&self) {
         // Send initial radius and particle (color) so clients render correctly
         let radius = *self

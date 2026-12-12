@@ -797,3 +797,61 @@ mod saved_before_the_lighting_engine {
         assert_eq!(plugin_counter(&resaved), Some(7));
     }
 }
+
+fn saved_tick(x: i32, delay: i32, priority: i32, block: &str) -> NbtTag {
+    let mut tick = NbtCompound::new();
+    tick.put_int("x", x);
+    tick.put_int("y", 64);
+    tick.put_int("z", 0);
+    tick.put_int("t", delay);
+    tick.put_int("p", priority);
+    tick.put_string("i", block.to_string());
+    NbtTag::Compound(tick)
+}
+
+fn chunk_with_block_ticks(block_ticks: Vec<NbtTag>) -> ChunkData {
+    let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+    nbt.root_tag.put("block_ticks", NbtTag::List(block_ticks));
+    ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses")
+}
+
+/// Vanilla `SavedTick.unpack` triggers a saved tick at `gameTime + delay`, and the delay of an
+/// overdue tick is negative (`ScheduledTick.toSavedTick`). So a tick saved with `t = -3` runs on
+/// the next step, before a tick of a higher priority that triggers later (`DRAIN_ORDER`).
+#[test]
+fn a_saved_tick_with_a_negative_delay_runs_on_the_next_step() {
+    const LAMP: &str = "minecraft:redstone_lamp";
+    let chunk = chunk_with_block_ticks(vec![
+        saved_tick(1, -3, TickPriority::Low as i32, LAMP),
+        saved_tick(2, 1, TickPriority::ExtremelyHigh as i32, LAMP),
+        saved_tick(3, -1, TickPriority::Normal as i32, LAMP),
+    ]);
+
+    let mut due = chunk.block_ticks.step_tick(true);
+    due.sort_unstable();
+    let order: Vec<_> = due.iter().map(|tick| tick.position.0.x).collect();
+    assert_eq!(order, [1, 3, 2]);
+}
+
+/// A chunk keeps the negative delay of an overdue tick in the NBT format. The pump format stores
+/// the delay in one byte, so it keeps the tick as due on the next step and drops its age.
+#[test]
+fn an_overdue_tick_survives_both_chunk_formats() {
+    const LAMP: &str = "minecraft:redstone_lamp";
+    let delays = |chunk: &ChunkData| -> Vec<i32> {
+        chunk.block_ticks.to_vec().iter().map(|t| t.delay).collect()
+    };
+    let chunk = chunk_with_block_ticks(vec![saved_tick(1, -3, 0, LAMP), saved_tick(2, 4, 0, LAMP)]);
+    assert_eq!(delays(&chunk), [-3, 4]);
+
+    let anvil = ChunkData::from_bytes(&chunk.to_bytes().unwrap(), Vector2::new(0, 0)).unwrap();
+    assert_eq!(delays(&anvil), [-3, 4]);
+
+    let pump =
+        ChunkData::internal_from_pump_bytes(&chunk.internal_to_pump_bytes(), Vector2::new(0, 0))
+            .unwrap();
+    assert_eq!(delays(&pump), [0, 4]);
+    let due = pump.block_ticks.step_tick(true);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].position.0.x, 1);
+}

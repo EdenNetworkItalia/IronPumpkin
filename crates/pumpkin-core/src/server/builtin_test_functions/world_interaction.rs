@@ -7,7 +7,7 @@ use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
 };
 
-use crate::server::server_test_manager::server_world;
+use crate::{server::server_test_manager::server_world, world::World};
 
 pub(super) async fn test_world_block_use_and_break(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(5, 5, 5).await?;
@@ -111,6 +111,18 @@ pub(super) async fn test_shulker_box_open_blocked(test: GameTestContext) -> Game
     Ok(())
 }
 
+/// Sets the rain and thunder levels to their maximum without waiting for the 0.01 per tick rise.
+fn fill_storm_levels(world: &World) {
+    let mut weather = world
+        .weather
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    weather.rain_level = 1.0;
+    weather.old_rain_level = 1.0;
+    weather.thunder_level = 1.0;
+    weather.old_thunder_level = 1.0;
+}
+
 pub(super) async fn test_sleep_skips_daytime_thunderstorm(
     test: GameTestContext,
 ) -> GameTestResult<()> {
@@ -118,13 +130,24 @@ pub(super) async fn test_sleep_skips_daytime_thunderstorm(
     test.build_floor(3, 3, &Block::STONE).await?;
 
     let world = server_world(&test)?;
+    // Vanilla wakes a sleeper whose bed is gone (`LivingEntity.tick`, `checkBedExists`) and one
+    // whose bed rule no longer allows sleep (`Player.tick`). The bed rule of the overworld needs
+    // a dark sky, and the weather environment starts a storm whose levels rise 0.01 per tick,
+    // so the storm is full before the player lies down.
+    fill_storm_levels(&world);
+    test.assert_true(
+        world.is_dark_outside(),
+        "A full thunderstorm did not darken the sky",
+    )?;
+    let bed_pos = BlockPos::new(1, 1, 1);
+    test.set_block_default(&bed_pos, &Block::WHITE_BED).await?;
     let simulated_player = test
         .spawn_simulated_player("Sleeper", Vector3::new(1.5, 1.0, 1.5), GameMode::Survival)
         .await?;
     world
         .get_player_by_id(simulated_player.entity_id())
         .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?
-        .sleep(test.absolute_pos(&BlockPos::new(1, 1, 1)));
+        .sleep(test.absolute_pos(&bed_pos));
 
     test.succeed_when(move |test| {
         let world = world.clone();

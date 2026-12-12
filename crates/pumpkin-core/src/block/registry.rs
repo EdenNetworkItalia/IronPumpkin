@@ -772,6 +772,12 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        // Vanilla `GameMasterBlockItem.getPlacementState`.
+        if crate::block::is_game_master_block(placed_block) && !player.can_use_game_master_blocks()
+        {
+            return Ok(None);
+        }
+
         if !self.can_place_at(
             Some(server),
             Some(&*world),
@@ -887,7 +893,10 @@ impl BlockRegistry {
                     .nbt
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
-                if id_matches {
+                // Vanilla `BlockItem.updateCustomBlockEntityTag`.
+                let may_set_nbt = !crate::block::entities::only_op_can_set_nbt(expected_id)
+                    || player.can_use_game_master_blocks();
+                if id_matches && may_set_nbt {
                     let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
                     for (k, v) in &block_entity_data.nbt.child_tags {

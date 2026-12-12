@@ -71,6 +71,11 @@ impl BlockBehaviour for ComposterBlock {
                     *args.position,
                     i32::from(new_state_id != state_id),
                 );
+                args.player.increment_stat(
+                    pumpkin_data::statistic::StatisticCategory::Used,
+                    i32::from(item_stack.item.id),
+                    1,
+                );
             }
             return BlockActionResult::Success;
         }
