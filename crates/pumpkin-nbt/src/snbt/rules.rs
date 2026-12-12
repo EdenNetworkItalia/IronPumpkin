@@ -1,82 +1,12 @@
-use std::collections::HashMap;
-
-use crate::errors::error_types::{CommandErrorType, LITERAL_INCORRECT};
-use crate::parser::Parser;
-use crate::snbt::markers::{
+use super::markers::{
     ArrayPrefix, Base, IntegerLiteral, IntegerSuffix, Sign, Signed, SignedPrefix, TypeSuffix,
 };
-use crate::snbt::operations::SnbtOperations;
-use crate::snbt::{NUMBER_PARSE_FAILURE, SnbtParser};
+use super::operations::SnbtOperations;
+use super::parser::*;
 use pumpkin_codecs::{DynamicOps, Number};
-use pumpkin_data::translation;
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::nbt_ops::NbtOps;
-use pumpkin_nbt::tag::NbtTag;
-
-pub const INVALID_CODEPOINT: CommandErrorType<1> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_CODEPOINT,
-    translation::java::SNBT_PARSER_INVALID_CODEPOINT,
-);
-
-pub const NO_SUCH_OPERATION: CommandErrorType<1> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_NO_SUCH_OPERATION,
-    translation::java::SNBT_PARSER_NO_SUCH_OPERATION,
-);
-
-pub const EXPECTED_FLOAT_TYPE: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE,
-    translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE,
-);
-
-pub const INVALID_CHARACTER_NAME: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME,
-    translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME,
-);
-
-pub const INVALID_UNQUOTED_START: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_UNQUOTED_START,
-    translation::java::SNBT_PARSER_INVALID_UNQUOTED_START,
-);
-
-pub const EXPECTED_UNQUOTED_STRING: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING,
-    translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING,
-);
-
-pub const INVALID_STRING_CONTENTS: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS,
-    translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS,
-);
-
-pub const EXPECTED_BINARY_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL,
-    translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL,
-);
-
-pub const EXPECTED_DECIMAL_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL,
-    translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL,
-);
-
-pub const EXPECTED_HEX_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL,
-    translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL,
-);
-
-pub const EMPTY_KEY: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EMPTY_KEY,
-    translation::java::SNBT_PARSER_EMPTY_KEY,
-);
-
-pub const LEADING_ZERO_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED,
-    translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED,
-);
-
-pub const INFINITY_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED,
-    translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED,
-);
+use crate::compound::NbtCompound;
+use crate::nbt_ops::NbtOps;
+use crate::tag::NbtTag;
 
 /// Parses a string literal.
 macro_rules! parse_string_literal {
@@ -137,7 +67,7 @@ macro_rules! parse_string_literal {
     }};
 }
 
-impl SnbtParser<'_, '_> {
+impl SnbtParser<'_> {
     fn sign(&mut self) -> Option<Sign> {
         self.parse_or_revert(|parser| {
             parser.reader.skip_whitespace();
@@ -622,8 +552,10 @@ impl SnbtParser<'_, '_> {
                 parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "(", &["("]);
                 return None;
             }
-            parser.reader.skip();
-            arguments = Some(parser.arguments());
+            arguments = Some(parser.nested(|parser| {
+                parser.reader.skip();
+                Some(parser.arguments())
+            })?);
             parser.reader.skip_whitespace();
             if parser.reader.peek() == Some(')') {
                 parser.reader.skip();
@@ -665,30 +597,29 @@ impl SnbtParser<'_, '_> {
             .map_or_else(|| self.unquoted_string_literal(), Some)
     }
 
+    // The caller, `repeated_with_trailing_comma`, reverts a failed entry. Each nesting level
+    // recurses through this function, so it adds no closure frame of its own.
     fn map_entry(&mut self) -> Option<(String, NbtTag)> {
-        let entry = self.parse_or_revert(|parser| {
-            let key = parser.map_key()?;
-            parser.reader.skip_whitespace();
-            if parser.reader.peek() == Some(':') {
-                parser.reader.skip();
-                Some((key, parser.literal()?))
-            } else {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ":", &[":"]);
-                None
-            }
-        })?;
+        let key = self.map_key()?;
+        self.reader.skip_whitespace();
+        if self.reader.peek() != Some(':') {
+            self.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ":", &[":"]);
+            return None;
+        }
+        self.reader.skip();
+        let value = self.literal()?;
 
-        if entry.0.is_empty() {
+        if key.is_empty() {
             self.store_simple_error(&EMPTY_KEY);
             None
         } else {
-            Some(entry)
+            Some((key, value))
         }
     }
 
-    fn map_entries(&mut self) -> HashMap<String, NbtTag> {
-        self.repeated_with_trailing_comma(Self::map_entry, HashMap::new(), |map, element| {
-            map.insert(element.0, element.1);
+    fn map_entries(&mut self) -> NbtCompound {
+        self.repeated_with_trailing_comma(Self::map_entry, NbtCompound::new(), |map, element| {
+            map.child_tags.insert(element.0.into(), element.1);
         })
     }
 
@@ -710,9 +641,7 @@ impl SnbtParser<'_, '_> {
             Some(entries)
         })?;
 
-        Some(NbtTag::Compound(NbtCompound {
-            child_tags: entries.into_iter().map(|(k, v)| (k.into(), v)).collect(),
-        }))
+        Some(NbtTag::Compound(entries))
     }
 
     fn list_entries(&mut self) -> Vec<NbtTag> {
@@ -795,59 +724,49 @@ impl SnbtParser<'_, '_> {
         })
     }
 
+    // Every nesting level recurses through this function, so its frame stays small: a debug
+    // build parses `MAX_NBT_DEPTH` levels on a 2 MiB Tokio worker stack.
     fn literal(&mut self) -> Option<NbtTag> {
-        enum Literal {
-            Tag(NbtTag),
-            Integer(IntegerLiteral),
-            String(String),
-        }
-
         self.reader.skip_whitespace();
 
-        // This has to match the actual rules, so this code is pretty awkward.
-        let mut result = None;
-
+        // This has to match the actual rules: a number that parses but does not convert fails
+        // the literal instead of falling back to a string.
         if matches!(self.reader.peek(), Some('0'..='9' | '+' | '-' | '.')) {
             if let Some(tag) = self.parse_or_revert(Self::float_literal) {
-                result = Some(Literal::Tag(tag));
-            } else if let Some(literal) = self.parse_or_revert(Self::integer_literal) {
-                result = Some(Literal::Integer(literal));
+                return Some(tag);
+            }
+            if let Some(int) = self.parse_or_revert(Self::integer_literal) {
+                return self.integer_tag(&int);
             }
         }
 
-        let result = if let Some(result) = result {
-            result
-        } else {
-            match self.reader.peek() {
-                Some('"' | '\'') => Literal::String(self.quoted_string_literal()?),
-                Some('{') => Literal::Tag(self.map_literal()?),
-                Some('[') => Literal::Tag(self.list_literal()?),
-                _ => Literal::Tag(self.unquoted_string_or_built_in()?),
-            }
-        };
-
-        Some(match result {
-            Literal::Tag(tag) => tag,
-            Literal::Integer(int) => {
-                match self.parse_integer_literal(&int, int.suffix.1.or(TypeSuffix::Int))? {
-                    Number::Byte(byte) => NbtTag::Byte(byte),
-                    Number::Short(short) => NbtTag::Short(short),
-                    Number::Int(int) => NbtTag::Int(int),
-                    Number::Long(long) => NbtTag::Long(long),
-                    _ => {
-                        self.store_dynamic_error(
-                            &INVALID_CODEPOINT,
-                            "Expected integer".to_string(),
-                        );
-                        return None;
-                    }
-                }
-            }
-            Literal::String(string) => NbtTag::String(string.into()),
-        })
+        match self.reader.peek() {
+            Some('"' | '\'') => Some(NbtTag::String(self.quoted_string_literal()?.into())),
+            Some('{') => self.nested(Self::map_literal),
+            Some('[') => self.nested(Self::list_literal),
+            _ => self.unquoted_string_or_built_in(),
+        }
     }
 
-    pub(super) fn parse(&mut self) -> Option<NbtTag> {
-        self.literal()
+    fn integer_tag(&mut self, int: &IntegerLiteral) -> Option<NbtTag> {
+        match self.parse_integer_literal(int, int.suffix.1.or(TypeSuffix::Int))? {
+            Number::Byte(byte) => Some(NbtTag::Byte(byte)),
+            Number::Short(short) => Some(NbtTag::Short(short)),
+            Number::Int(int) => Some(NbtTag::Int(int)),
+            Number::Long(long) => Some(NbtTag::Long(long)),
+            _ => {
+                self.store_dynamic_error(&INVALID_CODEPOINT, "Expected integer".to_string());
+                None
+            }
+        }
+    }
+
+    /// Reads one tag from the cursor, as `SnbtGrammar` does, and leaves the cursor after it.
+    /// On `None`, [`SnbtParser::into_errors`] has the reason.
+    pub fn parse(&mut self) -> Option<NbtTag> {
+        let tag = self.literal();
+        // A built-in call that fails parses as a plain string, so a depth error inside its
+        // arguments would otherwise leave a partial result.
+        if self.too_deep { None } else { tag }
     }
 }

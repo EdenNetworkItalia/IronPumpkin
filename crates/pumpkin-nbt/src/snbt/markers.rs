@@ -1,6 +1,5 @@
-use crate::{
-    errors::error_types::CommandErrorType,
-    snbt::rules::{EXPECTED_BINARY_NUMERAL, EXPECTED_DECIMAL_NUMERAL, EXPECTED_HEX_NUMERAL},
+use super::parser::{
+    EXPECTED_BINARY_NUMERAL, EXPECTED_DECIMAL_NUMERAL, EXPECTED_HEX_NUMERAL, SnbtErrorKind,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -86,7 +85,7 @@ impl Base {
     }
 
     #[must_use]
-    pub const fn no_value_error_type(self) -> &'static CommandErrorType<0> {
+    pub const fn no_value_error_type(self) -> &'static SnbtErrorKind {
         match self {
             Self::Binary => &EXPECTED_BINARY_NUMERAL,
             Self::Decimal => &EXPECTED_DECIMAL_NUMERAL,

@@ -1,19 +1,7 @@
-use pumpkin_data::translation;
-use pumpkin_nbt::{nbt_ops::NbtOps, tag::NbtTag};
-use pumpkin_util::uuid::parse_uuid_vec;
-
-use crate::{errors::error_types::CommandErrorType, parser::Parser, snbt::SnbtParser};
 use pumpkin_codecs::DynamicOps;
 
-pub const EXPECTED_NUMBER_OR_BOOLEAN: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_NUMBER_OR_BOOLEAN,
-    translation::java::SNBT_PARSER_EXPECTED_NUMBER_OR_BOOLEAN,
-);
-
-pub const EXPECTED_STRING_UUID: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_STRING_UUID,
-    translation::java::SNBT_PARSER_EXPECTED_STRING_UUID,
-);
+use super::parser::{EXPECTED_NUMBER_OR_BOOLEAN, EXPECTED_STRING_UUID, SnbtParser};
+use crate::{nbt_ops::NbtOps, tag::NbtTag, uuid::parse_uuid_array};
 
 /// Represents an *operation* that can take *operands* and return a required *result*.
 pub type SnbtOperation = fn(parser: &mut SnbtParser, args: &[NbtTag]) -> Option<NbtTag>;
@@ -53,9 +41,9 @@ impl SnbtOperations {
     /// Parses a UUID in a string to an array of 4 integers.
     fn uuid(parser: &mut SnbtParser, args: &[NbtTag]) -> Option<NbtTag> {
         if let NbtTag::String(string) = &args[0]
-            && let Some(ints) = parse_uuid_vec(string)
+            && let Some(ints) = parse_uuid_array(string)
         {
-            Some(NbtTag::IntArray(ints))
+            Some(NbtTag::IntArray(ints.to_vec()))
         } else {
             parser.store_simple_error(&EXPECTED_STRING_UUID);
             None

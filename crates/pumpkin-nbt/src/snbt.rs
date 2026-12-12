@@ -1,17 +1,17 @@
-//! SNBT text of a tag: the writer of vanilla `StringTagVisitor` (`Tag.toString`) and a reader for
-//! its output and the usual hand-written forms.
-//!
-//! The reader does not accept hex and binary numerals, the `u` and `s` signedness suffixes,
-//! builtin operations such as `bool(..)` and `\N{..}` string escapes. [`parse_snbt`] returns
-//! `None` for them.
+//! SNBT text of a tag: the writer of vanilla `StringTagVisitor` (`Tag.toString`) and the reader of
+//! vanilla `TagParser` (`SnbtGrammar`), which commands, saved data and data packs share.
+
+mod markers;
+mod operations;
+mod parser;
+mod rules;
 
 use std::fmt::Write;
 
 use crate::compound::NbtCompound;
 use crate::tag::NbtTag;
+pub use parser::{SnbtError, SnbtErrorKind, SnbtErrors, SnbtParser};
 
-/// Deepest nesting that [`parse_snbt`] reads. It matches the NBT accounter depth of vanilla.
-const MAX_DEPTH: usize = 512;
 
 /// The text of a tag as `StringTagVisitor` writes it: compound keys sorted, no spaces.
 #[must_use]
@@ -265,276 +265,14 @@ fn java_decimal(digits: &str, exponent: i32, zero: bool, negative: bool) -> Stri
     }
 }
 
-/// Reads the SNBT text of one tag, or `None` for text that is not SNBT or uses syntax that this
-/// reader does not support.
+/// Reads the SNBT text of one tag with the whole grammar of vanilla `TagParser.parseFully`, or
+/// `None` for text that it rejects.
 #[must_use]
 pub fn parse_snbt(text: &str) -> Option<NbtTag> {
-    let mut reader = Reader { text, pos: 0 };
-    let tag = reader.value(0)?;
-    reader.skip_whitespace();
-    (reader.pos == text.len()).then_some(tag)
-}
-
-struct Reader<'a> {
-    text: &'a str,
-    pos: usize,
-}
-
-impl Reader<'_> {
-    fn peek(&self) -> Option<char> {
-        self.text[self.pos..].chars().next()
-    }
-
-    fn bump(&mut self) -> Option<char> {
-        let c = self.peek()?;
-        self.pos += c.len_utf8();
-        Some(c)
-    }
-
-    fn skip_whitespace(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.bump();
-        }
-    }
-
-    fn eat(&mut self, expected: char) -> bool {
-        self.skip_whitespace();
-        if self.peek() == Some(expected) {
-            self.bump();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Option<NbtTag> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
-        self.skip_whitespace();
-        match self.peek()? {
-            '{' => {
-                self.bump();
-                self.compound(depth)
-            }
-            '[' => {
-                self.bump();
-                self.list(depth)
-            }
-            '"' | '\'' => self.quoted().map(|text| NbtTag::String(text.into())),
-            _ => {
-                let token = self.unquoted()?;
-                atom(token)
-            }
-        }
-    }
-
-    fn compound(&mut self, depth: usize) -> Option<NbtTag> {
-        let mut compound = NbtCompound::new();
-        loop {
-            if self.eat('}') {
-                return Some(NbtTag::Compound(compound));
-            }
-            self.skip_whitespace();
-            let key = match self.peek()? {
-                '"' | '\'' => self.quoted()?,
-                _ => self.unquoted()?.to_owned(),
-            };
-            if key.is_empty() || !self.eat(':') {
-                return None;
-            }
-            let value = self.value(depth + 1)?;
-            compound.put(&key, value);
-            if !self.eat(',') {
-                return self.eat('}').then_some(NbtTag::Compound(compound));
-            }
-        }
-    }
-
-    fn list(&mut self, depth: usize) -> Option<NbtTag> {
-        self.skip_whitespace();
-        let rest = &self.text[self.pos..];
-        for (prefix, kind) in [("B;", b'B'), ("I;", b'I'), ("L;", b'L')] {
-            if rest.starts_with(prefix) {
-                self.pos += prefix.len();
-                return self.array(kind);
-            }
-        }
-        let mut values = Vec::new();
-        loop {
-            if self.eat(']') {
-                return Some(NbtTag::List(values));
-            }
-            values.push(self.value(depth + 1)?);
-            if !self.eat(',') {
-                return self.eat(']').then_some(NbtTag::List(values));
-            }
-        }
-    }
-
-    fn array(&mut self, kind: u8) -> Option<NbtTag> {
-        let mut values = Vec::new();
-        loop {
-            if self.eat(']') {
-                break;
-            }
-            self.skip_whitespace();
-            let token = self.unquoted()?;
-            values.push(array_element(token, kind)?);
-            if !self.eat(',') {
-                if self.eat(']') {
-                    break;
-                }
-                return None;
-            }
-        }
-        Some(match kind {
-            b'B' => NbtTag::ByteArray(values.iter().map(|v| *v as i8).collect()),
-            b'I' => NbtTag::IntArray(values.iter().map(|v| *v as i32).collect()),
-            _ => NbtTag::LongArray(values),
-        })
-    }
-
-    /// A run of the characters that SNBT allows in an unquoted string.
-    fn unquoted(&mut self) -> Option<&str> {
-        let start = self.pos;
-        while self
-            .peek()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
-        {
-            self.bump();
-        }
-        (self.pos > start).then(|| &self.text[start..self.pos])
-    }
-
-    fn quoted(&mut self) -> Option<String> {
-        let quote = self.bump()?;
-        let mut out = String::new();
-        loop {
-            let c = self.bump()?;
-            if c == quote {
-                return Some(out);
-            }
-            if c != '\\' {
-                out.push(c);
-                continue;
-            }
-            match self.bump()? {
-                'b' => out.push('\u{8}'),
-                's' => out.push(' '),
-                't' => out.push('\t'),
-                'n' => out.push('\n'),
-                'f' => out.push('\u{c}'),
-                'r' => out.push('\r'),
-                escaped @ ('\\' | '\'' | '"') => out.push(escaped),
-                'x' => out.push(self.hex_escape(2)?),
-                'u' => out.push(self.hex_escape(4)?),
-                'U' => out.push(self.hex_escape(8)?),
-                _ => return None,
-            }
-        }
-    }
-
-    fn hex_escape(&mut self, len: usize) -> Option<char> {
-        let digits = self.text.get(self.pos..self.pos + len)?;
-        self.pos += len;
-        char::from_u32(u32::from_str_radix(digits, 16).ok()?)
-    }
-}
-
-/// An unquoted token: a number, a boolean or a string.
-fn atom(token: &str) -> Option<NbtTag> {
-    if token.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.')) {
-        return number(token);
-    }
-    Some(if token.eq_ignore_ascii_case("true") {
-        NbtTag::Byte(1)
-    } else if token.eq_ignore_ascii_case("false") {
-        NbtTag::Byte(0)
-    } else {
-        NbtTag::String(token.into())
-    })
-}
-
-fn number(token: &str) -> Option<NbtTag> {
-    let last = token.chars().next_back()?;
-    let has_float_syntax = token.contains(['.', 'e', 'E']);
-    if has_float_syntax || matches!(last, 'f' | 'F' | 'd' | 'D') {
-        let (body, double) = match last {
-            'f' | 'F' => (&token[..token.len() - 1], false),
-            'd' | 'D' => (&token[..token.len() - 1], true),
-            _ => (token, true),
-        };
-        if !is_decimal_float(body) {
-            return None;
-        }
-        return if double {
-            let value: f64 = body.parse().ok()?;
-            value.is_finite().then_some(NbtTag::Double(value))
-        } else {
-            let value: f32 = body.parse().ok()?;
-            value.is_finite().then_some(NbtTag::Float(value))
-        };
-    }
-    let (digits, kind) = match last {
-        'b' | 'B' => (&token[..token.len() - 1], b'b'),
-        's' | 'S' => (&token[..token.len() - 1], b's'),
-        'l' | 'L' => (&token[..token.len() - 1], b'l'),
-        _ => (token, b'i'),
-    };
-    if !is_decimal_integer(digits) {
-        return None;
-    }
-    let value: i64 = digits.parse().ok()?;
-    match kind {
-        b'b' => i8::try_from(value).ok().map(NbtTag::Byte),
-        b's' => i16::try_from(value).ok().map(NbtTag::Short),
-        b'l' => Some(NbtTag::Long(value)),
-        _ => i32::try_from(value).ok().map(NbtTag::Int),
-    }
-}
-
-/// An array element: an integer with no suffix or the suffix of the array, in its range.
-fn array_element(token: &str, kind: u8) -> Option<i64> {
-    let (digits, range) = match (kind, token.chars().next_back()?) {
-        (b'B', 'b' | 'B') => (
-            &token[..token.len() - 1],
-            i64::from(i8::MIN)..=i64::from(i8::MAX),
-        ),
-        (b'L', 'l' | 'L') => (&token[..token.len() - 1], i64::MIN..=i64::MAX),
-        (b'I', 'i' | 'I') => (
-            &token[..token.len() - 1],
-            i64::from(i32::MIN)..=i64::from(i32::MAX),
-        ),
-        (b'B', _) => (token, i64::from(i8::MIN)..=i64::from(i8::MAX)),
-        (b'I', _) => (token, i64::from(i32::MIN)..=i64::from(i32::MAX)),
-        _ => (token, i64::MIN..=i64::MAX),
-    };
-    if !is_decimal_integer(digits) {
-        return None;
-    }
-    let value: i64 = digits.parse().ok()?;
-    range.contains(&value).then_some(value)
-}
-
-fn is_decimal_integer(text: &str) -> bool {
-    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// `[+-]? (digits '.' digits? | '.' digits | digits) ([eE] [+-]? digits)?`
-fn is_decimal_float(text: &str) -> bool {
-    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
-        None => (unsigned, None),
-    };
-    if exponent.is_some_and(|exponent| !is_decimal_integer(exponent)) {
-        return false;
-    }
-    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
-    digits(whole) && digits(fraction) && !(whole.is_empty() && fraction.is_empty())
+    let mut parser = SnbtParser::new(text, 0);
+    let tag = parser.parse()?;
+    parser.reader.skip_whitespace();
+    (parser.cursor() == text.len()).then_some(tag)
 }
 
 #[cfg(test)]
@@ -680,17 +418,68 @@ mod tests {
         );
     }
 
+    /// The expected tags are what vanilla `TagParser.parseFully` gives for the same text, run
+    /// on the 26.3 server classes.
     #[test]
-    fn rejects_what_it_does_not_read() {
+    fn reads_what_tag_parser_reads() {
+        let uuid = NbtTag::IntArray(vec![-132_296_786, 2_112_623_056, -1_486_552_928, -920_753_162]);
+        let cases = [
+            (
+                "{a:0x10,b:1_000,c:5ub,d:bool(1),e:[ B ; 1b ]}",
+                compound(vec![
+                    ("a", NbtTag::Int(16)),
+                    ("b", NbtTag::Int(1000)),
+                    ("c", NbtTag::Byte(5)),
+                    ("d", NbtTag::Byte(1)),
+                    ("e", NbtTag::ByteArray(vec![1].into())),
+                ]),
+            ),
+            (
+                "{a:0b1010,c:255ub,d:uuid(\"f81d4fae-7dec-11d0-a765-00a0c91e6bf6\")}",
+                compound(vec![
+                    ("a", NbtTag::Int(10)),
+                    ("c", NbtTag::Byte(-1)),
+                    ("d", uuid),
+                ]),
+            ),
+            (
+                "{a:1.5e3f,b:.5,c:1.}",
+                compound(vec![
+                    ("a", NbtTag::Float(1500.0)),
+                    ("b", NbtTag::Double(0.5)),
+                    ("c", NbtTag::Double(1.0)),
+                ]),
+            ),
+            (
+                "{a:Infinityd,b:NaNf}",
+                compound(vec![
+                    ("a", NbtTag::String("Infinityd".into())),
+                    ("b", NbtTag::String("NaNf".into())),
+                ]),
+            ),
+            ("[I;]", NbtTag::IntArray(vec![])),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(parse_snbt(text), Some(expected), "{text}");
+        }
+    }
+
+    /// Each text is one that vanilla `TagParser.parseFully` rejects.
+    #[test]
+    fn rejects_what_tag_parser_rejects() {
         for text in [
             "",
             "{",
             "{a}",
             "{a:}",
             "{:1}",
+            "{\"\":1}",
             "{a:1}x",
             "[1,",
-            "{a:0x10}",
+            "{a:00012}",
+            "{a:1_}",
+            "{a:-0x7fs}",
+            "{a:1e400}",
             "{a:300b}",
             "{a:99999999999}",
             "{a:1.5l}",

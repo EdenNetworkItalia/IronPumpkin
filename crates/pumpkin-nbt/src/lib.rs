@@ -34,6 +34,8 @@ pub mod serializer;
 pub mod snbt;
 /// The individual NBT tag types.
 pub mod tag;
+/// The UUID text of Java `UUID.fromString`.
+pub mod uuid;
 
 pub use compound::NbtCompound;
 
