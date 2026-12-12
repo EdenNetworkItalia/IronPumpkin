@@ -1487,6 +1487,37 @@ fn a_success_cancellation_result_swings_the_arm_without_the_action() {
     wait_for_swings(&mut peer, player.entity_id(), 2);
 }
 
+/// A swing for the result of a use resets the attack strength, as `swingAndResetAttackStrength`
+/// does in `handleUseItem`: a `Success` result resets it, a `Fail` result swings nothing and
+/// keeps it.
+#[test]
+fn swinging_for_a_use_resets_the_attack_strength() {
+    let _serial = support::serial();
+    let player = stone_holder("StrengthSwinger");
+    let result = Arc::new(Mutex::new(InteractionResult::Fail));
+    let chosen = result.clone();
+    on::<PlayerInteractEvent, _>(move |event| {
+        if named(&event.player, "StrengthSwinger") {
+            event.cancellation_result = *chosen.lock().unwrap();
+            event.set_cancelled(true);
+        }
+    });
+    let use_item = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+
+    player.last_attacked_ticks.store(30, Ordering::Relaxed);
+    java_client(&player).handle_use_item(&player, &use_item, support::server());
+    assert_eq!(player.last_attacked_ticks.load(Ordering::Relaxed), 30);
+
+    *result.lock().unwrap() = InteractionResult::Success;
+    java_client(&player).handle_use_item(&player, &use_item, support::server());
+    assert_eq!(player.last_attacked_ticks.load(Ordering::Relaxed), 0);
+}
+
 /// `RightClickItem` does not fire while the item waits on its use cooldown:
 /// `ServerPlayerGameMode.useItem` returns `PASS` before `CommonHooks.onItemRightClick`.
 #[test]

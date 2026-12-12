@@ -3353,6 +3353,17 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
+    /// Vanilla `OwnableEntity.getOwner`: the owner of a tamed animal, a horse or a vex.
+    fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
+        let uuid = self.get_owner_uuid()?;
+        let world = self.get_entity().world.load();
+        world.get_entity_by_uuid(uuid).or_else(|| {
+            world
+                .get_player_by_uuid(uuid)
+                .map(|player| player as Arc<dyn EntityBase>)
+        })
+    }
+
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
@@ -3498,6 +3509,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.mob_set_sound_variant_name(name);
     }
 
+    fn check_despawn(&self) {
+        self.get_mob_entity().check_despawn(self);
+    }
+
     #[allow(clippy::too_many_lines)]
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let mob_entity = self.get_mob_entity();
@@ -3527,11 +3542,6 @@ impl<T: Mob + Send + 'static> EntityBase for T {
                     pumpkin_data::particle::Particle::Heart,
                 );
             }
-        }
-
-        mob_entity.check_despawn(self);
-        if mob_entity.living_entity.entity.is_removed() {
-            return;
         }
 
         if let Some(neutral) = self.as_neutral()

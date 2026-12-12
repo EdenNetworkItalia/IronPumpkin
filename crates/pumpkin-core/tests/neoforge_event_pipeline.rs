@@ -17,6 +17,7 @@
 //! - [x] Internal machine state: `a_cause_less_set_block_state_fires_no_event`
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "a test fails on the first missing value"
 )]
 
@@ -33,11 +34,16 @@ use std::{
 };
 
 use pumpkin_core::{
+    block::blocks::tnt::TNTBlock,
     entity::{
         Entity, EntityBase,
+        area_effect_cloud::AreaEffectCloudEntity,
+        item::ItemEntity,
         living::LivingEntity,
+        mob::vex::VexEntity,
         player::Player,
-        projectile::{ProjectileHit, owner::ProjectileOwner},
+        projectile::{ProjectileHit, evoker_fangs::EvokerFangsEntity, owner::ProjectileOwner},
+        tnt::TNTEntity,
         r#type::from_type,
     },
     plugin::{
@@ -624,4 +630,128 @@ fn a_mod_drops_an_item() {
     let id = spawned[0].parse().unwrap();
     assert!(world.get_entity_by_id(id).is_some());
     assert_eq!(entries(&seen), ["item", "item"]);
+}
+
+/// An entity that acts on the world through a mutator, one for each kind of owner of vanilla:
+/// the entity of `kind` with `owner` as its owner (`None` for the entity that nobody owns).
+fn owned_by(kind: &str, owner: Option<&Player>) -> Arc<dyn EntityBase> {
+    let world = support::world();
+    let owner_entity = owner.map(|owner| &owner.living_entity.entity);
+    let at = Vector3::new(20.5, 121.0, 3.5);
+    let entity = |entity_type| Entity::new(world.clone(), at, entity_type);
+    match kind {
+        "tnt" => TNTEntity::primed(&world, &BlockPos::new(20, 121, 3), 80, owner_entity),
+        "evoker fangs" => Arc::new(EvokerFangsEntity::new(
+            entity(&EntityType::EVOKER_FANGS),
+            0,
+            0.0,
+            owner_entity,
+        )),
+        "area effect cloud" => AreaEffectCloudEntity::create_dragon_breath(
+            entity(&EntityType::AREA_EFFECT_CLOUD),
+            owner_entity,
+        ),
+        "wolf" => {
+            let wolf = from_type(&EntityType::WOLF, at, &world, uuid::Uuid::new_v4());
+            if let Some(owner) = owner {
+                wolf.get_mob()
+                    .and_then(|mob| mob.as_tamable())
+                    .unwrap()
+                    .set_owner(Some(owner.gameprofile.id));
+            }
+            wolf
+        }
+        "vex" => {
+            let vex = from_type(&EntityType::VEX, at, &world, uuid::Uuid::new_v4());
+            if let Some(owner) = owner_entity {
+                vex.cast_any()
+                    .downcast_ref::<VexEntity>()
+                    .unwrap()
+                    .set_owner(owner);
+            }
+            vex
+        }
+        "thrown item" => {
+            let item = ItemEntity::new(entity(&EntityType::ITEM), ItemStack::new(1, &Item::STICK));
+            if let Some(owner) = owner {
+                item.set_thrower(owner.gameprofile.id);
+            }
+            Arc::new(item)
+        }
+        other => panic!("unknown kind {other}"),
+    }
+}
+
+/// An entity that is not a projectile resolves to its owner as the cause of a mutator: primed
+/// TNT (`PrimedTnt.getOwner`), evoker fangs, an area effect cloud, an owned mob (a tamed wolf,
+/// a vex: `OwnableEntity.getOwner`) and a thrown item (`ItemEntity.getOwner`). An entity with no
+/// owner has no cause, so the break has no player.
+#[test]
+fn the_cause_of_a_mutator_resolves_to_the_owner_of_an_entity() {
+    let _serial = support::serial();
+    let owner = support::player("CauseOwner");
+    let world = support::world();
+    let seen = log();
+    let observed = seen.clone();
+    on_with::<BlockBreakEvent, _>(EventPriority::Normal, false, move |event| {
+        let pos = event.block_position;
+        if pos.0.z == 3 && (20..40).contains(&pos.0.x) {
+            push(&observed, player_name(event.player.as_ref()));
+        }
+    });
+
+    for (index, kind) in [
+        "tnt",
+        "evoker fangs",
+        "area effect cloud",
+        "wolf",
+        "vex",
+        "thrown item",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (offset, who) in [(0, Some(owner.as_ref())), (10, None)] {
+            let pos = BlockPos::new(20 + index as i32 + offset, 120, 3);
+            set_loaded(pos, &Block::STONE);
+            let breaker = owned_by(kind, who);
+
+            assert!(world.destroy_block(&pos, false, Some(breaker.as_ref())));
+
+            let expected = if who.is_some() { "CauseOwner" } else { "none" };
+            assert_eq!(
+                entries(&seen).last().map(String::as_str),
+                Some(expected),
+                "{kind} owned by {}",
+                who.is_some()
+            );
+        }
+    }
+}
+
+/// `TNTBlock::ignite` spawns the primed TNT through `World::spawn_entity`, and a cancelled spawn
+/// (`EntityJoinLevelEvent`) primes nothing: the TNT block stays and no sound plays. A spawn
+/// that no handler cancels primes it.
+#[test]
+fn a_cancelled_spawn_of_the_primed_tnt_keeps_the_block() {
+    let _serial = support::serial();
+    let world = support::world();
+    let pos = BlockPos::new(40, 120, 3);
+    set_loaded(pos, &Block::TNT);
+    let cancel = Arc::new(AtomicBool::new(true));
+    let flag = cancel.clone();
+    on_with::<EntitySpawnEvent, _>(EventPriority::Normal, false, move |event| {
+        if event.entity_type == EntityType::TNT.id.to_string()
+            && BlockPos::floored_v(event.position) == pos
+        {
+            event.set_cancelled(flag.load(Ordering::Relaxed));
+        }
+    });
+
+    assert!(!TNTBlock::prime(&world, &pos));
+    assert!(is(pos, &Block::TNT), "the cancelled spawn removed the TNT");
+
+    cancel.store(false, Ordering::Relaxed);
+    assert!(TNTBlock::prime(&world, &pos));
+    assert!(is(pos, &Block::AIR), "the prime kept the TNT block");
 }
