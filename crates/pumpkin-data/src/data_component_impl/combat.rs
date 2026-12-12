@@ -1,8 +1,8 @@
 use crate::Block;
 use crate::Enchantment;
-use crate::data_component_impl::adventure_predicate::AdventureModePredicate;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
+use crate::data_component_impl::adventure_predicate::AdventureModePredicate;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, get_f32_hash, get_i32_hash,

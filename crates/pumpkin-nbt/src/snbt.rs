@@ -12,7 +12,6 @@ use crate::compound::NbtCompound;
 use crate::tag::NbtTag;
 pub use parser::{SnbtError, SnbtErrorKind, SnbtErrors, SnbtParser};
 
-
 /// The text of a tag as `StringTagVisitor` writes it: compound keys sorted, no spaces.
 #[must_use]
 pub fn to_snbt(tag: &NbtTag) -> String {
@@ -156,7 +155,8 @@ fn java_double_string(value: f64) -> String {
         return if value < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
     }
     let (digits, exponent) = java_digits(&format!("{:e}", value.abs()), value, |text| {
-        text.parse::<f64>().is_ok_and(|parsed| parsed == value.abs())
+        text.parse::<f64>()
+            .is_ok_and(|parsed| parsed == value.abs())
     });
     java_decimal(&digits, exponent, value == 0.0, value.is_sign_negative())
 }
@@ -169,11 +169,10 @@ fn java_float_string(value: f32) -> String {
     if value.is_infinite() {
         return if value < 0.0 { "-Infinity" } else { "Infinity" }.to_owned();
     }
-    let (digits, exponent) = java_digits(
-        &format!("{:e}", value.abs()),
-        f64::from(value),
-        |text| text.parse::<f32>().is_ok_and(|parsed| parsed == value.abs()),
-    );
+    let (digits, exponent) = java_digits(&format!("{:e}", value.abs()), f64::from(value), |text| {
+        text.parse::<f32>()
+            .is_ok_and(|parsed| parsed == value.abs())
+    });
     java_decimal(&digits, exponent, value == 0.0, value.is_sign_negative())
 }
 
@@ -422,7 +421,12 @@ mod tests {
     /// on the 26.3 server classes.
     #[test]
     fn reads_what_tag_parser_reads() {
-        let uuid = NbtTag::IntArray(vec![-132_296_786, 2_112_623_056, -1_486_552_928, -920_753_162]);
+        let uuid = NbtTag::IntArray(vec![
+            -132_296_786,
+            2_112_623_056,
+            -1_486_552_928,
+            -920_753_162,
+        ]);
         let cases = [
             (
                 "{a:0x10,b:1_000,c:5ub,d:bool(1),e:[ B ; 1b ]}",

@@ -1528,9 +1528,10 @@ mod tests {
             let one = CanPlaceOnImpl::read_data(&NbtTag::Compound(block.clone())).unwrap();
             assert_eq!(hash(&one), block_hash);
             let two = CanPlaceOnImpl::read_data(&NbtTag::List(vec![
-                    NbtTag::Compound(block.clone()),
-                    NbtTag::Compound(block),
-                ])).unwrap();
+                NbtTag::Compound(block.clone()),
+                NbtTag::Compound(block),
+            ]))
+            .unwrap();
             assert_eq!(hash(&two), vanilla::list(&[block_hash, block_hash]));
         }
 
@@ -1545,7 +1546,8 @@ mod tests {
             let id = |name: &str| NbtTag::String(name.into());
             let mut block = NbtCompound::new();
             block.put_list("blocks", vec![id("stone")]);
-            let one = CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)])).unwrap();
+            let one =
+                CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)])).unwrap();
             let stone = vanilla::string("minecraft:stone");
             assert_eq!(hash(&one), vanilla::map(&[("blocks", stone)]));
             let mut blocks = NbtCompound::new();
@@ -1579,8 +1581,9 @@ mod tests {
                 for (name, tag) in entries {
                     block.put(name, tag);
                 }
-                CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)])).unwrap()
-                .get_hash()
+                CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)]))
+                    .unwrap()
+                    .get_hash()
             };
             let empty = || NbtTag::Compound(NbtCompound::new());
             let text = |value: &str| NbtTag::String(value.into());

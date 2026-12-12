@@ -174,8 +174,7 @@ impl BlockPredicate {
     pub fn read(compound: &NbtCompound) -> Result<Self, String> {
         let mut predicate = Self::default();
         if let Some(blocks) = compound.get("blocks") {
-            predicate.blocks =
-                Some(IDSet::read(blocks).ok_or_else(|| error("Unknown blocks"))?);
+            predicate.blocks = Some(IDSet::read(blocks).ok_or_else(|| error("Unknown blocks"))?);
         }
         if let Some(state) = compound.get("state") {
             let NbtTag::Compound(state) = state else {
@@ -193,7 +192,9 @@ impl BlockPredicate {
         }
         if let Some(components) = compound.get("components") {
             let NbtTag::Compound(exact) = exact_map(components)? else {
-                return Err(error("The components of a block predicate are not a compound"));
+                return Err(error(
+                    "The components of a block predicate are not a compound",
+                ));
             };
             let mut components: Vec<_> = exact
                 .child_tags
@@ -205,7 +206,9 @@ impl BlockPredicate {
         }
         if let Some(partial) = compound.get("predicates") {
             let NbtTag::Compound(partial) = partial else {
-                return Err(error("The predicates of a block predicate are not a compound"));
+                return Err(error(
+                    "The predicates of a block predicate are not a compound",
+                ));
             };
             let mut predicates = Vec::with_capacity(partial.child_tags.len());
             for (name, value) in &partial.child_tags {
@@ -223,9 +226,10 @@ impl BlockPredicate {
     /// new key for each one that it decodes, and keeps them all.
     pub fn set_predicates(&mut self, mut predicates: Vec<PartialPredicate>) -> Result<(), String> {
         predicates.sort_by(|a, b| a.order().cmp(&b.order()));
-        if predicates.windows(2).any(|pair| {
-            pair[0].key == pair[1].key && matches!(pair[0].key, PredicateKey::Type(_))
-        }) {
+        if predicates
+            .windows(2)
+            .any(|pair| pair[0].key == pair[1].key && matches!(pair[0].key, PredicateKey::Type(_)))
+        {
             return Err(error("Duplicate predicate"));
         }
         self.predicates = predicates;
@@ -330,7 +334,9 @@ fn read_nbt_predicate(nbt: &NbtTag) -> Result<NbtCompound, String> {
         NbtTag::Compound(compound) => Ok(compound.clone()),
         NbtTag::String(text) => match parse_snbt(text) {
             Some(NbtTag::Compound(compound)) => Ok(compound),
-            _ => Err(format!("The nbt of a block predicate is not a compound: {text}")),
+            _ => Err(format!(
+                "The nbt of a block predicate is not a compound: {text}"
+            )),
         },
         _ => Err(error("The nbt of a block predicate is not a string")),
     }

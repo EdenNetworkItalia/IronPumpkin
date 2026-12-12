@@ -46,8 +46,7 @@ pub(super) const UNDERSCORE_NOT_ALLOWED: SnbtErrorKind = SnbtErrorKind::Undersco
 pub(super) const EXPECTED_HEX_ESCAPE: SnbtErrorKind = SnbtErrorKind::ExpectedHexEscape;
 pub(super) const EXPECTED_NON_NEGATIVE_NUMBER: SnbtErrorKind =
     SnbtErrorKind::ExpectedNonNegativeNumber;
-pub(super) const INVALID_ARRAY_ELEMENT_TYPE: SnbtErrorKind =
-    SnbtErrorKind::InvalidArrayElementType;
+pub(super) const INVALID_ARRAY_ELEMENT_TYPE: SnbtErrorKind = SnbtErrorKind::InvalidArrayElementType;
 pub(super) const EXPECTED_INTEGER_TYPE: SnbtErrorKind = SnbtErrorKind::ExpectedIntegerType;
 pub(super) const INVALID_CODEPOINT: SnbtErrorKind = SnbtErrorKind::InvalidCodepoint;
 pub(super) const NO_SUCH_OPERATION: SnbtErrorKind = SnbtErrorKind::NoSuchOperation;
@@ -318,7 +317,10 @@ impl<'s> SnbtParser<'s> {
 
     /// Parses a value, and if unsuccessful, reverts back to what the state initially was.
     #[inline]
-    pub(super) fn parse_or_revert<T>(&mut self, closure: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+    pub(super) fn parse_or_revert<T>(
+        &mut self,
+        closure: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
         let start = self.reader.cursor();
         let result = closure(self);
         if result.is_none() {

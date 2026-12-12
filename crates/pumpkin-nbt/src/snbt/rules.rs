@@ -3,10 +3,10 @@ use super::markers::{
 };
 use super::operations::SnbtOperations;
 use super::parser::*;
-use pumpkin_codecs::{DynamicOps, Number};
 use crate::compound::NbtCompound;
 use crate::nbt_ops::NbtOps;
 use crate::tag::NbtTag;
+use pumpkin_codecs::{DynamicOps, Number};
 
 /// Parses a string literal.
 macro_rules! parse_string_literal {

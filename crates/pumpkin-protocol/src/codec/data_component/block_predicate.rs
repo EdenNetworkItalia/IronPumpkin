@@ -165,8 +165,7 @@ fn serialize_partial(
                 if let Some(id) = DataComponent::try_from_name(name) {
                     bytes.write_bool(false)?;
                     bytes.write_var_int(&VarInt(i32::from(id.to_id())))?;
-                } else if let Some(entry) = dynamic_registries::data_component_type_by_name(name)
-                {
+                } else if let Some(entry) = dynamic_registries::data_component_type_by_name(name) {
                     if ids == ContentIds::Display {
                         continue;
                     }
@@ -248,8 +247,16 @@ fn deserialize_state(
         let matcher = if seq.get_bool()? {
             ValueMatcher::Exact(seq.get_str()?.into())
         } else {
-            let min = if seq.get_bool()? { Some(seq.get_str()?.into()) } else { None };
-            let max = if seq.get_bool()? { Some(seq.get_str()?.into()) } else { None };
+            let min = if seq.get_bool()? {
+                Some(seq.get_str()?.into())
+            } else {
+                None
+            };
+            let max = if seq.get_bool()? {
+                Some(seq.get_str()?.into())
+            } else {
+                None
+            };
             ValueMatcher::Range { min, max }
         };
         if state.iter().any(|(known, _)| *known == name) {
@@ -263,9 +270,7 @@ fn deserialize_state(
 
 /// `DataComponentExactPredicate.STREAM_CODEC`. A component that has no saved form is read and
 /// left out, as the codec of vanilla does.
-fn deserialize_exact(
-    seq: &mut impl NetworkReadExt,
-) -> Result<Vec<(String, NbtTag)>, ReadingError> {
+fn deserialize_exact(seq: &mut impl NetworkReadExt) -> Result<Vec<(String, NbtTag)>, ReadingError> {
     let mut exact: Vec<(String, NbtTag)> = Vec::new();
     let mut read_ids = Vec::new();
     for _ in 0..list_len(seq)? {
@@ -504,7 +509,10 @@ mod tests {
         }
         let two = VANILLA.iter().find(|v| v.name == "two_predicates").unwrap();
         assert!(matches!(saved(two), NbtTag::List(ref list) if list.len() == 2));
-        assert_eq!(CanPlaceOnImpl::read_data(&saved(two)).unwrap().write_data(), saved(two));
+        assert_eq!(
+            CanPlaceOnImpl::read_data(&saved(two)).unwrap().write_data(),
+            saved(two)
+        );
         // `ExtraCodecs.nonEmptyList`.
         assert!(CanPlaceOnImpl::read_data(&NbtTag::List(Vec::new())).is_none());
     }
@@ -563,7 +571,10 @@ mod tests {
         assert_eq!(written, unhex(ANY_15_FORK_WIRE));
         let again = read(&written).unwrap();
         assert_eq!(again.get_hash(), ANY_15_HASH);
-        assert_eq!(write_component(again.as_ref(), ContentIds::Display), written);
+        assert_eq!(
+            write_component(again.as_ref(), ContentIds::Display),
+            written
+        );
     }
 
     /// `DataComponentPredicate.SINGLE_STREAM_CODEC` decodes each value with the codec of its
@@ -583,10 +594,17 @@ mod tests {
             (4, text("1")),
             (14, text(r#""nope""#)),
         ] {
-            assert!(read(&partial_bytes(true, id, value.clone())).is_err(), "{value:?}");
+            assert!(
+                read(&partial_bytes(true, id, value.clone())).is_err(),
+                "{value:?}"
+            );
         }
-        let decoded =
-            read(&partial_bytes(true, damage, text("{durability:{min:1,max:1}}"))).unwrap();
+        let decoded = read(&partial_bytes(
+            true,
+            damage,
+            text("{durability:{min:1,max:1}}"),
+        ))
+        .unwrap();
         assert_eq!(
             decoded.write_data(),
             text(r#"{predicates:{"minecraft:damage":{durability:1}}}"#)
@@ -640,9 +658,9 @@ mod tests {
         }
         // The SNBT of the vanilla harness: what `TagParser` reads, and the canonical text that
         // vanilla saves for it.
-        let given = CanPlaceOnImpl::read_data(&parse_snbt(
-            r#"{nbt:"{a:0x10,b:1_000,c:5ub,d:bool(1),e:[ B ; 1b ]}"}"#,
-        ).unwrap())
+        let given = CanPlaceOnImpl::read_data(
+            &parse_snbt(r#"{nbt:"{a:0x10,b:1_000,c:5ub,d:bool(1),e:[ B ; 1b ]}"}"#).unwrap(),
+        )
         .unwrap();
         assert_eq!(
             given.write_data(),
@@ -669,11 +687,16 @@ mod tests {
         assert!(read(&partial(1, 15)).is_err());
         assert!(read(&partial(0, unknown_component)).is_err());
         // The known ids decode.
-        assert!(read(&[predicate_bytes(&[0, 1, 1, 14]), vec![8, 0, 6]].concat()
-            .into_iter()
-            .chain(*b"plains")
-            .collect::<Vec<_>>())
-        .is_ok());
+        assert!(
+            read(
+                &[predicate_bytes(&[0, 1, 1, 14]), vec![8, 0, 6]]
+                    .concat()
+                    .into_iter()
+                    .chain(*b"plains")
+                    .collect::<Vec<_>>()
+            )
+            .is_ok()
+        );
         assert!(read(&partial(0, i32::from(DataComponent::Food.to_id()))).is_ok());
     }
 
@@ -695,7 +718,10 @@ mod tests {
         assert!(read(&entries(2, 1, 0)).is_err(), "a predicate type twice");
         let food_twice = unhex("01000000000200170a0000170a00");
         let decoded = read(&food_twice).unwrap();
-        assert_eq!(write_component(decoded.as_ref(), ContentIds::Display), food_twice);
+        assert_eq!(
+            write_component(decoded.as_ref(), ContentIds::Display),
+            food_twice
+        );
         // The fork writes the check before the type of the same name; the vanilla decoder reads
         // `01000000000200030a0001000a00` to the saved form and the hash of the input.
         let type_and_check = unhex("01000000000201000a0000030a00");
@@ -804,7 +830,10 @@ mod tests {
             field("state", field("facing", NbtTag::Int(1))),
             field("components", field("minecraft:nothing", NbtTag::Int(1))),
             field("components", field("minecraft:damage", text("x"))),
-            field("components", field("minecraft:creative_slot_lock", nothing.clone())),
+            field(
+                "components",
+                field("minecraft:creative_slot_lock", nothing.clone()),
+            ),
             field("predicates", field("minecraft:nothing", nothing.clone())),
             text("minecraft:stone"),
         ] {

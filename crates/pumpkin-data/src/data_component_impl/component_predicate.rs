@@ -49,7 +49,10 @@ pub fn decode_partial(type_id: usize, value: &NbtTag) -> Decoded {
         1 | 2 => list(value, enchantment),
         3 => potions(value),
         4 => nbt_predicate(value),
-        5 | 6 => record(value, &[optional("items", &|v| collection(v, &item_predicate))]),
+        5 | 6 => record(
+            value,
+            &[optional("items", &|v| collection(v, &item_predicate))],
+        ),
         7 => firework_explosion(value),
         8 => record(
             value,
@@ -99,7 +102,10 @@ pub fn decode_any_value(value: &NbtTag) -> Decoded {
 #[must_use]
 pub fn predicate_key(name: &str) -> Option<PredicateKey> {
     let name = parse_identifier(name)?;
-    if let Some(id) = DATA_COMPONENT_PREDICATE_TYPES.iter().position(|t| *t == name) {
+    if let Some(id) = DATA_COMPONENT_PREDICATE_TYPES
+        .iter()
+        .position(|t| *t == name)
+    {
         return Some(PredicateKey::Type(id));
     }
     if DataComponent::try_from_name(&name).is_some()
@@ -125,9 +131,10 @@ fn partial_map(value: &NbtTag) -> Decoded {
     let mut out = NbtCompound::new();
     for (name, value) in &entries.child_tags {
         let (name, decoded) = match predicate_key(name) {
-            Some(PredicateKey::Type(id)) => {
-                (DATA_COMPONENT_PREDICATE_TYPES[id], decode_partial(id, value)?)
-            }
+            Some(PredicateKey::Type(id)) => (
+                DATA_COMPONENT_PREDICATE_TYPES[id],
+                decode_partial(id, value)?,
+            ),
             Some(PredicateKey::AnyValue(component)) => {
                 out.put(&component, decode_any_value(value)?);
                 continue;
@@ -191,10 +198,7 @@ const fn optional<'a>(name: &'static str, decode: &'a dyn Fn(&NbtTag) -> Decoded
 
 /// `optionalFieldOf(name, MinMaxBounds.ANY)` and the other defaults that write as `{}`: the
 /// field is left out when it holds the default.
-const fn optional_any<'a>(
-    name: &'static str,
-    decode: &'a dyn Fn(&NbtTag) -> Decoded,
-) -> Field<'a> {
+const fn optional_any<'a>(name: &'static str, decode: &'a dyn Fn(&NbtTag) -> Decoded) -> Field<'a> {
     Field {
         name,
         decode,
@@ -270,7 +274,10 @@ fn number(value: &NbtTag) -> Result<f64, String> {
         NbtTag::Byte(v) => Ok(f64::from(*v)),
         NbtTag::Short(v) => Ok(f64::from(*v)),
         NbtTag::Int(v) => Ok(f64::from(*v)),
-        #[expect(clippy::cast_precision_loss, reason = "Long.doubleValue rounds the same way")]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Long.doubleValue rounds the same way"
+        )]
         NbtTag::Long(v) => Ok(*v as f64),
         NbtTag::Float(v) => Ok(f64::from(*v)),
         NbtTag::Double(v) => Ok(*v),
@@ -304,7 +311,9 @@ fn string(value: &NbtTag) -> Decoded {
 /// that the client gets.
 fn text(value: &NbtTag) -> Decoded {
     TextComponent::try_from_nbt(value)
-        .map(|text| text.to_nbt_tag_for_version(&crate::data_component_impl::hash_ops::TEXT_VERSION))
+        .map(|text| {
+            text.to_nbt_tag_for_version(&crate::data_component_impl::hash_ops::TEXT_VERSION)
+        })
         .ok_or_else(|| "Not a text component".to_owned())
 }
 
@@ -323,15 +332,17 @@ fn java_compare(a: f64, b: f64) -> std::cmp::Ordering {
 /// written as the number.
 fn bounds(value: &NbtTag, as_tag: impl Fn(&NbtTag) -> Result<(NbtTag, f64), String>) -> Decoded {
     let NbtTag::Compound(range) = value else {
-        return as_tag(value).map(|(tag, _)| tag).map_err(|error| {
-            format!("Failed to parse either. First: Not a map; Second: {error}")
-        });
+        return as_tag(value)
+            .map(|(tag, _)| tag)
+            .map_err(|error| format!("Failed to parse either. First: Not a map; Second: {error}"));
     };
     let min = range.get("min").map(&as_tag).transpose()?;
     let max = range.get("max").map(&as_tag).transpose()?;
     if let (Some((low_tag, low)), Some((_, high))) = (&min, &max) {
         if java_compare(*low, *high) == std::cmp::Ordering::Greater {
-            return Err(format!("Swapped bounds in range: {low} is higher than {high}"));
+            return Err(format!(
+                "Swapped bounds in range: {low} is higher than {high}"
+            ));
         }
         // `Double.equals`: the same bits, and every NaN equal.
         if low.to_bits() == high.to_bits() || (low.is_nan() && high.is_nan()) {
@@ -406,7 +417,9 @@ impl Registry {
         match self {
             Self::Item => <crate::item::Item as IDSetContent>::from_str(id).is_some(),
             Self::Enchantment => crate::Enchantment::from_name(id).is_some(),
-            Self::Potion => vanilla.is_some_and(|name| crate::potion::Potion::from_name(name).is_some()),
+            Self::Potion => {
+                vanilla.is_some_and(|name| crate::potion::Potion::from_name(name).is_some())
+            }
             Self::MobEffect => {
                 vanilla.is_some_and(|name| crate::effect::StatusEffect::from_name(name).is_some())
             }
@@ -444,7 +457,10 @@ fn holder_set(value: &NbtTag, registry: Registry) -> Decoded {
         let id = identifier(value)?;
         match &id {
             NbtTag::String(name) if registry.contains(name) => Ok(id),
-            _ => Err(format!("Failed to get element {} from registry", to_snbt(value))),
+            _ => Err(format!(
+                "Failed to get element {} from registry",
+                to_snbt(value)
+            )),
         }
     };
     if let NbtTag::String(text) = value
@@ -486,7 +502,10 @@ fn collection(value: &NbtTag, element: &dyn Fn(&NbtTag) -> Decoded) -> Decoded {
 fn damage(value: &NbtTag) -> Decoded {
     record(
         value,
-        &[optional_any("durability", &ints), optional_any("damage", &ints)],
+        &[
+            optional_any("durability", &ints),
+            optional_any("damage", &ints),
+        ],
     )
 }
 
@@ -657,7 +676,10 @@ mod tests {
     #[test]
     fn a_missing_tag_is_an_error() {
         let cases = [
-            ("minecraft:enchantments", r##"[{enchantments:"#minecraft:nope"}]"##),
+            (
+                "minecraft:enchantments",
+                r##"[{enchantments:"#minecraft:nope"}]"##,
+            ),
             ("minecraft:trim", r##"{material:"#minecraft:iron"}"##),
             ("minecraft:villager/variant", r##""#minecraft:plains""##),
         ];
@@ -665,7 +687,10 @@ mod tests {
             let Some(PredicateKey::Type(id)) = predicate_key(name) else {
                 panic!("not a predicate type: {name}");
             };
-            assert!(decode_partial(id, &parse_snbt(input).unwrap()).is_err(), "{input}");
+            assert!(
+                decode_partial(id, &parse_snbt(input).unwrap()).is_err(),
+                "{input}"
+            );
         }
         let id = DATA_COMPONENT_PREDICATE_TYPES
             .iter()

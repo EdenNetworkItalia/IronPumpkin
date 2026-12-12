@@ -15,27 +15,90 @@ use crate::errors::error_types::{AnyCommandErrorType, CommandErrorType, LITERAL_
 use crate::string_reader::StringReader;
 use crate::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 
-pub const NUMBER_PARSE_FAILURE: CommandErrorType<1> = CommandErrorType::new(translation::java::SNBT_PARSER_NUMBER_PARSE_FAILURE, translation::java::SNBT_PARSER_NUMBER_PARSE_FAILURE);
-pub const UNDERSCORE_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_UNDESCORE_NOT_ALLOWED, translation::java::SNBT_PARSER_UNDESCORE_NOT_ALLOWED);
-pub const EXPECTED_HEX_ESCAPE: CommandErrorType<1> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_HEX_ESCAPE, translation::java::SNBT_PARSER_EXPECTED_HEX_ESCAPE);
-pub const EXPECTED_NON_NEGATIVE_NUMBER: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_NON_NEGATIVE_NUMBER, translation::java::SNBT_PARSER_EXPECTED_NON_NEGATIVE_NUMBER);
-pub const INVALID_ARRAY_ELEMENT_TYPE: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_INVALID_ARRAY_ELEMENT_TYPE, translation::java::SNBT_PARSER_INVALID_ARRAY_ELEMENT_TYPE);
-pub const EXPECTED_INTEGER_TYPE: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_INTEGER_TYPE, translation::java::SNBT_PARSER_EXPECTED_INTEGER_TYPE);
-pub const INVALID_CODEPOINT: CommandErrorType<1> = CommandErrorType::new(translation::java::SNBT_PARSER_INVALID_CODEPOINT, translation::java::SNBT_PARSER_INVALID_CODEPOINT);
-pub const NO_SUCH_OPERATION: CommandErrorType<1> = CommandErrorType::new(translation::java::SNBT_PARSER_NO_SUCH_OPERATION, translation::java::SNBT_PARSER_NO_SUCH_OPERATION);
-pub const EXPECTED_FLOAT_TYPE: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE, translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE);
-pub const INVALID_CHARACTER_NAME: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME, translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME);
-pub const INVALID_UNQUOTED_START: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_INVALID_UNQUOTED_START, translation::java::SNBT_PARSER_INVALID_UNQUOTED_START);
-pub const EXPECTED_UNQUOTED_STRING: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING, translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING);
-pub const INVALID_STRING_CONTENTS: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS, translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS);
-pub const EXPECTED_BINARY_NUMERAL: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL, translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL);
-pub const EXPECTED_DECIMAL_NUMERAL: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL, translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL);
-pub const EXPECTED_HEX_NUMERAL: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL, translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL);
-pub const EMPTY_KEY: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EMPTY_KEY, translation::java::SNBT_PARSER_EMPTY_KEY);
-pub const LEADING_ZERO_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED, translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED);
-pub const INFINITY_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED, translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED);
-pub const EXPECTED_NUMBER_OR_BOOLEAN: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_NUMBER_OR_BOOLEAN, translation::java::SNBT_PARSER_EXPECTED_NUMBER_OR_BOOLEAN);
-pub const EXPECTED_STRING_UUID: CommandErrorType<0> = CommandErrorType::new(translation::java::SNBT_PARSER_EXPECTED_STRING_UUID, translation::java::SNBT_PARSER_EXPECTED_STRING_UUID);
+pub const NUMBER_PARSE_FAILURE: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_NUMBER_PARSE_FAILURE,
+    translation::java::SNBT_PARSER_NUMBER_PARSE_FAILURE,
+);
+pub const UNDERSCORE_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_UNDESCORE_NOT_ALLOWED,
+    translation::java::SNBT_PARSER_UNDESCORE_NOT_ALLOWED,
+);
+pub const EXPECTED_HEX_ESCAPE: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_HEX_ESCAPE,
+    translation::java::SNBT_PARSER_EXPECTED_HEX_ESCAPE,
+);
+pub const EXPECTED_NON_NEGATIVE_NUMBER: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_NON_NEGATIVE_NUMBER,
+    translation::java::SNBT_PARSER_EXPECTED_NON_NEGATIVE_NUMBER,
+);
+pub const INVALID_ARRAY_ELEMENT_TYPE: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_INVALID_ARRAY_ELEMENT_TYPE,
+    translation::java::SNBT_PARSER_INVALID_ARRAY_ELEMENT_TYPE,
+);
+pub const EXPECTED_INTEGER_TYPE: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_INTEGER_TYPE,
+    translation::java::SNBT_PARSER_EXPECTED_INTEGER_TYPE,
+);
+pub const INVALID_CODEPOINT: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_INVALID_CODEPOINT,
+    translation::java::SNBT_PARSER_INVALID_CODEPOINT,
+);
+pub const NO_SUCH_OPERATION: CommandErrorType<1> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_NO_SUCH_OPERATION,
+    translation::java::SNBT_PARSER_NO_SUCH_OPERATION,
+);
+pub const EXPECTED_FLOAT_TYPE: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE,
+    translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE,
+);
+pub const INVALID_CHARACTER_NAME: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME,
+    translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME,
+);
+pub const INVALID_UNQUOTED_START: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_INVALID_UNQUOTED_START,
+    translation::java::SNBT_PARSER_INVALID_UNQUOTED_START,
+);
+pub const EXPECTED_UNQUOTED_STRING: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING,
+    translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING,
+);
+pub const INVALID_STRING_CONTENTS: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS,
+    translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS,
+);
+pub const EXPECTED_BINARY_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL,
+    translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL,
+);
+pub const EXPECTED_DECIMAL_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL,
+    translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL,
+);
+pub const EXPECTED_HEX_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL,
+    translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL,
+);
+pub const EMPTY_KEY: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EMPTY_KEY,
+    translation::java::SNBT_PARSER_EMPTY_KEY,
+);
+pub const LEADING_ZERO_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED,
+    translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED,
+);
+pub const INFINITY_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED,
+    translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED,
+);
+pub const EXPECTED_NUMBER_OR_BOOLEAN: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_NUMBER_OR_BOOLEAN,
+    translation::java::SNBT_PARSER_EXPECTED_NUMBER_OR_BOOLEAN,
+);
+pub const EXPECTED_STRING_UUID: CommandErrorType<0> = CommandErrorType::new(
+    translation::java::SNBT_PARSER_EXPECTED_STRING_UUID,
+    translation::java::SNBT_PARSER_EXPECTED_STRING_UUID,
+);
 
 /// Parses SNBT for commands.
 pub struct SnbtParser;
@@ -87,7 +150,10 @@ impl SnbtParser {
     }
 }
 
-#[expect(deprecated, reason = "the translation key comes from the grammar at run time")]
+#[expect(
+    deprecated,
+    reason = "the translation key comes from the grammar at run time"
+)]
 fn command_error(error: SnbtError, context: CommandSyntaxErrorContext) -> CommandSyntaxError {
     macro_rules! error_type {
         ($error:expr) => {
