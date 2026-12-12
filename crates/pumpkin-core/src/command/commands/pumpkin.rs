@@ -13,7 +13,7 @@ use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry
 
 use crate::command::CommandSource;
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
-use crate::command::argument_types::client_parsed::MessageArgumentType;
+use crate::command::argument_types::message::MessageArgumentType;
 use crate::command::context::command_context::CommandContext;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
@@ -571,8 +571,8 @@ impl CommandExecutor for LinkExecutor {
 
 impl CommandExecutor for LinkNamedExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
-        let custom_name = context.get_argument::<String>(ARG_SERVER_NAME)?;
-        Ok(execute_link(context, Some(custom_name.as_str())))
+        let custom_name = MessageArgumentType::get_text(context, ARG_SERVER_NAME)?;
+        Ok(execute_link(context, Some(custom_name)))
     }
 }
 

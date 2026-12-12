@@ -18,6 +18,7 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::bounds::{DoubleBounds, FloatDegreeBounds, IntBounds};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
+use pumpkin_util::text::TextComponent;
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -76,6 +77,12 @@ impl EntitySelector {
         } else {
             usize::MAX
         }
+    }
+
+    /// Vanilla `EntitySelector.joinNames`: the display names of `entities`, joined by gray commas.
+    #[must_use]
+    pub fn join_names(entities: &[Arc<dyn EntityBase>]) -> TextComponent {
+        TextComponent::join_with_comma(entities.iter().map(|e| e.get_display_name()).collect())
     }
 
     /// Tries to find a single entity represented by this selector.
