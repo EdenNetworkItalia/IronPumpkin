@@ -991,3 +991,35 @@ fn a_rider_that_leaves_emits_entity_dismount() {
         [("entity_dismount".to_owned(), Some(pig_id), None)]
     );
 }
+
+/// `Painting.dropItem` gives no item when `causedBy` is a player with infinite materials, and
+/// `BlockAttachedEntity.hurtServer` passes `source.getEntity()`: the causing player, not the
+/// painting. A creative player gets no drop, a survival player does.
+#[test]
+fn a_painting_that_a_creative_player_breaks_drops_no_item() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("PaintingBreaker");
+
+    for (index, (mode, drops)) in [(GameMode::Creative, false), (GameMode::Survival, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_000.0 + 20.0 * index as f64;
+        place(&world, BlockPos::new(x as i32, 99, 0), &Block::STONE);
+        let painting = spawn(&world, &EntityType::PAINTING, Vector3::new(x, 100.0, 0.5));
+        player.gamemode.store(mode);
+
+        painting.damage_with_context(
+            painting.as_ref(),
+            1.0,
+            DamageType::GENERIC_KILL,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        );
+        assert!(painting.get_entity().is_removed());
+
+        assert_eq!(items_near(&world, x) > 0, drops, "{mode:?}");
+    }
+}
