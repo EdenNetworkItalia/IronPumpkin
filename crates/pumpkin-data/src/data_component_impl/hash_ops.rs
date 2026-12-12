@@ -7,6 +7,7 @@ use crate::data_component_impl::{IDSet, IDSetContent, IdOr};
 use crate::dynamic::namespaced_name;
 use crate::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -279,23 +280,44 @@ pub fn text(component: &TextComponent) -> u32 {
 pub const TEXT_VERSION: JavaMinecraftVersion = JavaMinecraftVersion::V_26_3;
 
 /// The hash of `ItemPredicate.CODEC` or `BlockPredicate.CODEC` in its saved form. The expected
-/// components hash with the codec of each component, and `items` and `blocks` as holder sets.
-/// The other fields hash as saved codec values: they hold numbers, strings and the boolean flags
-/// of partial predicates.
+/// components hash with the codec of each component, `items` and `blocks` as holder sets, and
+/// `nbt` as the SNBT string of its compound. The other fields hash as saved codec values: they
+/// hold numbers, strings, the property matchers of `state` and the partial predicates, whose
+/// values are kept as the codec of their type wrote them.
+///
+/// `DataComponentMatchers.CODEC` omits `components` and `predicates` when they are empty.
 #[must_use]
 pub fn predicate(compound: &NbtCompound) -> u32 {
     map(compound
         .child_tags
         .iter()
+        .filter(|(key, value)| {
+            !(matches!(&***key, "components" | "predicates")
+                && matches!(value, NbtTag::Compound(fields) if fields.is_empty()))
+        })
         .map(|(key, value)| {
             let value = match (&**key, value) {
                 ("components", NbtTag::Compound(exact)) => exact_components(exact),
                 ("items" | "blocks", value) => saved_holder_set(value),
+                ("nbt", value) => nbt_predicate(value),
                 (_, value) => codec_nbt(value),
             };
             (string(key), value)
         })
         .collect())
+}
+
+/// `NbtPredicate.CODEC` is `TagParser.LENIENT_CODEC`, which writes the compound as its SNBT
+/// string. A string that is not SNBT of a compound stays as it is.
+fn nbt_predicate(value: &NbtTag) -> u32 {
+    match value {
+        NbtTag::Compound(_) => string(&to_snbt(value)),
+        NbtTag::String(text) => match parse_snbt(text) {
+            Some(parsed @ NbtTag::Compound(_)) => string(&to_snbt(&parsed)),
+            _ => string(text),
+        },
+        value => codec_nbt(value),
+    }
 }
 
 /// The hash of `AdventureModePredicate.CODEC`: one block predicate, or a list of them.
@@ -1548,6 +1570,39 @@ mod tests {
             assert_eq!(
                 hash(&lock),
                 vanilla::map(&[("items", vanilla::string("minecraft:stick"))])
+            );
+        }
+
+        /// The hashes are those of the vanilla 26.3 server code (`HashOps.CRC32C_INSTANCE` over
+        /// `AdventureModePredicate.CODEC`) for `{nbt:"{}"}`, `{state:{}}` and `{}`.
+        /// `NbtPredicate.CODEC` saves the compound as its SNBT string, and
+        /// `DataComponentMatchers.CODEC` omits empty `components` and `predicates`.
+        #[test]
+        fn block_predicates_hash_their_nbt_state_and_empty_matchers_like_vanilla() {
+            use crate::data_component_impl::CanPlaceOnImpl;
+            use pumpkin_nbt::compound::NbtCompound;
+            use pumpkin_nbt::tag::NbtTag;
+            let hash_of = |entries: Vec<(&str, NbtTag)>| {
+                let mut block = NbtCompound::new();
+                for (name, tag) in entries {
+                    block.put(name, tag);
+                }
+                CanPlaceOnImpl {
+                    predicate: NbtTag::List(vec![NbtTag::Compound(block)]),
+                }
+                .get_hash()
+            };
+            let empty = || NbtTag::Compound(NbtCompound::new());
+            let text = |value: &str| NbtTag::String(value.into());
+            assert_eq!(hash_of(vec![("nbt", text("{}"))]), 1_136_666_145);
+            // The same compound in its old form and as a string that is not in the printed form.
+            assert_eq!(hash_of(vec![("nbt", empty())]), 1_136_666_145);
+            assert_eq!(hash_of(vec![("nbt", text("{ }"))]), 1_136_666_145);
+            assert_eq!(hash_of(vec![("state", empty())]), 281_125_914);
+            assert_eq!(hash_of(vec![]), -982_207_288);
+            assert_eq!(
+                hash_of(vec![("components", empty()), ("predicates", empty())]),
+                -982_207_288
             );
         }
 

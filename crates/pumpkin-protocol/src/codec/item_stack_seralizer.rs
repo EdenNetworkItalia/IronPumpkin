@@ -98,7 +98,7 @@ pub(crate) fn custom_components(stack: &ItemStack, ids: ContentIds) -> &[(u16, N
 
 /// A mod component value on the network: the bytes of the raw stream codec of its type, or the NBT
 /// form that `ByteBufCodecs.fromCodecWithRegistries` writes.
-fn custom_component_bytes(id: u16, value: &NbtTag) -> Result<Vec<u8>, WritingError> {
+pub(crate) fn custom_component_bytes(id: u16, value: &NbtTag) -> Result<Vec<u8>, WritingError> {
     if let Some(raw) = dynamic_registries::data_component_type(id).and_then(|e| e.raw.as_ref()) {
         return (raw.encode)(value).map_err(WritingError::Message);
     }

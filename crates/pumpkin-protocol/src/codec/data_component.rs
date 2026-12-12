@@ -2,6 +2,9 @@
 
 use std::borrow::Cow;
 
+mod block_predicate;
+
+use self::block_predicate::{deserialize_adventure_predicate, serialize_adventure_predicate};
 use crate::codec::item_stack_seralizer::{
     DecodedPatch, component_id, custom_component_type, item_component_counts,
     read_custom_component, read_id, write_custom_components,
@@ -1727,88 +1730,6 @@ impl DataComponentCodec<Self> for DamageTypeImpl {
             .ok_or_else(|| ReadingError::Message(format!("Invalid DamageType id {id}")))?;
         Ok(Self { damage_type })
     }
-}
-
-fn serialize_adventure_predicate(
-    predicate: &NbtTag,
-    seq: &mut impl NetworkWriteExt,
-    ids: ContentIds,
-) -> Result<(), WritingError> {
-    let list: Vec<&pumpkin_nbt::compound::NbtCompound> = match predicate {
-        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
-            || vec![c],
-            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        ),
-        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        _ => Vec::new(),
-    };
-    seq.write_var_int(&VarInt::from(list.len() as i32))?;
-    for c in list {
-        if let Some(blocks_tag) = c.get("blocks")
-            && let Some(idset) = IDSet::<pumpkin_data::Block>::read(blocks_tag)
-        {
-            seq.write_bool(true)?;
-            serialize_idset(&idset, seq, ids)?;
-        } else {
-            seq.write_bool(false)?;
-        }
-        seq.write_bool(false)?;
-        seq.write_bool(false)?;
-        seq.write_var_int(&VarInt(0))?;
-        seq.write_var_int(&VarInt(0))?;
-    }
-    Ok(())
-}
-
-fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtTag, ReadingError> {
-    let count = seq.get_var_int()?.0.max(0) as usize;
-    let mut preds = Vec::with_capacity(count.min(64));
-    for _ in 0..count {
-        // The exact components of a predicate can hold another predicate, so each predicate is
-        // one level of the item stack nesting limit.
-        let _nesting = crate::codec::item_stack_seralizer::enter_item_nesting()?;
-        let mut comp = pumpkin_nbt::compound::NbtCompound::new();
-        let has_blocks = seq.get_bool()?;
-        if has_blocks {
-            let idset = deserialize_idset::<pumpkin_data::Block>(seq)?;
-            idset.write(&mut comp, "blocks");
-        }
-        let has_props = seq.get_bool()?;
-        if has_props {
-            let props_len = seq.get_var_int()?.0;
-            for _ in 0..props_len {
-                let _ = seq.get_str()?;
-                let is_exact = seq.get_bool()?;
-                if is_exact {
-                    let _ = seq.get_str()?;
-                } else {
-                    if seq.get_bool()? {
-                        let _ = seq.get_str()?;
-                    }
-                    if seq.get_bool()? {
-                        let _ = seq.get_str()?;
-                    }
-                }
-            }
-        }
-        let has_nbt = seq.get_bool()?;
-        if has_nbt {
-            let _ = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
-        }
-        let exact_len = seq.get_var_int()?.0;
-        for _ in 0..exact_len {
-            let comp_id: u8 = read_id(seq)?;
-            if let Some(comp) = DataComponent::try_from_id(comp_id) {
-                let _ = deserialize(comp, seq)?;
-            }
-        }
-        let partial_len = seq.get_var_int()?.0;
-        for _ in 0..partial_len {
-            let _ = seq.get_var_int()?;
-        }
-        preds.push(NbtTag::Compound(comp));
-    }
-    Ok(NbtTag::List(preds))
 }
 
 impl DataComponentCodec<Self> for CanPlaceOnImpl {

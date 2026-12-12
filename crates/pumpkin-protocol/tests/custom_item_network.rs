@@ -11,13 +11,14 @@ use std::io::Cursor;
 use std::sync::Once;
 
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{BundleContentsImpl, DataComponentImpl};
+use pumpkin_data::data_component_impl::{BundleContentsImpl, CanPlaceOnImpl, DataComponentImpl};
 use pumpkin_data::dynamic::{self, ContentIds, ItemDefinition};
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_data::tag::RegistryKey;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::ClientPacket;
 use pumpkin_protocol::codec::data_component::{deserialize, serialize};
@@ -277,6 +278,47 @@ fn client_hash_of_mod_component_matches_like_custom_data() {
     let display = ContentIds::Display;
     assert!(hash_of(&[]).hash_equals(&stack, display));
     assert!(!hash_of(&[(charge, int_seven_hash())]).hash_equals(&stack, display));
+}
+
+/// An exact component of a block predicate is a component id and its value, so a mod component
+/// is the id and the network NBT. A `Display` client does not know the type.
+#[test]
+fn a_block_predicate_keeps_an_exact_mod_component() {
+    let (_, charge) = charged_stack();
+    let predicate_with = |exact: Vec<u8>| {
+        // One predicate with no blocks, properties or nbt, then the exact components and no
+        // partial predicates.
+        [var_int(1), vec![0, 0, 0], exact, var_int(0)].concat()
+    };
+    let real =
+        predicate_with([var_int(1), var_int(i32::from(charge)), vec![3, 0, 0, 0, 7]].concat());
+    let decoded = deserialize(DataComponent::CanPlaceOn, &mut real.as_slice()).unwrap();
+    let mut components = NbtCompound::new();
+    components.put("test:charge", NbtTag::Int(7));
+    let mut predicate = NbtCompound::new();
+    predicate.put_compound("components", components);
+    let saved = NbtTag::List(vec![NbtTag::Compound(predicate)]);
+    assert_eq!(decoded.write_data(), saved);
+
+    let sent = CanPlaceOnImpl { predicate: saved };
+    let mut bytes = Vec::new();
+    serialize(
+        DataComponent::CanPlaceOn,
+        &sent,
+        &mut bytes,
+        ContentIds::Real,
+    )
+    .unwrap();
+    assert_eq!(bytes, real);
+    let mut display = Vec::new();
+    serialize(
+        DataComponent::CanPlaceOn,
+        &sent,
+        &mut display,
+        ContentIds::Display,
+    )
+    .unwrap();
+    assert_eq!(display, predicate_with(var_int(0)));
 }
 
 #[test]
