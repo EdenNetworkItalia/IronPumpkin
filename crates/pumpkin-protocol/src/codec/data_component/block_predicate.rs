@@ -230,9 +230,11 @@ fn deserialize_block_predicate(
     Ok(predicate)
 }
 
-/// A list length of vanilla `ByteBufCodecs.list()`: a negative length reads no element.
+/// A list length of vanilla `ByteBufCodecs.list()`. A negative length is an error: vanilla makes
+/// an `ArrayList` with it.
 fn list_len(seq: &mut impl NetworkReadExt) -> Result<usize, ReadingError> {
-    Ok(usize::try_from(seq.get_var_int()?.0).unwrap_or(0))
+    let len = seq.get_var_int()?.0;
+    usize::try_from(len).map_err(|_| read_error(format!("Illegal capacity: {len}")))
 }
 
 /// `StatePropertiesPredicate.STREAM_CODEC`. A property named twice is a decode error: the map
@@ -741,23 +743,32 @@ mod tests {
         assert!(read(&state(&["a", "b"])).is_ok());
     }
 
-    /// A negative length reads no element, as `ByteBufCodecs.list()` does.
+    /// A negative length is a decode error: `ByteBufCodecs.list()` makes an `ArrayList` with it
+    /// (`Illegal Capacity: -1` in the vanilla decoder). Each list of the predicate is checked.
     #[test]
-    fn negative_lengths_read_nothing() {
-        let negative = [0xff, 0xff, 0xff, 0xff, 0x0f];
-        let bytes = [vec![1, 0, 0, 0], negative.to_vec(), negative.to_vec()].concat();
-        assert_eq!(
-            read(&bytes).unwrap().write_data(),
-            NbtTag::Compound(NbtCompound::new())
-        );
+    fn negative_lengths_are_decode_errors() {
+        let negative = vec![0xff, 0xff, 0xff, 0xff, 0x0f];
+        for bytes in [
+            negative.clone(),
+            [vec![1, 0, 1], negative.clone(), vec![0, 0, 0]].concat(),
+            [vec![1, 0, 0, 0], negative.clone(), vec![0]].concat(),
+            [vec![1, 0, 0, 0, 0], negative.clone()].concat(),
+        ] {
+            assert!(read(&bytes).is_err(), "{bytes:02x?}");
+        }
     }
 
-    /// A component without a saved form is read and left out.
+    /// A component without a saved form is read and left out; the persistent one next to it
+    /// stays. Vanilla decodes `010000000214030500` to `{components:{"minecraft:damage":5}}`
+    /// with hash 1877172097.
     #[test]
     fn a_transient_exact_component_is_left_out() {
-        let lock = i32::from(DataComponent::CreativeSlotLock.to_id());
-        let decoded = read(&predicate_bytes(&[1, lock, 0])).unwrap();
-        assert_eq!(decoded.write_data(), NbtTag::Compound(NbtCompound::new()));
+        let decoded = read(&unhex("010000000214030500")).unwrap();
+        assert_eq!(
+            decoded.write_data(),
+            parse_snbt(r#"{components:{"minecraft:damage":5}}"#).unwrap()
+        );
+        assert_eq!(decoded.get_hash(), 1_877_172_097);
     }
 
     /// A cut of a valid value is an error, never a panic or a different value. `NbtCompound`
