@@ -1028,6 +1028,76 @@ fn a_painting_that_a_creative_player_breaks_drops_no_item() {
     }
 }
 
+/// `Painting.dropItem` drops the painting only when the `entity_drops` game rule is on, and copies
+/// the custom name of the painting onto the item.
+#[test]
+fn a_painting_drop_follows_the_entity_drops_rule_and_keeps_the_custom_name() {
+    use pumpkin_core::entity::item::ItemEntity;
+    use pumpkin_data::{
+        data_component_impl::CustomNameImpl,
+        game_rules::{GameRule, GameRuleValue},
+    };
+    use pumpkin_util::text::TextComponent;
+
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("NamedPaintingBreaker");
+    player.gamemode.store(GameMode::Survival);
+    let name = TextComponent::text("Mona");
+
+    for (index, (rule, named)) in [(false, true), (true, false), (true, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_700.0 + 20.0 * index as f64;
+        place(&world, BlockPos::new(x as i32, 99, 0), &Block::STONE);
+        let painting = spawn(&world, &EntityType::PAINTING, Vector3::new(x, 100.0, 0.5));
+        if named {
+            painting.get_entity().set_custom_name(name.clone());
+        }
+        assert!(world.set_game_rule(&GameRule::EntityDrops, GameRuleValue::Bool(rule)));
+
+        painting.damage_with_context(
+            painting.as_ref(),
+            1.0,
+            DamageType::GENERIC_KILL,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        );
+        assert!(painting.get_entity().is_removed());
+
+        let dropped: Vec<_> = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| (entity.get_entity().pos.load().x - x).abs() < 3.0)
+            .filter_map(|entity| {
+                entity
+                    .cast_any()
+                    .downcast_ref::<ItemEntity>()
+                    .map(|item| item.get_item_stack().lock().unwrap().clone())
+            })
+            .collect();
+        assert_eq!(
+            dropped.len(),
+            usize::from(rule),
+            "rule {rule}, named {named}"
+        );
+        if let Some(stack) = dropped.first() {
+            assert_eq!(stack.get_item().id, Item::PAINTING.id);
+            assert_eq!(
+                stack
+                    .get_data_component::<CustomNameImpl>()
+                    .map(|c| &c.name),
+                named.then_some(&name),
+                "rule {rule}, named {named}"
+            );
+        }
+    }
+    assert!(world.set_game_rule(&GameRule::EntityDrops, GameRuleValue::Bool(true)));
+}
+
 /// `ShelfMushroomBlock.bounceOn` plays the bounce sound, and `Entity.restituteMovementAfterCollisions`
 /// calls it only when the entity bounced, before `gameEvent(BOUNCE)`: a fall slower than gravity
 /// is silent, and a bounce plays the sound first.
