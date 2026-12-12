@@ -602,6 +602,17 @@ impl Mob for WitherEntity {
         self.remove_all_bossbar(&self.get_entity().world.load());
     }
 
+    /// Vanilla `WitherBoss.checkDespawn`. `World::tick` removes a Peaceful mob that its type
+    /// does not allow there before the check, so only the idle reset is left.
+    fn mob_check_despawn(&self) {
+        if !self.mob_entity.despawn_event_decides(self) {
+            self.mob_entity
+                .living_entity
+                .no_action_time
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
         false
     }

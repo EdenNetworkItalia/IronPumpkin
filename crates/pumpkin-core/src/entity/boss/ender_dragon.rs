@@ -869,6 +869,9 @@ impl Mob for EnderDragonEntity {
         false
     }
 
+    /// Vanilla `EnderDragon.checkDespawn` does nothing, and `NeoForge` adds no event to it.
+    fn mob_check_despawn(&self) {}
+
     fn mob_can_use_portal(&self) -> bool {
         false
     }

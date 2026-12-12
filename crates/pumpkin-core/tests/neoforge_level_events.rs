@@ -746,20 +746,28 @@ fn cancel_entity_tick_event_pre_of_a_rider_keeps_its_age() {
 /// A zombie at `pos` in a chunk that the world ticks, and a player 200 blocks east of it: the
 /// zombie is beyond the despawn distance of its category (128 blocks) from every player.
 fn far_zombie(pos: BlockPos, player: &str) -> Arc<dyn EntityBase> {
+    far_mob(&EntityType::ZOMBIE, pos, player)
+}
+
+/// Like [`far_zombie`] for any mob type.
+fn far_mob(entity_type: &'static EntityType, pos: BlockPos, player: &str) -> Arc<dyn EntityBase> {
     load(pos);
     let world = support::world();
     world.set_chunk_forced(pos.chunk_position(), true);
-    let zombie = from_type(
-        &EntityType::ZOMBIE,
-        center(pos),
-        &world,
-        uuid::Uuid::new_v4(),
-    );
-    assert!(world.spawn_entity(zombie.clone()));
+    let mob = from_type(entity_type, center(pos), &world, uuid::Uuid::new_v4());
+    assert!(world.spawn_entity(mob.clone()));
     support::player(player)
         .get_entity()
         .set_pos(center(pos) + Vector3::new(200.0, 0.0, 0.0));
-    zombie
+    mob
+}
+
+fn idle_ticks(mob: &Arc<dyn EntityBase>) -> &std::sync::atomic::AtomicI32 {
+    &mob.get_mob()
+        .unwrap()
+        .get_mob_entity()
+        .living_entity
+        .no_action_time
 }
 
 fn is_live(entity: &Arc<dyn EntityBase>) -> bool {
@@ -846,6 +854,79 @@ fn the_despawn_check_runs_once_per_tick() {
 
     assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert!(!is_live(&zombie));
+}
+
+/// `EnderDragon.checkDespawn` is empty, and `NeoForge` does not patch it: a dragon far from
+/// every player stays, and no `MobDespawnEvent` fires for it, where `Mob.checkDespawn` removes
+/// a mob beyond the despawn distance of its category.
+#[test]
+fn the_ender_dragon_has_no_despawn_check() {
+    let _serial = support::serial();
+    let dragon = far_mob(&EntityType::ENDER_DRAGON, spot(153), "DespawnDragonFar");
+    let id = dragon.get_entity().entity_id;
+    let checks = Arc::new(AtomicUsize::new(0));
+    let counted = checks.clone();
+    on::<MobDespawnEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            event.result = MobDespawnResult::Allow;
+        }
+    });
+
+    dragon.check_despawn();
+
+    assert!(is_live(&dragon));
+    assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+/// `WitherBoss.checkDespawn` resets `noActionTime` at every check, with or without a player in
+/// the no-despawn distance, and never removes the wither by distance.
+#[test]
+fn the_wither_resets_its_idle_time_at_every_despawn_check() {
+    let _serial = support::serial();
+    let wither = far_mob(&EntityType::WITHER, spot(154), "DespawnWitherFar");
+    idle_ticks(&wither).store(700, std::sync::atomic::Ordering::Relaxed);
+
+    wither.check_despawn();
+
+    assert!(is_live(&wither));
+    assert_eq!(
+        idle_ticks(&wither).load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+/// `NeoForge` patches `WitherBoss.checkDespawn` with `EventHooks.checkMobDespawn`, as
+/// `Mob.checkDespawn`: `Allow` removes the wither and skips the vanilla check.
+#[test]
+fn the_wither_fires_the_mob_despawn_event() {
+    let _serial = support::serial();
+    let wither = far_mob(&EntityType::WITHER, spot(155), "DespawnWitherEvent");
+    let id = wither.get_entity().entity_id;
+    on::<MobDespawnEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == id {
+            event.result = MobDespawnResult::Allow;
+        }
+    });
+
+    wither.check_despawn();
+
+    assert!(!is_live(&wither));
+}
+
+/// `WitherBoss.checkDespawn` removes a wither on Peaceful: the type is not allowed there.
+#[test]
+fn a_wither_is_removed_on_peaceful() {
+    let _serial = support::serial();
+    let wither = far_mob(&EntityType::WITHER, spot(156), "DespawnWitherPeaceful");
+    let world = support::world();
+    let before = world.level_info.load().difficulty;
+    world.set_difficulty(pumpkin_util::difficulty::Difficulty::Peaceful);
+
+    world.tick(support::server());
+
+    world.set_difficulty(before);
+    assert!(!is_live(&wither));
 }
 
 /// Uses the note block at `pos` with `player`, as a right click without an item.
