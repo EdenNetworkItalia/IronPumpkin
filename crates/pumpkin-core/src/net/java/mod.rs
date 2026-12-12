@@ -103,6 +103,27 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 }
 
 #[repr(C)]
+/// The kinds that have failed once. A packet kind is a type name, and a connection sends a few
+/// dozen kinds, so a list is enough.
+#[derive(Default)]
+struct FirstFailures(std::sync::Mutex<Vec<&'static str>>);
+
+impl FirstFailures {
+    /// Records a failure of the kind, and tells whether it is the first one.
+    fn is_first(&self, kind: &'static str) -> bool {
+        let mut kinds = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if kinds.contains(&kind) {
+            false
+        } else {
+            kinds.push(kind);
+            true
+        }
+    }
+}
+
 pub struct JavaClient {
     pub id: u64,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
@@ -134,6 +155,8 @@ pub struct JavaClient {
     outgoing_packet_queue_recv: Option<UnboundedReceiver<OutgoingPacket>>,
     /// Tracks total buffered payload bytes in the outgoing queue.
     pub pending_bytes: Arc<AtomicUsize>,
+    /// The kinds of packet that failed to encode on this connection, so each is logged once.
+    failed_packet_kinds: FirstFailures,
     /// The packet encoder for outgoing packets.
     network_writer: std::sync::Mutex<Option<TCPNetworkEncoder<BufWriter<JavaWriteHalf>>>>,
     /// The packet decoder for incoming packets.
@@ -206,6 +229,7 @@ impl JavaClient {
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
+            failed_packet_kinds: FirstFailures::default(),
             version: pending.version,
             network_writer: std::sync::Mutex::new(Some(network_writer)),
             network_reader: std::sync::Mutex::new(Some(pending.network_reader)),
@@ -1008,8 +1032,19 @@ impl JavaClient {
         EncodingKey::new(CURRENT_MC_VERSION, self.negotiated.content_ids)
     }
 
+    /// The callers drop a packet that fails to encode. The first failure of each packet kind on
+    /// a connection is logged.
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
-        Self::serialize_packet_for_version(packet, self.encoding_key())
+        Self::serialize_packet_for_version(packet, self.encoding_key()).inspect_err(|error| {
+            let kind = std::any::type_name::<P>();
+            if self.failed_packet_kinds.is_first(kind) {
+                tracing::warn!(
+                    "Dropping {kind} for {}: it failed to encode: {error}. Later failures of \
+                     this packet kind on this connection are not logged.",
+                    self.gameprofile.name
+                );
+            }
+        })
     }
 
     /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
@@ -1621,5 +1656,20 @@ impl JavaClient {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod first_failure_tests {
+    use super::FirstFailures;
+
+    #[test]
+    fn each_packet_kind_is_logged_once() {
+        let failures = FirstFailures::default();
+        assert!(failures.is_first("CSetContainerContent"));
+        assert!(!failures.is_first("CSetContainerContent"));
+        assert!(failures.is_first("CSetEquipment"));
+        assert!(!failures.is_first("CSetEquipment"));
+        assert!(!failures.is_first("CSetContainerContent"));
     }
 }
