@@ -278,7 +278,7 @@ impl AxolotlEntity {
         }
     }
 
-    fn on_stop_attacking(tick: &BrainTick<'_>, target: &Arc<dyn EntityBase>) {
+    fn on_stop_attacking(tick: &mut BrainTick<'_>, target: &Arc<dyn EntityBase>) {
         let Some(living) = target.get_living_entity() else {
             return;
         };
@@ -300,7 +300,8 @@ impl AxolotlEntity {
             .into_iter()
             .find(|player| player.get_entity().entity_id == killer)
         {
-            apply_supporting_effects(&player, tick.mob);
+            // The effects fire events: they run after the callback.
+            tick.defer(move |mob| apply_supporting_effects(&player, mob));
         }
     }
 }

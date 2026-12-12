@@ -25,8 +25,12 @@ pub fn create() -> OneShot {
                 < RING_BELL_FROM_DISTANCE * RING_BELL_FROM_DISTANCE
                 && tick.world.get_block(&pos) == &Block::BELL
             {
-                let body = tick.world.get_entity_by_id(tick.mob.get_entity().entity_id);
-                ring_bell(pos, tick.world, None, body);
+                let world = tick.world.clone();
+                // The ring fires `BellRingEvent`: it runs after the callback.
+                tick.defer(move |mob| {
+                    let body = world.get_entity_by_id(mob.get_entity().entity_id);
+                    ring_bell(pos, &world, None, body);
+                });
             }
             true
         },

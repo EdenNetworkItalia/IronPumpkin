@@ -858,6 +858,12 @@ impl MobEntity {
         }
     }
 
+    /// Vanilla `Brain.stopAll`: the stopped behaviors run their effects outside the brain lock.
+    pub fn stop_all_behaviors(&self, mob: &dyn Mob) {
+        let world = self.living_entity.entity.world.load_full();
+        self.run_brain_callbacks(mob, &world, Brain::begin_stop);
+    }
+
     pub fn request_refresh_brain(&self) {
         self.brain_refresh_requested.store(true, Ordering::Release);
     }
