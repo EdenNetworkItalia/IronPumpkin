@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use pumpkin_core::world::portal::PortalType;
+use pumpkin_core::world::{BlockCapture, portal::PortalType};
 use pumpkin_core::{
     entity::{
         Entity, EntityBase,
@@ -77,6 +77,7 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
+    statistic::StatisticCategory,
 };
 use pumpkin_inventory::{
     SimpleInventory,
@@ -2458,6 +2459,139 @@ fn a_cancelled_powder_snow_bucket_keeps_the_air_and_the_bucket() {
         player.inventory().held_item().item,
         &Item::POWDER_SNOW_BUCKET
     );
+}
+
+/// `SolidBucketItem` extends `BlockItem`: on a replaceable block (a plant) `BlockItem.place`
+/// overwrites it with one `setBlock`, and `onPlaceItemIntoWorld` posts one `EntityPlaceEvent`
+/// whose replaced state is the plant. A break before the placement would add a second snapshot
+/// and post `EntityMultiPlaceEvent`.
+#[test]
+fn a_powder_snow_bucket_on_a_plant_posts_one_place_event() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(18));
+    block_at(front.down(), &Block::GRASS_BLOCK);
+    block_at(front, &Block::SHORT_GRASS);
+    let player = item_user(
+        "SnowOnPlant",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowOnPlant", false);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(
+        entries(&seen),
+        [format!("place powder_snow short_grass stone {front}")]
+    );
+    assert_eq!(support::world().get_block(&front), &Block::POWDER_SNOW);
+    assert_eq!(player.inventory().held_item().item, &Item::BUCKET);
+}
+
+/// A cancel of the place event restores the plant that the powder snow replaced and keeps the
+/// bucket full.
+#[test]
+fn a_cancelled_powder_snow_bucket_keeps_the_plant() {
+    let _serial = support::serial();
+    let (wall, front) = powder_snow_wall(use_spot(19));
+    block_at(front.down(), &Block::GRASS_BLOCK);
+    block_at(front, &Block::SHORT_GRASS);
+    let player = item_user(
+        "SnowPlantCanceller",
+        ItemStack::new(1, &Item::POWDER_SNOW_BUCKET),
+        wall.down(),
+    );
+    let seen = log_place_events("SnowPlantCanceller", true);
+
+    use_item_facing_east(&player);
+
+    assert_eq!(entries(&seen).len(), 1, "{:?}", entries(&seen));
+    assert_eq!(support::world().get_block(&front), &Block::SHORT_GRASS);
+    assert_eq!(
+        player.inventory().held_item().item,
+        &Item::POWDER_SNOW_BUCKET
+    );
+}
+
+/// `onPlaceItemIntoWorld` awards `Stats.ITEM_USED` only when no handler cancelled the placement:
+/// a stripped log counts one use, a cancelled strip counts none.
+#[test]
+fn a_cancelled_item_use_does_not_count_as_used() {
+    let _serial = support::serial();
+    let used =
+        |player: &Player| player.get_stat(StatisticCategory::Used, i32::from(Item::IRON_AXE.id));
+    for (name, slot, cancel, expected) in [
+        ("AxeCounter", 20, false, 1),
+        ("AxeCancelCounter", 21, true, 0),
+    ] {
+        let target = use_spot(slot);
+        block_at(target.down(), &Block::DIRT);
+        block_at(target, &Block::OAK_LOG);
+        let player = item_user(name, ItemStack::new(1, &Item::IRON_AXE), target);
+        let seen = log_place_events(name, cancel);
+
+        use_item_on(&player, &use_on_top(target, 1));
+
+        assert_eq!(entries(&seen).len(), 1, "{name}: {:?}", entries(&seen));
+        assert_eq!(used(&player), expected, "{name}");
+    }
+}
+
+/// `ServerPlayerGameMode.useItemOn` returns the cancellation result of a cancelled
+/// `RightClickBlock` before any item use, so the item counts no use.
+#[test]
+fn a_cancelled_right_click_block_does_not_count_as_used() {
+    let _serial = support::serial();
+    let target = use_spot(22);
+    block_at(target.down(), &Block::DIRT);
+    block_at(target, &Block::OAK_LOG);
+    let player = item_user("ClickCanceller", ItemStack::new(1, &Item::IRON_AXE), target);
+    on::<PlayerInteractEvent, _>(|event| {
+        if named(&event.player, "ClickCanceller") && event.action == InteractAction::RightClickBlock
+        {
+            event.set_cancelled(true);
+        }
+    });
+
+    use_item_on(&player, &use_on_top(target, 1));
+
+    assert_eq!(support::world().get_block(&target), &Block::OAK_LOG);
+    assert_eq!(
+        player.get_stat(StatisticCategory::Used, i32::from(Item::IRON_AXE.id)),
+        0
+    );
+}
+
+/// `CommonHooks.onPlaceItemIntoWorld` calls `onPlace` for every snapshot, also for a block set
+/// with `UPDATE_SKIP_ON_PLACE`. `IronPumpkin` keeps the difference: its callers set
+/// `SKIP_BLOCK_ADDED_CALLBACK` to avoid work of their own `placed` (the restore of a TNT after a
+/// cancelled priming must not prime it again), so the replay skips `placed` for that flag. A
+/// powered TNT set without the flag primes in the replay, which shows the setup works.
+#[test]
+fn the_replay_of_a_capture_keeps_skipping_placed_for_the_skip_flag() {
+    let _serial = support::serial();
+    let world = support::world();
+    for (spot, flags, primed) in [
+        (23, BlockFlags::NOTIFY_ALL, true),
+        (
+            24,
+            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
+            false,
+        ),
+    ] {
+        let tnt = use_spot(spot);
+        block_at(tnt.down(), &Block::STONE);
+        block_at(tnt, &Block::AIR);
+        block_at(tnt.east(), &Block::REDSTONE_BLOCK);
+
+        let capture = BlockCapture::start();
+        world.set_block_state(&tnt, Block::TNT.default_state.id, flags);
+        let snapshots = capture.finish();
+        assert_eq!(snapshots.len(), 1);
+        world.apply_captured_block_updates(&snapshots);
+
+        assert_eq!(world.get_block(&tnt) == &Block::AIR, primed, "{flags:?}");
+    }
 }
 
 /// Stone at eye height of a player that stands 2.5 blocks west of it, with air in front of it.
