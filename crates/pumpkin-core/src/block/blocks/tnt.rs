@@ -21,6 +21,7 @@ use crate::block::{
 use crate::entity::projectile::may_interact;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::{Entity, EntityBase};
+use crate::plugin::api::events::block::tnt_prime::TNTPrimeEvent;
 use crate::world::World;
 
 #[pumpkin_block("minecraft:tnt")]
@@ -28,14 +29,19 @@ pub struct TNTBlock;
 
 impl TNTBlock {
     /// Vanilla `TntBlock.prime` plus the block removal its callers do. `false` when the gamerule,
-    /// a handler or a cancelled spawn denied it, and the TNT block stays. `TNTPrimeEvent` always
-    /// carries the cause `REDSTONE`, whoever primes.
-    pub fn prime(world: &Arc<World>, location: &BlockPos) -> bool {
-        Self::prime_by(world, location, None)
+    /// a handler or a cancelled spawn denied it, and the TNT block stays. `cause` is the
+    /// `prime_reason` of `TNTPrimeEvent`, one of its cause constants.
+    pub fn prime(world: &Arc<World>, location: &BlockPos, cause: &str) -> bool {
+        Self::prime_by(world, location, None, cause)
     }
 
     /// Like [`Self::prime`], crediting the explosion to `source`.
-    pub fn prime_by(world: &Arc<World>, location: &BlockPos, source: Option<&Entity>) -> bool {
+    pub fn prime_by(
+        world: &Arc<World>,
+        location: &BlockPos,
+        source: Option<&Entity>,
+        cause: &str,
+    ) -> bool {
         if !world.level_info.load().game_rules.tnt_explodes {
             return false;
         }
@@ -51,7 +57,7 @@ impl TNTBlock {
             return false;
         };
 
-        if Self::spawn_primed(world, location, source) {
+        if Self::spawn_primed(world, location, source, cause) {
             return true;
         }
 
@@ -67,11 +73,27 @@ impl TNTBlock {
     }
 
     /// Primes a TNT block the caller already took out of the world.
-    pub fn spawn_primed(world: &Arc<World>, location: &BlockPos, source: Option<&Entity>) -> bool {
-        let Some(tnt) = Self::prepare(world, location, source) else {
+    pub fn spawn_primed(
+        world: &Arc<World>,
+        location: &BlockPos,
+        source: Option<&Entity>,
+        cause: &str,
+    ) -> bool {
+        let Some(tnt) = Self::prepare(world, location, source, cause) else {
             return false;
         };
         Self::ignite(world, location, tnt, source)
+    }
+
+    /// Fires `TNTPrimeEvent`; `false` when a handler cancelled it.
+    fn prime_allowed(world: &Arc<World>, location: &BlockPos, cause: &str) -> bool {
+        let Some(server) = world.server.upgrade() else {
+            return true;
+        };
+        server
+            .plugin_manager
+            .fire_blocking_with(&server, || TNTPrimeEvent::new(*location, cause.to_string()))
+            .is_none_or(|event| !event.cancelled)
     }
 
     /// Gamerule and plugin events; `None` when priming is denied.
@@ -79,18 +101,12 @@ impl TNTBlock {
         world: &Arc<World>,
         location: &BlockPos,
         source: Option<&Entity>,
+        cause: &str,
     ) -> Option<Arc<TNTEntity>> {
         if !world.level_info.load().game_rules.tnt_explodes {
             return None;
         }
-        let mut event = crate::plugin::api::events::block::tnt_prime::TNTPrimeEvent::new(
-            *location,
-            "REDSTONE".to_string(),
-        );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        if !Self::prime_allowed(world, location, cause) {
             return None;
         }
 
@@ -143,7 +159,12 @@ impl BlockBehaviour for TNTBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
 
-        if Self::prime_by(args.world, args.position, Some(args.player.get_entity())) {
+        if Self::prime_by(
+            args.world,
+            args.position,
+            Some(args.player.get_entity()),
+            TNTPrimeEvent::PLAYER,
+        ) {
             if args.player.gamemode.load() != GameMode::Creative {
                 if item_id == Item::FLINT_AND_STEEL.id {
                     let _ = args.item_stack.damage_item(1);
@@ -172,13 +193,13 @@ impl BlockBehaviour for TNTBlock {
         if args.block != Block::from_state_id(args.old_state_id)
             && block_receives_redstone_power(args.world, args.position)
         {
-            Self::prime(args.world, args.position);
+            Self::prime(args.world, args.position, TNTPrimeEvent::REDSTONE);
         }
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
         if block_receives_redstone_power(args.world, args.position) {
-            Self::prime(args.world, args.position);
+            Self::prime(args.world, args.position, TNTPrimeEvent::REDSTONE);
         }
     }
 
@@ -187,7 +208,7 @@ impl BlockBehaviour for TNTBlock {
             let props = TntLikeProperties::from_state_id(args.state.id);
             if props.r#unstable {
                 // `break_block` already swapped the TNT away, so `prime` would find no TNT here.
-                Self::spawn_primed(args.world, args.position, None);
+                Self::spawn_primed(args.world, args.position, None, TNTPrimeEvent::PLAYER);
             }
         }
     }
@@ -204,6 +225,7 @@ impl BlockBehaviour for TNTBlock {
                 args.world,
                 args.position,
                 owner.as_ref().map(|owner| owner.get_entity()),
+                TNTPrimeEvent::PROJECTILE,
             );
         }
     }
@@ -211,6 +233,9 @@ impl BlockBehaviour for TNTBlock {
     fn explode(&self, args: ExplodeArgs<'_>) {
         // Vanilla `TntBlock.wasExploded`: gated on `GameRules.TNT_EXPLODES`, no sound.
         if !args.world.level_info.load().game_rules.tnt_explodes {
+            return;
+        }
+        if !Self::prime_allowed(args.world, args.position, TNTPrimeEvent::EXPLOSION) {
             return;
         }
         let fuse = TNTEntity::random_short_fuse(TNTEntity::DEFAULT_FUSE);

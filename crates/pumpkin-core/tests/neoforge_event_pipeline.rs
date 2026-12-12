@@ -748,10 +748,10 @@ fn a_cancelled_spawn_of_the_primed_tnt_keeps_the_block() {
         }
     });
 
-    assert!(!TNTBlock::prime(&world, &pos));
+    assert!(!TNTBlock::prime(&world, &pos, "REDSTONE"));
     assert!(is(pos, &Block::TNT), "the cancelled spawn removed the TNT");
 
     cancel.store(false, Ordering::Relaxed);
-    assert!(TNTBlock::prime(&world, &pos));
+    assert!(TNTBlock::prime(&world, &pos, "REDSTONE"));
     assert!(is(pos, &Block::AIR), "the prime kept the TNT block");
 }
