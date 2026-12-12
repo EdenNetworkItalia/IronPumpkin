@@ -46,6 +46,7 @@ use pumpkin_core::{
             block_damage::BlockDamageEvent, block_multi_place::BlockMultiPlaceEvent,
             block_place::BlockPlaceEvent,
         },
+        entity::item_spawn::ItemSpawnEvent,
         inventory::inventory_open::InventoryOpenEvent,
         player::{
             AdvancementEventAdvancementProgressEvent, AnvilCraftEventPost, AnvilCraftEventPre,
@@ -68,8 +69,9 @@ use pumpkin_core::{
     world::entity_tracker::TrackedEntity,
 };
 use pumpkin_data::{
-    Block,
+    Block, Enchantment,
     block_properties::{AttachFace, LeverLikeProperties},
+    data_component_impl::EnchantmentsImpl,
     dimension::Dimension,
     entity::EntityType,
     item::Item,
@@ -2513,9 +2515,39 @@ fn a_clone_handler_write_survives_the_respawn() {
     assert_eq!((player.get_experience_level(), has_diamond), (7, true));
 }
 
+/// `PlayerList.respawn` sends the health again and does not change it, so the health that a
+/// `PlayerEvent.Clone` handler gives the new player stays.
+#[test]
+fn a_clone_handler_health_write_survives_the_respawn() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneHealth");
+    on::<PlayerEventClone, _>(|event| {
+        if named(&event.player, "CloneHealth") {
+            event.player.set_health(7.0);
+        }
+    });
+
+    respawn_after_death(&player);
+
+    assert_eq!(health(&player), 7.0);
+}
+
+/// A death respawn gives the maximum health from the respawn reset, not a fixed 20 from the
+/// world info.
+#[test]
+fn a_death_respawn_restores_the_maximum_health() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("RespawnMax");
+    player.living_entity.set_max_health(30.0);
+    player.living_entity.health.store(0.0);
+
+    respawn_after_death(&player);
+
+    assert_eq!(health(&player), 30.0);
+}
+
 /// `PlayerList.respawn` fires `PlayerRespawnEvent` as its last step, after the teleport and the
-/// world info, so what a handler writes to the player (here the health that the world info
-/// sets to 20) stays.
+/// world info, so what a handler writes to the player (here the health) stays.
 #[test]
 fn a_respawn_event_handler_write_survives_the_respawn() {
     let _serial = support::serial();
@@ -2580,14 +2612,35 @@ fn a_clone_handler_reads_the_old_experience_from_the_snapshot() {
     assert_eq!(entries(&seen), ["old 12 0.5 400"]);
 }
 
-/// The death drops the main inventory, and the armor and the off hand stay until the respawn
-/// reset clears them, so a handler reads those stacks from the snapshot.
-#[test]
-fn a_clone_handler_reads_the_inventory_that_the_respawn_reset_cleared() {
-    let _serial = support::serial();
-    let player = support::player_with_writer("CloneInventory");
-    let mut stack = ItemStack::new(1, &Item::DIAMOND);
-    player.inventory.insert_stack_anywhere(&mut stack);
+/// Sets the `keepInventory` game rule of the shared world, and restores it on drop.
+struct KeepInventory;
+
+impl KeepInventory {
+    fn on() -> Self {
+        Self::set(true);
+        Self
+    }
+
+    fn set(value: bool) {
+        support::world().level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.keep_inventory = value;
+            info
+        });
+    }
+}
+
+impl Drop for KeepInventory {
+    fn drop(&mut self) {
+        Self::set(false);
+    }
+}
+
+/// Puts a stack in the main inventory, in the armor and in the off hand of `player`.
+fn fill_inventory(player: &Player) {
+    player
+        .inventory
+        .set_slot(0, ItemStack::new(1, &Item::DIAMOND));
     player.inventory.set_slot(
         PlayerInventory::OFF_HAND_SLOT,
         ItemStack::new(1, &Item::SHIELD),
@@ -2595,10 +2648,47 @@ fn a_clone_handler_reads_the_inventory_that_the_respawn_reset_cleared() {
     player
         .inventory
         .set_slot(39, ItemStack::new(1, &Item::IRON_HELMET));
+}
+
+/// `Player.dropEquipment` drops every slot, so the death leaves nothing for the respawn reset to
+/// clear, and a handler of `PlayerEvent.Clone` reads an empty inventory from the snapshot.
+#[test]
+fn a_clone_handler_reads_an_empty_inventory_after_a_death_that_dropped_everything() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("CloneInventory");
+    fill_inventory(&player);
     let seen = log();
     let sink = seen.clone();
     on::<PlayerEventClone, _>(move |event| {
         if named(&event.player, "CloneInventory") {
+            push(
+                &sink,
+                format!("{} stacks", event.original_state.inventory.len()),
+            );
+        }
+    });
+
+    player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
+    respawn_after_death(&player);
+
+    assert_eq!(entries(&seen), ["0 stacks"]);
+    assert!(
+        (0..=PlayerInventory::OFF_HAND_SLOT).all(|slot| player.inventory.get_slot(slot).is_empty())
+    );
+}
+
+/// With `keepInventory` the death drops nothing and the respawn reset keeps the inventory, so
+/// the snapshot repeats it.
+#[test]
+fn a_clone_handler_reads_the_kept_inventory_with_keep_inventory() {
+    let _serial = support::serial();
+    let _keep = KeepInventory::on();
+    let player = support::player_with_writer("CloneKept");
+    fill_inventory(&player);
+    let seen = log();
+    let sink = seen.clone();
+    on::<PlayerEventClone, _>(move |event| {
+        if named(&event.player, "CloneKept") {
             let slots: Vec<String> = event
                 .original_state
                 .inventory
@@ -2612,10 +2702,51 @@ fn a_clone_handler_reads_the_inventory_that_the_respawn_reset_cleared() {
     player.handle_killed(&pumpkin_util::text::TextComponent::text("dead"));
     respawn_after_death(&player);
 
-    assert_eq!(entries(&seen), ["39 iron_helmet,40 shield"]);
+    assert_eq!(entries(&seen), ["0 diamond,39 iron_helmet,40 shield"]);
+    assert_eq!(player.inventory.get_slot(39).item.id, Item::IRON_HELMET.id);
+}
+
+/// `Player.dropEquipment` drops every slot with no chance, destroys the stacks with the
+/// vanishing curse, and a player does not roll the mob drop chance of its equipment. Each
+/// dropped stack spawns one item entity, so `ItemSpawnEvent` sees it once.
+#[test]
+fn a_death_drops_every_slot_once() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("DropAll");
+    place(&player, 6200.0);
+    fill_inventory(&player);
+    player
+        .inventory
+        .set_slot(1, vanishing(&Item::DIAMOND_SWORD));
+    player
+        .inventory
+        .set_slot(38, vanishing(&Item::LEATHER_BOOTS));
+    let seen = log();
+    let sink = seen.clone();
+    on::<ItemSpawnEvent, _>(move |event| {
+        if (event.position.x - 6200.0).abs() < 2.0 && event.position.z.abs() < 2.0 {
+            push(&sink, event.item_name.clone());
+        }
+    });
+
+    player
+        .living_entity
+        .on_death(pumpkin_data::damage::DamageType::OUT_OF_WORLD, None, None);
+
+    let mut dropped = entries(&seen);
+    dropped.sort();
+    assert_eq!(dropped, ["diamond", "iron_helmet", "shield"]);
     assert!(
         (0..=PlayerInventory::OFF_HAND_SLOT).all(|slot| player.inventory.get_slot(slot).is_empty())
     );
+}
+
+fn vanishing(item: &'static Item) -> ItemStack {
+    let mut stack = ItemStack::new(1, item);
+    stack.set_data_component(EnchantmentsImpl {
+        enchantment: std::borrow::Cow::Owned(vec![(&Enchantment::VANISHING_CURSE, 1)]),
+    });
+    stack
 }
 
 /// A trigger that grants one criterion of an advancement with more criteria (`balanced_diet`)

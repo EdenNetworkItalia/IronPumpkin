@@ -26,9 +26,8 @@ use crate::entity::player::Player;
 /// the player starts from empty slots, as that of a new vanilla player does, so the next tick
 /// fires `LivingEquipmentChangeEvent` for each worn stack. It has no cancel and no result.
 ///
-/// The death drops the main inventory. The armor and the off hand stay on the player until the
-/// respawn reset clears them (the living death path drops each of them with the default drop
-/// chance of a mob only), so [`PlayerCloneSnapshot::inventory`] holds what the reset cleared. With
+/// A death without `keepInventory` drops every inventory slot (`Player.dropEquipment`), so the
+/// respawn reset finds nothing to clear and [`PlayerCloneSnapshot::inventory`] is empty. With
 /// `keepInventory` the reset keeps the inventory and the snapshot repeats it.
 ///
 /// The exit of the End fires it at the exit portal, before the credits and the teleport, and

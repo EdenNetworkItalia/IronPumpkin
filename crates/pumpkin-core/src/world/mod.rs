@@ -5286,7 +5286,8 @@ impl World {
         chunker::update_position(player);
         // Update commands
 
-        player.set_health(20.0);
+        // Vanilla `PlayerList.sendAllPlayerInfo`: the health stays, the next tick resends it.
+        player.reset_sent_info();
     }
 
     pub fn explode(
@@ -11983,6 +11984,73 @@ mod tests {
                 .len(),
             1
         );
+        Ok(())
+    }
+
+    /// Reads the packets the client got up to the keep-alive marker and returns the health of
+    /// each `CSetHealth` among them.
+    async fn health_sent_until_marker(
+        decoder: &mut pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder<
+            tokio::io::BufReader<tokio::io::DuplexStream>,
+        >,
+        player: &crate::entity::player::Player,
+    ) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
+        use pumpkin_data::packet::CURRENT_MC_VERSION;
+        use pumpkin_protocol::{
+            java::client::play::{CKeepAlive, CSetHealth},
+            packet::MultiVersionJavaPacket,
+        };
+
+        player
+            .client
+            .java()
+            .ok_or("Expected Java client")?
+            .try_send_packet(&CKeepAlive::new(1));
+        let mut health = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(std::time::Duration::from_secs(10), decoder.get_raw_packet())
+                    .await??;
+            if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                return Ok(health);
+            }
+            if packet.id == CSetHealth::to_id(CURRENT_MC_VERSION) {
+                let bytes = packet.payload.get(..4).ok_or("short health packet")?;
+                health.push(f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn world_info_keeps_the_health_and_the_client_gets_it_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, peer) =
+            crate::entity::ai::test_support::java_sound_recipient(&server, &world, "Wounded")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+
+        player.set_client_loaded(true);
+        player.living_entity.set_health(5.0);
+        player.tick_health();
+        assert_eq!(
+            health_sent_until_marker(&mut decoder, &player).await?,
+            [5.0]
+        );
+
+        // Both a dimension change and a respawn end here: the client has a new player entity.
+        world.send_world_info(&player);
+        player.tick_health();
+
+        assert_eq!(player.living_entity.health.load(), 5.0);
+        assert_eq!(
+            health_sent_until_marker(&mut decoder, &player).await?,
+            [5.0]
+        );
+        server.shutdown().await;
         Ok(())
     }
 }
