@@ -6195,6 +6195,9 @@ impl Entity {
         }
         let world = self.world.load();
         let pos = self.pos.load() + offset;
+        let Some(stack) = crate::world::hold_back_item_drop(pos, stack) else {
+            return;
+        };
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
         if !world.fire_item_spawn_event(&entity, &stack) {
             return;

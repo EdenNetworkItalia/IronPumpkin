@@ -39,6 +39,7 @@ fn the_event_type_cases_that_master_mirrors_keep_their_index() {
             "player-event-clone",
             "advancement-event-advancement-progress",
             "player-negotiation",
+            "living-drops",
         ]
     );
 }

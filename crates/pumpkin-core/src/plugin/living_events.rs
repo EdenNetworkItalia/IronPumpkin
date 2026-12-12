@@ -21,12 +21,13 @@ use crate::plugin::api::events::{
     Payload,
     living::{
         BedSleepingProblem, CanContinueSleepingEvent, DamageContainer, DamageSource,
-        EffectParticleModificationEvent, LivingConversionEventPost, LivingDamageEventPost,
-        LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-        LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
-        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
-        LivingShieldBlockEvent, MobEffectEventApplicable,
+        EffectParticleModificationEvent, ItemDrop, LivingConversionEventPost,
+        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDropsEvent,
+        LivingDrownEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
+        LivingEntityUseItemEventTick, LivingEquipmentChangeEvent, LivingEventLivingJumpEvent,
+        LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
+        LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+        MobEffectEventApplicable,
     },
 };
 use crate::server::Server;
@@ -275,6 +276,48 @@ pub fn drown(player: &Player, drowning: bool) -> Option<f32> {
         return drowning.then_some(crate::entity::breath::DROWNING_DAMAGE);
     };
     (!event.cancelled && event.drowning).then_some(event.damage_amount)
+}
+
+/// Whether a handler of `LivingDropsEvent` listens to the death of `living`. Only then a death
+/// holds its drops back.
+#[must_use]
+pub fn listens_to_drops(living: &LivingEntity) -> bool {
+    listens::<LivingDropsEvent>(living)
+}
+
+/// Runs `f`, which drops items. With `holds` the drops go to `held`, as `captureDrops` does for
+/// `LivingDropsEvent`; else they spawn.
+pub fn hold_drops(holds: bool, held: &mut Vec<ItemDrop>, f: impl FnOnce()) {
+    if holds {
+        held.extend(crate::world::capture_item_drops(f).1);
+    } else {
+        f();
+    }
+}
+
+/// Fires `LivingDropsEvent` for the death of `living` with the `drops` that the death held back,
+/// and spawns the drops that no handler removed, none after a cancel.
+///
+/// `CommonHooks.onLivingDrops` and the `addFreshEntity` of the drops in
+/// `LivingEntity.dropAllDeathLoot`.
+pub fn living_drops(
+    living: &LivingEntity,
+    source: impl FnOnce() -> DamageSource,
+    mut drops: Vec<ItemDrop>,
+    recently_hit: bool,
+) {
+    let world = living.entity.world.load();
+    let drops = fire(&living.entity, |entity| {
+        LivingDropsEvent::new(entity, source(), std::mem::take(&mut drops), recently_hit)
+    })
+    .map_or(drops, |event| {
+        if event.cancelled {
+            Vec::new()
+        } else {
+            event.drops
+        }
+    });
+    world.spawn_item_drops(drops);
 }
 
 /// The player that `living` counts as its attacker, vanilla `getLastHurtByPlayer`: `killer` when

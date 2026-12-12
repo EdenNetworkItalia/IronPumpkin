@@ -23,6 +23,7 @@ use pumpkin_core::{
         Entity, EntityBase,
         boss::wither::WitherEntity,
         experience_orb::ExperienceOrbEntity,
+        item::ItemEntity,
         living::LivingEntity,
         mob::{Mob, hoglin::HoglinEntity, piglin::PiglinEntity},
         passive::villager::VillagerEntity,
@@ -35,11 +36,13 @@ use pumpkin_core::{
     },
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, ParentEventHandler, Payload,
+        entity::item_spawn::ItemSpawnEvent,
         events::entity::EntityRegainHealthEvent,
         living::{
-            CanContinueSleepingEvent, EffectParticleModificationEvent, LivingConversionEventPost,
-            LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-            LivingEntityUseItemEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
+            CanContinueSleepingEvent, EffectParticleModificationEvent, ItemDrop,
+            LivingConversionEventPost, LivingDamageEventPost, LivingDamageEventPre,
+            LivingDestroyBlockEvent, LivingDropsEvent, LivingDrownEvent, LivingEntityUseItemEvent,
+            LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
             LivingEntityUseItemEventTick, LivingEventLivingJumpEvent,
             LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
             LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
@@ -49,8 +52,9 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_data::{
-    Block, damage::DamageType, dynamic::ContentIds, effect::StatusEffect, entity::EntityType,
-    item::Item, item_stack::ItemStack, packet::CURRENT_MC_VERSION, potion::Effect,
+    Block, damage::DamageType, data_component_impl::EquipmentSlot, dynamic::ContentIds,
+    effect::StatusEffect, entity::EntityType, item::Item, item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION, potion::Effect,
 };
 use pumpkin_inventory::inventory::Inventory;
 use pumpkin_protocol::EncodingKey;
@@ -615,6 +619,130 @@ fn cancel_living_experience_drop_event() {
 
     assert_eq!(entries(&seen), ["Hunter true"]);
     assert_eq!(orb_points_near(pos), 0);
+}
+
+/// A villager of its own at `x` with a sword and a helmet that it always drops, and no loot table
+/// entries: the drops of its death are those two stacks.
+fn villager_with_two_drops(x: f64) -> Arc<dyn EntityBase> {
+    let villager = spawn(&EntityType::VILLAGER, x);
+    let mob = villager.get_mob().unwrap().get_mob_entity();
+    mob.set_item_slot_and_drop_when_killed(
+        &EquipmentSlot::MAIN_HAND,
+        ItemStack::new(1, &Item::DIAMOND_SWORD),
+    );
+    mob.set_item_slot_and_drop_when_killed(
+        &EquipmentSlot::HEAD,
+        ItemStack::new(1, &Item::IRON_HELMET),
+    );
+    villager
+}
+
+/// Logs each `LivingDropsEvent` of the entity `entity_id` as `drops <items> <damage type> <recently
+/// hit>` and each `ItemSpawnEvent` near `x` as `spawn <item>`, and runs `handle` on the event.
+fn log_drops(entity_id: i32, x: f64, handle: fn(&mut LivingDropsEvent)) -> Log {
+    let seen = log();
+    let sink = seen.clone();
+    on::<LivingDropsEvent, _>(move |event| {
+        if id(&event.entity) == entity_id {
+            let mut names: Vec<_> = event
+                .drops
+                .iter()
+                .map(|drop| drop.stack.item.registry_key)
+                .collect();
+            names.sort_unstable();
+            push(
+                &sink,
+                format!(
+                    "drops {} {} {}",
+                    names.join(","),
+                    event.source.damage_type.message_id,
+                    event.recently_hit
+                ),
+            );
+            handle(event);
+        }
+    });
+    let sink = seen.clone();
+    on::<ItemSpawnEvent, _>(move |event| {
+        if (event.position.x - x).abs() < 2.0 && event.position.z.abs() < 3.0 {
+            push(&sink, format!("spawn {}", event.item_name));
+        }
+    });
+    seen
+}
+
+/// `LivingEntity.dropAllDeathLoot` of `NeoForge` holds the drops of the death between
+/// `captureDrops(new ArrayList<>())` and `captureDrops(null)`, and `CommonHooks.onLivingDrops`
+/// fires `LivingDropsEvent` once with them. A handler removes the helmet and adds an emerald: the
+/// item entities that join the level are the sword and the emerald, each after the event.
+#[test]
+fn a_mob_death_fires_the_drops_event_once_and_spawns_the_list_that_the_handler_left() {
+    let _serial = support::serial();
+    let villager = villager_with_two_drops(6400.5);
+    let seen = log_drops(id(&villager), 6400.5, |event| {
+        event
+            .drops
+            .retain(|drop| drop.stack.item.id != Item::IRON_HELMET.id);
+        event.drops.push(ItemDrop {
+            stack: ItemStack::new(2, &Item::EMERALD),
+            position: Vector3::new(6400.5, 120.0, 0.5),
+            velocity: Vector3::new(0.0, 0.2, 0.0),
+        });
+    });
+
+    living(&villager).damage_with_context(
+        villager.as_ref(),
+        1000.0,
+        DamageType::GENERIC,
+        None,
+        None,
+        None,
+    );
+
+    let mut seen = entries(&seen);
+    let mut spawned = seen.split_off(1);
+    spawned.sort();
+    assert_eq!(seen, ["drops diamond_sword,iron_helmet generic false"]);
+    assert_eq!(spawned, ["spawn diamond_sword", "spawn emerald"]);
+}
+
+/// `recentlyHit` is `lastHurtByPlayerMemoryTime > 0`: a player kill sets it. A cancel of the
+/// event drops nothing: no `ItemSpawnEvent` fires and no item entity joins the level.
+#[test]
+fn a_cancel_of_the_drops_event_drops_nothing_of_a_mob() {
+    let _serial = support::serial();
+    let killer = player_at("DropsHunter", 6416.5);
+    let villager = villager_with_two_drops(6418.5);
+    let seen = log_drops(id(&villager), 6418.5, |event| event.set_cancelled(true));
+
+    living(&villager).damage_with_context(
+        villager.as_ref(),
+        1000.0,
+        DamageType::GENERIC,
+        None,
+        Some(killer.as_ref()),
+        Some(killer.as_ref()),
+    );
+
+    assert_eq!(
+        entries(&seen),
+        ["drops diamond_sword,iron_helmet generic true"]
+    );
+    let items = support::world()
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| {
+            entity
+                .get_entity()
+                .pos
+                .load()
+                .squared_distance_to_vec(&Vector3::new(6418.5, 120.0, 0.5))
+                < 16.0
+        })
+        .filter(|entity| entity.cast_any().downcast_ref::<ItemEntity>().is_some())
+        .count();
+    assert_eq!(items, 0);
 }
 
 /// `LivingEvent.LivingJumpEvent` (`LivingEventLivingJumpEvent`) fires for the jump of a player

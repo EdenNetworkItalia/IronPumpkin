@@ -7,6 +7,11 @@ use super::{
 
 use std::cell::{Cell, RefCell};
 
+use pumpkin_data::entity::EntityType;
+
+use crate::entity::item::ItemEntity;
+use crate::plugin::api::events::living::ItemDrop;
+
 use super::sound::is_closer_than;
 
 impl World {
@@ -392,5 +397,71 @@ impl BlockSnapshot {
             });
         });
         true
+    }
+}
+
+thread_local! {
+    static CAPTURED_DROPS: RefCell<Option<Vec<ItemDrop>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` and returns what it returns with the item drops that it made on this thread, held back
+/// from the level, as `Entity.captureDrops(new ArrayList<>())` does for a death.
+///
+/// `World::spawn_item_at` and `Entity::spawn_at_location` record a drop while a capture runs
+/// instead of firing `ItemSpawnEvent` and spawning the item entity. The owner of the capture
+/// spawns the drops that no handler removed with [`World::spawn_item_drops`]. A capture inside a
+/// capture keeps its own drops and gives the outer capture back its list.
+pub fn capture_item_drops<R>(f: impl FnOnce() -> R) -> (R, Vec<ItemDrop>) {
+    struct Restore(Option<Vec<ItemDrop>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURED_DROPS.with_borrow_mut(|captured| *captured = self.0.take());
+        }
+    }
+
+    let _restore = Restore(CAPTURED_DROPS.replace(Some(Vec::new())));
+    let result = f();
+    let drops = CAPTURED_DROPS
+        .with_borrow_mut(Option::take)
+        .unwrap_or_default();
+    (result, drops)
+}
+
+/// Records the drop of `stack` at `position` when this thread captures, and returns `None`. Else
+/// returns the stack, which the caller spawns.
+pub fn hold_back_item_drop(position: Vector3<f64>, stack: ItemStack) -> Option<ItemStack> {
+    CAPTURED_DROPS.with_borrow_mut(|captured| match captured {
+        Some(drops) => {
+            drops.push(ItemDrop {
+                stack,
+                position,
+                velocity: crate::entity::item::ItemEntity::default_velocity(),
+            });
+            None
+        }
+        None => Some(stack),
+    })
+}
+
+impl World {
+    /// Spawns the item entities of `drops`, which a capture held back: for each drop
+    /// `ItemSpawnEvent`, then the item entity with the velocity of the drop, which fires
+    /// `EntityJoinLevelEvent`. An empty stack spawns nothing.
+    pub fn spawn_item_drops(self: &Arc<Self>, drops: Vec<ItemDrop>) {
+        for drop in drops {
+            if drop.stack.is_empty() {
+                continue;
+            }
+            let entity = Entity::new(self.clone(), drop.position, &EntityType::ITEM);
+            if self.item_spawn_cancelled(&entity, &drop.stack) {
+                continue;
+            }
+            self.spawn_entity(Arc::new(ItemEntity::new_with_velocity(
+                entity,
+                drop.stack,
+                drop.velocity,
+                ItemEntity::DEFAULT_PICKUP_DELAY,
+            )));
+        }
     }
 }

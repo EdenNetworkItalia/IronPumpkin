@@ -35,6 +35,7 @@ use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::plugin::api::events::living::{DamageContainer, Reduction};
+use crate::plugin::living_events::hold_drops;
 use crate::server::Server;
 use crate::world::loot::{LootContextParameters, player_luck};
 use crossbeam::atomic::AtomicCell;
@@ -3153,8 +3154,14 @@ impl LivingEntity {
             if is_player {
                 emit_die();
             }
+            // `LivingEntity.dropAllDeathLoot` captures the drops of a death for
+            // `LivingDropsEvent`. A player fires it in `Player::handle_killed`, with its inventory.
+            let holds_drops = !is_player && crate::plugin::living_events::listens_to_drops(self);
+            let mut held_drops = Vec::new();
             if let Some(mob) = dyn_self.get_mob() {
-                mob.on_die(cause.or(source));
+                hold_drops(holds_drops, &mut held_drops, || {
+                    mob.on_die(cause.or(source));
+                });
             }
             self.movement_input.store(Vector3::default());
             self.jumping.store(false, Relaxed);
@@ -3235,12 +3242,14 @@ impl LivingEntity {
             };
 
             if perished && let Some(mob) = dyn_self.get_mob() {
-                mob.pre_drop_death_loot();
+                hold_drops(holds_drops, &mut held_drops, || mob.pre_drop_death_loot());
             }
 
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
-                self.drop_loot(&*dyn_self, &params);
+                hold_drops(holds_drops, &mut held_drops, || {
+                    self.drop_loot(&*dyn_self, &params);
+                });
             }
 
             // Award experience
@@ -3275,11 +3284,31 @@ impl LivingEntity {
                 } else {
                     0
                 };
-                self.drop_equipment(equipment_looting);
+                hold_drops(holds_drops, &mut held_drops, || {
+                    self.drop_equipment(equipment_looting);
+                });
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
-                mob.drop_inventory();
+                hold_drops(holds_drops, &mut held_drops, || mob.drop_inventory());
             }
+            if perished && holds_drops {
+                crate::plugin::living_events::living_drops(
+                    self,
+                    || {
+                        crate::plugin::living_events::damage_source(
+                            self,
+                            damage_type,
+                            None,
+                            source,
+                            cause,
+                        )
+                    },
+                    std::mem::take(&mut held_drops),
+                    has_player_kill,
+                );
+            }
+            // A kill that `killedEntity` refused keeps the drops of `on_die`, which ran before it.
+            world.spawn_item_drops(held_drops);
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
@@ -3399,7 +3428,15 @@ impl LivingEntity {
                     final_death_message = event.death_message;
                 }
 
-                player.handle_killed(&final_death_message);
+                player.handle_killed(&final_death_message, || {
+                    crate::plugin::living_events::damage_source(
+                        self,
+                        damage_type,
+                        None,
+                        source,
+                        cause,
+                    )
+                });
             }
 
             if show_death_messages && let Some(server) = world.server.upgrade() {

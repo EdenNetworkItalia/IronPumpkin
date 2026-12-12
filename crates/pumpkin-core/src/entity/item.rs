@@ -104,13 +104,20 @@ const MERGE_DISTANCE: f64 = 0.5;
 impl ItemEntity {
     pub const DEFAULT_PICKUP_DELAY: u8 = 10;
 
-    pub fn new(entity: Entity, item_stack: ItemStack) -> Self {
-        // TODO: vanilla rolls velocity and yaw from the entity `random`; not seed-reproducible.
-        entity.velocity.store(Vector3::new(
+    /// The velocity that a new item entity rolls.
+    // TODO: vanilla rolls it from the entity `random`; not seed-reproducible.
+    #[must_use]
+    pub fn default_velocity() -> Vector3<f64> {
+        Vector3::new(
             rand::random::<f64>().mul_add(0.2, -0.1),
             0.2,
             rand::random::<f64>().mul_add(0.2, -0.1),
-        ));
+        )
+    }
+
+    pub fn new(entity: Entity, item_stack: ItemStack) -> Self {
+        // TODO: vanilla rolls yaw from the entity `random`; not seed-reproducible.
+        entity.velocity.store(Self::default_velocity());
         entity.yaw.store(rand::random::<f32>() * 360.0);
         Self::update_fire_immune(&entity, &item_stack);
 

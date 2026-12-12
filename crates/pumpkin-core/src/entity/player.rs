@@ -6244,7 +6244,13 @@ impl Player {
         );
     }
 
-    pub fn handle_killed(&self, death_msg: &TextComponent) {
+    /// Runs the death of the player after `PlayerDeathEvent`. `source` builds the damage source
+    /// of `LivingDropsEvent`, which fires once here with every stack that the player drops.
+    pub fn handle_killed(
+        &self,
+        death_msg: &TextComponent,
+        source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
+    ) {
         self.release_shoulders();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
@@ -6263,6 +6269,10 @@ impl Player {
 
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
+        // `Player.dropEquipment` runs inside `dropAllDeathLoot`, so `LivingDropsEvent` fires once
+        // for the death, also when `keepInventory` leaves nothing to drop.
+        let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
+        let mut held_drops = Vec::new();
         if !keep_inventory {
             // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
             // for the main slots and every equipment slot.
@@ -6283,21 +6293,36 @@ impl Player {
                     .drain()
                     .map(|(_, stack)| stack),
             );
-            for stack in stacks {
-                if stack.is_empty() || prevents_equipment_drop(&stack) {
-                    continue;
+            crate::plugin::living_events::hold_drops(holds_drops, &mut held_drops, || {
+                for stack in stacks {
+                    if stack.is_empty() || prevents_equipment_drop(&stack) {
+                        continue;
+                    }
+                    self.increment_stat(
+                        statistics::StatisticCategory::Dropped,
+                        stack.item.id as i32,
+                        stack.item_count as i32,
+                    );
+                    self.increment_custom_stat(
+                        statistics::CustomStatistic::Drop,
+                        stack.item_count as i32,
+                    );
+                    self.world().drop_stack(&block_pos, stack);
                 }
-                self.increment_stat(
-                    statistics::StatisticCategory::Dropped,
-                    stack.item.id as i32,
-                    stack.item_count as i32,
-                );
-                self.increment_custom_stat(
-                    statistics::CustomStatistic::Drop,
-                    stack.item_count as i32,
-                );
-                self.world().drop_stack(&block_pos, stack);
-            }
+            });
+        }
+        if holds_drops {
+            let recently_hit = self
+                .living_entity
+                .last_hurt_by_player_memory_time
+                .load(Ordering::Relaxed)
+                > 0;
+            crate::plugin::living_events::living_drops(
+                &self.living_entity,
+                source,
+                held_drops,
+                recently_hit,
+            );
         }
 
         // Reset air supply & drowning ticks on death

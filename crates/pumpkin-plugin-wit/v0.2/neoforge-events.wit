@@ -1210,4 +1210,25 @@ interface neoforge-events {
         state-id: u16,
         %result: crop-grow-result,
     }
+
+    /// An item that a death drops: the stack with the position and the velocity of its item
+    /// entity. The host builds the item entity from it after the handlers ran.
+    record living-drop {
+        stack: item-stack,
+        position: position,
+        velocity: position,
+    }
+
+    /// NeoForge `LivingDropsEvent`: a death drops items, before they join the level. `drops`
+    /// holds every item that the death would spawn (the loot table, the equipment, the custom
+    /// death loot and, for a player, every inventory slot). Settable: `drops`, in which a handler
+    /// removes entries and adds new ones, and `cancelled`, which spawns nothing. The host spawns
+    /// the stack, the position and the velocity of each entry that the handler returns.
+    record living-drops-event-data {
+        entity: entity,
+        source: damage-source,
+        drops: list<living-drop>,
+        recently-hit: bool,
+        cancelled: bool,
+    }
 }

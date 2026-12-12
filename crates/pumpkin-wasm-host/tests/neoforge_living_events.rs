@@ -22,12 +22,13 @@ use pumpkin_core::{
     plugin::entity::entity_damage::EntityDamageEvent,
     plugin::living::{
         BedSleepingProblem, CanContinueSleepingEvent, DamageContainer, DamageReductions,
-        DamageSource, EffectParticleModificationEvent, LivingConversionEventPost,
-        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDrownEvent,
-        LivingEntityUseItemEventStart, LivingEntityUseItemEventStop, LivingEntityUseItemEventTick,
-        LivingEquipmentChangeEvent, LivingEventLivingJumpEvent, LivingEventLivingVisibilityEvent,
-        LivingExperienceDropEvent, LivingFallEvent, LivingGetProjectileEvent, LivingKnockBackEvent,
-        LivingShieldBlockEvent, MobEffectEventApplicable, MobEffectEventApplicableResult,
+        DamageSource, EffectParticleModificationEvent, ItemDrop, LivingConversionEventPost,
+        LivingDamageEventPost, LivingDamageEventPre, LivingDestroyBlockEvent, LivingDropsEvent,
+        LivingDrownEvent, LivingEntityUseItemEventStart, LivingEntityUseItemEventStop,
+        LivingEntityUseItemEventTick, LivingEquipmentChangeEvent, LivingEventLivingJumpEvent,
+        LivingEventLivingVisibilityEvent, LivingExperienceDropEvent, LivingFallEvent,
+        LivingGetProjectileEvent, LivingKnockBackEvent, LivingShieldBlockEvent,
+        MobEffectEventApplicable, MobEffectEventApplicableResult,
     },
 };
 use pumpkin_data::{
@@ -39,9 +40,10 @@ use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
 };
 use pumpkin_wasm_host::pumpkin::plugin::{
-    common::Hand as WitHand, damage_types::DamageType as WitDamageType,
+    common::Hand as WitHand,
+    damage_types::DamageType as WitDamageType,
     item_stack::ItemStack as WitItemStack,
-    neoforge_events::MobEffectEventApplicableResult as WitResult,
+    neoforge_events::{LivingDrop as WitDrop, MobEffectEventApplicableResult as WitResult},
     world::EquipmentSlot as WitEquipmentSlot,
 };
 use wasmtime::component::Resource;
@@ -315,6 +317,65 @@ fn a_plugin_changes_a_knockback_a_fall_and_a_drown() {
     let event = fire(&drown, LivingDrownEvent::new(player, true));
     assert!(!event.drowning);
     assert_eq!((event.damage_amount, event.bubble_count), (0.0, 1));
+}
+
+/// A plugin reads the drops of a death, removes one, adds one with a stack of its own and moves
+/// another: the list that it hands back replaces the list of the event, and the other fields
+/// keep their native values.
+#[test]
+fn a_plugin_edits_the_drops_of_a_death() {
+    let zombie = mob(&EntityType::ZOMBIE);
+    let drops = plugin::<LivingDropsEvent, _>(|data, state| {
+        assert!(data.recently_hit);
+        assert_eq!(data.drops.len(), 2);
+        assert_eq!(item_id(state, &data.drops[0].stack), Item::DIAMOND.id);
+        assert_eq!(data.drops[1].velocity.1, 0.2);
+        let removed: WitDrop = data.drops.remove(0);
+        drop_resource(state, &removed.stack);
+        data.drops[0].position.0 = 9.0;
+        let added = state
+            .add(Arc::new(tokio::sync::Mutex::new(ItemStack::new(
+                3,
+                &Item::EMERALD,
+            ))))
+            .expect("new stack");
+        data.drops.push(WitDrop {
+            stack: added,
+            position: data.drops[0].position,
+            velocity: data.drops[0].velocity,
+        });
+        data.recently_hit = false;
+    });
+    let event = LivingDropsEvent::new(
+        zombie.clone(),
+        source(&zombie),
+        vec![
+            ItemDrop {
+                stack: ItemStack::new(1, &Item::DIAMOND),
+                position: Vector3::new(1.0, 2.0, 3.0),
+                velocity: Vector3::new(0.0, 0.2, 0.0),
+            },
+            ItemDrop {
+                stack: ItemStack::new(2, &Item::GOLD_INGOT),
+                position: Vector3::new(4.0, 5.0, 6.0),
+                velocity: Vector3::new(0.0, 0.2, 0.0),
+            },
+        ],
+        true,
+    );
+    let event = fire(&drops, event);
+
+    let kept: Vec<_> = event
+        .drops
+        .iter()
+        .map(|drop| (drop.stack.item.id, drop.stack.item_count, drop.position.x))
+        .collect();
+    assert_eq!(
+        kept,
+        [(Item::GOLD_INGOT.id, 2, 9.0), (Item::EMERALD.id, 3, 9.0)]
+    );
+    assert!(event.recently_hit);
+    assert!(!event.cancelled);
 }
 
 #[test]
