@@ -108,9 +108,13 @@ impl EntitySelector {
                 .and_then(|s| s.get_player_by_name(name));
             Ok(player.map_or_else(Vec::new, |p| vec![p as Arc<dyn EntityBase>]))
         } else if let Some(uuid) = self.entity_uuid.as_ref() {
-            // Try to get an entity by UUID.
+            // Vanilla `ServerLevel.getEntity` also returns players, which `World` keeps apart.
             for world in source.server().worlds.load().iter() {
-                if let Some(entity) = world.get_entity_by_uuid(*uuid) {
+                if let Some(entity) = world.get_entity_by_uuid(*uuid).or_else(|| {
+                    world
+                        .get_player_by_uuid(*uuid)
+                        .map(|player| player as Arc<dyn EntityBase>)
+                }) {
                     return Ok(vec![entity]);
                 }
             }
