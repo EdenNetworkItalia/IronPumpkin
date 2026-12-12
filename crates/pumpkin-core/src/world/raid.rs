@@ -713,7 +713,6 @@ impl Raid {
     }
 
     fn are_raid_entity_chunks_loaded(&self, world: &Arc<World>) -> bool {
-        const REQUIRED_CHUNK_RADIUS: i32 = 2;
         // The full chunk watcher makes the entities of every full chunk live.
         let is_entity_chunk_live = |pos: &pumpkin_util::math::vector2::Vector2<i32>| {
             world
@@ -722,29 +721,19 @@ impl Raid {
                 .is_some_and(|chunk| chunk.live.load(std::sync::atomic::Ordering::Acquire))
         };
         let center_chunk = self.center.chunk_position();
-        if !world.is_entity_chunk_full(center_chunk) || !is_entity_chunk_live(&center_chunk) {
+        let radius = if self.restoring_entities {
+            RAID_CHUNK_RADIUS
+        } else {
+            0
+        };
+        let full_chunks = world.full_entity_chunks_around(center_chunk, radius);
+        // Vanilla `Raid.tick` needs only the centre chunk (`ServerLevel.hasChunkAt`).
+        if !full_chunks.contains(&center_chunk) || !is_entity_chunk_live(&center_chunk) {
             return false;
         }
-        if !self.restoring_entities {
-            return true;
-        }
-        // Restoring raiders waits for the 5x5 chunks around the raid center to be full with
-        // live entities, and for each other full chunk in raid range to have live entities.
-        for dx in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
-            for dz in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
-                let cp = pumpkin_util::math::vector2::Vector2::new(
-                    center_chunk.x + dx,
-                    center_chunk.y + dz,
-                );
-                let in_core =
-                    dx.abs() <= REQUIRED_CHUNK_RADIUS && dz.abs() <= REQUIRED_CHUNK_RADIUS;
-                let full = world.is_entity_chunk_full(cp);
-                if (in_core || full) && !(full && is_entity_chunk_live(&cp)) {
-                    return false;
-                }
-            }
-        }
-        true
+        // Restoring raiders also waits for the entities of every full chunk in raid range, so
+        // raiders that have not loaded yet do not count as dead.
+        !self.restoring_entities || full_chunks.iter().all(is_entity_chunk_live)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1027,5 +1016,51 @@ impl Raids {
                 raid.remove_all_players(world);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::difficulty::Difficulty;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::math::vector2::Vector2;
+
+    use super::Raid;
+
+    /// Vanilla `Raid.tick` makes a raid active when its centre chunk is full
+    /// (`ServerLevel.hasChunkAt`). A restoring raid waits only for the live entities of the
+    /// full chunks in raid range, not for chunks near the centre that are not full.
+    #[tokio::test]
+    async fn a_restoring_raid_needs_its_centre_chunk_full_and_the_full_chunks_live()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let center = BlockPos::new(8, 64, 8);
+        let center_chunk = center.chunk_position();
+        world
+            .full_entity_chunks
+            .lock()
+            .unwrap()
+            .insert(center_chunk);
+        let chunk = world.level.get_entity_chunk(center_chunk).await;
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        raid.restoring_entities = true;
+
+        let ready_with_the_centre = raid.are_raid_entity_chunks_loaded(&world);
+        // A full chunk in raid range whose entities are not live yet holds the restore.
+        let dormant = Vector2::new(center_chunk.x + 3, center_chunk.y);
+        world.full_entity_chunks.lock().unwrap().insert(dormant);
+        let ready_with_a_dormant_chunk = raid.are_raid_entity_chunks_loaded(&world);
+        world.level.shutdown().await;
+
+        assert!(
+            ready_with_the_centre,
+            "a restoring raid waits for chunks near its centre that are not full"
+        );
+        assert!(!ready_with_a_dormant_chunk);
+        Ok(())
     }
 }

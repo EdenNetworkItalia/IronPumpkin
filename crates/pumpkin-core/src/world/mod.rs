@@ -662,10 +662,13 @@ impl World {
                 .keys()
                 .copied(),
         );
-        // Lock order: `full_entity_chunks`, then `chunk_loading`, then the tracker, then the
-        // ticking sets. `full_entity_chunks` stays held until the full chunk watchers are
-        // updated, so concurrent updates apply their snapshots in order. No site takes
-        // `full_entity_chunks` under `chunk_loading` or under a player's `held_chunk_ticket`.
+        // Lock order: the data of an entity chunk, then `raids_tick_lock`, then
+        // `full_entity_chunks`, then `chunk_loading`, then the tracker, then the ticking sets.
+        // The data lock also comes before `unloading_entity_chunks`. `full_entity_chunks` stays
+        // held until the full chunk watchers are updated, so concurrent updates apply their
+        // snapshots in order. No site takes `full_entity_chunks` under `chunk_loading` or under
+        // a player's `held_chunk_ticket`, and none takes the data of an entity chunk under
+        // `full_entity_chunks`.
         let mut full_chunks = self
             .full_entity_chunks
             .lock()
@@ -837,6 +840,8 @@ impl World {
             .collect();
         // Plugin events fire below: a listener may change a ticket.
         drop(loading);
+        #[cfg(test)]
+        tests::active_chunks_window(self);
         let (unloaded_entities, loaded_entities) =
             self.update_full_chunk_watchers(&mut full_chunks, full_changes);
         drop(full_chunks);
@@ -5802,7 +5807,9 @@ impl World {
     /// follows the state, not the events.
     ///
     /// Runs under the lock of `full_entity_chunks`, so the batches apply in order. Returns the
-    /// chunks whose entities unload and the chunks whose entities load.
+    /// chunks whose entities unload and the chunks whose entities load. Every chunk that leaves
+    /// full unloads its entities, also while a player watches it, as vanilla
+    /// `PersistentEntitySectionManager.updateChunkStatus` unloads a hidden chunk.
     fn update_full_chunk_watchers(
         &self,
         watched: &mut FxHashSet<Vector2<i32>>,
@@ -5819,9 +5826,9 @@ impl World {
                 unloaded.push(pos);
             }
         }
-        let chunks_to_clean = self.level.mark_chunks_as_not_watched(&unloaded);
+        self.level.mark_chunks_as_not_watched(&unloaded);
         self.level.mark_chunks_as_newly_watched(&loaded);
-        (chunks_to_clean, loaded)
+        (unloaded, loaded)
     }
 
     /// Unloads and loads the entities of the chunks that [`Self::update_full_chunk_watchers`]
@@ -5861,12 +5868,31 @@ impl World {
             .contains(&pos)
     }
 
+    /// The full chunks in the square of `radius` chunks around `center`, under one lock.
+    pub(crate) fn full_entity_chunks_around(
+        &self,
+        center: Vector2<i32>,
+        radius: i32,
+    ) -> Vec<Vector2<i32>> {
+        let full_chunks = self
+            .full_entity_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut chunks = Vec::new();
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let pos = Vector2::new(center.x + dx, center.y + dz);
+                if full_chunks.contains(&pos) {
+                    chunks.push(pos);
+                }
+            }
+        }
+        chunks
+    }
+
     /// Makes the entities of the chunk live if the chunk is full.
     fn activate_full_entity_chunk(self: &Arc<Self>, chunk: &pumpkin_world::level::SyncEntityChunk) {
-        if !self.is_entity_chunk_full(Vector2::new(chunk.x, chunk.z)) {
-            return;
-        }
-        let Some(entities) = self.activate_entity_chunk(chunk) else {
+        let Some(entities) = self.activate_saved_entities(chunk, true) else {
             return;
         };
         let players = self.players.load();
@@ -5926,12 +5952,7 @@ impl World {
 
                 // Vanilla loads entities only when a chunk becomes full: this loader makes a full
                 // chunk live sooner than the full-chunk watcher, and only pairs the others.
-                let activated = if world.is_entity_chunk_full(position) {
-                    world.activate_entity_chunk(&chunk)
-                } else {
-                    None
-                };
-                if let Some(entities) = activated {
+                if let Some(entities) = world.activate_saved_entities(&chunk, true) {
                     for entity in entities {
                         player.try_restore_vehicle(&entity);
                     }
@@ -5964,6 +5985,17 @@ impl World {
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
+        self.activate_saved_entities(chunk, false)
+    }
+
+    /// [`Self::activate_entity_chunk`]. With `only_full`, the activation leaves the records of
+    /// a chunk that is not full: the check runs under the data lock, so an unload of a FULL exit
+    /// that starts after it waits for the activation and saves its entities.
+    fn activate_saved_entities(
+        self: &Arc<Self>,
+        chunk: &pumpkin_world::level::SyncEntityChunk,
+        only_full: bool,
+    ) -> Option<Vec<Arc<dyn EntityBase>>> {
         static NEXT_CLAIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
         let listens = self.server.upgrade().is_some_and(|server| {
@@ -5980,15 +6012,19 @@ impl World {
         // Each record whose events fired, with the entities that the handlers let in.
         let mut fired: Vec<(NbtCompound, Vec<Arc<dyn EntityBase>>)> = Vec::new();
         loop {
+            #[cfg(test)]
+            tests::activation_lock_window(chunk);
             let mut data = chunk
                 .data
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // An evicted chunk keeps its records: they match the disk, and the next load reads
             // them.
+            let pos = Vector2::new(chunk.x, chunk.z);
             if self.closing.load(Ordering::Acquire)
                 || chunk.evicted.load(Ordering::Relaxed)
-                || self.is_entity_chunk_unloading(Vector2::new(chunk.x, chunk.z))
+                || self.is_entity_chunk_unloading(pos)
+                || (only_full && !self.is_entity_chunk_full(pos))
             {
                 return None;
             }
@@ -6934,9 +6970,12 @@ impl World {
         true
     }
 
-    /// Saves the entities of the chunks and takes them out of the world. A chunk that is full
-    /// again at the end gets its entities back, as vanilla
-    /// `PersistentEntitySectionManager.updateChunkStatus` loads a chunk that is visible again.
+    /// Saves the entities of the chunks and takes them out of the world. A full chunk keeps its
+    /// entities. A player that watches a chunk does not keep them. A chunk that is full again at the
+    /// end gets its entities back, as vanilla `PersistentEntitySectionManager.updateChunkStatus`
+    /// loads a chunk that is visible again.
+    /// A ride with a player stays live and out of the records, as
+    /// `PersistentEntitySectionManager.storeChunkSections` saves only what `shouldBeSaved` takes.
     pub async fn remove_entities_in_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -6944,7 +6983,7 @@ impl World {
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
-            .filter(|pos| !self.level.is_chunk_retained(pos))
+            .filter(|pos| !self.is_entity_chunk_full(*pos))
             .collect();
         if chunks_set.is_empty() {
             return;
@@ -6974,7 +7013,7 @@ impl World {
             let mut new_entities = (**current_entities).clone();
             new_entities.retain(|entity| {
                 let pos = saved_chunk_pos(entity.as_ref());
-                if chunks_set.contains(&pos) {
+                if chunks_set.contains(&pos) && !rides_with_player(entity) {
                     entities_to_remove.push(entity.clone());
                     false
                 } else {
@@ -6985,7 +7024,7 @@ impl World {
         });
 
         #[cfg(test)]
-        tests::pause_unload(&chunks_set).await;
+        tests::pause_unload(&self.level, &chunks_set).await;
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
             .await;
         drop(unloading);
@@ -10236,6 +10275,23 @@ fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
         .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
 }
 
+/// Vanilla `Entity.shouldBeSaved` for a ride: no passenger of a player, and no ride whose root
+/// vehicle has exactly one player passenger (`hasExactlyOnePlayerPassenger`).
+fn rides_with_player(entity: &Arc<dyn EntityBase>) -> bool {
+    let mut root = entity.clone();
+    while let Some(vehicle) = root.get_entity().get_vehicle() {
+        if vehicle.get_player().is_some() {
+            return true;
+        }
+        root = vehicle;
+    }
+    self_and_passengers(&root)
+        .iter()
+        .filter(|rider| rider.get_player().is_some())
+        .count()
+        == 1
+}
+
 fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {
     saving_vehicle(entity).is_some()
 }
@@ -10318,12 +10374,54 @@ mod tests {
         }
     }
 
-    type SavePause = (
+    static ACTIVE_CHUNKS_PAUSES: std::sync::Mutex<Vec<(usize, ActivationPause)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Runs the pause a test registered for `world`, in `update_active_chunks` between the
+    /// release of `chunk_loading` and the update of the full chunk watchers.
+    pub(super) fn active_chunks_window(world: &std::sync::Arc<super::World>) {
+        let key = std::sync::Arc::as_ptr(world) as usize;
+        let pause = {
+            let mut pauses = ACTIVE_CHUNKS_PAUSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pauses
+                .iter()
+                .position(|(world, _)| *world == key)
+                .map(|index| pauses.swap_remove(index).1)
+        };
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
+    static ACTIVATION_LOCK_PAUSES: std::sync::Mutex<Vec<(usize, ActivationPause)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Runs the pause a test registered for `chunk`, before an activation takes its data lock.
+    pub(super) fn activation_lock_window(chunk: &pumpkin_world::level::SyncEntityChunk) {
+        let key = std::sync::Arc::as_ptr(chunk) as usize;
+        let pause = {
+            let mut pauses = ACTIVATION_LOCK_PAUSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pauses
+                .iter()
+                .position(|(chunk, _)| *chunk == key)
+                .map(|index| pauses.swap_remove(index).1)
+        };
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
+    /// Signals that a task entered its pause, then waits for the release.
+    type AsyncPause = (
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
     );
 
-    static SAVE_PAUSES: std::sync::Mutex<Vec<(usize, SavePause)>> =
+    static SAVE_PAUSES: std::sync::Mutex<Vec<(usize, AsyncPause)>> =
         std::sync::Mutex::new(Vec::new());
 
     /// Runs the pause a test registered for `chunk`, between the save's get of the chunk and
@@ -10512,6 +10610,75 @@ mod tests {
             pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
         );
         world.set_chunk_forced_for_test(chunk, true);
+    }
+
+    /// Two overlapping `update_active_chunks` calls apply their full chunk changes in the order
+    /// they took their level changes: a later update waits for the full chunk watchers of an
+    /// earlier one, so the chunk ends as its last level says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn overlapping_active_chunk_updates_apply_their_full_chunk_changes_in_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        ACTIVE_CHUNKS_PAUSES.lock().unwrap().push((
+            Arc::as_ptr(&world) as usize,
+            Box::new(move || {
+                let _ = entered_tx.send(());
+                let _ = resume_rx.recv();
+            }),
+        ));
+        let earlier = {
+            let world = world.clone();
+            tokio::task::spawn_blocking(move || world.update_active_chunks())
+        };
+        // The earlier update holds the change that made the chunk full.
+        entered_rx.await?;
+        // A tree without the hold passes the timeout below under load: check the hold itself.
+        let held = matches!(
+            world.full_entity_chunks.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+        world.set_chunk_forced_for_test(pos, false);
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+        let later = {
+            let world = world.clone();
+            tokio::task::spawn_blocking(move || {
+                world.update_active_chunks();
+                let _ = done_tx.send(());
+            })
+        };
+        // With the earlier update paused, the later one can only end by applying its change
+        // first. The timeout bounds the wait; it decides nothing on a correct tree.
+        let overtook = tokio::time::timeout(std::time::Duration::from_millis(500), &mut done_rx)
+            .await
+            .is_ok();
+        resume_tx.send(())?;
+        earlier.await?;
+        later.await?;
+
+        let full = world.is_entity_chunk_full(pos);
+        world.level.shutdown().await;
+        assert!(
+            held,
+            "the earlier update released the full chunks before its watchers changed"
+        );
+        assert!(
+            !overtook,
+            "the later update applied its changes before the earlier one"
+        );
+        assert!(
+            !full,
+            "the chunk left FULL, but its entity chunk is watched as full"
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -11886,40 +12053,40 @@ mod tests {
         Ok(())
     }
 
-    /// Pauses the unload of `pos` between its entity snapshot and its save.
-    pub(super) struct UnloadWindow {
-        pub pos: Vector2<i32>,
-        pub entered: tokio::sync::oneshot::Sender<()>,
-        pub release: tokio::sync::oneshot::Receiver<()>,
-    }
+    static UNLOAD_PAUSES: std::sync::Mutex<Vec<(usize, AsyncPause)>> =
+        std::sync::Mutex::new(Vec::new());
 
-    pub(super) static UNLOAD_WINDOW: std::sync::Mutex<Option<UnloadWindow>> =
-        std::sync::Mutex::new(None);
-
-    pub(super) async fn pause_unload(chunks: &rustc_hash::FxHashSet<Vector2<i32>>) {
-        let window = {
-            let mut window = UNLOAD_WINDOW
+    /// Runs the pause a test registered for the entity chunk of one of `chunks`, between the
+    /// unload's entity snapshot and its save.
+    pub(super) async fn pause_unload(
+        level: &pumpkin_world::level::Level,
+        chunks: &rustc_hash::FxHashSet<Vector2<i32>>,
+    ) {
+        let keys: Vec<usize> = chunks
+            .iter()
+            .filter_map(|pos| level.get_entity_chunk_sync(pos))
+            .map(|chunk| std::sync::Arc::as_ptr(&chunk) as usize)
+            .collect();
+        let pause = {
+            let mut pauses = UNLOAD_PAUSES
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if window
-                .as_ref()
-                .is_some_and(|window| chunks.contains(&window.pos))
-            {
-                window.take()
-            } else {
-                None
-            }
+            pauses
+                .iter()
+                .position(|(chunk, _)| keys.contains(chunk))
+                .map(|index| pauses.swap_remove(index).1)
         };
-        if let Some(window) = window {
-            let _ = window.entered.send(());
-            let _ = window.release.await;
+        if let Some((entered, release)) = pause {
+            let _ = entered.send(());
+            let _ = release.await;
         }
     }
 
-    /// Runs `remove_entities_in_chunks` on `pos` and pauses it after its entity snapshot.
+    /// Runs `remove_entities_in_chunks` on the cached `chunk` and pauses it after its entity
+    /// snapshot.
     async fn unload_with_window(
         world: &std::sync::Arc<super::World>,
-        pos: Vector2<i32>,
+        chunk: &pumpkin_world::level::SyncEntityChunk,
     ) -> Result<
         (
             tokio::task::JoinHandle<()>,
@@ -11929,13 +12096,11 @@ mod tests {
     > {
         let (entered, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release) = tokio::sync::oneshot::channel();
-        *UNLOAD_WINDOW
+        UNLOAD_PAUSES
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(UnloadWindow {
-            pos,
-            entered,
-            release,
-        });
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((std::sync::Arc::as_ptr(chunk) as usize, (entered, release)));
+        let pos = Vector2::new(chunk.x, chunk.z);
         let unloading = world.clone();
         let unload = tokio::spawn(async move { unloading.remove_entities_in_chunks([pos]).await });
         entered_rx.await?;
@@ -11988,7 +12153,7 @@ mod tests {
         assert!(world.activate_entity_chunk(&chunk).is_some());
         assert!(is_live(&world, uuid));
 
-        let (unload, release) = unload_with_window(&world, pos).await?;
+        let (unload, release) = unload_with_window(&world, &chunk).await?;
         world
             .full_entity_chunks
             .lock()
@@ -12026,7 +12191,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(record);
 
-        let (unload, release) = unload_with_window(&world, pos).await?;
+        let (unload, release) = unload_with_window(&world, &chunk).await?;
         let _ = world.activate_entity_chunk(&chunk);
         let _ = release.send(());
         unload.await?;
@@ -12045,6 +12210,333 @@ mod tests {
             "the entity is live in a chunk that is not"
         );
         assert!(entity_live || saved, "the entity is neither live nor saved");
+        Ok(())
+    }
+
+    /// A loader that found the chunk full and takes the chunk's data lock after the chunk left
+    /// FULL leaves the records. Vanilla `PersistentEntitySectionManager.updateChunkStatus` makes
+    /// entities live only in a visible chunk, and the unload of the FULL exit cannot see
+    /// entities that go live after its snapshot.
+    #[tokio::test]
+    async fn a_loader_leaves_the_records_of_a_chunk_that_left_full_before_its_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.full_entity_chunks.lock().unwrap().insert(pos);
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        ACTIVATION_LOCK_PAUSES.lock().unwrap().push((
+            Arc::as_ptr(&chunk) as usize,
+            Box::new(move || {
+                let _ = entered_tx.send(());
+                let _ = resume_rx.recv();
+            }),
+        ));
+        let loader = {
+            let (world, chunk) = (world.clone(), chunk.clone());
+            tokio::task::spawn_blocking(move || world.activate_full_entity_chunk(&chunk))
+        };
+        entered_rx.await?;
+        world.full_entity_chunks.lock().unwrap().remove(&pos);
+        resume_tx.send(())?;
+        loader.await?;
+
+        let live = is_live(&world, uuid);
+        let records = chunk.data.lock().unwrap().len();
+        world.level.shutdown().await;
+        assert!(!live, "an entity went live in a chunk that is not full");
+        assert_eq!(records, 1);
+        Ok(())
+    }
+
+    /// Vanilla `PersistentEntitySectionManager.updateChunkStatus` unloads the entities of a
+    /// chunk that is no longer visible, whatever the players. A spectator that generates no
+    /// chunks watches the chunk without a ticket, so the chunk leaves FULL when the ticket that
+    /// loaded it goes.
+    #[tokio::test]
+    async fn a_chunk_that_leaves_full_unloads_its_entities_while_a_spectator_watches_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        // The view of the spectator, as the chunker marks it.
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.update_active_chunks();
+        while !is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        // The shutdown waits for the unload task.
+        world.level.shutdown().await;
+
+        let saved = chunk
+            .data
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|record| record.get_uuid("UUID") == Some(uuid));
+        assert!(world.level.is_chunk_watched(&pos));
+        assert!(
+            !is_live(&world, uuid),
+            "the entity of a chunk below FULL is live"
+        );
+        assert!(saved, "the entity of the unloaded chunk is not saved");
+        Ok(())
+    }
+
+    /// A watched chunk that leaves FULL and is FULL again before its unload
+    /// task runs keeps one live copy of each entity and its cached entity chunk.
+    #[tokio::test]
+    async fn a_watched_chunk_full_again_before_its_unload_keeps_one_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.update_active_chunks();
+        while !is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let copies = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .count();
+        let cached = world
+            .level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk));
+        let live = chunk.live.load(Ordering::Acquire);
+        world.level.shutdown().await;
+        assert_eq!(copies, 1);
+        assert!(live);
+        assert!(cached);
+        Ok(())
+    }
+
+    /// A watched chunk that is FULL again after its unload took the entities
+    /// out gets them back once, from the same cached entity chunk.
+    #[tokio::test]
+    async fn a_watched_chunk_full_again_after_its_unload_snapshot_keeps_one_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.update_active_chunks();
+        while !is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        while is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let copies = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .count();
+        let cached = world
+            .level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk));
+        let live = chunk.live.load(Ordering::Acquire);
+        world.level.shutdown().await;
+        assert_eq!(copies, 1);
+        assert!(live);
+        assert!(cached);
+        Ok(())
+    }
+
+    /// Vanilla `Entity.shouldBeSaved` keeps a vehicle with exactly one player
+    /// passenger, so `PersistentEntitySectionManager.processChunkUnload` leaves it live.
+    #[tokio::test]
+    async fn a_boat_that_carries_a_player_stays_when_its_chunk_leaves_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        // The view of a spectator that generates no chunks.
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.update_active_chunks();
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rider")?;
+        player.get_entity().set_pos(position);
+        let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+        assert!(world.spawn_entity(boat.clone()));
+        let rider: Arc<dyn EntityBase> = player.clone();
+        assert!(boat.get_entity().add_passenger(boat.clone(), rider));
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let removed = boat.get_entity().is_removed();
+        let rides_removed = player
+            .get_entity()
+            .get_vehicle()
+            .is_some_and(|vehicle| vehicle.get_entity().is_removed());
+        server.shutdown().await;
+        assert!(
+            !removed,
+            "the boat that carries a player was unloaded (player still rides it: {rides_removed})"
+        );
+        Ok(())
+    }
+
+    /// Vanilla `Entity.shouldBeSaved` is false for every passenger, so
+    /// `PersistentEntitySectionManager.processChunkUnload` leaves an entity that rides a player
+    /// live.
+    #[tokio::test]
+    async fn an_entity_that_rides_a_player_stays_when_its_chunk_leaves_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        // The view of a spectator that generates no chunks.
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.update_active_chunks();
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Carrier")?;
+        player.get_entity().set_pos(position);
+        let cow = from_type(&EntityType::COW, position, &world, Uuid::new_v4());
+        assert!(world.spawn_entity(cow.clone()));
+        let vehicle: Arc<dyn EntityBase> = player.clone();
+        assert!(
+            player
+                .get_entity()
+                .add_passenger_forced(vehicle, cow.clone())
+        );
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let removed = cow.get_entity().is_removed();
+        server.shutdown().await;
+        assert!(!removed, "the entity that rides a player was unloaded");
+        Ok(())
+    }
+
+    /// A ride with a player that stayed live in a chunk below FULL goes on as one live copy
+    /// when the chunk is full again, and unloads with the chunk once the player dismounts.
+    #[tokio::test]
+    async fn a_ride_kept_with_its_player_unloads_once_the_player_dismounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        world.update_active_chunks();
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        player.get_entity().set_pos(position);
+        let uuid = Uuid::new_v4();
+        let boat = from_type(&EntityType::OAK_BOAT, position, &world, uuid);
+        assert!(world.spawn_entity(boat.clone()));
+        let rider: Arc<dyn EntityBase> = player.clone();
+        assert!(boat.get_entity().add_passenger(boat.clone(), rider));
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+        let kept = !boat.get_entity().is_removed();
+
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+        let copies = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .count();
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let live = chunk.live.load(Ordering::Acquire);
+
+        boat.get_entity().remove_passenger(player.entity_id());
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+        let unloaded = boat.get_entity().is_removed();
+        let records = chunk
+            .data
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| record.get_uuid("UUID") == Some(uuid))
+            .count();
+        server.shutdown().await;
+        assert!(kept, "the boat that carries a player was unloaded");
+        assert_eq!(copies, 1, "the boat is not live once");
+        assert!(live, "the chunk that is full again has no live entities");
+        assert!(unloaded, "the boat stayed live after its player dismounted");
+        assert_eq!(records, 1, "the unload did not save the boat once");
         Ok(())
     }
 
