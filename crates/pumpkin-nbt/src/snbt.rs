@@ -201,12 +201,15 @@ fn java_digits(shortest: &str, value: f64, reads_back: impl Fn(&str) -> bool) ->
             std::cmp::Ordering::Equal
         }
     });
-    let floor_is_even = (floor.0.as_bytes()[len - 1] - b'0') % 2 == 0;
-    let candidates = match half {
-        std::cmp::Ordering::Less => [floor, ceil],
-        std::cmp::Ordering::Greater => [ceil, floor],
-        std::cmp::Ordering::Equal if floor_is_even => [floor, ceil],
-        std::cmp::Ordering::Equal => [ceil, floor],
+    let floor_is_closer = match half {
+        std::cmp::Ordering::Less => true,
+        std::cmp::Ordering::Greater => false,
+        std::cmp::Ordering::Equal => (floor.0.as_bytes()[len - 1] - b'0').is_multiple_of(2),
+    };
+    let candidates = if floor_is_closer {
+        [floor, ceil]
+    } else {
+        [ceil, floor]
     };
     candidates
         .into_iter()

@@ -85,11 +85,11 @@ impl Base {
     }
 
     #[must_use]
-    pub const fn no_value_error_type(self) -> &'static SnbtErrorKind {
+    pub const fn no_value_error_type(self) -> SnbtErrorKind {
         match self {
-            Self::Binary => &EXPECTED_BINARY_NUMERAL,
-            Self::Decimal => &EXPECTED_DECIMAL_NUMERAL,
-            Self::Hexadecimal => &EXPECTED_HEX_NUMERAL,
+            Self::Binary => EXPECTED_BINARY_NUMERAL,
+            Self::Decimal => EXPECTED_DECIMAL_NUMERAL,
+            Self::Hexadecimal => EXPECTED_HEX_NUMERAL,
         }
     }
 

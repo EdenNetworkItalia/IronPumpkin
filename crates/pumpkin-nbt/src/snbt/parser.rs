@@ -195,7 +195,7 @@ impl<'s> SnbtParser<'s> {
 
     pub(super) fn store_simple_error_and_suggest(
         &mut self,
-        kind: &SnbtErrorKind,
+        kind: SnbtErrorKind,
         suggestions: &[&'static str],
     ) {
         self.store(kind, None, suggestions);
@@ -203,20 +203,20 @@ impl<'s> SnbtParser<'s> {
 
     pub(super) fn store_dynamic_error_and_suggest(
         &mut self,
-        kind: &SnbtErrorKind,
+        kind: SnbtErrorKind,
         argument: impl Into<Cow<'static, str>>,
         suggestions: &[&'static str],
     ) {
         self.store(kind, Some(argument.into()), suggestions);
     }
 
-    pub(super) fn store_simple_error(&mut self, kind: &SnbtErrorKind) {
+    pub(super) fn store_simple_error(&mut self, kind: SnbtErrorKind) {
         self.store(kind, None, &[]);
     }
 
     pub(super) fn store_dynamic_error(
         &mut self,
-        kind: &SnbtErrorKind,
+        kind: SnbtErrorKind,
         argument: impl Into<Cow<'static, str>>,
     ) {
         self.store(kind, Some(argument.into()), &[]);
@@ -224,11 +224,10 @@ impl<'s> SnbtParser<'s> {
 
     pub(super) fn store(
         &mut self,
-        kind: &SnbtErrorKind,
+        kind: SnbtErrorKind,
         argument: Option<Cow<'static, str>>,
         suggestions: &[&'static str],
     ) {
-        let kind = *kind;
         self.errors.store(
             self.reader.cursor,
             || SnbtError {
@@ -262,7 +261,7 @@ impl<'s> SnbtParser<'s> {
             _ => {
                 // Only b|B is given as the error, being the first errored choice.
                 self.store_dynamic_error_and_suggest(
-                    &LITERAL_INCORRECT,
+                    LITERAL_INCORRECT,
                     "b|B",
                     &["b", "B", "s", "S", "i", "I", "l", "L"],
                 );
@@ -291,7 +290,7 @@ impl<'s> SnbtParser<'s> {
                 parser.store_simple_error(base.no_value_error_type());
                 None
             } else if slice.as_bytes()[start] == b'_' || slice.as_bytes()[end - 1] == b'_' {
-                parser.store_simple_error(&UNDERSCORE_NOT_ALLOWED);
+                parser.store_simple_error(UNDERSCORE_NOT_ALLOWED);
                 None
             } else {
                 parser.reader.set_cursor(end);
@@ -306,7 +305,7 @@ impl<'s> SnbtParser<'s> {
             // The depth error ends the parse, so it replaces an error stored at the same cursor.
             self.too_deep = true;
             self.errors.error = None;
-            self.store_simple_error(&TOO_DEEP);
+            self.store_simple_error(TOO_DEEP);
             return None;
         }
         self.depth += 1;
@@ -359,7 +358,7 @@ impl<'s> SnbtParser<'s> {
             }
 
             if end - start < digits {
-                parser.store_dynamic_error(&EXPECTED_HEX_ESCAPE, digits.to_string());
+                parser.store_dynamic_error(EXPECTED_HEX_ESCAPE, digits.to_string());
                 None
             } else {
                 parser.reader.set_cursor(end);
@@ -385,7 +384,7 @@ impl<'s> SnbtParser<'s> {
                         parser.reader.skip();
                         Some(())
                     } else {
-                        parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ",", &[","]);
+                        parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, ",", &[","]);
                         None
                     }
                 });
@@ -420,7 +419,7 @@ impl<'s> SnbtParser<'s> {
     ) -> Option<Number> {
         let signed = literal.get_signed_prefix_or_default() == SignedPrefix::Signed;
         if !signed && literal.sign == Sign::Minus {
-            self.store_simple_error(&EXPECTED_NON_NEGATIVE_NUMBER);
+            self.store_simple_error(EXPECTED_NON_NEGATIVE_NUMBER);
             return None;
         }
 
@@ -440,7 +439,7 @@ impl<'s> SnbtParser<'s> {
                 integer.try_into().map_or_else(
                     |_| {
                         self.store_dynamic_error(
-                            &NUMBER_PARSE_FAILURE,
+                            NUMBER_PARSE_FAILURE,
                             format!("Value out of range. Value:\"{number}\" Radix:{radix}"),
                         );
                         None
@@ -454,7 +453,7 @@ impl<'s> SnbtParser<'s> {
                 integer.try_into().map_or_else(
                     |_| {
                         self.store_dynamic_error(
-                            &NUMBER_PARSE_FAILURE,
+                            NUMBER_PARSE_FAILURE,
                             format!("Value out of range. Value:\"{number}\" Radix:{radix}"),
                         );
                         None
@@ -466,7 +465,7 @@ impl<'s> SnbtParser<'s> {
             (true, TypeSuffix::Long) => i64::from_str_radix(&number, radix).map_or_else(
                 |_| {
                     self.store_dynamic_error(
-                        &NUMBER_PARSE_FAILURE,
+                        NUMBER_PARSE_FAILURE,
                         format!("For input string: \"{number}\""),
                     );
                     None
@@ -479,7 +478,7 @@ impl<'s> SnbtParser<'s> {
                 TryInto::<u8>::try_into(integer).map_or_else(
                     |_| {
                         self.store_dynamic_error(
-                            &NUMBER_PARSE_FAILURE,
+                            NUMBER_PARSE_FAILURE,
                             format!("out of range: {number}"),
                         );
                         None
@@ -493,7 +492,7 @@ impl<'s> SnbtParser<'s> {
                 TryInto::<u16>::try_into(integer).map_or_else(
                     |_| {
                         self.store_dynamic_error(
-                            &NUMBER_PARSE_FAILURE,
+                            NUMBER_PARSE_FAILURE,
                             format!("out of range: {number}"),
                         );
                         None
@@ -504,7 +503,7 @@ impl<'s> SnbtParser<'s> {
             (false, TypeSuffix::Int) => u32::from_str_radix(&number, radix).map_or_else(
                 |_| {
                     self.store_dynamic_error(
-                        &NUMBER_PARSE_FAILURE,
+                        NUMBER_PARSE_FAILURE,
                         format!("String value {number} exceeds range of unsigned int."),
                     );
                     None
@@ -514,7 +513,7 @@ impl<'s> SnbtParser<'s> {
             (false, TypeSuffix::Long) => u64::from_str_radix(&number, radix).map_or_else(
                 |_| {
                     self.store_dynamic_error(
-                        &NUMBER_PARSE_FAILURE,
+                        NUMBER_PARSE_FAILURE,
                         format!("String value {number} exceeds range of unsigned long."),
                     );
                     None
@@ -522,7 +521,7 @@ impl<'s> SnbtParser<'s> {
                 |long| Some(Number::Long(long as i64)),
             ),
             _ => {
-                self.store_simple_error(&EXPECTED_INTEGER_TYPE);
+                self.store_simple_error(EXPECTED_INTEGER_TYPE);
                 None
             }
         }
@@ -532,7 +531,7 @@ impl<'s> SnbtParser<'s> {
         i32::from_str_radix(number, radix).map_or_else(
             |_| {
                 self.store_dynamic_error(
-                    &NUMBER_PARSE_FAILURE,
+                    NUMBER_PARSE_FAILURE,
                     format!("For input string: \"{number}\""),
                 );
                 None
@@ -557,7 +556,7 @@ impl<'s> SnbtParser<'s> {
         let mut bytes = Vec::with_capacity(values.len());
         for value in values {
             if !matches!(value.suffix.1, TypeSuffix::None | TypeSuffix::Byte) {
-                self.store_simple_error(&INVALID_ARRAY_ELEMENT_TYPE);
+                self.store_simple_error(INVALID_ARRAY_ELEMENT_TYPE);
                 return None;
             }
             bytes.push(self.parse_integer_literal(value, TypeSuffix::Byte)?.into());
@@ -573,7 +572,7 @@ impl<'s> SnbtParser<'s> {
                 suffix,
                 TypeSuffix::Byte | TypeSuffix::Short | TypeSuffix::Int
             ) {
-                self.store_simple_error(&INVALID_ARRAY_ELEMENT_TYPE);
+                self.store_simple_error(INVALID_ARRAY_ELEMENT_TYPE);
                 return None;
             }
             ints.push(self.parse_integer_literal(value, suffix)?.into());
@@ -589,7 +588,7 @@ impl<'s> SnbtParser<'s> {
                 suffix,
                 TypeSuffix::Byte | TypeSuffix::Short | TypeSuffix::Int | TypeSuffix::Long
             ) {
-                self.store_simple_error(&INVALID_ARRAY_ELEMENT_TYPE);
+                self.store_simple_error(INVALID_ARRAY_ELEMENT_TYPE);
                 return None;
             }
             longs.push(self.parse_integer_literal(value, suffix)?.into());

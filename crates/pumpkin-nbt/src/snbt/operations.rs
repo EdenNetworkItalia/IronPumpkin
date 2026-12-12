@@ -29,7 +29,7 @@ impl SnbtOperations {
     fn bool(parser: &mut SnbtParser, args: &[NbtTag]) -> Option<NbtTag> {
         NbtOps.get_bool(&args[0]).into_result().map_or_else(
             || {
-                parser.store_simple_error(&EXPECTED_NUMBER_OR_BOOLEAN);
+                parser.store_simple_error(EXPECTED_NUMBER_OR_BOOLEAN);
                 None
             },
             |result| Some(NbtTag::Byte(result as i8)),
@@ -45,7 +45,7 @@ impl SnbtOperations {
         {
             Some(NbtTag::IntArray(ints.to_vec()))
         } else {
-            parser.store_simple_error(&EXPECTED_STRING_UUID);
+            parser.store_simple_error(EXPECTED_STRING_UUID);
             None
         }
     }
