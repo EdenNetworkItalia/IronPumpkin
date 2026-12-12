@@ -86,7 +86,12 @@ IMPL = re.compile(r"\bimpl\s+([A-Za-z0-9_:<>, ]+?)\s+for\s+PluginHostState\s*\{"
 ASYNC_IMPL = re.compile(
     r"\bimpl\s+([A-Za-z0-9_:]+?)WithStore<PluginHostState>\s+for\s+HasSelf<PluginHostState>\s*\{"
 )
-IN_CONTEXT = [re.compile(r"\brun_blocking\s*\("), re.compile(r"\bin_active_context\s*\(")]
+# `spawn_entity_with_rotation` runs its builder closure and the spawn in `run_blocking`.
+IN_CONTEXT = [
+    re.compile(r"\brun_blocking\s*\("),
+    re.compile(r"\bin_active_context\s*\("),
+    re.compile(r"\bspawn_entity_with_rotation\s*\("),
+]
 # Code that runs after the import returns, on another task: deferred work, spawned work and
 # async blocks.
 LATER = [

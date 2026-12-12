@@ -27,7 +27,9 @@ use crate::world::World;
 pub struct TNTBlock;
 
 impl TNTBlock {
-    /// Vanilla `TntBlock.prime` plus the block removal its callers do.
+    /// Vanilla `TntBlock.prime` plus the block removal its callers do. `false` when the gamerule,
+    /// a handler or a cancelled spawn denied it, and the TNT block stays. `TNTPrimeEvent` always
+    /// carries the cause `REDSTONE`, whoever primes.
     pub fn prime(world: &Arc<World>, location: &BlockPos) -> bool {
         Self::prime_by(world, location, None)
     }
@@ -69,8 +71,7 @@ impl TNTBlock {
         let Some(tnt) = Self::prepare(world, location, source) else {
             return false;
         };
-        Self::ignite(world, location, tnt, source);
-        true
+        Self::ignite(world, location, tnt, source)
     }
 
     /// Gamerule and plugin events; `None` when priming is denied.
@@ -115,9 +116,12 @@ impl TNTBlock {
         location: &BlockPos,
         tnt: Arc<TNTEntity>,
         source: Option<&Entity>,
-    ) {
+    ) -> bool {
         let pos = tnt.get_entity().pos.load();
-        world.spawn_entity(tnt);
+        // A handler of `EntityJoinLevelEvent` can cancel the spawn: nothing is primed then.
+        if !world.spawn_entity(tnt) {
+            return false;
+        }
         world.play_sound(
             pumpkin_data::sound::Sound::EntityTntPrimed,
             SoundCategory::Blocks,
@@ -128,6 +132,7 @@ impl TNTBlock {
             location.to_centered_f64(),
             source,
         );
+        true
     }
 }
 
@@ -146,6 +151,11 @@ impl BlockBehaviour for TNTBlock {
                     args.item_stack.decrement(1);
                 }
             }
+            args.player.increment_stat(
+                pumpkin_data::statistic::StatisticCategory::Used,
+                i32::from(item_id),
+                1,
+            );
             BlockActionResult::Success
         } else if !args.world.level_info.load().game_rules.tnt_explodes {
             args.player.send_system_message_raw(

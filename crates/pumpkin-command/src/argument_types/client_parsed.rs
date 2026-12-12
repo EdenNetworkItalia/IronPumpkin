@@ -119,28 +119,6 @@ impl<S: CommandSource> ArgumentType<S> for WordArgumentType {
     }
 }
 
-/// `MessageArgument`: the rest of the line, as the client's `message`
-/// parser reads it.
-pub struct MessageArgumentType;
-
-impl<S: CommandSource> ArgumentType<S> for MessageArgumentType {
-    type Item = String;
-
-    fn parse(&self, reader: &mut StringReader) -> Result<String, CommandSyntaxError> {
-        let text = reader.remaining_part().to_owned();
-        reader.set_cursor(reader.total_length());
-        Ok(text)
-    }
-
-    fn client_side_parser(&self) -> JavaClientArgumentType {
-        JavaClientArgumentType::Message
-    }
-
-    fn examples(&self) -> Vec<String> {
-        examples!("Hello world!", "foo", "@e", "Hello @p :)")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,11 +140,6 @@ mod tests {
         assert_eq!(
             ArgumentType::<DummySource>::parse(&WordArgumentType, &mut reader).unwrap(),
             "minecraft.mined:minecraft.stone"
-        );
-        let mut reader = StringReader::new("hello there @a");
-        assert_eq!(
-            ArgumentType::<DummySource>::parse(&MessageArgumentType, &mut reader).unwrap(),
-            "hello there @a"
         );
         let typed = ClientParsed::new(WordArgumentType, JavaClientArgumentType::ObjectiveCriteria);
         assert!(matches!(

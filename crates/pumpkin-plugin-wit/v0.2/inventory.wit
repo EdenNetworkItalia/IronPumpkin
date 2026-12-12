@@ -15,13 +15,18 @@ interface inventory {
         /// Returns the item in the specified slot index, or none if empty.
         get-item: func(slot: u32) -> option<item-stack>;
 
-        /// Sets the item in the specified slot index.
+        /// Sets the item in the specified slot index. For the inventory of a jukebox, the call
+        /// applies after the guest call returns, in call order with the other jukebox calls that
+        /// return nothing (`clear`, `set-stack`, `start-playing`, `stop-playing`).
         set-item: async func(slot: u32, item: option<item-stack>);
 
-        /// Removes and returns the item in the specified slot index.
+        /// Removes and returns the item in the specified slot index. The result needs the
+        /// removal, so it runs at once, also for the inventory of a jukebox: it runs before the
+        /// jukebox calls that the same guest call deferred.
         remove-item: async func(slot: u32) -> option<item-stack>;
 
-        /// Clears all items from this inventory.
+        /// Clears all items from this inventory. For the inventory of a jukebox, the call applies
+        /// after the guest call returns, in call order with `set-item`.
         clear: async func();
 
         /// Returns all items in this inventory as a list of slots.

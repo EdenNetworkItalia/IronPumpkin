@@ -44,6 +44,7 @@ use pumpkin_core::{
             MobSpawnResult, MobSplitEvent, ProjectileImpactEvent, SpawnClusterSizeEvent,
             XpOrbTargetingEvent,
         },
+        vehicle::vehicle_damage::VehicleDamageEvent,
     },
     server::Server,
     world::natural_spawner::{self, SpawnState},
@@ -1156,4 +1157,147 @@ fn a_handler_clears_or_picks_the_target_of_an_experience_orb() {
     // The far player is at higher x: the pull is positive although `near` is closer.
     assert!(picking.get_entity().velocity.load().x > 0.0);
     drop(near);
+}
+
+/// Spawns an entity of `entity_type` at the test `slot` and hits it while a handler makes every
+/// `EntityInvulnerabilityCheckEvent` of that entity invulnerable. Returns the damage types that
+/// the handler saw, whether the hit landed, and whether the entity is still in the world.
+fn hit_while_invulnerable(
+    slot: i32,
+    entity_type: &'static EntityType,
+) -> (Vec<String>, bool, bool) {
+    let pos = spot(slot);
+    load(pos);
+    let entity = spawn(entity_type, center(pos));
+    let entity_id = id(&entity);
+    let seen = log();
+    let seen_by_handler = seen.clone();
+    on::<EntityInvulnerabilityCheckEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == entity_id {
+            push(&seen_by_handler, event.damage_type.message_id);
+            event.invulnerable = true;
+        }
+    });
+
+    let damaged = entity.damage(entity.as_ref(), 1.0, DamageType::GENERIC);
+
+    (entries(&seen), damaged, is_live(&entity))
+}
+
+/// Vanilla `BlockAttachedEntity.hurtServer` reads `isInvulnerableToBase`, so the damage of a
+/// painting fires `EntityInvulnerabilityCheckEvent` and an invulnerable painting stays.
+#[test]
+fn a_painting_fires_the_invulnerability_check() {
+    let (seen, damaged, live) = hit_while_invulnerable(50, &EntityType::PAINTING);
+
+    assert_eq!(seen, ["generic"]);
+    assert!(!damaged);
+    assert!(live);
+}
+
+/// Vanilla `ArmorStand.hurtServer` reads `isInvulnerableTo`, which fires the check.
+#[test]
+fn an_armor_stand_fires_the_invulnerability_check() {
+    let (seen, damaged, live) = hit_while_invulnerable(51, &EntityType::ARMOR_STAND);
+
+    assert_eq!(seen, ["generic"]);
+    assert!(!damaged);
+    assert!(live);
+}
+
+/// Vanilla `EndCrystal.hurtServer` reads `isInvulnerableToBase`, so a handler keeps the crystal.
+#[test]
+fn an_end_crystal_fires_the_invulnerability_check() {
+    let (seen, damaged, live) = hit_while_invulnerable(52, &EntityType::END_CRYSTAL);
+
+    assert_eq!(seen, ["generic"]);
+    assert!(!damaged);
+    assert!(live);
+}
+
+/// Vanilla `AbstractMinecart` (`VehicleEntity.hurtServer`) reads `isInvulnerableToBase`.
+#[test]
+fn a_minecart_fires_the_invulnerability_check() {
+    let (seen, damaged, live) = hit_while_invulnerable(53, &EntityType::MINECART);
+
+    assert_eq!(seen, ["generic"]);
+    assert!(!damaged);
+    assert!(live);
+}
+
+/// Vanilla `VehicleEntity.hurtServer` reads `isInvulnerableToBase` before anything else, so a
+/// boat fires the check, and an invulnerable boat takes no damage and fires no
+/// `VehicleDamageEvent`.
+#[test]
+fn a_boat_fires_the_invulnerability_check() {
+    let pos = spot(54);
+    load(pos);
+    let boat = spawn(&EntityType::OAK_BOAT, center(pos));
+    let boat_id = id(&boat);
+    let seen = log();
+    let seen_by_check = seen.clone();
+    on::<EntityInvulnerabilityCheckEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == boat_id {
+            push(&seen_by_check, "check");
+            event.invulnerable = true;
+        }
+    });
+    let seen_by_damage = seen.clone();
+    on::<VehicleDamageEvent, _>(move |event| {
+        if event.vehicle_id == boat_id {
+            push(&seen_by_damage, "vehicle damage");
+        }
+    });
+
+    let damaged = boat.damage(boat.as_ref(), 1.0, DamageType::GENERIC);
+
+    assert_eq!(entries(&seen), ["check"]);
+    assert!(!damaged);
+    assert!(is_live(&boat));
+}
+
+/// A boat that no handler protects still fires `VehicleDamageEvent`, after the check.
+#[test]
+fn a_boat_keeps_its_vehicle_damage_event() {
+    let pos = spot(55);
+    load(pos);
+    let boat = spawn(&EntityType::OAK_BOAT, center(pos));
+    let boat_id = id(&boat);
+    let seen = log();
+    let seen_by_check = seen.clone();
+    on::<EntityInvulnerabilityCheckEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == boat_id {
+            push(&seen_by_check, format!("check {}", event.invulnerable));
+        }
+    });
+    let seen_by_damage = seen.clone();
+    on::<VehicleDamageEvent, _>(move |event| {
+        if event.vehicle_id == boat_id {
+            push(&seen_by_damage, "vehicle damage");
+        }
+    });
+
+    let damaged = boat.damage(boat.as_ref(), 1.0, DamageType::GENERIC);
+
+    assert_eq!(entries(&seen), ["check false", "vehicle damage"]);
+    assert!(damaged);
+}
+
+/// Vanilla `Display.hurtServer`, `Interaction.hurtServer` and `Marker.hurtServer` are final and
+/// return `false` without a check, so none of them fires `EntityInvulnerabilityCheckEvent`.
+#[test]
+fn a_display_an_interaction_and_a_marker_fire_no_invulnerability_check() {
+    for (slot, entity_type) in [
+        (56, &EntityType::TEXT_DISPLAY),
+        (57, &EntityType::BLOCK_DISPLAY),
+        (58, &EntityType::ITEM_DISPLAY),
+        (59, &EntityType::INTERACTION),
+        (60, &EntityType::MARKER),
+    ] {
+        let (seen, damaged, live) = hit_while_invulnerable(slot, entity_type);
+
+        assert!(seen.is_empty(), "{}: {seen:?}", entity_type.resource_name);
+        assert!(!damaged, "{}", entity_type.resource_name);
+        assert!(live, "{}", entity_type.resource_name);
+    }
 }

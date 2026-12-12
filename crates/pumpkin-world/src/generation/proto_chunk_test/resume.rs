@@ -451,3 +451,83 @@ fn attachments_survive_chunk_data_resume() {
     let cell = chunk_again.attachments.cell(4).unwrap();
     assert_eq!(cell.lock().unwrap().downcast_ref::<i32>(), Some(&9));
 }
+
+/// Vanilla `SerializableChunkData` writes `block_ticks` and `fluid_ticks` of a proto chunk
+/// (`ProtoChunkTicks`), and `ProtoChunk.unpackTicks` reads them back. A chunk that resumes
+/// generation from disk keeps the ticks of its earlier stages, in both chunk formats.
+#[test]
+fn scheduled_ticks_survive_chunk_data_resume() {
+    use crate::chunk::ChunkData;
+    use crate::chunk::format::anvil::SingleChunkDataSerializer;
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, fluid::Fluid};
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+
+    let world_gen = get_world_gen(
+        Seed(4242),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let mut proto = ProtoChunk::new(2, 3, &world_gen);
+    proto.stage = StagedChunkEnum::Features;
+    // Two block ticks and two fluid ticks, in the order they were scheduled in.
+    proto.schedule_block_tick(33, 70, 49, &Block::REDSTONE_LAMP);
+    proto.schedule_block_tick(34, 70, 49, &Block::REDSTONE_TORCH);
+    proto.schedule_fluid_tick(35, 71, 50, &Fluid::FLOWING_WATER);
+    proto.schedule_fluid_tick(36, 71, 50, &Fluid::FLOWING_LAVA);
+    let mut staged = Chunk::Proto(Box::new(proto));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(saved) = staged else {
+        unreachable!()
+    };
+
+    let pos = Vector2::new(2, 3);
+    let formats = [
+        (
+            "chunk file",
+            ChunkData::from_bytes(&saved.to_bytes().unwrap(), pos).unwrap(),
+        ),
+        (
+            "pump file",
+            ChunkData::internal_from_pump_bytes(&saved.internal_to_pump_bytes(), pos).unwrap(),
+        ),
+    ];
+    for (format, loaded) in formats {
+        let mut staged = Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(&loaded, &world_gen)));
+        staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(resumed) = staged else {
+            unreachable!()
+        };
+        let blocks: Vec<_> = resumed
+            .block_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| (tick.position, tick.value.id))
+            .collect();
+        assert_eq!(
+            blocks,
+            [
+                (BlockPos::new(33, 70, 49), Block::REDSTONE_LAMP.id),
+                (BlockPos::new(34, 70, 49), Block::REDSTONE_TORCH.id),
+            ],
+            "{format}: block ticks"
+        );
+        let fluids: Vec<_> = resumed
+            .fluid_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| (tick.position, tick.value.id))
+            .collect();
+        assert_eq!(
+            fluids,
+            [
+                (BlockPos::new(35, 71, 50), Fluid::FLOWING_WATER.id),
+                (BlockPos::new(36, 71, 50), Fluid::FLOWING_LAVA.id),
+            ],
+            "{format}: fluid ticks"
+        );
+    }
+}

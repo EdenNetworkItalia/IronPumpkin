@@ -712,6 +712,21 @@ impl BlockIsReplacing {
     }
 }
 
+/// Vanilla `instanceof GameMasterBlock`: the blocks whose items are a `GameMasterBlockItem`.
+#[must_use]
+pub const fn is_game_master_block(block: &Block) -> bool {
+    matches!(
+        block.id,
+        BlockId::COMMAND_BLOCK
+            | BlockId::CHAIN_COMMAND_BLOCK
+            | BlockId::REPEATING_COMMAND_BLOCK
+            | BlockId::STRUCTURE_BLOCK
+            | BlockId::JIGSAW
+            | BlockId::TEST_BLOCK
+            | BlockId::TEST_INSTANCE_BLOCK
+    )
+}
+
 /// Vanilla `Block.isExceptionForConnection`.
 #[must_use]
 pub fn is_exception_for_connection(block: &Block) -> bool {

@@ -330,6 +330,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         }
     }
 
+    /// Vanilla `Entity.checkDespawn`. `World::tick` runs it at the entity's turn in the list,
+    /// before `EntityTickEvent.Pre` and outside the cancellable tick, as `ServerLevel.tick`
+    /// does. Only mobs despawn here.
+    fn check_despawn(&self) {}
+
     #[must_use]
     fn resolve_dynamic_raw_id(
         &self,

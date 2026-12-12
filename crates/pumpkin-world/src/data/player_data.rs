@@ -1,5 +1,7 @@
+use super::safe_file::{read_gzip_or_old, write_replacing};
 use pumpkin_nbt::compound::NbtCompound;
-use std::fs::{File, create_dir_all};
+use pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes;
+use std::fs::create_dir_all;
 use std::io;
 use std::path::PathBuf;
 use tracing::{debug, error};
@@ -63,10 +65,10 @@ impl PlayerDataStorage {
         self.get_data_path().join(format!("{uuid}.dat"))
     }
 
-    /// Loads player data from NBT file or cache.
+    /// Loads player data from the `.dat` file of the player.
     ///
-    /// This function first checks if player data exists in the cache.
-    /// If not, it attempts to load the data from a .dat file on disk.
+    /// As vanilla `PlayerDataStorage.load`, a file that fails to read stays on disk under a
+    /// `_corrupted_` name and the `.dat_old` copy is read instead. A missing file is a new player.
     ///
     /// # Arguments
     ///
@@ -74,37 +76,26 @@ impl PlayerDataStorage {
     ///
     /// # Returns
     ///
-    /// A Result containing either the player's NBT data or an error.
+    /// `(true, data)` when a file was read, `(false, empty)` for a new player, or an error when a
+    /// file exists but neither it nor its `.dat_old` copy can be read. The unreadable file is not
+    /// changed, and the caller starts the player with default data.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
             return Ok((false, NbtCompound::new()));
         }
 
-        // If not in cache, load from disk
-        let path = self.get_player_data_path(uuid);
-        if !path.exists() {
-            debug!("No player data file found for {uuid}");
-            return Ok((false, NbtCompound::new()));
-        }
-
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                error!("Failed to open player data file for {uuid}: {e}");
-                return Err(PlayerDataError::Io(e));
-            }
-        };
-
-        match pumpkin_nbt::nbt_compress::read_gzip_compound_tag(file) {
-            Ok(nbt) => {
+        // The read logs its own failure with the path
+        match read_gzip_or_old(&self.get_player_data_path(uuid)) {
+            Ok(Some(nbt)) => {
                 debug!("Loaded player data for {uuid} from disk");
                 Ok((true, nbt))
             }
-            Err(e) => {
-                error!("Failed to read player data for {uuid}: {e}");
-                Err(PlayerDataError::Nbt(e.to_string()))
+            Ok(None) => {
+                debug!("No player data file found for {uuid}");
+                Ok((false, NbtCompound::new()))
             }
+            Err(e) => Err(PlayerDataError::Nbt(e.to_string())),
         }
     }
 
@@ -137,21 +128,16 @@ impl PlayerDataStorage {
             return Err(PlayerDataError::Io(e));
         }
 
-        // Create the file and write directly with GZip compression
-        match File::create(&path) {
-            Ok(file) => {
-                if let Err(e) = pumpkin_nbt::nbt_compress::write_gzip_compound_tag(data, file) {
-                    error!("Failed to write compressed player data for {uuid}: {e}");
-                    Err(PlayerDataError::Nbt(e.to_string()))
-                } else {
-                    debug!("Saved player data for {uuid} to disk");
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                error!("Failed to create player data file for {uuid}: {e}");
-                Err(PlayerDataError::Io(e))
-            }
-        }
+        // Write a temporary file, then replace the file and keep the old one as `.dat_old`
+        let bytes = write_gzip_compound_tag_to_bytes(data).map_err(|e| {
+            error!("Failed to serialize player data for {uuid}: {e}");
+            PlayerDataError::Nbt(e.to_string())
+        })?;
+        write_replacing(&path, &bytes).map_err(|e| {
+            error!("Failed to write player data for {uuid}: {e}");
+            PlayerDataError::Io(e)
+        })?;
+        debug!("Saved player data for {uuid} to disk");
+        Ok(())
     }
 }

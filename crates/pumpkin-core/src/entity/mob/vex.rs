@@ -37,6 +37,7 @@ use crate::entity::{
 };
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
+use uuid::Uuid;
 
 const FLAG_IS_CHARGING: u8 = 1;
 const TICKS_PER_FLAP: i32 = 4;
@@ -156,6 +157,11 @@ impl VexEntity {
 impl Mob for VexEntity {
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
+    }
+
+    /// Vanilla `Vex.getOwnerReference`.
+    fn get_owner_uuid(&self) -> Option<Uuid> {
+        self.owner.uuid()
     }
 
     fn get_ambient_sound(&self) -> Option<Sound> {

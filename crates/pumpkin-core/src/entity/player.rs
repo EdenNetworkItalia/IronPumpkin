@@ -6365,6 +6365,9 @@ impl Player {
         if gamemode == GameMode::Spectator {
             self.release_shoulders();
             let entity = self.get_entity();
+            if let Some(vehicle) = entity.get_vehicle() {
+                vehicle.get_entity().remove_passenger(entity.entity_id);
+            }
             if entity.is_fall_flying() {
                 entity.set_fall_flying(false);
             }
@@ -6501,7 +6504,7 @@ impl Player {
     }
 
     /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
-    /// spectator, creative tool and adventure `can_break` restrictions.
+    /// spectator, creative tool, game master block and adventure `can_break` restrictions.
     pub(crate) fn cannot_mine_block(
         &self,
         server: Option<&Server>,
@@ -6512,6 +6515,8 @@ impl Player {
         let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
         !can_mine_item
             || gamemode == GameMode::Spectator
+            // Vanilla `ServerPlayerGameMode.destroyBlock`.
+            || (crate::block::is_game_master_block(block) && !self.can_use_game_master_blocks())
             || (gamemode == GameMode::Creative
                 && held
                     .get_data_component::<pumpkin_data::data_component_impl::ToolImpl>()
@@ -8168,6 +8173,13 @@ impl Player {
         } else {
             world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
         }
+    }
+
+    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which also
+    /// restarts the attack cooldown. Pumpkin keeps no swing state, so the swing always starts.
+    pub fn swing_and_reset_attack_strength(&self, hand: Hand, all: bool) {
+        self.swing_hand(hand, all);
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
     }
 
     /// Start using an item (e.g. drawing a bow)
@@ -10644,6 +10656,47 @@ mod tests {
             4
         );
         server.shutdown().await;
+        Ok(())
+    }
+    /// Vanilla `ServerPlayer.setGameMode` calls `stopRiding` when the player becomes a
+    /// spectator.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_player_that_becomes_a_spectator_stops_riding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::{
+            GameMode,
+            math::{vector2::Vector2, vector3::Vector3},
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Ghost")?;
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        player.get_entity().set_pos(position);
+        let boat = from_type(
+            &EntityType::OAK_BOAT,
+            position,
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(boat.clone()));
+        let rider: Arc<dyn EntityBase> = player.clone();
+        assert!(boat.get_entity().add_passenger(boat.clone(), rider));
+
+        assert!(player.set_gamemode(GameMode::Spectator));
+
+        let riding = player.get_entity().has_vehicle();
+        let carried = boat.get_entity().has_passengers();
+        server.shutdown().await;
+        assert!(!riding, "the spectator still rides the boat");
+        assert!(!carried, "the boat still carries the spectator");
         Ok(())
     }
 }

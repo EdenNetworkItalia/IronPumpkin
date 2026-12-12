@@ -4,6 +4,7 @@ use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
 use pumpkin_data::item::Item;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_macros::pumpkin_block;
 use pumpkin_world::world::BlockFlags;
 
@@ -33,6 +34,7 @@ impl BlockBehaviour for VaultBlock {
         args.world.add_block_entity(Arc::new(entity));
     }
 
+    #[expect(clippy::too_many_lines)]
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if args.item_stack.is_empty() {
             return BlockActionResult::PassToDefaultBlockAction;
@@ -81,6 +83,8 @@ impl BlockBehaviour for VaultBlock {
 
         // `resolveItemsToEject` rolls with the key stack before it consumes the key.
         let key_stack = args.item_stack.clone();
+        args.player
+            .increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
         args.item_stack
             .decrement_unless_creative(args.player.gamemode.load(), 1);
 

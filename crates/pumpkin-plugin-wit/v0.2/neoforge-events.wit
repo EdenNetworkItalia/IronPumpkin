@@ -197,10 +197,12 @@ interface neoforge-events {
         chunk-z: s32,
     }
 
-    /// NeoForge `GameRuleChangedEvent`: a game rule changed.
+    /// NeoForge `GameRuleChangedEvent`: a game rule changed. `target-world` is the world whose
+    /// rule changed; it is none for a rule of the server (the `/gamerule` command).
     record game-rule-changed-event-data {
         rule: game-rule,
         value: game-rule-value,
+        target-world: option<%world>,
     }
 
     /// NeoForge `LevelEvent.PotentialSpawns`: the natural spawner reads the mobs that may spawn at

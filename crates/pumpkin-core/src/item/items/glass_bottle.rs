@@ -208,7 +208,6 @@ impl ItemBehaviour for GlassBottleItem {
             location.to_f64(),
             &player.living_entity.entity,
         );
-        player.increment_stat(StatisticCategory::Used, i32::from(Item::GLASS_BOTTLE.id), 1);
         create_filled_result(item, player, water_bottle(), true);
         BlockActionResult::Success
     }

@@ -515,6 +515,110 @@ mod tests {
         );
     }
 
+    /// Vanilla `ChunkStatusTasks.full` builds the level chunk from the proto chunk, and the
+    /// proto chunk of a loaded full chunk (`ProtoChunk.unpackTicks`, `ImposterProtoChunk`) keeps
+    /// its saved ticks. The relight downgrade has to keep the block and fluid ticks, their
+    /// order and the post-processing marks of the chunk.
+    #[tokio::test]
+    async fn a_relit_chunk_keeps_its_saved_ticks() {
+        use crate::chunk::format::anvil::SingleChunkDataSerializer;
+        use crate::tick::{ScheduledTick, TickPriority};
+        use pumpkin_data::{Block, dimension::Dimension, fluid::Fluid};
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let (level, _dir) = overworld_level();
+        let chunk = ChunkData::empty(0, 0);
+        let count = chunk.section.count;
+        let mut light = chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
+        light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
+        drop(light);
+        let lamp = |x, delay| ScheduledTick {
+            delay,
+            priority: TickPriority::Normal,
+            position: BlockPos::new(x, 70, 4),
+            value: &Block::REDSTONE_LAMP,
+        };
+        // Same delay, so the saved order decides which runs first.
+        chunk.block_ticks.schedule_tick(&lamp(7, 2), 0);
+        chunk.block_ticks.schedule_tick(&lamp(3, 2), 1);
+        chunk.block_ticks.schedule_tick(&lamp(5, 6), 2);
+        chunk.fluid_ticks.schedule_tick(
+            &ScheduledTick {
+                delay: 3,
+                priority: TickPriority::Normal,
+                position: BlockPos::new(1, 71, 4),
+                value: &Fluid::FLOWING_WATER,
+            },
+            3,
+        );
+        chunk
+            .post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark(
+                2,
+                count,
+                crate::chunk::post_processing::PostProcessing::pack(5, 40, 6),
+            );
+
+        // Through the chunk file, as a chunk loaded from disk.
+        let saved = ChunkData::from_bytes(&chunk.to_bytes().unwrap(), Vector2::new(0, 0)).unwrap();
+        let marks_before: Vec<_> = saved
+            .post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .positions(0, 0, saved.section.min_y >> 4)
+            .collect();
+        assert!(!saved.light_populated.load(Relaxed));
+        let mut relit = process_loaded_chunk(Arc::new(saved), &level);
+        let Chunk::Proto(proto) = &relit else {
+            panic!("the chunk was not downgraded for the relight");
+        };
+        assert_eq!(proto.block_ticks.len(), 3, "the block ticks are gone");
+        assert_eq!(proto.fluid_ticks.len(), 1, "the fluid tick is gone");
+
+        relit.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(full) = relit else {
+            panic!("the chunk did not become a level chunk");
+        };
+        // Both schedulers step once per game tick: the block ticks run on steps 2 and 6, the
+        // fluid tick on step 3.
+        let mut block_runs = Vec::new();
+        let mut fluid_runs = Vec::new();
+        for step in 1..=6 {
+            let mut due = full.block_ticks.step_tick(true);
+            due.sort_unstable();
+            if !due.is_empty() {
+                block_runs.push((
+                    step,
+                    due.iter().map(|tick| tick.position.0.x).collect::<Vec<_>>(),
+                ));
+            }
+            let due = full.fluid_ticks.step_tick(true);
+            if !due.is_empty() {
+                fluid_runs.push((
+                    step,
+                    due.iter().map(|tick| tick.position.0.x).collect::<Vec<_>>(),
+                ));
+            }
+        }
+        assert_eq!(block_runs, [(2, vec![7, 3]), (6, vec![5])]);
+        assert_eq!(fluid_runs, [(3, vec![1])]);
+        let marks_after: Vec<_> = full
+            .post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .positions(0, 0, full.section.min_y >> 4)
+            .collect();
+        assert_eq!(marks_after, marks_before);
+        assert!(!marks_after.is_empty());
+    }
+
     #[test]
     fn uniform_sections_alone_do_not_decide_relighting() {
         // Without the flag the scan takes over, and the varied section is what saves the chunk.

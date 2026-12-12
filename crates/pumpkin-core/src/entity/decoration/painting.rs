@@ -5,6 +5,8 @@ use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::data_component_impl::CustomNameImpl;
+use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::painting_variant::PaintingVariant;
@@ -199,6 +201,13 @@ impl PaintingEntity {
         let world = entity.world.load();
         // `BlockAttachedEntity.hurtServer` kills first, then drops.
         entity.kill_and_emit_die(cause);
+        // `Painting.dropItem`: the sound and the drop both follow `entity_drops`.
+        if !matches!(
+            world.get_game_rule(&GameRule::EntityDrops),
+            GameRuleValue::Bool(true)
+        ) {
+            return;
+        }
         world.play_sound(
             Sound::EntityPaintingBreak,
             SoundCategory::Blocks,
@@ -212,7 +221,11 @@ impl PaintingEntity {
         });
 
         if !is_creative {
-            world.drop_stack(&entity.block_pos.load(), ItemStack::new(1, &Item::PAINTING));
+            let mut stack = ItemStack::new(1, &Item::PAINTING);
+            if let Some(name) = entity.custom_name.load().as_ref().clone() {
+                stack.set_data_component(CustomNameImpl { name });
+            }
+            world.drop_stack(&entity.block_pos.load(), stack);
         }
     }
 }
