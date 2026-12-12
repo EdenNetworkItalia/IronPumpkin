@@ -1023,3 +1023,69 @@ fn a_painting_that_a_creative_player_breaks_drops_no_item() {
         assert_eq!(items_near(&world, x) > 0, drops, "{mode:?}");
     }
 }
+
+/// `ShelfMushroomBlock.bounceOn` plays the bounce sound, and `Entity.restituteMovementAfterCollisions`
+/// calls it only when the entity bounced, before `gameEvent(BOUNCE)`: a fall slower than gravity
+/// is silent, and a bounce plays the sound first.
+#[test]
+fn a_shelf_mushroom_plays_its_bounce_sound_only_on_a_bounce_and_before_the_event() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 36_100.0;
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let manager = &support::server().plugin_manager;
+    let record = log.clone();
+    manager.register_with::<GenericGameEvent, _>(
+        Arc::new(Blocking(
+            move |event: &mut GenericGameEvent| {
+                if event.position().x == x {
+                    record.lock().unwrap().push(event.event_key().to_owned());
+                }
+            },
+            PhantomData,
+        )),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+    let record = log.clone();
+    manager.register_with::<PlayLevelSoundEventAtPosition, _>(
+        Arc::new(Blocking(
+            move |event: &mut PlayLevelSoundEventAtPosition| {
+                if event.position.x == x {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push(sound_holder_name(event.sound.as_ref().unwrap()));
+                }
+            },
+            PhantomData,
+        )),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -0.05, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SHELF_MUSHROOM, pig.as_ref());
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "a fall slower than gravity makes no sound"
+    );
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -1.0, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SHELF_MUSHROOM, pig.as_ref());
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["block.shelf_mushroom.bounce", "bounce"]
+    );
+}

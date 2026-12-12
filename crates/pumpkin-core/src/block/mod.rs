@@ -55,7 +55,12 @@ pub(crate) fn stop_vertical_movement_after_fall(entity: &dyn EntityBase) {
     entity.velocity.store(velocity);
 }
 
-pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplier: f64) {
+/// `bounce_on` is `Block.bounceOn`: it runs when the entity bounced, before the `bounce` event.
+pub(crate) fn bounce_entity_after_fall(
+    entity: &dyn EntityBase,
+    bounce_multiplier: f64,
+    bounce_on: impl FnOnce(),
+) {
     let base_entity = entity.get_entity();
     let mut velocity = base_entity.velocity.load();
 
@@ -82,6 +87,7 @@ pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplie
         };
         velocity.y = -velocity.y * bounce_multiplier * entity_factor;
         if bounced {
+            bounce_on();
             base_entity.world.load().emit_game_event_with_context(
                 GameEvent::Bounce.name(),
                 base_entity.pos.load(),
@@ -168,7 +174,7 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
         if args.block.bounce_restitution > 0.0 {
-            bounce_entity_after_fall(args.entity, f64::from(args.block.bounce_restitution));
+            bounce_entity_after_fall(args.entity, f64::from(args.block.bounce_restitution), || {});
         } else {
             stop_vertical_movement_after_fall(args.entity);
         }
