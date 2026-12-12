@@ -215,3 +215,51 @@ impl EntityArgumentType {
             .find_players(context.source.as_ref())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::PermissionLvl;
+
+    use super::{ArgumentType, EntityArgumentType, StringReader};
+
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+    /// Vanilla `EntitySelectorParser.parse` rejects `@` unless `allowSelectors`, which checks
+    /// `Permissions.COMMANDS_ENTITY_SELECTORS`; `LevelBasedPermissionSet.hasPermission` grants it
+    /// from `PermissionLevel.GAMEMASTERS`. Names and UUIDs parse at every level.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn selectors_need_permission_level_two() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (player, _peer) = java_sound_recipient(&server, &world, "SelectorTest")?;
+        let uuid = player.gameprofile.id.to_string();
+        let dispatcher = server.command_dispatcher.load();
+
+        for (level, allowed) in [(PermissionLvl::Zero, false), (PermissionLvl::Two, true)] {
+            player.permission_lvl.store(level);
+            let source = player.get_command_source(&server).with_silent();
+
+            match dispatcher.execute_input("msg @s hi", &source) {
+                Ok(_) => assert!(allowed, "level {level:?} ran a selector"),
+                Err(error) => {
+                    assert!(!allowed, "level {level:?}: {}", error.message.get_text());
+                    assert_eq!(error.message.get_text(), "Selector not allowed");
+                }
+            }
+            let result = dispatcher.execute_input("msg SelectorTest hi", &source);
+            assert!(result.is_ok(), "level {level:?}: {result:?}");
+            // `/msg` takes players only, and vanilla reads a UUID as a possible non-player.
+            let parsed = EntityArgumentType::Entities
+                .parse_with_source(&mut StringReader::new(&uuid), &source)
+                .and_then(|selector| selector.check_permissions(&source));
+            assert!(parsed.is_ok(), "level {level:?}: {parsed:?}");
+
+            let suggestions = dispatcher.suggest("msg ", &source);
+            let suggested = |text: &str| suggestions.iter().any(|s| s.suggestion == text);
+            assert_eq!(suggested("@a"), allowed, "level {level:?}");
+            assert!(suggested("SelectorTest"), "level {level:?}");
+        }
+        Ok(())
+    }
+}

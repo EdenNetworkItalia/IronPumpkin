@@ -303,12 +303,12 @@ fn resolve_permission_node(
 }
 
 fn register_permissions(registry: &PermissionRegistry) {
-    // Register our entity selector permission as well.
+    // Vanilla `LevelBasedPermissionSet.hasPermission` grants entity selectors from level 2.
     registry
         .register_permission(Permission::new(
-            "minecraft:command.selector",
+            crate::command::argument_types::entity::ENTITY_SELECTOR_PERMISSION,
             "Allows a player to use selector variables",
-            PermissionDefault::Allow,
+            PermissionDefault::Op(PermissionLvl::Two),
         ))
         .unwrap_or_else(|e| tracing::warn!("{e}"));
     // Checked with vanilla's isOp mapped to level One, see `NBT_PLACE_PERMISSION`.
