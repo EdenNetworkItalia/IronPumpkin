@@ -1210,3 +1210,38 @@ fn a_chest_vehicle_removed_with_its_screen_open_emits_container_close_where_it_s
         );
     }
 }
+
+/// `EnderDragon.tickDeath` removes the dragon and then emits `entity_die` on the tick where
+/// `dragonDeathTime` reaches 200. The event has the dragon as its cause and no earlier tick emits it.
+#[test]
+fn the_end_of_the_dragon_death_sequence_emits_entity_die() {
+    use pumpkin_core::entity::boss::ender_dragon::{
+        DEATH_TIMER_MAX, EnderDragonEntity,
+        phase::{DyingPhase, Phase},
+    };
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 36_400.0;
+    let dragon = spawn(
+        &world,
+        &EntityType::ENDER_DRAGON,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let id = dragon.get_entity().entity_id;
+    let dragon_entity = dragon
+        .cast_any()
+        .downcast_ref::<EnderDragonEntity>()
+        .unwrap();
+    let seen = watch(x);
+    DyingPhase.begin(dragon_entity);
+    *dragon_entity.dragon_death_time.lock().unwrap() = DEATH_TIMER_MAX - 2;
+
+    DyingPhase.tick(dragon_entity);
+    assert!(!dragon.get_entity().is_removed());
+    assert!(deaths(&seen).is_empty(), "the sequence is not over");
+
+    DyingPhase.tick(dragon_entity);
+    assert!(dragon.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(id)]);
+}
