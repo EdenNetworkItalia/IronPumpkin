@@ -836,6 +836,85 @@ mod depth_tests {
         }
     }
 
+    /// A root compound and `containers - 1` lists or compounds inside each other, the innermost
+    /// holding `leaf`, or nothing.
+    fn with_leaf(containers: usize, lists: bool, leaf: Option<NbtTag>) -> NbtCompound {
+        let mut inner = leaf;
+        for _ in 1..containers {
+            let child = inner.take();
+            inner = Some(if lists {
+                NbtTag::List(child.into_iter().collect())
+            } else {
+                let mut compound = NbtCompound::new();
+                if let Some(child) = child {
+                    compound.put("a", child);
+                }
+                NbtTag::Compound(compound)
+            });
+        }
+        let mut root = NbtCompound::new();
+        if let Some(child) = inner {
+            root.put("a", child);
+        }
+        root
+    }
+
+    /// Vanilla 26.3 verdicts, measured on `NbtIo.read`, `NbtIo.readAnyTag` with
+    /// `NbtAccounter.defaultQuota`, `CompoundTag.TYPE.skip` and `NbtIo.readCompressed`: a typed
+    /// array (`ByteArrayTag`, `IntArrayTag` and `LongArrayTag` push no depth), a string or nothing
+    /// in the innermost container changes no verdict.
+    #[test]
+    fn the_innermost_value_does_not_change_the_depth_verdict() {
+        let leaves = [
+            (
+                "compounds, int array",
+                false,
+                Some(NbtTag::IntArray(vec![1, 2])),
+            ),
+            ("lists, long array", true, Some(NbtTag::LongArray(vec![1]))),
+            (
+                "lists, byte array",
+                true,
+                Some(NbtTag::ByteArray(vec![1].into())),
+            ),
+            ("lists, string", true, Some(NbtTag::String("x".into()))),
+            ("compounds, empty", false, None),
+            ("lists, empty", true, None),
+        ];
+        for (shape, lists, leaf) in leaves {
+            for (containers, vanilla) in [(511, true), (512, true), (513, false)] {
+                for (reader, ok) in readers(&with_leaf(containers, lists, leaf.clone())) {
+                    assert_eq!(ok, vanilla, "{reader} on {containers} {shape}");
+                }
+            }
+        }
+    }
+
+    /// Vanilla `ListTag` writes a list with mixed element types with a wrapper compound around
+    /// each element, so a value 512 levels deep in memory writes 513, and no vanilla reader
+    /// takes it back. The server writes and reads it the same way.
+    #[test]
+    fn a_list_with_mixed_types_writes_one_level_deeper() {
+        let mut tag = NbtTag::List(vec![NbtTag::List(Vec::new()), NbtTag::Int(1)]);
+        for _ in 3..MAX_NBT_DEPTH {
+            let mut compound = NbtCompound::new();
+            compound.put("a", tag);
+            tag = NbtTag::Compound(compound);
+        }
+        let mut root = NbtCompound::new();
+        root.put("a", tag);
+        assert_eq!(
+            NbtTag::Compound(root.clone()).nesting_depth(),
+            MAX_NBT_DEPTH
+        );
+        for (reader, ok) in readers(&root) {
+            assert!(
+                !ok,
+                "{reader} reads a list with mixed types {MAX_NBT_DEPTH} levels deep"
+            );
+        }
+    }
+
     /// A Tokio worker has a 2 MiB stack. The deepest value reads, writes, clones and drops
     /// with a quarter of it free in a debug build.
     #[test]
