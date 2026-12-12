@@ -2528,6 +2528,8 @@ impl PluginManager {
     }
 
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
+        // Every blocking handler, native or Wasm, runs on this thread inside `block_on`.
+        let _suspended = crate::world::suspend_item_drop_capture();
         let dispatch = || server.runtime.block_on(dispatch);
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(dispatch);

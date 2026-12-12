@@ -36,7 +36,10 @@ mod entity_index;
 mod ironpumpkin;
 pub(crate) use entity_index::EntityIndex;
 pub(crate) use ironpumpkin::hold_back_item_drop;
-pub use ironpumpkin::{BlockCapture, BlockSnapshot, capture_item_drops};
+pub use ironpumpkin::{
+    BlockCapture, BlockSnapshot, SuspendedItemDropCapture, capture_item_drops,
+    suspend_item_drop_capture,
+};
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;

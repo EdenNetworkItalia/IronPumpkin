@@ -3130,6 +3130,47 @@ fn a_death_inside_a_player_drop_window_gets_its_own_list() {
     assert_eq!(entries(&spawned), ["spawn diamond_sword"]);
 }
 
+/// An item that a handler drops into the world while the death of a player holds its drops back
+/// (here a statistic handler) is not a drop of the death: `Entity.captureDrops` of `NeoForge` takes
+/// only the drops of the dying entity. A cancel of the event keeps the item of the handler.
+#[test]
+fn an_item_that_a_handler_drops_inside_the_drop_window_is_not_a_drop_of_the_death() {
+    let _serial = support::serial();
+    let player = support::player_with_writer("LeakOuter");
+    place(&player, 7040.0);
+    player
+        .inventory
+        .set_slot(0, ItemStack::new(1, &Item::DIAMOND));
+    let seen = log();
+    log_drops_of(player.entity_id(), "player", &seen);
+    let own_id = player.entity_id();
+    on::<LivingDropsEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == own_id {
+            event.set_cancelled(true);
+        }
+    });
+    let spawned = log_spawns(7060.5);
+    let once = AtomicBool::new(false);
+    on::<PlayerStatisticIncrementEvent, _>(move |event| {
+        if named(&event.player, "LeakOuter")
+            && event.category == StatisticCategory::Dropped
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            event.player.world().drop_stack(
+                &BlockPos::new(7060, 100, 0),
+                ItemStack::new(1, &Item::GOLD_INGOT),
+            );
+        }
+    });
+
+    player
+        .living_entity
+        .on_death(DamageType::OUT_OF_WORLD, None, None);
+
+    assert_eq!(entries(&seen), ["player diamond"]);
+    assert_eq!(entries(&spawned), ["spawn gold_ingot"]);
+}
+
 fn vanishing(item: &'static Item) -> ItemStack {
     let mut stack = ItemStack::new(1, item);
     stack.set_data_component(EnchantmentsImpl {

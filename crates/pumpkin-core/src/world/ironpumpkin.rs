@@ -427,6 +427,26 @@ pub fn capture_item_drops<R>(f: impl FnOnce() -> R) -> (R, Vec<ItemDrop>) {
     (result, drops)
 }
 
+/// Takes the item drop capture of this thread out until the guard drops, then puts it back.
+///
+/// `Entity.captureDrops` of `NeoForge` is a field of the dying entity, so an item that an event
+/// handler spawns while a death runs is never a drop of that death. Handlers run on the thread
+/// of the death, so a blocking dispatch suspends the capture around them. A death that a handler
+/// causes opens its own capture.
+#[must_use = "the capture comes back when the guard drops"]
+pub fn suspend_item_drop_capture() -> SuspendedItemDropCapture {
+    SuspendedItemDropCapture(CAPTURED_DROPS.replace(None))
+}
+
+/// The capture that [`suspend_item_drop_capture`] took out.
+pub struct SuspendedItemDropCapture(Option<Vec<ItemDrop>>);
+
+impl Drop for SuspendedItemDropCapture {
+    fn drop(&mut self) {
+        CAPTURED_DROPS.with_borrow_mut(|captured| *captured = self.0.take());
+    }
+}
+
 /// Records the drop of `stack` at `position` when this thread captures, and returns `None`. Else
 /// returns the stack, which the caller spawns.
 pub fn hold_back_item_drop(position: Vector3<f64>, stack: ItemStack) -> Option<ItemStack> {
