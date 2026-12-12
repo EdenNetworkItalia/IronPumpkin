@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entity_and;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -231,7 +232,7 @@ impl BlockBehaviour for LecternBlock {
         }
 
         let block_entity = args.world.get_block_entity(args.position)?;
-        let lectern = Arc::downcast::<LecternBlockEntity>(block_entity).ok()?;
+        let lectern = Arc::downcast::<LecternBlockEntity>(block_entity.clone()).ok()?;
         let inventory = lectern.book_inventory();
 
         let controller = Arc::new(LecternPageController {
@@ -240,10 +241,15 @@ impl BlockBehaviour for LecternBlock {
             inventory: inventory.clone(),
         });
 
-        Some(Box::new(LecternScreenFactory {
-            inventory,
-            controller,
-        }))
+        let book = inventory.clone();
+        Some(with_block_entity_and(
+            Box::new(LecternScreenFactory {
+                inventory,
+                controller,
+            }),
+            &block_entity,
+            move || !book.is_empty(),
+        ))
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {

@@ -16,6 +16,7 @@ pub mod blocks;
 pub mod entities;
 pub mod fluid;
 pub mod registry;
+pub(crate) mod screen_validity;
 pub mod viewer;
 
 use crate::block::registry::BlockActionResult;

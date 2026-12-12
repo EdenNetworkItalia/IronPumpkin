@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -103,12 +104,15 @@ impl BlockBehaviour for BlastFurnaceBlock {
         let block_entity = args.world.get_block_entity(args.position)?;
         let inventory = block_entity.clone().get_inventory()?;
         let property_delegate = block_entity.clone().to_property_delegate()?;
-        let experience_container = block_entity.to_experience_container()?;
-        Some(Box::new(BlastingFurnaceScreenFactory::new(
-            inventory,
-            property_delegate,
-            experience_container,
-        )))
+        let experience_container = block_entity.clone().to_experience_container()?;
+        Some(with_block_entities(
+            Box::new(BlastingFurnaceScreenFactory::new(
+                inventory,
+                property_delegate,
+                experience_container,
+            )),
+            &[block_entity],
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

@@ -22,6 +22,7 @@ use std::{
 
 use pumpkin_core::{
     block::blocks::redstone::sculk_sensor::SculkSensorBlock,
+    block::entities::lectern::LecternBlockEntity,
     entity::passive::copper_golem::CopperGolemEntity,
     entity::{EntityBase, r#type::from_type},
     entity::{
@@ -31,14 +32,22 @@ use pumpkin_core::{
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         inventory::inventory_open::InventoryOpenEvent,
+        player::InventoryCloseEvent,
         world::{GenericGameEvent, PlayLevelSoundEventAtPosition},
     },
     server::Server,
     world::{World, sound::sound_holder_name},
 };
 use pumpkin_data::{
-    Block, BlockStateId, damage::DamageType, entity::EntityType, item::Item, item_stack::ItemStack,
+    Block, BlockStateId,
+    block_properties::{ChestLikeProperties, ChestType, HorizontalFacing, LecternLikeProperties},
+    damage::DamageType,
+    entity::EntityType,
+    item::Item,
+    item_stack::ItemStack,
+    screen::WindowType,
 };
+use pumpkin_inventory::Inventory;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::world::BlockFlags;
@@ -1349,6 +1358,344 @@ fn a_chest_vehicle_screen_closes_on_the_next_player_tick_when_the_vehicle_is_gon
             "{name}: removed"
         );
     }
+}
+
+/// Whether `player` has a screen open, besides its own inventory.
+fn has_open_screen(player: &pumpkin_core::entity::player::Player) -> bool {
+    player
+        .current_screen_handler
+        .lock()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .window_type()
+        .is_some()
+}
+
+/// Opens the screen of the block at `pos` for `player`, as a right click does.
+fn open_block_screen(
+    world: &Arc<World>,
+    player: &Arc<pumpkin_core::entity::player::Player>,
+    block: &Block,
+    pos: BlockPos,
+) -> bool {
+    let server = support::server();
+    // A chest, a shulker box and an ender chest do not open under a solid block.
+    world.set_block_state(
+        &pos.up(),
+        Block::AIR.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
+    server
+        .block_registry
+        .get_screen_handler_factory(block, player, &pos, server, world)
+        .is_some_and(|factory| {
+            player
+                .open_handled_screen(factory.as_ref(), Some(pos))
+                .is_some()
+        })
+}
+
+/// Counts the `InventoryCloseEvent` of the player named `name`.
+fn count_inventory_closes(name: &'static str) -> Arc<AtomicUsize> {
+    let closes = Arc::new(AtomicUsize::new(0));
+    let count = closes.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<InventoryCloseEvent, _>(
+            Arc::new(Blocking(
+                move |event: &mut InventoryCloseEvent| {
+                    if event.player.gameprofile.name == name {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+    closes
+}
+
+/// The server closes the screen of a block container that is gone, replaced or out of reach on
+/// the next player tick (`ServerPlayer.doTick` -> `AbstractContainerMenu.stillValid` ->
+/// `Container.stillValidBlockEntity`: the block entity at the position is the same object, and the
+/// player is within the block interaction range plus 4 blocks). The close fires one
+/// `InventoryCloseEvent`. A container that is still there emits `container_close` on its next
+/// tick, as for a close by the client; a removed block entity emits none
+/// (`ChestBlockEntity.stopOpen` and its siblings check `remove`).
+#[test]
+fn a_block_container_screen_closes_on_the_next_player_tick_when_the_block_is_gone_or_far() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("BlockScreenTicker");
+    let player_id = player.living_entity.entity.entity_id;
+    let closes = count_inventory_closes("BlockScreenTicker");
+
+    for (index, block) in [
+        &Block::CHEST,
+        &Block::BARREL,
+        &Block::SHULKER_BOX,
+        &Block::ENDER_CHEST,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = 37_000 + 10 * index as i32;
+        let pos = BlockPos::new(x, 100, 0);
+        let name = block.name;
+        let player_at = |z: f64| {
+            player
+                .living_entity
+                .entity
+                .set_pos(Vector3::new(f64::from(x) + 0.5, 100.0, z));
+        };
+        place(&world, pos, block);
+        let seen = watch(f64::from(x) + 0.5);
+        let closed_before = closes.load(Ordering::Relaxed);
+
+        // In reach: the tick keeps the screen.
+        player_at(2.5);
+        assert!(open_block_screen(&world, &player, block, pos), "{name}");
+        player.tick(support::server());
+        assert!(has_open_screen(&player), "{name}: in reach");
+        assert_eq!(closes.load(Ordering::Relaxed), closed_before, "{name}");
+        // The container sees the open on its tick, so the close shows on a later one.
+        world.get_block_entity(&pos).unwrap().tick(&world);
+        taken(&seen);
+
+        // Out of reach: the tick closes it and the container emits the close.
+        player_at(30.0);
+        player.tick(support::server());
+        assert!(!has_open_screen(&player), "{name}: far");
+        assert_eq!(closes.load(Ordering::Relaxed), closed_before + 1, "{name}");
+        world.get_block_entity(&pos).unwrap().tick(&world);
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}: far"
+        );
+
+        // Broken: the same, and the removed block entity emits no close.
+        player_at(2.5);
+        assert!(open_block_screen(&world, &player, block, pos), "{name}");
+        player.tick(support::server());
+        assert!(has_open_screen(&player), "{name}: back in reach");
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        player.tick(support::server());
+        assert!(!has_open_screen(&player), "{name}: broken");
+        assert_eq!(closes.load(Ordering::Relaxed), closed_before + 2, "{name}");
+        assert!(taken(&seen).is_empty(), "{name}: broken");
+
+        // Replaced by a new block of the same kind: not the same block entity.
+        place(&world, pos, block);
+        assert!(open_block_screen(&world, &player, block, pos), "{name}");
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        place(&world, pos, block);
+        player.tick(support::server());
+        assert!(!has_open_screen(&player), "{name}: replaced");
+        assert_eq!(closes.load(Ordering::Relaxed), closed_before + 3, "{name}");
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+    }
+}
+
+/// The screen of a double chest closes when either half is gone
+/// (`CompoundContainer.stillValid`: both containers must be valid).
+#[test]
+fn a_double_chest_screen_closes_on_the_next_player_tick_when_one_half_is_broken() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("DoubleChestTicker");
+    let closes = count_inventory_closes("DoubleChestTicker");
+    let left = BlockPos::new(37_100, 100, 0);
+    let right = BlockPos::new(37_101, 100, 0);
+    let chest = |chest_type| {
+        let mut props = ChestLikeProperties::default(&Block::CHEST);
+        props.facing = HorizontalFacing::North;
+        props.r#type = chest_type;
+        props.to_state_id(&Block::CHEST)
+    };
+    place(&world, left, &Block::STONE);
+    world.set_block_state(&left, chest(ChestType::Left), BlockFlags::NOTIFY_ALL);
+    world.set_block_state(&right, chest(ChestType::Right), BlockFlags::NOTIFY_ALL);
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(37_101.0, 100.0, 2.5));
+
+    for (broken, kept) in [(right, left), (left, right)] {
+        assert!(open_block_screen(&world, &player, &Block::CHEST, kept));
+        assert_eq!(
+            player
+                .current_screen_handler
+                .lock()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .window_type(),
+            Some(WindowType::Generic9x6),
+            "a double chest"
+        );
+        player.tick(support::server());
+        assert!(has_open_screen(&player), "both halves in place");
+
+        let closed_before = closes.load(Ordering::Relaxed);
+        world.set_block_state(&broken, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        player.tick(support::server());
+        assert!(!has_open_screen(&player), "{broken} broken");
+        assert_eq!(closes.load(Ordering::Relaxed), closed_before + 1);
+
+        // The other half is a single chest now: rebuild the pair for the next round.
+        world.set_block_state(&kept, chest(ChestType::Left), BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&broken, chest(ChestType::Right), BlockFlags::NOTIFY_ALL);
+    }
+}
+
+/// The beacon is not in the list: its block entity has no inventory for the factory, so no beacon
+/// screen opens at all.
+///
+/// The other block screens close under the rule of their menu: the block entity of a container
+/// (`BaseContainerBlockEntity.stillValid`) or the block at the position
+/// (`AbstractContainerMenu.stillValid(ContainerLevelAccess, Player, Block)`, `ItemCombinerMenu`
+/// for the anvil and the smithing table), within the block interaction range plus 4 blocks.
+#[test]
+fn the_other_block_screens_close_on_the_next_player_tick_when_the_block_is_gone_or_far() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("OtherScreenTicker");
+    let closes = count_inventory_closes("OtherScreenTicker");
+
+    for (index, block) in [
+        &Block::CRAFTING_TABLE,
+        &Block::ANVIL,
+        &Block::CHIPPED_ANVIL,
+        &Block::DAMAGED_ANVIL,
+        &Block::ENCHANTING_TABLE,
+        &Block::GRINDSTONE,
+        &Block::LOOM,
+        &Block::CARTOGRAPHY_TABLE,
+        &Block::SMITHING_TABLE,
+        &Block::STONECUTTER,
+        &Block::FURNACE,
+        &Block::SMOKER,
+        &Block::BLAST_FURNACE,
+        &Block::BREWING_STAND,
+        &Block::HOPPER,
+        &Block::DISPENSER,
+        &Block::DROPPER,
+        &Block::CRAFTER,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = 37_200 + 4 * index as i32;
+        let pos = BlockPos::new(x, 100, 0);
+        let name = block.name;
+        let player_at = |z: f64| {
+            player
+                .living_entity
+                .entity
+                .set_pos(Vector3::new(f64::from(x) + 0.5, 100.0, z));
+        };
+        place(&world, pos, block);
+        let closed_before = closes.load(Ordering::Relaxed);
+
+        player_at(2.5);
+        assert!(open_block_screen(&world, &player, block, pos), "{name}");
+        player.tick(support::server());
+        assert!(has_open_screen(&player), "{name}: in reach");
+
+        player_at(30.0);
+        player.tick(support::server());
+        assert!(!has_open_screen(&player), "{name}: far");
+
+        player_at(2.5);
+        assert!(open_block_screen(&world, &player, block, pos), "{name}");
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        player.tick(support::server());
+        assert!(!has_open_screen(&player), "{name}: broken");
+        assert_eq!(closes.load(Ordering::Relaxed), closed_before + 2, "{name}");
+    }
+}
+
+/// The items of a crafting screen go back to the player when the server closes it
+/// (`AbstractContainerMenu.removed` -> `clearContainer`).
+#[test]
+fn a_crafting_table_screen_that_the_server_closes_returns_its_items() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("CraftingTableTicker");
+    let pos = BlockPos::new(37_400, 100, 0);
+    place(&world, pos, &Block::CRAFTING_TABLE);
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(37_400.5, 100.0, 2.5));
+    let count_diamonds = || {
+        (0..player.inventory().size())
+            .map(|slot| player.inventory().get_stack(slot))
+            .filter(|stack| stack.item.id == Item::DIAMOND.id)
+            .map(|stack| u32::from(stack.item_count))
+            .sum::<u32>()
+    };
+    let before = count_diamonds();
+
+    assert!(open_block_screen(
+        &world,
+        &player,
+        &Block::CRAFTING_TABLE,
+        pos
+    ));
+    let handler = player.current_screen_handler.lock().unwrap().clone();
+    // Slot 0 is the result, slots 1 to 9 are the grid.
+    let grid_slot = handler.lock().unwrap().get_behaviour().slots[1].clone();
+    grid_slot.set_stack(ItemStack::new(3, &Item::DIAMOND));
+    assert_eq!(count_diamonds(), before);
+    world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+    player.tick(support::server());
+
+    assert!(!has_open_screen(&player));
+    assert_eq!(count_diamonds(), before + 3);
+}
+
+/// A lectern without its book has no valid screen (`LecternBlockEntity.stillValid`: the block
+/// entity and `hasBook`).
+#[test]
+fn a_lectern_screen_closes_on_the_next_player_tick_when_the_book_is_gone() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("LecternTicker");
+    let pos = BlockPos::new(37_500, 100, 0);
+    place(&world, pos, &Block::STONE);
+    let mut props = LecternLikeProperties::default(&Block::LECTERN);
+    props.has_book = true;
+    world.set_block_state(
+        &pos,
+        props.to_state_id(&Block::LECTERN),
+        BlockFlags::NOTIFY_ALL,
+    );
+    let lectern = Arc::downcast::<LecternBlockEntity>(world.get_block_entity(&pos).unwrap())
+        .ok()
+        .unwrap();
+    lectern
+        .clone()
+        .book_inventory()
+        .set_stack(0, ItemStack::new(1, &Item::WRITABLE_BOOK));
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(37_500.5, 100.0, 2.5));
+
+    assert!(open_block_screen(&world, &player, &Block::LECTERN, pos));
+    player.tick(support::server());
+    assert!(has_open_screen(&player), "with the book");
+
+    lectern
+        .book_inventory()
+        .set_stack(0, ItemStack::EMPTY.clone());
+    player.tick(support::server());
+    assert!(!has_open_screen(&player), "without the book");
 }
 
 /// `EnderDragon.tickDeath` removes the dragon and then emits `entity_die` on the tick where

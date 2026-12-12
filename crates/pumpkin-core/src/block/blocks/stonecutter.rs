@@ -1,7 +1,9 @@
 use crate::block::registry::BlockActionResult;
+use crate::block::screen_validity::with_block;
 use crate::block::{
     BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs, PathComputationType,
 };
+use pumpkin_data::Block;
 
 use pumpkin_data::block_properties::WallTorchLikeProperties;
 use pumpkin_data::{BlockState, BlockStateId, translation};
@@ -53,9 +55,13 @@ impl BlockBehaviour for StonecutterBlock {
 
     fn get_screen_handler_factory(
         &self,
-        _args: GetScreenHandlerFactoryArgs<'_>,
+        args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        Some(Box::new(StonecutterScreenFactory))
+        Some(with_block(
+            Box::new(StonecutterScreenFactory),
+            *args.position,
+            |block| block.id == Block::STONECUTTER.id,
+        ))
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {

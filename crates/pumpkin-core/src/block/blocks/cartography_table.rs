@@ -1,5 +1,7 @@
 use crate::block::registry::BlockActionResult;
+use crate::block::screen_validity::with_block;
 use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs};
+use pumpkin_data::Block;
 
 use pumpkin_data::translation;
 use pumpkin_inventory::cartography_table_screen_handler::CartographyTableScreenHandler;
@@ -38,9 +40,13 @@ impl BlockBehaviour for CartographyTableBlock {
 
     fn get_screen_handler_factory(
         &self,
-        _args: GetScreenHandlerFactoryArgs<'_>,
+        args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        Some(Box::new(CartographyTableScreenFactory))
+        Some(with_block(
+            Box::new(CartographyTableScreenFactory),
+            *args.position,
+            |block| block.id == Block::CARTOGRAPHY_TABLE.id,
+        ))
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -104,8 +105,11 @@ impl BlockBehaviour for ShulkerBoxBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let inventory = block_entity.get_inventory()?;
-        Some(Box::new(ShulkerBoxScreenFactory(inventory)))
+        let inventory = block_entity.clone().get_inventory()?;
+        Some(with_block_entities(
+            Box::new(ShulkerBoxScreenFactory(inventory)),
+            &[block_entity],
+        ))
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
