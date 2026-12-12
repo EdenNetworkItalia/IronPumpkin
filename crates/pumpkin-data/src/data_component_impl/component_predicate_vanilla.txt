@@ -1,0 +1,91 @@
+minecraft:damage	{}	OK {}
+minecraft:damage	{durability:5}	OK {durability:5}
+minecraft:damage	{durability:{min:1,max:1}}	OK {durability:1}
+minecraft:damage	{durability:{min:3b,max:4L},extra:"x"}	OK {durability:{max:4,min:3}}
+minecraft:damage	{durability:1.7d}	OK {durability:1}
+minecraft:damage	{durability:{min:5,max:1}}	ERROR
+minecraft:damage	{durability:"1"}	ERROR
+minecraft:damage	{durability:{}}	OK {}
+minecraft:damage	{durability:{min:"x"}}	ERROR
+minecraft:damage	[I;1]	ERROR
+minecraft:damage	[]	ERROR
+minecraft:firework_explosion	{has_twinkle:1}	OK {has_twinkle:1b}
+minecraft:firework_explosion	{has_twinkle:5b}	OK {has_twinkle:1b}
+minecraft:firework_explosion	{has_twinkle:0.5d}	OK {has_twinkle:1b}
+minecraft:firework_explosion	{has_twinkle:"true"}	ERROR
+minecraft:firework_explosion	{shape:"star"}	OK {shape:"star"}
+minecraft:firework_explosion	{shape:"STAR"}	ERROR
+minecraft:firework_explosion	{shape:1}	ERROR
+minecraft:enchantments	[]	OK []
+minecraft:enchantments	[I;]	OK []
+minecraft:enchantments	[I;1]	ERROR
+minecraft:enchantments	{}	ERROR
+minecraft:enchantments	[{}]	OK [{}]
+minecraft:enchantments	[{enchantments:"sharpness"}]	OK [{enchantments:"minecraft:sharpness"}]
+minecraft:enchantments	[{enchantments:["sharpness"]}]	OK [{enchantments:"minecraft:sharpness"}]
+minecraft:enchantments	[{enchantments:["sharpness","minecraft:smite"],levels:{min:1}}]	OK [{enchantments:["minecraft:sharpness","minecraft:smite"],levels:{min:1}}]
+minecraft:enchantments	[{enchantments:[]}]	OK [{enchantments:[]}]
+minecraft:enchantments	[{enchantments:"Minecraft:Sharpness"}]	ERROR
+minecraft:enchantments	[{enchantments:["#minecraft:x"]}]	ERROR
+minecraft:enchantments	[{enchantments:"#minecraft:non_treasure"}]	OK [{enchantments:"#minecraft:non_treasure"}]
+minecraft:enchantments	[{levels:0}]	OK [{levels:0}]
+minecraft:potion_contents	{potions:"swiftness"}	OK {potions:"minecraft:swiftness"}
+minecraft:potion_contents	{potions:"minecraft:nope"}	ERROR
+minecraft:potion_contents	{effects:{contains:[{"minecraft:speed":{}}]}}	OK {effects:{contains:[{"minecraft:speed":{}}]}}
+minecraft:potion_contents	{effects:{contains:[{"speed":{amplifier:1,ambient:1b}}]}}	OK {effects:{contains:[{"minecraft:speed":{ambient:1b,amplifier:1}}]}}
+minecraft:potion_contents	{effects:{contains:[{"nope":{}}]}}	ERROR
+minecraft:potion_contents	{effects:{count:[{test:{},count:1}]}}	OK {effects:{count:[{count:1,test:{}}]}}
+minecraft:potion_contents	{effects:{count:[{test:{}}]}}	ERROR
+minecraft:potion_contents	{effects:{size:{min:1}}}	OK {effects:{size:{min:1}}}
+minecraft:custom_data	{a:1}	OK "{a:1}"
+minecraft:custom_data	"{a:1}"	OK "{a:1}"
+minecraft:custom_data	"{a:0x10}"	OK "{a:16}"
+minecraft:custom_data	"[1]"	ERROR
+minecraft:custom_data	1	ERROR
+minecraft:custom_data	"{a:"	ERROR
+minecraft:container	{}	OK {}
+minecraft:container	{items:{contains:[{items:"stone",count:{min:1}}]}}	OK {items:{contains:[{count:{min:1},items:"minecraft:stone"}]}}
+minecraft:container	{items:{contains:[{items:"minecraft:nope"}]}}	ERROR
+minecraft:container	{items:{contains:[{components:{"minecraft:damage":3}}]}}	OK {items:{contains:[{components:{"minecraft:damage":3}}]}}
+minecraft:container	{items:{contains:[{components:{"minecraft:damage":"x"}}]}}	ERROR
+minecraft:container	{items:{contains:[{components:{"minecraft:creative_slot_lock":{}}}]}}	ERROR
+minecraft:container	{items:{contains:[{predicates:{"minecraft:damage":{durability:1}}}]}}	OK {items:{contains:[{predicates:{"minecraft:damage":{durability:1}}}]}}
+minecraft:container	{items:{contains:[{predicates:{"minecraft:food":{}}}]}}	OK {items:{contains:[{predicates:{"minecraft:food":{}}}]}}
+minecraft:container	{items:{contains:[{predicates:{"minecraft:food":1}}]}}	ERROR
+minecraft:container	{items:{contains:[{predicates:{"minecraft:nope":{}}}]}}	ERROR
+minecraft:container	{items:{contains:[{components:{}}]}}	OK {items:{contains:[{}]}}
+minecraft:bundle_contents	{items:{size:2}}	OK {items:{size:2}}
+minecraft:fireworks	{explosions:{contains:[{shape:"burst"}]},flight_duration:2}	OK {explosions:{contains:[{shape:"burst"}]},flight_duration:2}
+minecraft:writable_book_content	{pages:{contains:["a","b"]}}	OK {pages:{contains:["a","b"]}}
+minecraft:writable_book_content	{pages:{contains:[1]}}	ERROR
+minecraft:written_book_content	{pages:{contains:["a",{text:"b"},{text:"c",color:"red"}]},author:"x",title:"t",generation:1,resolved:1b}	OK {author:"x",generation:1,pages:{contains:["a","b",{color:"red",text:"c"}]},resolved:1b,title:"t"}
+minecraft:written_book_content	{pages:{contains:[{bogus:1}]}}	ERROR
+minecraft:written_book_content	{author:1}	ERROR
+minecraft:attribute_modifiers	{modifiers:{contains:[{attribute:"armor",id:"x:y",amount:{min:1},operation:"add_value",slot:"mainhand"}]}}	OK {modifiers:{contains:[{amount:{min:1.0d},attribute:"minecraft:armor",id:"x:y",operation:"add_value",slot:"mainhand"}]}}
+minecraft:attribute_modifiers	{modifiers:{contains:[{id:"X:Y"}]}}	ERROR
+minecraft:attribute_modifiers	{modifiers:{contains:[{operation:"nope"}]}}	ERROR
+minecraft:attribute_modifiers	{modifiers:{contains:[{slot:"nope"}]}}	ERROR
+minecraft:attribute_modifiers	{modifiers:{contains:[{amount:1}]}}	OK {modifiers:{contains:[{amount:1.0d}]}}
+minecraft:attribute_modifiers	{modifiers:{contains:[{amount:{min:2.5d,max:1}}]}}	ERROR
+minecraft:attribute_modifiers	{modifiers:{contains:[{attribute:"generic.armor"}]}}	ERROR
+minecraft:trim	{material:["iron","gold"],pattern:"coast"}	OK {material:["minecraft:iron","minecraft:gold"],pattern:"minecraft:coast"}
+minecraft:trim	{material:"nope"}	ERROR
+minecraft:jukebox_playable	{song:"13"}	OK {song:"minecraft:13"}
+minecraft:jukebox_playable	{song:"nope"}	ERROR
+minecraft:villager/variant	"plains"	OK "minecraft:plains"
+minecraft:villager/variant	["plains","desert"]	OK ["minecraft:plains","minecraft:desert"]
+minecraft:villager/variant	{}	ERROR
+minecraft:villager/variant	"nope"	ERROR
+minecraft:stored_enchantments	[{enchantments:"minecraft:mending",levels:{min:1,max:1}}]	OK [{enchantments:"minecraft:mending",levels:1}]
+minecraft:bundle_contents	{items:{count:[{test:{items:"#minecraft:logs"},count:{max:2}}]}}	OK {items:{count:[{count:{max:2},test:{items:"#minecraft:logs"}}]}}
+minecraft:bundle_contents	{items:"x"}	ERROR
+minecraft:fireworks	{flight_duration:{min:3,max:1}}	ERROR
+minecraft:fireworks	{explosions:{contains:[{shape:"nope"}]}}	ERROR
+minecraft:jukebox_playable	{song:["13","cat"]}	OK {song:["minecraft:13","minecraft:cat"]}
+minecraft:potion_contents	{potions:"#minecraft:tradeable"}	OK {potions:"#minecraft:tradeable"}
+minecraft:potion_contents	{potions:[]}	OK {potions:[]}
+minecraft:enchantments	[{enchantments:":sharpness"}]	OK [{enchantments:"minecraft:sharpness"}]
+minecraft:enchantments	[{enchantments:"..:x"}]	ERROR
+minecraft:written_book_content	{pages:{contains:[["a","b"]]}}	OK {pages:{contains:[{extra:["b"],text:"a"}]}}
+minecraft:attribute_modifiers	{modifiers:{contains:[{amount:{min:1.5f}}]}}	OK {modifiers:{contains:[{amount:{min:1.5d}}]}}
+minecraft:damage	{damage:{min:2147483648L}}	OK {damage:{min:-2147483648}}

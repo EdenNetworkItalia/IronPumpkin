@@ -474,6 +474,14 @@ mod tests {
         bytes
     }
 
+    /// Bytes of one predicate with one partial predicate: the side of the type, its id and
+    /// its value.
+    fn partial_bytes(predicate_type: bool, id: i32, value: NbtTag) -> Vec<u8> {
+        let mut bytes = predicate_bytes(&[0, 1, i32::from(predicate_type), id]);
+        bytes.write_nbt(value).unwrap();
+        bytes
+    }
+
     const END_TAG: [u8; 2] = [0x0a, 0];
 
     /// The saved form of a vanilla predicate is the vanilla saved form as a list, and the hash
@@ -509,7 +517,8 @@ mod tests {
     }
 
     /// A predicate with every field survives a write and a read: the same saved form, the same
-    /// hash as vanilla.
+    /// hash as vanilla. The saved form of `any_value` does not load, in vanilla too: its key
+    /// `enchantments` reads back as the predicate type, whose value is a list.
     #[test]
     fn every_field_survives_a_write_and_a_read() {
         for vanilla in VANILLA.iter().filter(|v| v.name != "any_value") {
@@ -520,6 +529,8 @@ mod tests {
                 assert_eq!(decoded.get_hash(), vanilla.hash, "{}", vanilla.name);
             }
         }
+        let any = VANILLA.iter().find(|v| v.name == "any_value").unwrap();
+        assert!(CanPlaceOnImpl::read_data(&saved(any)).is_none());
     }
 
     /// `DataComponentPredicate.Type.STREAM_CODEC` keeps the side of an "any value" check: it is
@@ -539,6 +550,56 @@ mod tests {
         let again = read(&written).unwrap();
         assert_eq!(again.get_hash(), ANY_15_HASH);
         assert_eq!(write_component(again.as_ref(), ContentIds::Display), written);
+    }
+
+    /// `DataComponentPredicate.SINGLE_STREAM_CODEC` decodes each value with the codec of its
+    /// type, so a value that the codec rejects is a decode error. Each rejected value fails in
+    /// the vanilla decoder; each accepted one is written back as the codec writes it.
+    #[test]
+    fn a_partial_predicate_value_is_checked_by_its_codec() {
+        let damage = 0;
+        let enchantments = 1;
+        let text = |value: &str| parse_snbt(value).unwrap();
+        for (id, value) in [
+            (damage, text(r#""x""#)),
+            (damage, text(r#"{damage:"x"}"#)),
+            (damage, text("{durability:{min:5,max:1}}")),
+            (enchantments, text("{}")),
+            (enchantments, text(r#"[{enchantments:"minecraft:nope"}]"#)),
+            (4, text("1")),
+            (14, text(r#""nope""#)),
+        ] {
+            assert!(read(&partial_bytes(true, id, value.clone())).is_err(), "{value:?}");
+        }
+        let decoded =
+            read(&partial_bytes(true, damage, text("{durability:{min:1,max:1}}"))).unwrap();
+        assert_eq!(
+            decoded.write_data(),
+            as_list(text(r#"{predicates:{"minecraft:damage":{durability:1}}}"#))
+        );
+        // An "any value" check takes any map, and no other tag.
+        let food = i32::from(DataComponent::Food.to_id());
+        assert!(read(&partial_bytes(false, food, text("{a:1}"))).is_ok());
+        assert!(read(&partial_bytes(false, food, NbtTag::Int(1))).is_err());
+    }
+
+    /// A saved form whose partial predicate the codec of its type rejects does not load: the
+    /// load of the item drops the component and logs why.
+    #[test]
+    fn a_saved_partial_predicate_value_is_checked_by_its_codec() {
+        for saved in [
+            r#"{predicates:{"minecraft:damage":"x"}}"#,
+            r#"{predicates:{"minecraft:damage":{damage:"x"}}}"#,
+            r#"{predicates:{"minecraft:enchantments":{}}}"#,
+            r#"{predicates:{"minecraft:custom_data":"{a:"}}"#,
+            r#"{predicates:{"minecraft:nope":{}}}"#,
+            r#"{predicates:{"minecraft:food":1}}"#,
+        ] {
+            assert!(
+                CanPlaceOnImpl::read_data(&parse_snbt(saved).unwrap()).is_none(),
+                "{saved}"
+            );
+        }
     }
 
     /// The `nbt` field is a compound in memory. A compound that vanilla holds always writes,

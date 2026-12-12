@@ -1397,6 +1397,12 @@ impl TextComponent {
         Self::deserialize(nbt_de::TagDeserializer(tag)).unwrap_or_else(|_| Self::empty())
     }
 
+    /// Parses a text component from its NBT representation, or `None` when the tag is not one.
+    #[must_use]
+    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
+    }
+
     /// Creates a new text component with plain text content.
     ///
     /// # Arguments

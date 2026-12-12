@@ -5,6 +5,7 @@
 //! - a partial predicate keeps its side of `DataComponentPredicate.Type`: a predicate type, or
 //!   an "any value" check of a component type, which the saved form cannot tell apart when a
 //!   component and a predicate type share a name;
+//! - a partial predicate value is checked by the codec of its type when it is made.
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
@@ -12,7 +13,8 @@ use pumpkin_nbt::tag::NbtTag;
 
 use crate::Block;
 use crate::data_component_impl::component_predicate::{
-    DATA_COMPONENT_PREDICATE_TYPES, PredicateKey, exact_map, predicate_key,
+    DATA_COMPONENT_PREDICATE_TYPES, PredicateKey, decode_any_value, decode_partial, exact_map,
+    predicate_key,
 };
 use crate::data_component_impl::{IDSet, hash_ops};
 use crate::tag::Taggable;
@@ -47,7 +49,8 @@ pub enum ValueMatcher {
     },
 }
 
-/// One entry of `DataComponentMatchers.partial`.
+/// One entry of `DataComponentMatchers.partial`. The value is the one that the codec of the
+/// predicate type wrote back, so it is valid for every client.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialPredicate {
     key: PredicateKey,
@@ -55,11 +58,13 @@ pub struct PartialPredicate {
 }
 
 impl PartialPredicate {
+    /// An entry with the value checked and written back by the codec of its type.
     pub fn new(key: PredicateKey, value: &NbtTag) -> Result<Self, String> {
-        Ok(Self {
-            key,
-            value: value.clone(),
-        })
+        let value = match &key {
+            PredicateKey::Type(id) => decode_partial(*id, value)?,
+            PredicateKey::AnyValue(_) => decode_any_value(value)?,
+        };
+        Ok(Self { key, value })
     }
 
     #[must_use]
