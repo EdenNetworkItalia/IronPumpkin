@@ -345,3 +345,68 @@ fn the_blender_marks_the_border_of_the_old_generation() {
         ]
     );
 }
+
+/// Places the igloo top with the template piece of vanilla `IglooPieces`.
+fn igloo_top(chunk: &mut ProtoChunk) {
+    use crate::generation::structure::{
+        structures::{StructurePieceBase, igloo::IglooPiece},
+        template::get_template,
+    };
+    use pumpkin_util::math::block_box::BlockBox;
+
+    chunk.prime_heightmaps();
+    chunk.snapshot_wg_heightmaps();
+    let template = get_template("igloo/top").expect("the igloo template");
+    let mut piece = IglooPiece::new(
+        template,
+        "igloo/top".to_string(),
+        Vector3::new(0, 90, 0),
+        pumpkin_data::Rotation::None,
+        0,
+    );
+    let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0));
+    piece.place(
+        chunk,
+        &TestPortal,
+        &mut random,
+        0,
+        &BlockBox::new(0, -64, 0, 15, 319, 15),
+    );
+}
+
+/// Vanilla `TemplateStructurePiece.postProcess` places with `knownShape` false, so
+/// `StructureTemplate.placeInWorld` updates the shape of every placed block and of the outside
+/// neighbours of its faces. Here they are marked for the full chunk, as the template feature
+/// does.
+#[test]
+fn a_template_structure_piece_marks_its_blocks_and_outside_neighbours() {
+    let stone = Block::STONE.default_state;
+    let mut chunk = chunk_with(|y| {
+        if y <= 63 {
+            stone
+        } else {
+            Block::AIR.default_state
+        }
+    });
+    igloo_top(&mut chunk);
+    let snow = positions_of(&chunk, &Block::SNOW_BLOCK);
+    assert!(!snow.is_empty(), "the igloo was not placed");
+    let marks = marked(&chunk);
+    // A neighbour of a placed block is placed too, or outside the placed volume: both marked.
+    for pos in &snow {
+        for (dx, dy, dz) in [
+            (0, 0, 0),
+            (1, 0, 0),
+            (-1, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (0, 0, 1),
+            (0, 0, -1),
+        ] {
+            let neighbour = Vector3::new(pos.x + dx, pos.y + dy, pos.z + dz);
+            if (0..16).contains(&neighbour.x) && (0..16).contains(&neighbour.z) {
+                assert!(marks.contains(&neighbour), "{neighbour:?} is not marked");
+            }
+        }
+    }
+}

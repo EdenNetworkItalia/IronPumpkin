@@ -639,4 +639,85 @@ mod tests {
         assert_eq!(flowing[1], 0, "a fluid flowed without a mark");
         Ok(())
     }
+
+    #[tokio::test]
+    async fn an_igloo_connects_the_fences_beside_its_walls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `TemplateStructurePiece` places with `knownShape` false, so
+        // `StructureTemplate.placeInWorld` runs `updateShapeAtEdge`: a fence of the terrain next
+        // to a snow wall of the igloo connects to it (`FenceBlock.connectsTo`).
+        use pumpkin_util::{
+            math::{block_box::BlockBox, vector3::Vector3},
+            random::{RandomGenerator, xoroshiro128::Xoroshiro},
+        };
+        use pumpkin_world::{
+            ProtoChunk,
+            generation::structure::{
+                structures::{StructurePieceBase, igloo::IglooPiece},
+                template::get_template,
+            },
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let template = get_template("igloo/top").ok_or("no igloo template")?;
+        let fence_x = template.size.x;
+        let mut proto = ProtoChunk::new(0, 0, &world.level.world_gen.load());
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in -64..=63 {
+                    proto.set_block_state(x, y, z, Block::STONE.default_state);
+                }
+                if x == fence_x {
+                    for y in 64..=66 {
+                        proto.set_block_state(x, y, z, Block::OAK_FENCE.default_state);
+                    }
+                }
+            }
+        }
+        proto.prime_heightmaps();
+        proto.snapshot_wg_heightmaps();
+        let mut piece = IglooPiece::new(
+            template,
+            "igloo/top".to_string(),
+            Vector3::new(0, 90, 0),
+            pumpkin_data::Rotation::None,
+            0,
+        );
+        let portal = crate::world::WorldPortal(world.clone());
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0));
+        piece.place(
+            &mut proto,
+            &portal,
+            &mut random,
+            0,
+            &BlockBox::new(0, -64, 0, 15, 319, 15),
+        );
+        run_marks_of(&world, Vector2::new(0, 0), full_chunk(proto)?);
+
+        let mut snow_walls = 0;
+        let mut wrong = Vec::new();
+        for y in 64..=66 {
+            for z in 0..16 {
+                let fence = world.get_block_state_id(&BlockPos::new(fence_x, y, z));
+                let west = world.get_block(&BlockPos::new(fence_x - 1, y, z));
+                let connected = OakFenceLikeProperties::from_state_id(fence).west;
+                if west.id == Block::SNOW_BLOCK.id {
+                    snow_walls += 1;
+                    if !connected {
+                        wrong.push((y, z));
+                    }
+                } else if west.id == Block::AIR.id && connected {
+                    wrong.push((y, z));
+                }
+            }
+        }
+        world.level.shutdown().await;
+        assert!(snow_walls > 0, "no snow wall next to the fences");
+        assert!(
+            wrong.is_empty(),
+            "fences with the wrong west side: {wrong:?}"
+        );
+        Ok(())
+    }
 }

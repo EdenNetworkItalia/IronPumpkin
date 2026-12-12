@@ -174,6 +174,7 @@ impl NetherFossilPiece {
             &mut context_rng,
         );
 
+        let mut placed = Vec::new();
         for block in &self.template.blocks {
             let palette_entry = &self.template.palette[block.state as usize];
 
@@ -218,7 +219,10 @@ impl NetherFossilPiece {
                 &world_pos,
                 final_state,
             );
+            placed.push(world_pos);
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
     }
 
     fn place_dried_ghast(

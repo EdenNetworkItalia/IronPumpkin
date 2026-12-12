@@ -193,6 +193,7 @@ impl IglooPiece {
             &mut context_rng,
         );
 
+        let mut placed = Vec::new();
         for block in &self.template.blocks {
             let palette_entry = &self.template.palette[block.state as usize];
 
@@ -262,6 +263,7 @@ impl IglooPiece {
                 &world_pos,
                 final_state,
             );
+            placed.push(world_pos);
 
             let final_block = Block::from_id(final_state.id.to_block_id());
             let block_entity_id =
@@ -300,6 +302,8 @@ impl IglooPiece {
                 chunk.add_block_entity(placed_nbt);
             }
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
 
         crate::generation::structure::template::place_template_entities(
             chunk,
