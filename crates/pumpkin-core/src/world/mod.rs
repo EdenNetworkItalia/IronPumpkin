@@ -837,6 +837,8 @@ impl World {
             .collect();
         // Plugin events fire below: a listener may change a ticket.
         drop(loading);
+        #[cfg(test)]
+        tests::active_chunks_window(self);
         let (unloaded_entities, loaded_entities) =
             self.update_full_chunk_watchers(&mut full_chunks, full_changes);
         drop(full_chunks);
@@ -10318,6 +10320,27 @@ mod tests {
         }
     }
 
+    static ACTIVE_CHUNKS_PAUSES: std::sync::Mutex<Vec<(usize, ActivationPause)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Runs the pause a test registered for `world`, in `update_active_chunks` between the
+    /// release of `chunk_loading` and the update of the full chunk watchers.
+    pub(super) fn active_chunks_window(world: &std::sync::Arc<super::World>) {
+        let key = std::sync::Arc::as_ptr(world) as usize;
+        let pause = {
+            let mut pauses = ACTIVE_CHUNKS_PAUSES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pauses
+                .iter()
+                .position(|(world, _)| *world == key)
+                .map(|index| pauses.swap_remove(index).1)
+        };
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
+
     /// Signals that a task entered its pause, then waits for the release.
     type AsyncPause = (
         tokio::sync::oneshot::Sender<()>,
@@ -10513,6 +10536,66 @@ mod tests {
             pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
         );
         world.set_chunk_forced_for_test(chunk, true);
+    }
+
+    /// Two overlapping `update_active_chunks` calls apply their full chunk changes in the order
+    /// they took their level changes: a later update waits for the full chunk watchers of an
+    /// earlier one, so the chunk ends as its last level says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn overlapping_active_chunk_updates_apply_their_full_chunk_changes_in_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+        ACTIVE_CHUNKS_PAUSES.lock().unwrap().push((
+            Arc::as_ptr(&world) as usize,
+            Box::new(move || {
+                let _ = entered_tx.send(());
+                let _ = resume_rx.recv();
+            }),
+        ));
+        let earlier = {
+            let world = world.clone();
+            tokio::task::spawn_blocking(move || world.update_active_chunks())
+        };
+        // The earlier update holds the change that made the chunk full.
+        entered_rx.await?;
+        world.set_chunk_forced_for_test(pos, false);
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+        let later = {
+            let world = world.clone();
+            tokio::task::spawn_blocking(move || {
+                world.update_active_chunks();
+                let _ = done_tx.send(());
+            })
+        };
+        // With the earlier update paused, the later one can only end by applying its change
+        // first. The timeout bounds the wait; it decides nothing on a correct tree.
+        let overtook = tokio::time::timeout(std::time::Duration::from_millis(500), &mut done_rx)
+            .await
+            .is_ok();
+        resume_tx.send(())?;
+        earlier.await?;
+        later.await?;
+
+        let full = world.is_entity_chunk_full(pos);
+        world.level.shutdown().await;
+        assert!(
+            !overtook,
+            "the later update applied its changes before the earlier one"
+        );
+        assert!(
+            !full,
+            "the chunk left FULL, but its entity chunk is watched as full"
+        );
+        Ok(())
     }
 
     #[tokio::test]
