@@ -5807,7 +5807,9 @@ impl World {
     /// follows the state, not the events.
     ///
     /// Runs under the lock of `full_entity_chunks`, so the batches apply in order. Returns the
-    /// chunks whose entities unload and the chunks whose entities load.
+    /// chunks whose entities unload and the chunks whose entities load. Every chunk that leaves
+    /// full unloads its entities, also while a player watches it, as vanilla
+    /// `PersistentEntitySectionManager.updateChunkStatus` unloads a hidden chunk.
     fn update_full_chunk_watchers(
         &self,
         watched: &mut FxHashSet<Vector2<i32>>,
@@ -5824,9 +5826,9 @@ impl World {
                 unloaded.push(pos);
             }
         }
-        let chunks_to_clean = self.level.mark_chunks_as_not_watched(&unloaded);
+        self.level.mark_chunks_as_not_watched(&unloaded);
         self.level.mark_chunks_as_newly_watched(&loaded);
-        (chunks_to_clean, loaded)
+        (unloaded, loaded)
     }
 
     /// Unloads and loads the entities of the chunks that [`Self::update_full_chunk_watchers`]
@@ -6946,9 +6948,10 @@ impl World {
         true
     }
 
-    /// Saves the entities of the chunks and takes them out of the world. A chunk that is full
-    /// again at the end gets its entities back, as vanilla
-    /// `PersistentEntitySectionManager.updateChunkStatus` loads a chunk that is visible again.
+    /// Saves the entities of the chunks and takes them out of the world. A full chunk keeps its
+    /// entities. A player that watches a chunk does not keep them. A chunk that is full again at the
+    /// end gets its entities back, as vanilla `PersistentEntitySectionManager.updateChunkStatus`
+    /// loads a chunk that is visible again.
     pub async fn remove_entities_in_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -6956,7 +6959,7 @@ impl World {
         let chunks_set: FxHashSet<_> = chunks
             .into_iter()
             .map(|c| *c.borrow())
-            .filter(|pos| !self.level.is_chunk_retained(pos))
+            .filter(|pos| !self.is_entity_chunk_full(*pos))
             .collect();
         if chunks_set.is_empty() {
             return;
@@ -12201,6 +12204,49 @@ mod tests {
         world.level.shutdown().await;
         assert!(!live, "an entity went live in a chunk that is not full");
         assert_eq!(records, 1);
+        Ok(())
+    }
+
+    /// Vanilla `PersistentEntitySectionManager.updateChunkStatus` unloads the entities of a
+    /// chunk that is no longer visible, whatever the players. A spectator that generates no
+    /// chunks watches the chunk without a ticket, so the chunk leaves FULL when the ticket that
+    /// loaded it goes.
+    #[tokio::test]
+    async fn a_chunk_that_leaves_full_unloads_its_entities_while_a_spectator_watches_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        // The view of the spectator, as the chunker marks it.
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.update_active_chunks();
+        while !is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        // The shutdown waits for the unload task.
+        world.level.shutdown().await;
+
+        let saved = chunk
+            .data
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|record| record.get_uuid("UUID") == Some(uuid));
+        assert!(world.level.is_chunk_watched(&pos));
+        assert!(
+            !is_live(&world, uuid),
+            "the entity of a chunk below FULL is live"
+        );
+        assert!(saved, "the entity of the unloaded chunk is not saved");
         Ok(())
     }
 
