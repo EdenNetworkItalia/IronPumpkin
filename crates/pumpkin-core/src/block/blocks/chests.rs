@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -364,6 +365,7 @@ fn get_chest_screen_handler_factory(
         .iter()
         .chain(&second)
         .any(|entity| entity.has_loot_table());
+    let halves: Vec<Arc<dyn BlockEntity>> = first_chest.iter().chain(&second).cloned().collect();
     let first_inventory = first_chest.and_then(BlockEntity::get_inventory)?;
 
     let inventory = match second.and_then(BlockEntity::get_inventory) {
@@ -373,10 +375,13 @@ fn get_chest_screen_handler_factory(
         None => first_inventory,
     };
 
-    Some(Box::new(ChestScreenFactory {
-        inventory,
-        loot_pending,
-    }))
+    Some(with_block_entities(
+        Box::new(ChestScreenFactory {
+            inventory,
+            loot_pending,
+        }),
+        &halves,
+    ))
 }
 
 fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {

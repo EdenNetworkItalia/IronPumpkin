@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -75,8 +76,11 @@ impl BlockBehaviour for BrewingStandBlock {
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
         let inventory = block_entity.clone().get_inventory()?;
-        let pd = block_entity.to_property_delegate()?;
-        Some(Box::new(BrewingScreenFactory(inventory, pd)))
+        let pd = block_entity.clone().to_property_delegate()?;
+        Some(with_block_entities(
+            Box::new(BrewingScreenFactory(inventory, pd)),
+            &[block_entity],
+        ))
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {

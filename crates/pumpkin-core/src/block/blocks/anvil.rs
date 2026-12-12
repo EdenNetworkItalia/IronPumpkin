@@ -1,9 +1,11 @@
 use crate::block::blocks::falling::FallingBlock;
 use crate::block::registry::BlockActionResult;
+use crate::block::screen_validity::with_block;
 use crate::block::{
     BlockBehaviour, GetScreenHandlerFactoryArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
     OnPlaceArgs, OnScheduledTickArgs, PathComputationType, PlacedArgs,
 };
+use pumpkin_data::tag::{self, Taggable};
 
 use pumpkin_data::block_properties::WallTorchLikeProperties;
 use pumpkin_data::translation;
@@ -61,9 +63,13 @@ impl BlockBehaviour for AnvilBlock {
 
     fn get_screen_handler_factory(
         &self,
-        _args: GetScreenHandlerFactoryArgs<'_>,
+        args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        Some(Box::new(AnvilScreenFactory))
+        Some(with_block(
+            Box::new(AnvilScreenFactory),
+            *args.position,
+            |block| block.has_tag(&tag::Block::MINECRAFT_ANVIL),
+        ))
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {

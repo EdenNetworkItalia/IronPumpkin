@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -128,16 +129,19 @@ impl BlockBehaviour for EnderChestBlock {
             be
         };
 
-        let block_entity = block_entity
+        let tracker = block_entity
             .as_any()
-            .downcast_ref::<EnderChestBlockEntity>()?;
-
-        let tracker = block_entity.get_tracker();
+            .downcast_ref::<EnderChestBlockEntity>()?
+            .get_tracker();
         let inventory = args.player.ender_chest_inventory();
-        Some(Box::new(EnderChestScreenFactory {
-            inventory: inventory.clone(),
-            tracker: Some(tracker),
-        }))
+        // Vanilla `PlayerEnderChestContainer.stillValid` asks the chest the player opened.
+        Some(with_block_entities(
+            Box::new(EnderChestScreenFactory {
+                inventory: inventory.clone(),
+                tracker: Some(tracker),
+            }),
+            &[block_entity],
+        ))
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {

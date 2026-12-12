@@ -1,3 +1,5 @@
+use crate::block::screen_validity::with_block;
+use pumpkin_data::Block;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -87,10 +89,14 @@ impl BlockBehaviour for EnchantingTableBlock {
         let bookshelf_count = bookshelf_count.min(15);
 
         let seed = args.player.enchantment_seed();
-        Some(Box::new(EnchantingTableScreenFactory {
-            bookshelf_count,
-            seed,
-        }))
+        Some(with_block(
+            Box::new(EnchantingTableScreenFactory {
+                bookshelf_count,
+                seed,
+            }),
+            *args.position,
+            |block| block.id == Block::ENCHANTING_TABLE.id,
+        ))
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {
