@@ -127,6 +127,8 @@ impl ItemStack {
         }
     }
 
+    /// Vanilla `ItemStack(Item, int, DataComponentPatch)`: the patch goes through
+    /// [`apply_patch`], as `PatchedDataComponentMap.fromPatch` does.
     #[must_use]
     pub fn new_with_component(
         item_count: u8,
@@ -136,7 +138,7 @@ impl ItemStack {
         Self {
             item_count,
             item,
-            patch: component,
+            patch: apply_patch(item, component),
             custom_components: Vec::new(),
 
             uid: ITEM_STACK_ID_GEN.next_id(),
@@ -298,14 +300,11 @@ impl ItemStack {
         }
     }
 
+    /// Vanilla `PatchedDataComponentMap.set`: a value equal to the default of the item leaves no
+    /// patch entry.
     pub fn set_data_component<T: DataComponentImpl + 'static>(&mut self, component: T) {
         let to_set_id = T::get_enum();
-        if self
-            .item
-            .components
-            .iter()
-            .any(|(id, default_val)| *id == to_set_id && component.equal(*default_val))
-        {
+        if default_component(self.item, to_set_id).is_some_and(|default| component.equal(default)) {
             self.patch.retain(|(id, _)| *id != to_set_id);
             return;
         }
@@ -317,8 +316,12 @@ impl ItemStack {
         }
     }
 
+    /// Vanilla `PatchedDataComponentMap.remove`: the patch records a removal only for a
+    /// component that the item has by default.
     pub fn remove_data_component(&mut self, to_remove_id: DataComponent) {
-        if let Some((_, c)) = self.patch.iter_mut().find(|(id, _)| *id == to_remove_id) {
+        if default_component(self.item, to_remove_id).is_none() {
+            self.patch.retain(|(id, _)| *id != to_remove_id);
+        } else if let Some((_, c)) = self.patch.iter_mut().find(|(id, _)| *id == to_remove_id) {
             *c = None;
         } else {
             self.patch.push((to_remove_id, None));
@@ -1016,6 +1019,7 @@ impl ItemStack {
 
         // Create the item stack
         let mut item_stack = Self::new(count, item);
+        let mut patch = Vec::new();
 
         // Process any additional data in the components compound
         if let Some(tag) = compound.get_compound("components") {
@@ -1046,7 +1050,7 @@ impl ItemStack {
                             } else {
                                 Some(read_data(id, data)?)
                             };
-                            item_stack.patch.push((id, value));
+                            patch.push((id, value));
                         }
                         continue;
                     }
@@ -1055,16 +1059,17 @@ impl ItemStack {
                 if let Some(name) = name.strip_prefix("!") {
                     let id = DataComponent::try_from_name(name)?;
                     if id.is_persistent() {
-                        item_stack.patch.push((id, None));
+                        patch.push((id, None));
                     }
                 } else {
                     let id = DataComponent::try_from_name(name)?;
                     if id.is_persistent() {
-                        item_stack.patch.push((id, Some(read_data(id, data)?)));
+                        patch.push((id, Some(read_data(id, data)?)));
                     }
                 }
             }
         }
+        item_stack.patch = apply_patch(item, patch);
 
         Some(item_stack)
     }
@@ -1126,6 +1131,44 @@ impl ItemStack {
             _ => None,
         }
     }
+}
+
+/// The value of a component in the prototype of `item`, vanilla `Item.components()`.
+fn default_component(item: &Item, id: DataComponent) -> Option<&'static dyn DataComponentImpl> {
+    item.components
+        .iter()
+        .find_map(|(default_id, value)| (*default_id == id).then_some(*value))
+}
+
+/// Vanilla `PatchedDataComponentMap.applyPatch` of `patch` on an empty patch of `item`. A value
+/// equal to the default is dropped, a removal is kept only for a component that the item has,
+/// and a later entry for a type replaces an earlier one.
+#[must_use]
+pub fn apply_patch(
+    item: &Item,
+    patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+) -> Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> {
+    let mut cleaned: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> =
+        Vec::with_capacity(patch.len());
+    for (id, value) in patch {
+        let default = default_component(item, id);
+        let entry = match value {
+            Some(value) if default.is_some_and(|default| value.equal(default)) => None,
+            Some(value) => Some(Some(value)),
+            None if default.is_some() => Some(None),
+            None => None,
+        };
+        let position = cleaned.iter().position(|(entry_id, _)| *entry_id == id);
+        match (position, entry) {
+            (Some(at), Some(value)) => cleaned[at].1 = value,
+            (Some(at), None) => {
+                cleaned.remove(at);
+            }
+            (None, Some(value)) => cleaned.push((id, value)),
+            (None, None) => {}
+        }
+    }
+    cleaned
 }
 
 /// Whether a component name of a save is outside `minecraft`, so it names a mod component type.

@@ -692,7 +692,8 @@ mod tests {
                     DataComponent::Damage,
                     Some(DamageImpl { damage: 5 }.to_dyn()),
                 ),
-                (DataComponent::Unbreakable, None),
+                // The iron sword has `lore` by default, so the removal stays in the patch.
+                (DataComponent::Lore, None),
             ],
         );
         let bundle = BundleContentsImpl {
@@ -707,7 +708,7 @@ mod tests {
                 vanilla::map(&[
                     ("minecraft:damage", vanilla::int(5)),
                     // `Removed.CODEC` is `MapCodec.unitCodec`: an empty map.
-                    ("!minecraft:unbreakable", vanilla::map(&[])),
+                    ("!minecraft:lore", vanilla::map(&[])),
                 ]),
             ),
         ])]);

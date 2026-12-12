@@ -1311,6 +1311,57 @@ mod tests {
         );
     }
 
+    /// A 26.3 creative slot stack for a diamond sword whose patch holds a value equal to the
+    /// default of the item (`max_stack_size` 1) and a removal of a component that the sword
+    /// lacks (`custom_name`). Vanilla builds the stack with `PatchedDataComponentMap.fromPatch`, which
+    /// drops both entries.
+    fn redundant_patch_sword() -> Vec<u8> {
+        let max_stack_size = i32::from(DataComponent::MaxStackSize.to_id());
+        let custom_name = i32::from(DataComponent::CustomName.to_id());
+        let sword = i32::from(Item::DIAMOND_SWORD.id);
+        // Count 1, one added and one removed component, the length-prefixed value `1`.
+        [var_ints(&[
+            1,
+            sword,
+            1,
+            1,
+            max_stack_size,
+            1,
+            1,
+            custom_name,
+        ])]
+        .concat()
+    }
+
+    #[test]
+    fn a_decoded_patch_drops_default_values_and_removals_of_missing_components() {
+        let stack = read_creative_stack(&redundant_patch_sword())
+            .unwrap()
+            .to_stack();
+        assert_eq!(stack.item, &Item::DIAMOND_SWORD);
+        assert!(stack.patch.is_empty());
+    }
+
+    /// The bytes of `HashedStack.STREAM_CODEC` from a 26.3 client for a plain diamond sword:
+    /// the item, count 1 and an empty patch.
+    #[test]
+    fn a_vanilla_client_hash_of_the_cleaned_stack_matches() {
+        let sword = i32::from(Item::DIAMOND_SWORD.id);
+        let mut bytes = vec![1];
+        bytes.extend(var_ints(&[sword, 1, 0, 0]));
+        let hash = OptionalItemStackHash::read(&mut bytes.as_slice()).unwrap();
+
+        let mut stack = read_creative_stack(&redundant_patch_sword())
+            .unwrap()
+            .to_stack();
+        for ids in [ContentIds::Real, ContentIds::Display] {
+            assert!(hash.hash_equals(&stack, ids));
+        }
+        // A patch that kept the redundant removal would not match.
+        stack.patch.push((DataComponent::CustomName, None));
+        assert!(!hash.hash_equals(&stack, ContentIds::Real));
+    }
+
     #[test]
     fn a_later_template_entry_replaces_an_earlier_one() {
         use crate::codec::data_component::deserialize;
@@ -1458,7 +1509,7 @@ mod tests {
 
     /// Charged projectiles keep their saved form and load one level at a time, so the write and
     /// the hash count each level in the nesting limit. The client gets the levels within the
-    /// limit, and its hash of them matches the hash of the saved stack.
+    /// limit, and a decoded copy of them hashes the same after another round trip.
     #[test]
     fn charged_projectiles_count_in_the_nesting_limit() {
         use crate::codec::data_component::{deserialize, serialize};
@@ -1480,7 +1531,18 @@ mod tests {
         .unwrap();
         let decoded = deserialize(DataComponent::ChargedProjectiles, &mut bytes.as_slice())
             .expect("the levels within the limit decode");
-        assert_eq!(decoded.get_hash(), charged.get_hash());
+        // A reader cleans the empty list of the innermost level away like the default, so the
+        // decoded levels write and hash the same after another round trip.
+        let mut again = Vec::new();
+        serialize(
+            DataComponent::ChargedProjectiles,
+            decoded.as_ref(),
+            &mut again,
+            ContentIds::Display,
+        )
+        .unwrap();
+        let second = deserialize(DataComponent::ChargedProjectiles, &mut again.as_slice()).unwrap();
+        assert_eq!(second.get_hash(), decoded.get_hash());
     }
 
     /// A var int id above the id type is an error, not a truncated id of another entry.
@@ -1746,7 +1808,7 @@ mod tests {
             vec![
                 (
                     DataComponent::MaxStackSize,
-                    Some(MaxStackSizeImpl { size: 1 }.to_dyn()),
+                    Some(MaxStackSizeImpl { size: 16 }.to_dyn()),
                 ),
                 (
                     DataComponent::Damage,
@@ -1761,7 +1823,7 @@ mod tests {
                     DataComponent::ItemModel,
                     Some(
                         ItemModelImpl {
-                            id: Cow::Borrowed("minecraft:diamond_sword"),
+                            id: Cow::Borrowed("minecraft:other"),
                         }
                         .to_dyn(),
                     ),
@@ -1769,7 +1831,7 @@ mod tests {
                 (DataComponent::Lore, None),
                 (DataComponent::Rarity, None),
                 (DataComponent::Enchantments, None),
-                (DataComponent::CustomName, None),
+                (DataComponent::Tool, None),
                 (DataComponent::MaxDamage, None),
             ],
         )
@@ -1975,11 +2037,10 @@ mod tests {
                 )
             })
             .collect();
-        let serializer = ItemStackSerializer::from(ItemStack::new_with_component(
-            1,
-            &Item::DIAMOND_SWORD,
-            oversized,
-        ));
+        // The constructor cleans a patch to one entry per type, so set the field directly.
+        let mut stack = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        stack.patch = oversized;
+        let serializer = ItemStackSerializer::from(stack);
 
         for version in COMPONENT_VERSIONS {
             let mut bytes = Vec::new();

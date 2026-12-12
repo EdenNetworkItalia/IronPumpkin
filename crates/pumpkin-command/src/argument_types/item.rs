@@ -1,7 +1,7 @@
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{DataComponentImpl, read_data};
 use pumpkin_data::item::Item;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{ItemStack, apply_patch};
 use pumpkin_data::translation;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
@@ -125,7 +125,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ItemStackArgumentType 
         let mut stack = ItemStack::new(1, item);
 
         if reader.peek() == Some('[') {
-            stack.patch = read_components(reader)?;
+            stack.patch = apply_patch(item, read_components(reader)?);
         }
 
         Ok(stack)

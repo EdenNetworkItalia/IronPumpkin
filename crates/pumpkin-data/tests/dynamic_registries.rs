@@ -236,3 +236,27 @@ fn persistent_mod_components_survive_a_save_and_load() {
     other.set_custom_component(charge, NbtTag::Int(6));
     assert!(!loaded.are_equal(&other));
 }
+
+/// A mod component type has no default on the item, so the patch cleanup of the vanilla
+/// components leaves its value alone.
+#[test]
+fn the_patch_cleanup_keeps_mod_component_values() {
+    frozen();
+    let charge = dynamic_registries::data_component_type_by_name("test:charge")
+        .expect("type binds")
+        .id;
+    let mut components = NbtCompound::new();
+    components.put_int("minecraft:max_stack_size", 1);
+    components.put_int("test:charge", 5);
+    let mut compound = NbtCompound::new();
+    compound.put_string("id", "minecraft:diamond_sword".to_string());
+    compound.put_int("count", 1);
+    compound.put_compound("components", components);
+
+    let loaded = ItemStack::read_item_stack(&compound).expect("stack loads");
+    assert!(
+        loaded.patch.is_empty(),
+        "the default max_stack_size is dropped"
+    );
+    assert_eq!(loaded.get_custom_component(charge), Some(&NbtTag::Int(5)));
+}
