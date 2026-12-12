@@ -136,8 +136,8 @@ impl JavaClient {
                 block,
                 server,
             );
+            // `useItemOn` awards no `Stats.ITEM_USED` for a consumed block use: the block does.
             if result.consumes_action() {
-                player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
                 sync_used_hand_item(player, hand, slot_index, &before, item);
 
