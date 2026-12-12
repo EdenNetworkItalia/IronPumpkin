@@ -297,7 +297,7 @@ fn a_block_predicate_keeps_an_exact_mod_component() {
     components.put("test:charge", NbtTag::Int(7));
     let mut predicate = NbtCompound::new();
     predicate.put_compound("components", components);
-    let saved = NbtTag::List(vec![NbtTag::Compound(predicate)]);
+    let saved = NbtTag::Compound(predicate);
     assert_eq!(decoded.write_data(), saved);
 
     let sent = CanPlaceOnImpl::read_data(&saved).unwrap();

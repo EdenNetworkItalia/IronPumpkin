@@ -445,16 +445,8 @@ mod tests {
         write_component(&component, ids)
     }
 
-    /// A saved form as the fork writes it: a list.
-    fn as_list(saved: NbtTag) -> NbtTag {
-        match saved {
-            NbtTag::Compound(predicate) => NbtTag::List(vec![NbtTag::Compound(predicate)]),
-            list => list,
-        }
-    }
-
     fn saved(vanilla: &Vanilla) -> NbtTag {
-        as_list(parse_snbt(vanilla.saved).unwrap())
+        parse_snbt(vanilla.saved).unwrap()
     }
 
     fn compound(entries: &[(&str, NbtTag)]) -> NbtCompound {
@@ -484,8 +476,8 @@ mod tests {
 
     const END_TAG: [u8; 2] = [0x0a, 0];
 
-    /// The saved form of a vanilla predicate is the vanilla saved form as a list, and the hash
-    /// is the vanilla hash.
+    /// The saved form of a vanilla predicate is the vanilla saved form, one predicate as the
+    /// compound (`ExtraCodecs.compactListCodec`), and the hash is the vanilla hash.
     #[test]
     fn vanilla_bytes_decode_to_the_vanilla_saved_form_and_hash() {
         for vanilla in VANILLA {
@@ -493,6 +485,26 @@ mod tests {
             assert_eq!(decoded.write_data(), saved(vanilla), "{}", vanilla.name);
             assert_eq!(decoded.get_hash(), vanilla.hash, "{}", vanilla.name);
         }
+    }
+
+    /// Both forms of `compactListCodec` load, and the predicates written as a list stay a list.
+    #[test]
+    fn one_predicate_saves_as_the_compound_and_loads_from_both_forms() {
+        let headline = VANILLA.iter().find(|v| v.name == "headline").unwrap();
+        let NbtTag::Compound(predicate) = saved(headline) else {
+            panic!("one predicate saves as a compound");
+        };
+        let as_list = NbtTag::List(vec![NbtTag::Compound(predicate.clone())]);
+        for form in [NbtTag::Compound(predicate.clone()), as_list] {
+            let loaded = CanPlaceOnImpl::read_data(&form).unwrap();
+            assert_eq!(loaded.write_data(), NbtTag::Compound(predicate.clone()));
+            assert_eq!(loaded.get_hash(), headline.hash);
+        }
+        let two = VANILLA.iter().find(|v| v.name == "two_predicates").unwrap();
+        assert!(matches!(saved(two), NbtTag::List(ref list) if list.len() == 2));
+        assert_eq!(CanPlaceOnImpl::read_data(&saved(two)).unwrap().write_data(), saved(two));
+        // `ExtraCodecs.nonEmptyList`.
+        assert!(CanPlaceOnImpl::read_data(&NbtTag::List(Vec::new())).is_none());
     }
 
     /// Where each map of the predicate has one entry, the order of the fields is fixed, so the
@@ -575,7 +587,7 @@ mod tests {
             read(&partial_bytes(true, damage, text("{durability:{min:1,max:1}}"))).unwrap();
         assert_eq!(
             decoded.write_data(),
-            as_list(text(r#"{predicates:{"minecraft:damage":{durability:1}}}"#))
+            text(r#"{predicates:{"minecraft:damage":{durability:1}}}"#)
         );
         // An "any value" check takes any map, and no other tag.
         let food = i32::from(DataComponent::Food.to_id());
@@ -632,7 +644,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             given.write_data(),
-            as_list(parse_snbt(r#"{nbt:"{a:16,b:1000,c:5b,d:1b,e:[B;1B]}"}"#).unwrap())
+            parse_snbt(r#"{nbt:"{a:16,b:1000,c:5b,d:1b,e:[B;1B]}"}"#).unwrap()
         );
         let bytes = write_component(&given, ContentIds::Display);
         assert_eq!(read(&bytes).unwrap().write_data(), given.write_data());
@@ -736,7 +748,7 @@ mod tests {
         let bytes = [vec![1, 0, 0, 0], negative.to_vec(), negative.to_vec()].concat();
         assert_eq!(
             read(&bytes).unwrap().write_data(),
-            NbtTag::List(vec![NbtTag::Compound(NbtCompound::new())])
+            NbtTag::Compound(NbtCompound::new())
         );
     }
 
@@ -745,10 +757,7 @@ mod tests {
     fn a_transient_exact_component_is_left_out() {
         let lock = i32::from(DataComponent::CreativeSlotLock.to_id());
         let decoded = read(&predicate_bytes(&[1, lock, 0])).unwrap();
-        assert_eq!(
-            decoded.write_data(),
-            NbtTag::List(vec![NbtTag::Compound(NbtCompound::new())])
-        );
+        assert_eq!(decoded.write_data(), NbtTag::Compound(NbtCompound::new()));
     }
 
     /// A cut of a valid value is an error, never a panic or a different value. `NbtCompound`

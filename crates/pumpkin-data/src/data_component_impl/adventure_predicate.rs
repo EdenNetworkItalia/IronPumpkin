@@ -129,7 +129,7 @@ impl AdventureModePredicate {
         }
     }
 
-    /// The saved form: a list of predicates.
+    /// The saved form: one predicate as its compound, more as a list.
     #[must_use]
     pub fn write(&self) -> NbtTag {
         self.saved(|nbt| NbtTag::String(to_snbt(&NbtTag::Compound(nbt.clone())).into()))
@@ -143,12 +143,16 @@ impl AdventureModePredicate {
     }
 
     fn saved(&self, nbt: impl Fn(&NbtCompound) -> NbtTag) -> NbtTag {
-        let predicates: Vec<NbtTag> = self
+        let mut predicates: Vec<NbtTag> = self
             .predicates
             .iter()
             .map(|predicate| NbtTag::Compound(predicate.saved(&nbt)))
             .collect();
-        NbtTag::List(predicates)
+        if predicates.len() == 1 {
+            predicates.remove(0)
+        } else {
+            NbtTag::List(predicates)
+        }
     }
 
     /// Whether a predicate matches the block by its `blocks` field. The other fields are not
