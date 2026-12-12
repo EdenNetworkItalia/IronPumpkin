@@ -876,7 +876,7 @@ fn an_item_drop_capture_inside_a_capture_keeps_the_lists_apart() {
     let at = Vector3::new(7010.5, 120.0, 0.5);
     let (inner, outer) = capture_item_drops(|| {
         world.spawn_item_at(at, ItemStack::new(1, &Item::STICK));
-        let (_, inner) = capture_item_drops(|| {
+        let ((), inner) = capture_item_drops(|| {
             world.spawn_item_at(at, ItemStack::new(1, &Item::DIAMOND));
         });
         world.spawn_item_at(at, ItemStack::new(1, &Item::EMERALD));
