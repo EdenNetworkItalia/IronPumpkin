@@ -1173,3 +1173,40 @@ fn a_cancelled_open_of_a_chest_vehicle_emits_no_container_close() {
         "each open reached the handler"
     );
 }
+
+/// A chest vehicle that is removed while a screen is open still emits `container_close` where it
+/// stood when the screen closes: `ChestMenu.removed` calls `stopOpen`, which reads `position()`
+/// and has no `isRemoved` check (`MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`).
+#[test]
+fn a_chest_vehicle_removed_with_its_screen_open_emits_container_close_where_it_stood() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("RemovedVehicleViewer");
+    let player_id = player.living_entity.entity.entity_id;
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_300.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 100.0, 2.0));
+        let seen = watch(x);
+        let name = entity_type.resource_name;
+        assert!(open_chest_vehicle(&vehicle, &player), "{name}");
+        taken(&seen);
+
+        vehicle.get_entity().remove();
+        drop(vehicle);
+        player.on_handled_screen_closed();
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}"
+        );
+    }
+}
