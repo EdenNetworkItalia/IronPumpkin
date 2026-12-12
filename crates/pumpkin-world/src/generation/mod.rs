@@ -12,6 +12,8 @@ pub mod height_limit;
 pub mod height_provider;
 pub mod noise;
 pub mod positions;
+#[cfg(test)]
+mod post_processing_marks_tests;
 pub mod proto_chunk;
 pub mod proto_chunk_test;
 pub mod rule;

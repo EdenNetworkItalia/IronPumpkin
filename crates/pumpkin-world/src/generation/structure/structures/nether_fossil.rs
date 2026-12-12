@@ -213,7 +213,11 @@ impl NetherFossilPiece {
                 continue;
             };
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, final_state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk,
+                &world_pos,
+                final_state,
+            );
         }
     }
 

@@ -175,10 +175,16 @@ impl GenerationCache for WorldGenerationCache {
         Fluid::fluid_state_of(self.read(&BlockPos(*position)))
     }
 
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         let position = BlockPos(*pos);
         self.overlay.insert(position, block_state.id);
         self.pending.push((position, block_state.id));
+    }
+
+    /// Vanilla `Level.setBlock` in a live world has no `postProcess` mark: only
+    /// `WorldGenRegion.setBlock` makes one.
+    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+        self.set_block_state_in_chunk(pos, block_state);
     }
 
     fn add_block_entity(&mut self, pos: &Vector3<i32>, mut nbt: NbtCompound) {

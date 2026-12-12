@@ -525,7 +525,9 @@ impl RuinedPortalPiece {
                 state = final_state;
             }
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &world_pos, state,
+            );
 
             let final_block = Block::from_id(state.id.to_block_id());
             let block_entity_id =
@@ -642,11 +644,13 @@ impl RuinedPortalPiece {
         chunk: &mut ProtoChunk,
         pos: Vector3<i32>,
     ) {
-        if !self.properties.cold && random.next_f32() < 0.07 {
-            chunk.set_block_state(pos.x, pos.y, pos.z, Block::MAGMA_BLOCK.default_state);
+        // Vanilla `setBlockAndUpdate`: magma marks the block above.
+        let state = if !self.properties.cold && random.next_f32() < 0.07 {
+            Block::MAGMA_BLOCK.default_state
         } else {
-            chunk.set_block_state(pos.x, pos.y, pos.z, Block::NETHERRACK.default_state);
-        }
+            Block::NETHERRACK.default_state
+        };
+        crate::generation::proto_chunk::GenerationCache::set_block_state(chunk, &pos, state);
     }
 
     fn add_netherrack_drip_columns_below_portal(

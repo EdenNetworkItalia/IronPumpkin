@@ -71,6 +71,20 @@ use crate::tick::{ScheduledTick, TickPriority};
 #[path = "proto_chunk_ironpumpkin.rs"]
 mod ironpumpkin;
 
+/// Vanilla `BlockBehaviour.Properties.postProcess`.
+///
+/// The position that world generation marks for post-processing when it places `state` at
+/// `pos`. Brown and red mushrooms mark themselves (`Blocks.postProcessSelf`), soul sand and
+/// magma blocks mark the block above (`Blocks.postProcessAbove`). The other blocks mark nothing.
+#[must_use]
+pub fn post_process_pos(state: &BlockState, pos: &Vector3<i32>) -> Option<Vector3<i32>> {
+    match state.id.to_block_id() {
+        BlockId::BROWN_MUSHROOM | BlockId::RED_MUSHROOM => Some(*pos),
+        BlockId::SOUL_SAND | BlockId::MAGMA_BLOCK => Some(Vector3::new(pos.x, pos.y + 1, pos.z)),
+        _ => None,
+    }
+}
+
 pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk;
     fn get_center_chunk(&self) -> &ProtoChunk;
@@ -84,7 +98,17 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
     fn get_block_light_level(&self, pos: &BlockPos) -> u8;
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    /// Vanilla `ChunkAccess.setBlockState` on the chunk that holds `pos`, without the marks of
+    /// [`Self::set_block_state`]. Vanilla `OreFeature` writes this way (`BulkSectionAccess`).
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    /// Vanilla `WorldGenRegion.setBlock` without flag 16: sets the block, then marks the
+    /// position that the `postProcess` property of the block names.
+    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+        self.set_block_state_in_chunk(pos, block_state);
+        if let Some(mark) = post_process_pos(block_state, pos) {
+            self.mark_pos_for_post_processing(&mark);
+        }
+    }
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     /// Vanilla `WorldGenRegion.addFreshEntity`: stores the entity in the chunk that holds `pos`,
     /// the block position of the entity. The chunk spawns it when it is complete.
@@ -2240,7 +2264,7 @@ impl GenerationCache for ProtoChunk {
     fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
         Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
     }
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         Self::set_block_state(self, pos.x, pos.y, pos.z, block_state);
     }
     fn add_block_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {

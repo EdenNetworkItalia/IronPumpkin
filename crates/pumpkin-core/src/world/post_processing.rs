@@ -356,15 +356,12 @@ mod tests {
         world: &std::sync::Arc<crate::world::World>,
         seed: u64,
     ) -> Result<std::sync::Arc<ChunkData>, Box<dyn std::error::Error>> {
-        use pumpkin_config::lighting::LightingEngineConfig;
         use pumpkin_data::{
-            configured_feature::ConfiguredFeature as Feature, dimension::Dimension,
-            placed_feature::PlacedFeature,
+            configured_feature::ConfiguredFeature as Feature, placed_feature::PlacedFeature,
         };
         use pumpkin_util::random::{RandomGenerator, xoroshiro128::Xoroshiro};
         use pumpkin_world::{
-            ProtoChunk, chunk_system::chunk_state::Chunk,
-            generation::feature::configured_features::CONFIGURED_FEATURES,
+            ProtoChunk, generation::feature::configured_features::CONFIGURED_FEATURES,
         };
 
         let portal = crate::world::WorldPortal(world.clone());
@@ -389,12 +386,102 @@ mod tests {
             &mut random,
             BlockPos::new(8, 60, 8),
         ));
+        full_chunk(proto)
+    }
+
+    /// The full chunk of a proto chunk, with its marks.
+    fn full_chunk(
+        proto: pumpkin_world::ProtoChunk,
+    ) -> Result<std::sync::Arc<ChunkData>, Box<dyn std::error::Error>> {
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::chunk_system::chunk_state::Chunk;
+
         let mut chunk = Chunk::Proto(Box::new(proto));
         chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::default());
         match chunk {
             Chunk::Level(chunk) => Ok(chunk),
             Chunk::Proto(_) => Err("the upgrade gave a proto chunk".into()),
         }
+    }
+
+    /// Loads `center` at `pos` with empty neighbours, and runs its marks.
+    fn run_marks_of(
+        world: &std::sync::Arc<crate::world::World>,
+        pos: Vector2<i32>,
+        center: std::sync::Arc<ChunkData>,
+    ) {
+        world.level.loaded_chunks.insert(pos, center);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    let (x, z) = (pos.x + dx, pos.y + dz);
+                    world
+                        .level
+                        .loaded_chunks
+                        .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                }
+            }
+        }
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+    }
+
+    #[tokio::test]
+    async fn generated_soul_sand_magma_and_mushrooms_run_their_marks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `WorldGenRegion.setBlock` marks the `postProcess` position of the block
+        // (`Blocks.postProcessSelf` and `Blocks.postProcessAbove`). The full chunk then ticks
+        // the water above soul sand and magma into a bubble column, and updates the shape of a
+        // mushroom that cannot survive to air.
+        use pumpkin_data::block_properties::BubbleColumnLikeProperties;
+        use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::{ProtoChunk, generation::proto_chunk::GenerationCache};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mut proto = ProtoChunk::new(0, 0, &world.level.world_gen.load());
+        for x in [4, 6, 8] {
+            for y in 64..=66 {
+                proto.set_block_state(x, y, x, Block::WATER.default_state);
+            }
+        }
+        GenerationCache::set_block_state(
+            &mut proto,
+            &Vector3::new(4, 63, 4),
+            Block::SOUL_SAND.default_state,
+        );
+        GenerationCache::set_block_state(
+            &mut proto,
+            &Vector3::new(6, 63, 6),
+            Block::MAGMA_BLOCK.default_state,
+        );
+        // Magma of an ore feature: vanilla `BulkSectionAccess` makes no mark.
+        GenerationCache::set_block_state_in_chunk(
+            &mut proto,
+            &Vector3::new(8, 63, 8),
+            Block::MAGMA_BLOCK.default_state,
+        );
+        GenerationCache::set_block_state(
+            &mut proto,
+            &Vector3::new(10, 70, 10),
+            Block::BROWN_MUSHROOM.default_state,
+        );
+        run_marks_of(&world, Vector2::new(0, 0), full_chunk(proto)?);
+
+        let column = |x| world.get_block_state_id(&BlockPos::new(x, 64, x));
+        let soul_sand_column = column(4);
+        let magma_column = column(6);
+        let ore_magma_water = column(8);
+        let mushroom = world.get_block_state_id(&BlockPos::new(10, 70, 10));
+        world.level.shutdown().await;
+        assert_eq!(soul_sand_column.to_block_id(), Block::BUBBLE_COLUMN.id);
+        assert!(!BubbleColumnLikeProperties::from_state_id(soul_sand_column).drag);
+        assert_eq!(magma_column.to_block_id(), Block::BUBBLE_COLUMN.id);
+        assert!(BubbleColumnLikeProperties::from_state_id(magma_column).drag);
+        assert_eq!(ore_magma_water, Block::WATER.default_state.id);
+        assert_eq!(mushroom, Block::AIR.default_state.id);
+        Ok(())
     }
 
     #[tokio::test]

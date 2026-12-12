@@ -257,7 +257,11 @@ impl IglooPiece {
                 continue;
             };
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, final_state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk,
+                &world_pos,
+                final_state,
+            );
 
             let final_block = Block::from_id(final_state.id.to_block_id());
             let block_entity_id =

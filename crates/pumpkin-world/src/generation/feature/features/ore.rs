@@ -191,7 +191,9 @@ impl OreFeature {
                                 target,
                                 &mutable_pos,
                             ) {
-                                chunk.set_block_state(&pos_vec, target.state);
+                                // Vanilla writes through `BulkSectionAccess`: no
+                                // `postProcess` mark for magma or soul sand.
+                                chunk.set_block_state_in_chunk(&pos_vec, target.state);
                                 placed_blocks_count += 1;
                                 break; // Equivalent to 'continue block11;'
                             }

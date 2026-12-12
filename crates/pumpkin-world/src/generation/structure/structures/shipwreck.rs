@@ -367,7 +367,9 @@ impl StructurePieceBase for ShipwreckPiece {
                 }
             }
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &world_pos, state,
+            );
 
             let final_block = pumpkin_data::Block::from_id(state.id.to_block_id());
             let block_entity_id =

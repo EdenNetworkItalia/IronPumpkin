@@ -118,7 +118,9 @@ impl EndCityTemplatePiece {
             else {
                 continue;
             };
-            chunk.set_block_state(position.x, position.y, position.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &position, state,
+            );
             Self::place_block_entity(chunk, palette, block.nbt.as_ref(), position, random);
         }
 
