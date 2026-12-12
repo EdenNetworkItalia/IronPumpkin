@@ -52,7 +52,7 @@ pub fn to_wit_nbt_tree(tag: NbtTag) -> WitNbtTree {
 }
 
 const MAX_WIT_NBT_NODES: usize = 65_536;
-const MAX_WIT_NBT_DEPTH: usize = 512;
+const MAX_WIT_NBT_DEPTH: usize = pumpkin_nbt::MAX_NBT_DEPTH;
 
 pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
     fn read_tag(
@@ -64,7 +64,9 @@ pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
         let Some(tag) = tags.get(index as usize) else {
             return Err(format!("NBT tag index {index} is out of bounds"));
         };
-        if visiting.len() >= MAX_WIT_NBT_DEPTH {
+        // Only lists and compounds nest, and they are the levels the NBT reader counts.
+        let container = matches!(tag, WitNbtTag::ListTag(_) | WitNbtTag::Compound(_));
+        if container && visiting.len() >= MAX_WIT_NBT_DEPTH {
             return Err(format!(
                 "NBT tag tree exceeds maximum depth limit of {MAX_WIT_NBT_DEPTH}"
             ));
@@ -75,10 +77,12 @@ pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
             ));
         }
         *remaining_nodes -= 1;
-        if visiting.contains(&index) {
-            return Err(format!("NBT tag tree contains a cycle at index {index}"));
+        if container {
+            if visiting.contains(&index) {
+                return Err(format!("NBT tag tree contains a cycle at index {index}"));
+            }
+            visiting.push(index);
         }
-        visiting.push(index);
         let tag = match tag {
             WitNbtTag::Byte(value) => NbtTag::Byte(*value),
             WitNbtTag::Short(value) => NbtTag::Short(*value),
@@ -106,7 +110,9 @@ pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
             WitNbtTag::IntArray(value) => NbtTag::IntArray(value.clone()),
             WitNbtTag::LongArray(value) => NbtTag::LongArray(value.clone()),
         };
-        visiting.pop();
+        if container {
+            visiting.pop();
+        }
         Ok(tag)
     }
 
@@ -142,10 +148,38 @@ mod tests {
         assert!(err.contains("node limit"), "unexpected error: {err}");
     }
 
+    /// The deepest tag the NBT reader accepts: `MAX_NBT_DEPTH` lists or compounds, the innermost
+    /// holding a value. A plugin gets it and gives it back.
+    #[test]
+    fn the_deepest_nbt_the_reader_accepts_comes_back_from_a_plugin() {
+        // Three quarters of a 2 MiB Tokio worker stack.
+        std::thread::Builder::new()
+            .stack_size(3 * 512 * 1024)
+            .spawn(|| {
+                for lists in [false, true] {
+                    let mut tag = NbtTag::Int(1);
+                    for _ in 0..pumpkin_nbt::MAX_NBT_DEPTH {
+                        tag = if lists {
+                            NbtTag::List(vec![tag])
+                        } else {
+                            let mut compound = NbtCompound::new();
+                            compound.put("a", tag);
+                            NbtTag::Compound(compound)
+                        };
+                    }
+                    let tree = to_wit_nbt_tree(tag.clone());
+                    assert_eq!(from_wit_nbt_tree(&tree), Ok(tag), "lists: {lists}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn from_wit_nbt_tree_rejects_excessive_depth() {
         let mut tags = vec![WitNbtTag::Byte(1)];
-        for i in 0..MAX_WIT_NBT_DEPTH {
+        for i in 0..=MAX_WIT_NBT_DEPTH {
             tags.push(WitNbtTag::ListTag(vec![i as u32]));
         }
         let tree = WitNbtTree {
