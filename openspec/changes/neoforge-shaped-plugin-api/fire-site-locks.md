@@ -6,6 +6,8 @@ Method: a script lists every fire call, finds the enclosing function, and flags 
 
 A site that held a lock now fires after the lock: it reads or takes the state under the lock, drops the guard, fires, and takes the state again when it needs it. A scope that runs many fire sites under one lock starts a `Deferral` (the screen handler click) or a `FireDeferral` (the brain tick of a mob), and the sounds and the game events of the scope fire when it ends. A sound or a game event that a `FireDeferral` queues has no cause that the world no longer lists, and `World::play_seeded_sound` returns 0 for it. Known difference: the take-result and equip sounds of a screen click go out after its content sync packets, because they wait for the `Deferral` of the click, where vanilla plays them inside `clicked()`. Known difference: the game event and the sound of a villager that plants a seed fire after the brain tick, so a handler sees the seed already used, where vanilla fires them before it shrinks the stack. `Player::on_handled_screen_closed` starts a `FireDeferral` before it takes the screen handler lock, because the close of a chest minecart or a chest boat emits `container_close` from `Inventory::on_close_by`. Tests: `crates/pumpkin-core/tests/fire_site_locks.rs`.
 
+No event fires under the brain lock of a mob. A brain behavior runs each action that fires events (a hit, a spawn, a block change, an effect, a bell ring) as a brain effect (`BrainTick::defer`): the effects of a behavior run after the brain lock and before the next behavior, and a memory change that vanilla makes after the action runs in the update of the effect. In debug builds `has_handlers_in` asserts that no event fires while the thread holds a brain lock. Exception: `LivingEventLivingVisibilityEvent`, the visibility query of a target test, fires inside the sensor or behavior that asks it, because the callback needs its result; its handler must not lock the brain of the looking mob.
+
 | File | Fire sites | Lock held at the fire |
 |---|---|---|
 | `pumpkin-core/src/block/blocks/beehive.rs` | 4 | none |
@@ -81,9 +83,9 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/enchantment/effects/replace_disk.rs` | 1 | none |
 | `pumpkin-core/src/enchantment/effects/set_block_properties.rs` | 1 | none |
 | `pumpkin-core/src/entity/ageable.rs` | 1 | none |
-| `pumpkin-core/src/entity/ai/brain/behavior/long_jump.rs` | 2 | the brain lock of the mob, through `FireDeferral`: the sounds and the game events of a behavior fire after the tick (fixed) |
-| `pumpkin-core/src/entity/ai/brain/behavior/try_lay_spawn_on_fluid_near_land.rs` | 2 | the brain lock of the mob, through `FireDeferral`: the sounds and the game events of a behavior fire after the tick (fixed) |
-| `pumpkin-core/src/entity/ai/brain/behavior/work/harvest_farmland.rs` | 3 | the brain lock of the mob, through `FireDeferral`; the inventory of the villager is free at the fires (fixed) |
+| `pumpkin-core/src/entity/ai/brain/behavior/long_jump.rs` | 2 | none: the sounds and the game events of a behavior wait for the end of the brain lock (`FireDeferral`) |
+| `pumpkin-core/src/entity/ai/brain/behavior/try_lay_spawn_on_fluid_near_land.rs` | 2 | none: the sounds and the game events of a behavior wait for the end of the brain lock (`FireDeferral`) |
+| `pumpkin-core/src/entity/ai/brain/behavior/work/harvest_farmland.rs` | 3 | none: the fires wait for the end of the brain lock (`FireDeferral`); the inventory of the villager is free at the fires |
 | `pumpkin-core/src/entity/ai/goal/bow_attack.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/destroy_egg.rs` | 2 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
 | `pumpkin-core/src/entity/ai/goal/eat_grass.rs` | 1 | the execution lock of the goal selector, by design (no API of a mod reaches the selector) |
@@ -130,7 +132,7 @@ A site that held a lock now fires after the lock: it reads or takes the state un
 | `pumpkin-core/src/entity/passive/cow.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/fox/goals.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/fox/mod.rs` | 1 | none |
-| `pumpkin-core/src/entity/passive/frog/shoot_tongue.rs` | 2 | the brain lock of the mob, through `FireDeferral` (fixed) |
+| `pumpkin-core/src/entity/passive/frog/shoot_tongue.rs` | 2 | none: the fires wait for the end of the brain lock (`FireDeferral`) |
 | `pumpkin-core/src/entity/passive/goat.rs` | 1 | none |
 | `pumpkin-core/src/entity/passive/mooshroom.rs` | 2 | none |
 | `pumpkin-core/src/entity/passive/nautilus.rs` | 3 | none |

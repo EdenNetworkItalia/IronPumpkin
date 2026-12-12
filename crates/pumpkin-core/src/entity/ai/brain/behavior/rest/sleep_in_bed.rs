@@ -90,49 +90,57 @@ impl Behavior for SleepInBed {
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
-        if tick.time > self.next_ok_start_time {
-            if tick.state.has_memory_value(types::DOORS_TO_CLOSE.id()) {
-                let mut doors = tick
-                    .state
-                    .get(types::DOORS_TO_CLOSE)
-                    .cloned()
-                    .unwrap_or_default();
-                let nearest_entities = tick
-                    .state
-                    .get(types::NEAREST_LIVING_ENTITIES)
-                    .map(Vec::as_slice);
+        if tick.time <= self.next_ok_start_time {
+            return;
+        }
+        // The doors and the bed change block states, which fires events: they run after the
+        // callback, in the vanilla order, and each memory changes after its effect.
+        let time = tick.time;
+        let sleep = move |tick: &mut BrainTick<'_>| {
+            let Some(home) = tick.state.get(types::HOME).copied() else {
+                erase_walk_target(tick);
+                return;
+            };
+            tick.defer_with_update(
+                move |mob| {
+                    mob.get_mob_entity().living_entity.is_alive()
+                        && mob
+                            .cast_any()
+                            .downcast_ref::<VillagerEntity>()
+                            .is_some_and(|villager| villager.start_sleeping(home.pos))
+                },
+                move |tick, slept| {
+                    if slept {
+                        tick.state.set(types::LAST_SLEPT, time);
+                    }
+                    erase_walk_target(tick);
+                },
+            );
+        };
+        let Some(doors) = tick.state.get(types::DOORS_TO_CLOSE).cloned() else {
+            sleep(tick);
+            return;
+        };
+        let nearest_entities = tick.state.get(types::NEAREST_LIVING_ENTITIES).cloned();
+        let world = tick.world.clone();
+        tick.defer_with_update(
+            move |mob| {
+                let mut doors = doors;
                 close_doors_that_i_have_opened_or_passed_through(
-                    tick.world,
-                    tick.mob,
+                    &world,
+                    mob,
                     None,
                     None,
                     &mut doors,
-                    nearest_entities,
+                    nearest_entities.as_deref(),
                 );
-                tick.state.set_optional(types::DOORS_TO_CLOSE, Some(doors));
-            }
-
-            if let Some(home) = tick.state.get(types::HOME).copied() {
-                let time = tick.time;
-                tick.defer_with_update(
-                    move |mob| {
-                        mob.get_mob_entity().living_entity.is_alive()
-                            && mob
-                                .cast_any()
-                                .downcast_ref::<VillagerEntity>()
-                                .is_some_and(|villager| villager.start_sleeping(home.pos))
-                    },
-                    move |tick, slept| {
-                        if slept {
-                            tick.state.set(types::LAST_SLEPT, time);
-                        }
-                    },
-                );
-            }
-
-            tick.state.erase(types::WALK_TARGET.id());
-            tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
-        }
+                doors
+            },
+            move |tick, doors| {
+                tick.state.set(types::DOORS_TO_CLOSE, doors);
+                sleep(tick);
+            },
+        );
     }
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
@@ -145,6 +153,11 @@ impl Behavior for SleepInBed {
     fn debug_name(&self) -> &'static str {
         "SleepInBed"
     }
+}
+
+fn erase_walk_target(tick: &mut BrainTick<'_>) {
+    tick.state.erase(types::WALK_TARGET.id());
+    tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
 }
 
 fn recently_woken(time_since_last_woken: i64) -> bool {

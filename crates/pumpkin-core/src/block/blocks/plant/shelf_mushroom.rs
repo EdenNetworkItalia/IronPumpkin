@@ -112,15 +112,22 @@ impl BlockBehaviour for ShelfMushroomBlock {
     }
 
     fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        bounce_entity_after_fall(args.entity, f64::from(args.block.bounce_restitution));
+        // `ShelfMushroomBlock.bounceOn`: items and primed TNT bounce silently.
         let entity = args.entity.get_entity();
-        if entity.entity_type != &EntityType::ITEM && entity.entity_type != &EntityType::TNT {
-            entity.world.load().play_sound(
-                Sound::BlockShelfMushroomBounce,
-                SoundCategory::Blocks,
-                &entity.pos.load(),
-            );
-        }
+        bounce_entity_after_fall(
+            args.entity,
+            f64::from(args.block.bounce_restitution),
+            || {
+                if entity.entity_type != &EntityType::ITEM && entity.entity_type != &EntityType::TNT
+                {
+                    entity.world.load().play_sound(
+                        Sound::BlockShelfMushroomBounce,
+                        SoundCategory::Blocks,
+                        &entity.pos.load(),
+                    );
+                }
+            },
+        );
     }
 
     fn rotate(

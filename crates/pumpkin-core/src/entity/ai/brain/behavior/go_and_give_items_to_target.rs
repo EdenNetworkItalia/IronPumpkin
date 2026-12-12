@@ -7,6 +7,7 @@ use super::{PositionGetter, utils};
 
 const CLOSE_ENOUGH_DISTANCE_TO_TARGET: i32 = 3;
 
+/// Throws through [`BrainTick::defer`]: the spawn of the item runs mod handlers.
 pub type ItemThrower = fn(&mut BrainTick<'_>, Vector3<f64>);
 
 pub struct GoAndGiveItemsToTarget {
@@ -93,7 +94,13 @@ impl Behavior for GoAndGiveItemsToTarget {
             < f64::from(CLOSE_ENOUGH_DISTANCE_TO_TARGET * CLOSE_ENOUGH_DISTANCE_TO_TARGET)
         {
             (self.item_thrower)(tick, target.current_position());
-            tick.state.set(self.cooldown_memory, self.cooldown_duration);
+            // The thrower defers the throw: the cooldown follows it, as in vanilla.
+            let (cooldown_memory, cooldown_duration) =
+                (self.cooldown_memory, self.cooldown_duration);
+            tick.defer_with_update(
+                |_| (),
+                move |tick, ()| tick.state.set(cooldown_memory, cooldown_duration),
+            );
         }
     }
 

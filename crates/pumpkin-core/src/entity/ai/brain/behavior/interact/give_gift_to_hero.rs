@@ -73,34 +73,36 @@ fn is_within_throwing_distance(tick: &BrainTick<'_>, player: &Arc<Player>) -> bo
         < THROW_GIFT_AT_DISTANCE * THROW_GIFT_AT_DISTANCE
 }
 
-fn throw_gift(tick: &BrainTick<'_>, target: &Arc<dyn EntityBase>) {
-    let is_baby = tick.mob.get_mob_entity().living_entity.is_baby();
-    let profession = tick.mob.cast_any().downcast_ref::<VillagerEntity>().map_or(
-        VillagerProfession::None,
-        |villager| {
-            villager
-                .villager_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .profession_enum()
-        },
-    );
-    let Some(table) = tick
-        .world
-        .get_loot_table(&loot_table_to_throw(is_baby, profession))
-    else {
-        return;
-    };
-    let position = tick.mob.get_entity().pos.load();
-    let params = LootContextParameters {
-        world: Some(tick.world),
-        position: Some(position),
-        this_entity: Some(tick.mob),
-        ..Default::default()
-    };
-    for stack in roll_loot(&table, 0, &params) {
-        utils::throw_item(tick.mob, stack, target.get_entity().pos.load());
-    }
+/// Rolls the gift and throws it outside the brain lock: the loot modifiers and the spawn of the
+/// items run mod code.
+fn throw_gift(tick: &mut BrainTick<'_>, target: Arc<dyn EntityBase>) {
+    let world = tick.world.clone();
+    tick.defer(move |mob| {
+        let is_baby = mob.get_mob_entity().living_entity.is_baby();
+        let profession = mob.cast_any().downcast_ref::<VillagerEntity>().map_or(
+            VillagerProfession::None,
+            |villager| {
+                villager
+                    .villager_data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .profession_enum()
+            },
+        );
+        let Some(table) = world.get_loot_table(&loot_table_to_throw(is_baby, profession)) else {
+            return;
+        };
+        let position = mob.get_entity().pos.load();
+        let params = LootContextParameters {
+            world: Some(&world),
+            position: Some(position),
+            this_entity: Some(mob),
+            ..Default::default()
+        };
+        for stack in roll_loot(&table, 0, &params) {
+            utils::throw_item(mob, stack, target.get_entity().pos.load());
+        }
+    });
 }
 
 impl Behavior for GiveGiftToHero {
@@ -150,7 +152,7 @@ impl Behavior for GiveGiftToHero {
         utils::look_at_entity(tick.state, target.clone());
         if is_within_throwing_distance(tick, &player) {
             if tick.time - self.time_since_start > TIME_TO_DELAY_FOR_HEAD_TO_FINISH_TURNING {
-                throw_gift(tick, &target);
+                throw_gift(tick, target);
                 self.gift_given_during_this_run = true;
             }
         } else {

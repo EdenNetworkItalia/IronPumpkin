@@ -13,7 +13,10 @@ mod support;
 
 use std::{
     marker::PhantomData,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,7 @@ use pumpkin_core::{
     },
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
+        inventory::inventory_open::InventoryOpenEvent,
         world::{GenericGameEvent, PlayLevelSoundEventAtPosition},
     },
     server::Server,
@@ -990,4 +994,254 @@ fn a_rider_that_leaves_emits_entity_dismount() {
         taken(&seen),
         [("entity_dismount".to_owned(), Some(pig_id), None)]
     );
+}
+
+/// `Painting.dropItem` gives no item when `causedBy` is a player with infinite materials, and
+/// `BlockAttachedEntity.hurtServer` passes `source.getEntity()`: the causing player, not the
+/// painting. A creative player gets no drop, a survival player does.
+#[test]
+fn a_painting_that_a_creative_player_breaks_drops_no_item() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("PaintingBreaker");
+
+    for (index, (mode, drops)) in [(GameMode::Creative, false), (GameMode::Survival, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_000.0 + 20.0 * index as f64;
+        place(&world, BlockPos::new(x as i32, 99, 0), &Block::STONE);
+        let painting = spawn(&world, &EntityType::PAINTING, Vector3::new(x, 100.0, 0.5));
+        player.gamemode.store(mode);
+
+        painting.damage_with_context(
+            painting.as_ref(),
+            1.0,
+            DamageType::GENERIC_KILL,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        );
+        assert!(painting.get_entity().is_removed());
+
+        assert_eq!(items_near(&world, x) > 0, drops, "{mode:?}");
+    }
+}
+
+/// `ShelfMushroomBlock.bounceOn` plays the bounce sound, and `Entity.restituteMovementAfterCollisions`
+/// calls it only when the entity bounced, before `gameEvent(BOUNCE)`: a fall slower than gravity
+/// is silent, and a bounce plays the sound first.
+#[test]
+fn a_shelf_mushroom_plays_its_bounce_sound_only_on_a_bounce_and_before_the_event() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 36_100.0;
+    let pig = spawn(&world, &EntityType::PIG, Vector3::new(x, 100.0, 0.5));
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let manager = &support::server().plugin_manager;
+    let record = log.clone();
+    manager.register_with::<GenericGameEvent, _>(
+        Arc::new(Blocking(
+            move |event: &mut GenericGameEvent| {
+                if event.position().x == x {
+                    record.lock().unwrap().push(event.event_key().to_owned());
+                }
+            },
+            PhantomData,
+        )),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+    let record = log.clone();
+    manager.register_with::<PlayLevelSoundEventAtPosition, _>(
+        Arc::new(Blocking(
+            move |event: &mut PlayLevelSoundEventAtPosition| {
+                if event.position.x == x {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push(sound_holder_name(event.sound.as_ref().unwrap()));
+                }
+            },
+            PhantomData,
+        )),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -0.05, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SHELF_MUSHROOM, pig.as_ref());
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "a fall slower than gravity makes no sound"
+    );
+
+    pig.get_entity()
+        .velocity
+        .store(Vector3::new(0.0, -1.0, 0.0));
+    world
+        .block_registry
+        .update_entity_movement_after_fall_on(&Block::SHELF_MUSHROOM, pig.as_ref());
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["block.shelf_mushroom.bounce", "bounce"]
+    );
+}
+
+/// Opens the screen of a chest boat or a chest minecart for `player`, as a player does.
+fn open_chest_vehicle(
+    vehicle: &Arc<dyn EntityBase>,
+    player: &Arc<pumpkin_core::entity::player::Player>,
+) -> bool {
+    vehicle
+        .cast_any()
+        .downcast_ref::<pumpkin_core::entity::vehicle::boat::BoatEntity>()
+        .map_or_else(
+            || vehicle.interact(player, &mut ItemStack::EMPTY.clone()),
+            |boat| boat.open_custom_inventory_screen(player),
+        )
+}
+
+/// An `InventoryOpenEvent` that a handler cancels opens no screen, so it has no
+/// `stopOpen` and emits no `container_close`, also after an earlier successful open of the same
+/// chest vehicle (`ChestMenu.removed` -> `MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`).
+#[test]
+fn a_cancelled_open_of_a_chest_vehicle_emits_no_container_close() {
+    let _serial = support::serial();
+    let world = support::world();
+    let viewer = support::player("VehicleOpener");
+    let viewer_id = viewer.living_entity.entity.entity_id;
+    let refused = support::player("CancelledOpener");
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let count = cancels.clone();
+    support::server()
+        .plugin_manager
+        .register_with::<InventoryOpenEvent, _>(
+            Arc::new(Blocking(
+                move |event: &mut InventoryOpenEvent| {
+                    if event.player.gameprofile.name == "CancelledOpener" {
+                        event.cancelled = true;
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
+                PhantomData,
+            )),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_200.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        for player in [&viewer, &refused] {
+            player
+                .living_entity
+                .entity
+                .set_pos(Vector3::new(x, 100.0, 2.0));
+        }
+        let seen = watch(x);
+        let name = entity_type.resource_name;
+
+        assert!(open_chest_vehicle(&vehicle, &viewer), "{name}");
+        taken(&seen);
+        // A chest minecart reports a consumed interaction whether or not a screen opened.
+        open_chest_vehicle(&vehicle, &refused);
+        assert!(taken(&seen).is_empty(), "{name}: a cancel while open");
+
+        viewer.on_handled_screen_closed();
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(viewer_id), None)],
+            "{name}"
+        );
+        open_chest_vehicle(&vehicle, &refused);
+        assert!(taken(&seen).is_empty(), "{name}: a cancel after a close");
+    }
+    assert_eq!(
+        cancels.load(Ordering::Relaxed),
+        4,
+        "each open reached the handler"
+    );
+}
+
+/// A chest vehicle that is removed while a screen is open still emits `container_close` where it
+/// stood when the screen closes: `ChestMenu.removed` calls `stopOpen`, which reads `position()`
+/// and has no `isRemoved` check (`MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`).
+#[test]
+fn a_chest_vehicle_removed_with_its_screen_open_emits_container_close_where_it_stood() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = support::player("RemovedVehicleViewer");
+    let player_id = player.living_entity.entity.entity_id;
+
+    for (index, entity_type) in [&EntityType::OAK_CHEST_BOAT, &EntityType::CHEST_MINECART]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 36_300.0 + 10.0 * index as f64;
+        let vehicle = spawn(&world, entity_type, Vector3::new(x, 100.0, 0.5));
+        player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 100.0, 2.0));
+        let seen = watch(x);
+        let name = entity_type.resource_name;
+        assert!(open_chest_vehicle(&vehicle, &player), "{name}");
+        taken(&seen);
+
+        vehicle.get_entity().remove();
+        drop(vehicle);
+        player.on_handled_screen_closed();
+
+        assert_eq!(
+            taken(&seen),
+            [("container_close".to_owned(), Some(player_id), None)],
+            "{name}"
+        );
+    }
+}
+
+/// `EnderDragon.tickDeath` removes the dragon and then emits `entity_die` on the tick where
+/// `dragonDeathTime` reaches 200. The event has the dragon as its cause and no earlier tick emits it.
+#[test]
+fn the_end_of_the_dragon_death_sequence_emits_entity_die() {
+    use pumpkin_core::entity::boss::ender_dragon::{
+        DEATH_TIMER_MAX, EnderDragonEntity,
+        phase::{DyingPhase, Phase},
+    };
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 36_400.0;
+    let dragon = spawn(
+        &world,
+        &EntityType::ENDER_DRAGON,
+        Vector3::new(x, 100.0, 0.5),
+    );
+    let id = dragon.get_entity().entity_id;
+    let dragon_entity = dragon
+        .cast_any()
+        .downcast_ref::<EnderDragonEntity>()
+        .unwrap();
+    let seen = watch(x);
+    DyingPhase.begin(dragon_entity);
+    *dragon_entity.dragon_death_time.lock().unwrap() = DEATH_TIMER_MAX - 2;
+
+    DyingPhase.tick(dragon_entity);
+    assert!(!dragon.get_entity().is_removed());
+    assert!(deaths(&seen).is_empty(), "the sequence is not over");
+
+    DyingPhase.tick(dragon_entity);
+    assert!(dragon.get_entity().is_removed());
+    assert_eq!(deaths(&seen), [Some(id)]);
 }
