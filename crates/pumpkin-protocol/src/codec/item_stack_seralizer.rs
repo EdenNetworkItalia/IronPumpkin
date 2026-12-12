@@ -1586,9 +1586,7 @@ mod tests {
         use pumpkin_nbt::compound::NbtCompound;
         let mut block = NbtCompound::new();
         block.put_string("blocks", "minecraft:stone".to_owned());
-        let sent = CanPlaceOnImpl {
-            predicate: NbtTag::Compound(block),
-        };
+        let sent = CanPlaceOnImpl::read_data(&NbtTag::Compound(block)).unwrap();
         let mut bytes = Vec::new();
         serialize(
             DataComponent::CanPlaceOn,

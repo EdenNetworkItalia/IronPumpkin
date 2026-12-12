@@ -612,16 +612,21 @@ pub enum IdOr<T> {
     Value(T),
 }
 
+pub mod adventure_predicate;
 pub mod basic;
 pub mod block_entity;
 pub mod book;
 pub mod combat;
+pub mod component_predicate;
 pub mod entity_variant;
 pub mod food;
 pub mod hash_ops;
 pub mod utility;
 
 // Re-export all component implementations
+pub use adventure_predicate::{
+    AdventureModePredicate, BlockPredicate, PartialPredicate, ValueMatcher,
+};
 pub use basic::*;
 pub use block_entity::*;
 pub use book::*;
@@ -1061,9 +1066,7 @@ mod tests {
         let mut predicate = NbtCompound::new();
         predicate.put_string("blocks", "minecraft:stone".to_string());
         assert_round_trip(
-            CanPlaceOnImpl {
-                predicate: NbtTag::Compound(predicate.clone()),
-            },
+            CanPlaceOnImpl::read_data(&NbtTag::Compound(predicate.clone())).unwrap(),
             CanPlaceOnImpl::read_data,
         );
         assert_round_trip(LockImpl { predicate }, LockImpl::read_data);

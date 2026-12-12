@@ -1525,16 +1525,12 @@ mod tests {
                 ("blocks", vanilla::string("#minecraft:logs")),
                 ("components", exact),
             ]);
-            let one = CanPlaceOnImpl {
-                predicate: NbtTag::Compound(block.clone()),
-            };
+            let one = CanPlaceOnImpl::read_data(&NbtTag::Compound(block.clone())).unwrap();
             assert_eq!(hash(&one), block_hash);
-            let two = CanPlaceOnImpl {
-                predicate: NbtTag::List(vec![
+            let two = CanPlaceOnImpl::read_data(&NbtTag::List(vec![
                     NbtTag::Compound(block.clone()),
                     NbtTag::Compound(block),
-                ]),
-            };
+                ])).unwrap();
             assert_eq!(hash(&two), vanilla::list(&[block_hash, block_hash]));
         }
 
@@ -1549,16 +1545,12 @@ mod tests {
             let id = |name: &str| NbtTag::String(name.into());
             let mut block = NbtCompound::new();
             block.put_list("blocks", vec![id("stone")]);
-            let one = CanPlaceOnImpl {
-                predicate: NbtTag::List(vec![NbtTag::Compound(block)]),
-            };
+            let one = CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)])).unwrap();
             let stone = vanilla::string("minecraft:stone");
             assert_eq!(hash(&one), vanilla::map(&[("blocks", stone)]));
             let mut blocks = NbtCompound::new();
             blocks.put_list("blocks", vec![id("stone"), id("minecraft:dirt")]);
-            let two = CanPlaceOnImpl {
-                predicate: NbtTag::Compound(blocks),
-            };
+            let two = CanPlaceOnImpl::read_data(&NbtTag::Compound(blocks)).unwrap();
             let dirt = vanilla::string("minecraft:dirt");
             assert_eq!(
                 hash(&two),
@@ -1587,9 +1579,7 @@ mod tests {
                 for (name, tag) in entries {
                     block.put(name, tag);
                 }
-                CanPlaceOnImpl {
-                    predicate: NbtTag::List(vec![NbtTag::Compound(block)]),
-                }
+                CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)])).unwrap()
                 .get_hash()
             };
             let empty = || NbtTag::Compound(NbtCompound::new());

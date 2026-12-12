@@ -1,25 +1,19 @@
 //! The network form of `AdventureModePredicate`, the value of `can_place_on` and `can_break`.
 //!
-//! A predicate is kept in the saved form that `BlockPredicate.CODEC` writes, a compound with
-//! the optional fields `blocks`, `state`, `nbt`, `components` and `predicates`:
-//! - `state` maps a property name to an exact value string, or to a compound with the optional
-//!   strings `min` and `max`.
-//! - `nbt` is the SNBT string of the compound.
-//! - `components` maps a component id to the saved form of its value.
-//! - `predicates` maps a predicate type id, or the id of a component for an "any value" check,
-//!   to the saved form of the predicate. The value is not checked against the codec of its type.
-//!   An "any value" check of a component that is also a predicate type reads back as that type.
-//!
-//! The network form writes the map fields in id order, where vanilla writes them in the order of
-//! its hash maps.
+//! The decoder builds the typed predicate of `pumpkin_data`, which checks each partial predicate
+//! value with the codec of its type, and the encoder writes it back. The map fields are written
+//! in id order, where vanilla writes them in the order of its hash maps.
 
 use pumpkin_data::Block;
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{IDSet, read_data};
+use pumpkin_data::data_component_impl::component_predicate::{
+    DATA_COMPONENT_PREDICATE_TYPES, PredicateKey,
+};
+use pumpkin_data::data_component_impl::{
+    AdventureModePredicate, BlockPredicate, PartialPredicate, ValueMatcher, read_data,
+};
 use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::dynamic_registries;
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -30,26 +24,6 @@ use crate::codec::item_stack_seralizer::{
 };
 use crate::codec::var_int::VarInt;
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
-
-/// `DataComponentPredicates`: the ids of `DATA_COMPONENT_PREDICATE_TYPE` in registration order,
-/// which is the network id.
-const DATA_COMPONENT_PREDICATE_TYPES: [&str; 15] = [
-    "minecraft:damage",
-    "minecraft:enchantments",
-    "minecraft:stored_enchantments",
-    "minecraft:potion_contents",
-    "minecraft:custom_data",
-    "minecraft:container",
-    "minecraft:bundle_contents",
-    "minecraft:firework_explosion",
-    "minecraft:fireworks",
-    "minecraft:writable_book_content",
-    "minecraft:written_book_content",
-    "minecraft:attribute_modifiers",
-    "minecraft:trim",
-    "minecraft:jukebox_playable",
-    "minecraft:villager/variant",
-];
 
 /// `ByteBufCodecs.list(64)` of `DataComponentPredicate.STREAM_CODEC`.
 const MAX_PARTIAL_PREDICATES: usize = 64;
@@ -68,239 +42,143 @@ fn count(len: usize) -> Result<VarInt, WritingError> {
         .map_err(|_| write_error("Adventure mode predicate is too large"))
 }
 
-/// An id with its namespace, which defaults to `minecraft`.
-fn namespaced(name: &str) -> String {
-    if name.contains(':') {
-        name.to_owned()
-    } else {
-        format!("minecraft:{name}")
-    }
-}
-
-/// The entries of a compound in name order, so the bytes do not depend on hash order.
-fn sorted(compound: &NbtCompound) -> Vec<(&str, &NbtTag)> {
-    let mut entries: Vec<_> = compound
-        .child_tags
-        .iter()
-        .map(|(name, tag)| (&**name, tag))
-        .collect();
-    entries.sort_by_key(|(name, _)| *name);
-    entries
-}
-
 pub(super) fn serialize_adventure_predicate(
-    predicate: &NbtTag,
+    predicate: &AdventureModePredicate,
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
-    let predicates = block_predicates(predicate)?;
-    seq.write_var_int(&count(predicates.len())?)?;
-    for predicate in predicates {
+    seq.write_var_int(&count(predicate.predicates.len())?)?;
+    for predicate in &predicate.predicates {
         serialize_block_predicate(predicate, seq, ids)?;
     }
     Ok(())
 }
 
-/// A compound is one predicate, or the old wrapper compound with a `predicates` list. A list
-/// holds the predicates.
-fn block_predicates(predicate: &NbtTag) -> Result<Vec<&NbtCompound>, WritingError> {
-    fn compounds(tags: &[NbtTag]) -> Result<Vec<&NbtCompound>, WritingError> {
-        tags.iter()
-            .map(|tag| {
-                tag.extract_compound()
-                    .ok_or_else(|| write_error("A block predicate is not a compound"))
-            })
-            .collect()
-    }
-    match predicate {
-        NbtTag::Compound(compound) => compound
-            .get_list("predicates")
-            .map_or_else(|| Ok(vec![compound]), compounds),
-        NbtTag::List(predicates) => compounds(predicates),
-        _ => Err(write_error(
-            "An adventure mode predicate is a compound or a list of compounds",
-        )),
-    }
-}
-
 /// `BlockPredicate.STREAM_CODEC`.
 fn serialize_block_predicate(
-    predicate: &NbtCompound,
+    predicate: &BlockPredicate,
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
-    match predicate.get("blocks") {
-        Some(tag) => {
-            let blocks = IDSet::<Block>::read(tag)
-                .ok_or_else(|| write_error("A block predicate has unknown blocks"))?;
+    match &predicate.blocks {
+        Some(blocks) => {
             seq.write_bool(true)?;
-            serialize_idset(&blocks, seq, ids)?;
+            serialize_idset(blocks, seq, ids)?;
         }
         None => seq.write_bool(false)?,
     }
-    match predicate.get("state") {
-        Some(NbtTag::Compound(state)) => {
+    match &predicate.state {
+        Some(state) => {
             seq.write_bool(true)?;
             serialize_state(state, seq)?;
         }
-        Some(_) => {
-            return Err(write_error(
-                "The state of a block predicate is not a compound",
-            ));
-        }
         None => seq.write_bool(false)?,
     }
-    match predicate.get("nbt") {
+    match &predicate.nbt {
         Some(nbt) => {
             seq.write_bool(true)?;
-            seq.write_nbt(NbtTag::Compound(nbt_predicate(nbt)?))?;
+            seq.write_nbt(NbtTag::Compound(nbt.clone()))?;
         }
         None => seq.write_bool(false)?,
     }
-    serialize_exact(predicate.get("components"), seq, ids)?;
-    serialize_partial(predicate.get("predicates"), seq, ids)
+    serialize_exact(&predicate.components, seq, ids)?;
+    serialize_partial(&predicate.predicates, seq, ids)
 }
 
 /// `StatePropertiesPredicate.STREAM_CODEC`.
 fn serialize_state(
-    state: &NbtCompound,
+    state: &[(String, ValueMatcher)],
     seq: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
-    seq.write_var_int(&count(state.child_tags.len())?)?;
-    for (name, matcher) in sorted(state) {
+    seq.write_var_int(&count(state.len())?)?;
+    for (name, matcher) in state {
         seq.write_string(name)?;
         match matcher {
-            NbtTag::String(value) => {
+            ValueMatcher::Exact(value) => {
                 seq.write_bool(true)?;
                 seq.write_string(value)?;
             }
-            NbtTag::Compound(range) => {
+            ValueMatcher::Range { min, max } => {
                 seq.write_bool(false)?;
-                for bound in ["min", "max"] {
-                    match range.get(bound) {
-                        Some(NbtTag::String(value)) => {
+                for bound in [min, max] {
+                    match bound {
+                        Some(value) => {
                             seq.write_bool(true)?;
                             seq.write_string(value)?;
                         }
                         None => seq.write_bool(false)?,
-                        Some(_) => {
-                            return Err(write_error(format!(
-                                "The {bound} of the property {name} is not a string"
-                            )));
-                        }
                     }
                 }
-            }
-            _ => {
-                return Err(write_error(format!(
-                    "The matcher of the property {name} is not a string or a compound"
-                )));
             }
         }
     }
     Ok(())
 }
 
-/// The compound of an `NbtPredicate`: the saved form is its SNBT string, and an old compound
-/// is read too, as `TagParser.LENIENT_CODEC` does.
-fn nbt_predicate(nbt: &NbtTag) -> Result<NbtCompound, WritingError> {
-    match nbt {
-        NbtTag::Compound(compound) => Ok(compound.clone()),
-        NbtTag::String(text) => match parse_snbt(text) {
-            Some(NbtTag::Compound(compound)) => Ok(compound),
-            _ => Err(write_error(
-                "The nbt of a block predicate is not a compound",
-            )),
-        },
-        _ => Err(write_error("The nbt of a block predicate is not a string")),
-    }
-}
-
 /// `DataComponentExactPredicate.STREAM_CODEC`: the id and the value of each component.
 fn serialize_exact(
-    components: Option<&NbtTag>,
+    components: &[(String, NbtTag)],
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
     let mut entries = Vec::new();
-    match components {
-        Some(NbtTag::Compound(components)) => {
-            for (name, value) in sorted(components) {
-                let name = namespaced(name);
-                let mut bytes = Vec::new();
-                if let Some(id) = DataComponent::try_from_name(&name) {
-                    if !id.is_persistent() {
-                        return Err(write_error(format!("The component {name} is not saved")));
-                    }
-                    let component = read_data(id, value)
-                        .ok_or_else(|| write_error(format!("Invalid value of {name}")))?;
-                    bytes.write_var_int(&VarInt(i32::from(id.to_id())))?;
-                    serialize(id, component.as_ref(), &mut bytes, ids)?;
-                } else if let Some(entry) = dynamic_registries::data_component_type_by_name(&name) {
-                    // A client that did not sync the registries has no mod component type.
-                    if ids == ContentIds::Display {
-                        continue;
-                    }
-                    bytes.write_var_int(&VarInt(i32::from(entry.id)))?;
-                    bytes.write_slice(&custom_component_bytes(entry.id, value)?)?;
-                } else {
-                    return Err(write_error(format!("Unknown component {name}")));
-                }
-                entries.push(bytes);
+    for (name, value) in components {
+        let mut bytes = Vec::new();
+        if let Some(id) = DataComponent::try_from_name(name) {
+            // The value was read by the same reader when the predicate was made.
+            let component = read_data(id, value)
+                .ok_or_else(|| write_error(format!("Invalid value of {name}")))?;
+            bytes.write_var_int(&VarInt(i32::from(id.to_id())))?;
+            serialize(id, component.as_ref(), &mut bytes, ids)?;
+        } else if let Some(entry) = dynamic_registries::data_component_type_by_name(name) {
+            // A client that did not sync the registries has no mod component type.
+            if ids == ContentIds::Display {
+                continue;
             }
+            bytes.write_var_int(&VarInt(i32::from(entry.id)))?;
+            bytes.write_slice(&custom_component_bytes(entry.id, value)?)?;
+        } else {
+            return Err(write_error(format!("Unknown component {name}")));
         }
-        Some(_) => {
-            return Err(write_error(
-                "The components of a block predicate are not a compound",
-            ));
-        }
-        None => {}
+        entries.push(bytes);
     }
     seq.write_var_int(&count(entries.len())?)?;
     entries.iter().try_for_each(|bytes| seq.write_slice(bytes))
 }
 
-/// `DataComponentPredicate.STREAM_CODEC`: a predicate type or a component type, then the value
-/// as a network NBT tag.
+/// `DataComponentPredicate.STREAM_CODEC`: the side of `DataComponentPredicate.Type` with its
+/// id, then the value as a network NBT tag.
 fn serialize_partial(
-    predicates: Option<&NbtTag>,
+    predicates: &[PartialPredicate],
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
     let mut entries = Vec::new();
-    match predicates {
-        Some(NbtTag::Compound(predicates)) => {
-            for (name, value) in sorted(predicates) {
-                let name = namespaced(name);
-                let mut bytes = Vec::new();
-                if let Some(id) = DATA_COMPONENT_PREDICATE_TYPES
-                    .iter()
-                    .position(|predicate_type| *predicate_type == name)
-                {
-                    bytes.write_bool(true)?;
-                    bytes.write_var_int(&count(id)?)?;
-                } else if let Some(id) = DataComponent::try_from_name(&name) {
+    for predicate in predicates {
+        let mut bytes = Vec::new();
+        match predicate.key() {
+            PredicateKey::Type(id) => {
+                bytes.write_bool(true)?;
+                bytes.write_var_int(&count(*id)?)?;
+            }
+            PredicateKey::AnyValue(name) => {
+                if let Some(id) = DataComponent::try_from_name(name) {
                     bytes.write_bool(false)?;
                     bytes.write_var_int(&VarInt(i32::from(id.to_id())))?;
-                } else if let Some(entry) = dynamic_registries::data_component_type_by_name(&name) {
+                } else if let Some(entry) = dynamic_registries::data_component_type_by_name(name)
+                {
                     if ids == ContentIds::Display {
                         continue;
                     }
                     bytes.write_bool(false)?;
                     bytes.write_var_int(&VarInt(i32::from(entry.id)))?;
                 } else {
-                    return Err(write_error(format!("Unknown predicate type {name}")));
+                    return Err(write_error(format!("Unknown component {name}")));
                 }
-                bytes.write_nbt(value.clone())?;
-                entries.push(bytes);
             }
         }
-        Some(_) => {
-            return Err(write_error(
-                "The predicates of a block predicate are not a compound",
-            ));
-        }
-        None => {}
+        bytes.write_nbt(predicate.value().clone())?;
+        entries.push(bytes);
     }
     if entries.len() > MAX_PARTIAL_PREDICATES {
         return Err(write_error(format!(
@@ -314,68 +192,42 @@ fn serialize_partial(
 
 pub(super) fn deserialize_adventure_predicate(
     seq: &mut impl NetworkReadExt,
-) -> Result<NbtTag, ReadingError> {
-    let len = usize::try_from(seq.get_var_int()?.0).unwrap_or(0);
+) -> Result<AdventureModePredicate, ReadingError> {
+    let len = list_len(seq)?;
     let mut predicates = Vec::with_capacity(len.min(MAX_PARTIAL_PREDICATES));
     for _ in 0..len {
         // The exact components of a predicate can hold another predicate, so each predicate is
         // one level of the item stack nesting limit.
         let _nesting = enter_item_nesting()?;
-        predicates.push(NbtTag::Compound(deserialize_block_predicate(seq)?));
+        predicates.push(deserialize_block_predicate(seq)?);
     }
-    Ok(NbtTag::List(predicates))
+    Ok(AdventureModePredicate { predicates })
 }
 
 /// `BlockPredicate.STREAM_CODEC`.
-fn deserialize_block_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtCompound, ReadingError> {
-    let mut predicate = NbtCompound::new();
+fn deserialize_block_predicate(
+    seq: &mut impl NetworkReadExt,
+) -> Result<BlockPredicate, ReadingError> {
+    let mut predicate = BlockPredicate::default();
     if seq.get_bool()? {
-        let mut saved = NbtCompound::new();
-        deserialize_idset::<Block>(seq)?.write(&mut saved, "blocks");
-        if let Some(blocks) = saved.child_tags.remove("blocks") {
-            predicate.put("blocks", saved_blocks(blocks));
-        }
+        predicate.blocks = Some(deserialize_idset::<Block>(seq)?);
     }
     if seq.get_bool()? {
-        predicate.put_compound("state", deserialize_state(seq)?);
+        predicate.state = Some(deserialize_state(seq)?);
     }
     if seq.get_bool()? {
         // `NbtPredicate.STREAM_CODEC` is `COMPOUND_TAG`.
         match seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)? {
-            Some(nbt @ NbtTag::Compound(_)) => predicate.put_string("nbt", to_snbt(&nbt)),
+            Some(NbtTag::Compound(nbt)) => predicate.nbt = Some(nbt),
             Some(_) => return Err(read_error("Not a compound tag")),
             None => return Err(read_error("Expected non-null compound tag")),
         }
     }
-    let exact = deserialize_exact(seq)?;
-    if !exact.is_empty() {
-        predicate.put_compound("components", exact);
-    }
-    let partial = deserialize_partial(seq)?;
-    if !partial.is_empty() {
-        predicate.put_compound("predicates", partial);
-    }
+    predicate.components = deserialize_exact(seq)?;
+    predicate
+        .set_predicates(deserialize_partial(seq)?)
+        .map_err(read_error)?;
     Ok(predicate)
-}
-
-/// The saved form of a holder set of blocks: ids with their namespace, and a list of one id as
-/// the id (`ExtraCodecs.compactListCodec`).
-fn saved_blocks(tag: NbtTag) -> NbtTag {
-    match tag {
-        NbtTag::List(mut ids) => {
-            for id in &mut ids {
-                if let NbtTag::String(name) = id {
-                    *name = namespaced(name).into();
-                }
-            }
-            if ids.len() == 1 {
-                ids.remove(0)
-            } else {
-                NbtTag::List(ids)
-            }
-        }
-        tag => tag,
-    }
 }
 
 /// A list length of vanilla `ByteBufCodecs.list()`: a negative length reads no element.
@@ -383,47 +235,36 @@ fn list_len(seq: &mut impl NetworkReadExt) -> Result<usize, ReadingError> {
     Ok(usize::try_from(seq.get_var_int()?.0).unwrap_or(0))
 }
 
-/// Puts an entry that a map of vanilla would keep once. A repeated name is a decode error: the
-/// map collectors of vanilla throw on it.
-fn put_once(
-    compound: &mut NbtCompound,
-    name: &str,
-    value: NbtTag,
-    what: &str,
-) -> Result<(), ReadingError> {
-    if compound.has(name) {
-        return Err(read_error(format!("Duplicate {what} {name}")));
-    }
-    compound.put(name, value);
-    Ok(())
-}
-
-/// `StatePropertiesPredicate.STREAM_CODEC`.
-fn deserialize_state(seq: &mut impl NetworkReadExt) -> Result<NbtCompound, ReadingError> {
-    let mut state = NbtCompound::new();
+/// `StatePropertiesPredicate.STREAM_CODEC`. A property named twice is a decode error: the map
+/// collector of the saved form throws on it.
+fn deserialize_state(
+    seq: &mut impl NetworkReadExt,
+) -> Result<Vec<(String, ValueMatcher)>, ReadingError> {
+    let mut state: Vec<(String, ValueMatcher)> = Vec::new();
     for _ in 0..list_len(seq)? {
-        let name = seq.get_str()?;
+        let name = String::from(seq.get_str()?);
         let matcher = if seq.get_bool()? {
-            NbtTag::String(seq.get_str()?)
+            ValueMatcher::Exact(seq.get_str()?.into())
         } else {
-            let mut range = NbtCompound::new();
-            if seq.get_bool()? {
-                range.put_string("min", seq.get_str()?.into());
-            }
-            if seq.get_bool()? {
-                range.put_string("max", seq.get_str()?.into());
-            }
-            NbtTag::Compound(range)
+            let min = if seq.get_bool()? { Some(seq.get_str()?.into()) } else { None };
+            let max = if seq.get_bool()? { Some(seq.get_str()?.into()) } else { None };
+            ValueMatcher::Range { min, max }
         };
-        put_once(&mut state, &name, matcher, "property")?;
+        if state.iter().any(|(known, _)| *known == name) {
+            return Err(read_error(format!("Duplicate property {name}")));
+        }
+        state.push((name, matcher));
     }
+    state.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(state)
 }
 
 /// `DataComponentExactPredicate.STREAM_CODEC`. A component that has no saved form is read and
 /// left out, as the codec of vanilla does.
-fn deserialize_exact(seq: &mut impl NetworkReadExt) -> Result<NbtCompound, ReadingError> {
-    let mut exact = NbtCompound::new();
+fn deserialize_exact(
+    seq: &mut impl NetworkReadExt,
+) -> Result<Vec<(String, NbtTag)>, ReadingError> {
+    let mut exact: Vec<(String, NbtTag)> = Vec::new();
     let mut read_ids = Vec::new();
     for _ in 0..list_len(seq)? {
         let id = seq.get_var_int()?.0;
@@ -434,47 +275,50 @@ fn deserialize_exact(seq: &mut impl NetworkReadExt) -> Result<NbtCompound, Readi
         if let Some(entry) = custom_component_type(id) {
             let value = read_custom_component(entry, seq)?;
             if entry.persistent {
-                exact.put(entry.name, value);
+                exact.push((entry.name.to_owned(), value));
             }
             continue;
         }
         let component = component_id(id)?;
         let value = deserialize(component, seq)?;
         if component.is_persistent() {
-            exact.put(component.to_name(), value.write_data());
+            exact.push((component.to_name().to_owned(), value.write_data()));
         }
     }
+    exact.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(exact)
 }
 
-/// `DataComponentPredicate.STREAM_CODEC`.
-fn deserialize_partial(seq: &mut impl NetworkReadExt) -> Result<NbtCompound, ReadingError> {
+/// `DataComponentPredicate.STREAM_CODEC`: each value is decoded with the codec of its type.
+fn deserialize_partial(
+    seq: &mut impl NetworkReadExt,
+) -> Result<Vec<PartialPredicate>, ReadingError> {
     let len = list_len(seq)?;
     if len > MAX_PARTIAL_PREDICATES {
         return Err(ReadingError::TooLarge(format!(
             "{len} elements exceeded max size of {MAX_PARTIAL_PREDICATES}"
         )));
     }
-    let mut partial = NbtCompound::new();
+    let mut partial = Vec::with_capacity(len);
     for _ in 0..len {
-        let name = if seq.get_bool()? {
+        let key = if seq.get_bool()? {
             let id = seq.get_var_int()?.0;
             usize::try_from(id)
                 .ok()
-                .and_then(|id| DATA_COMPONENT_PREDICATE_TYPES.get(id))
-                .map(|name| (*name).to_owned())
+                .filter(|id| *id < DATA_COMPONENT_PREDICATE_TYPES.len())
+                .map(PredicateKey::Type)
                 .ok_or_else(|| read_error(format!("Unknown predicate type {id}")))?
         } else {
             let id = seq.get_var_int()?.0;
-            match custom_component_type(id) {
+            PredicateKey::AnyValue(match custom_component_type(id) {
                 Some(entry) => entry.name.to_owned(),
                 None => component_id(id)?.to_name().to_owned(),
-            }
+            })
         };
         let value = seq
             .get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?
             .ok_or_else(|| read_error("Expected non-null compound tag"))?;
-        put_once(&mut partial, &name, value, "predicate")?;
+        partial.push(PartialPredicate::new(key, &value).map_err(read_error)?);
     }
     Ok(partial)
 }
@@ -484,6 +328,8 @@ mod tests {
     use super::*;
     use crate::codec::data_component::{deserialize, serialize};
     use pumpkin_data::data_component_impl::{CanPlaceOnImpl, DataComponentImpl};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_nbt::snbt::parse_snbt;
 
     /// A predicate that the vanilla 26.3 server code encoded: its saved form (`AdventureModePredicate.CODEC`
     /// over `NbtOps`, printed), the bytes of `AdventureModePredicate.STREAM_CODEC` and the hash
@@ -567,6 +413,15 @@ mod tests {
         },
     ];
 
+    /// `any_value` with an "any value" check on each of the 15 components that share their
+    /// name with a predicate type, built with `DataComponentMatchers.Builder.any`.
+    const ANY_15_WIRE: &str = "01000000000f00030a00000d0a00002d0a0000350a0000000a00004d0a0000340a0000460a0000470a0000380a0000390a0000100a00003a0a0000420a0000580a00";
+    const ANY_15_HASH: i32 = 1_505_073_925;
+
+    /// The bytes that the fork writes for `ANY_15_WIRE`: the same entries in name order. The
+    /// vanilla decoder reads them to the saved form and the hash of `ANY_15_WIRE`.
+    const ANY_15_FORK_WIRE: &str = "01000000000f00100a0000340a00004d0a0000000a0000030a00000d0a0000460a0000470a0000420a0000350a00002d0a00003a0a0000580a0000380a0000390a00";
+
     fn unhex(hex: &str) -> Vec<u8> {
         (0..hex.len())
             .step_by(2)
@@ -578,23 +433,51 @@ mod tests {
         deserialize(DataComponent::CanPlaceOn, &mut { bytes })
     }
 
-    fn write(predicate: &NbtTag, ids: ContentIds) -> Result<Vec<u8>, WritingError> {
+    fn write_component(component: &dyn DataComponentImpl, ids: ContentIds) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let component = CanPlaceOnImpl {
-            predicate: predicate.clone(),
-        };
-        serialize(DataComponent::CanPlaceOn, &component, &mut bytes, ids)?;
-        Ok(bytes)
+        serialize(DataComponent::CanPlaceOn, component, &mut bytes, ids).unwrap();
+        bytes
     }
 
-    /// The saved form of the vanilla predicate, as a list: the decoder always reads a list.
-    fn saved(vanilla: &Vanilla) -> NbtTag {
-        match parse_snbt(vanilla.saved).unwrap() {
+    /// Reads a saved form as an item load does, then writes it.
+    fn write_saved(saved: &NbtTag, ids: ContentIds) -> Vec<u8> {
+        let component = CanPlaceOnImpl::read_data(saved).expect("a valid saved form");
+        write_component(&component, ids)
+    }
+
+    /// A saved form as the fork writes it: a list.
+    fn as_list(saved: NbtTag) -> NbtTag {
+        match saved {
             NbtTag::Compound(predicate) => NbtTag::List(vec![NbtTag::Compound(predicate)]),
             list => list,
         }
     }
 
+    fn saved(vanilla: &Vanilla) -> NbtTag {
+        as_list(parse_snbt(vanilla.saved).unwrap())
+    }
+
+    fn compound(entries: &[(&str, NbtTag)]) -> NbtCompound {
+        let mut compound = NbtCompound::new();
+        for (name, tag) in entries {
+            compound.put(name, tag.clone());
+        }
+        compound
+    }
+
+    /// Bytes of one predicate with the given fields after the empty `blocks`, `state` and `nbt`.
+    fn predicate_bytes(fields: &[i32]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for value in [&[1, 0, 0, 0][..], fields].concat() {
+            bytes.write_var_int(&VarInt(value)).unwrap();
+        }
+        bytes
+    }
+
+    const END_TAG: [u8; 2] = [0x0a, 0];
+
+    /// The saved form of a vanilla predicate is the vanilla saved form as a list, and the hash
+    /// is the vanilla hash.
     #[test]
     fn vanilla_bytes_decode_to_the_vanilla_saved_form_and_hash() {
         for vanilla in VANILLA {
@@ -617,7 +500,7 @@ mod tests {
         ];
         for vanilla in VANILLA.iter().filter(|v| fixed.contains(&v.name)) {
             assert_eq!(
-                write(&saved(vanilla), ContentIds::Display).unwrap(),
+                write_saved(&saved(vanilla), ContentIds::Display),
                 unhex(vanilla.wire),
                 "{}",
                 vanilla.name
@@ -631,7 +514,7 @@ mod tests {
     fn every_field_survives_a_write_and_a_read() {
         for vanilla in VANILLA.iter().filter(|v| v.name != "any_value") {
             for ids in [ContentIds::Display, ContentIds::Real] {
-                let bytes = write(&saved(vanilla), ids).unwrap();
+                let bytes = write_saved(&saved(vanilla), ids);
                 let decoded = read(&bytes).unwrap();
                 assert_eq!(decoded.write_data(), saved(vanilla), "{}", vanilla.name);
                 assert_eq!(decoded.get_hash(), vanilla.hash, "{}", vanilla.name);
@@ -639,62 +522,64 @@ mod tests {
         }
     }
 
-    /// `DataComponentPredicate.Type.STREAM_CODEC` writes an "any value" check of a component as
-    /// the component type. The saved codec writes the id only, and `enchantments` is also a
-    /// predicate type, which the saved form reads back first. The hash is the same.
+    /// `DataComponentPredicate.Type.STREAM_CODEC` keeps the side of an "any value" check: it is
+    /// written back as the component type, never as the predicate type of the same name.
     #[test]
-    fn an_any_value_check_reads_back_by_its_name() {
+    fn an_any_value_check_keeps_its_side() {
         let any = VANILLA.iter().find(|v| v.name == "any_value").unwrap();
         let decoded = read(&unhex(any.wire)).unwrap();
-        assert_eq!(decoded.write_data(), saved(any));
         assert_eq!(decoded.get_hash(), any.hash);
-        let written = write(&decoded.write_data(), ContentIds::Display).unwrap();
-        // The component `enchantments` becomes the predicate type `enchantments`; the
-        // component `food` stays a component.
-        let expected = unhex("01000000000201010a0000170a00");
-        assert_eq!(written, expected);
-        assert_eq!(read(&written).unwrap().get_hash(), any.hash);
-    }
-
-    /// Bytes of one predicate with the given fields after the empty `blocks`, `state` and `nbt`.
-    fn predicate_bytes(fields: &[i32]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for value in [&[1, 0, 0, 0][..], fields].concat() {
-            bytes.write_var_int(&VarInt(value)).unwrap();
+        for ids in [ContentIds::Display, ContentIds::Real] {
+            assert_eq!(write_component(decoded.as_ref(), ids), unhex(any.wire));
         }
-        bytes
+        let decoded = read(&unhex(ANY_15_WIRE)).unwrap();
+        assert_eq!(decoded.get_hash(), ANY_15_HASH);
+        let written = write_component(decoded.as_ref(), ContentIds::Display);
+        assert_eq!(written, unhex(ANY_15_FORK_WIRE));
+        let again = read(&written).unwrap();
+        assert_eq!(again.get_hash(), ANY_15_HASH);
+        assert_eq!(write_component(again.as_ref(), ContentIds::Display), written);
     }
 
-    const END_TAG: [u8; 2] = [0x0a, 0];
-
-    fn compound(entries: &[(&str, NbtTag)]) -> NbtCompound {
-        let mut compound = NbtCompound::new();
-        for (name, tag) in entries {
-            compound.put(name, tag.clone());
+    /// The `nbt` field is a compound in memory. A compound that vanilla holds always writes,
+    /// also when its SNBT text does not read back (an empty key, an infinite double), and an
+    /// `nbt` string reads with the whole grammar of `TagParser`.
+    #[test]
+    fn every_nbt_predicate_that_loads_writes() {
+        let nbt_bytes = |nbt: NbtCompound| {
+            let mut bytes = vec![1, 0, 0, 1];
+            bytes.write_nbt(NbtTag::Compound(nbt)).unwrap();
+            bytes.extend([0, 0]);
+            bytes
+        };
+        for nbt in [
+            compound(&[("", NbtTag::Int(1))]),
+            compound(&[("a", NbtTag::Double(f64::NEG_INFINITY))]),
+            compound(&[("a", NbtTag::Float(f32::NAN))]),
+        ] {
+            let bytes = nbt_bytes(nbt);
+            let decoded = read(&bytes).unwrap();
+            for ids in [ContentIds::Display, ContentIds::Real] {
+                assert_eq!(write_component(decoded.as_ref(), ids), bytes);
+            }
         }
-        compound
-    }
-
-    fn text(value: &str) -> NbtTag {
-        NbtTag::String(value.into())
-    }
-
-    /// `count` distinct names of partial predicates: the predicate types, then the components
-    /// that are not named like one, each with the either flag and id that the wire has.
-    fn partial_names(count: usize) -> Vec<(String, u8, i32)> {
-        let types = DATA_COMPONENT_PREDICATE_TYPES.iter().enumerate();
-        let types = types.map(|(id, name)| ((*name).to_owned(), 1, id as i32));
-        let components = (0..DataComponent::COUNT)
-            .filter_map(|id| DataComponent::try_from_id(u8::try_from(id).ok()?))
-            .filter(|component| !DATA_COMPONENT_PREDICATE_TYPES.contains(&component.to_name()))
-            .map(|component| {
-                (
-                    component.to_name().to_owned(),
-                    0,
-                    i32::from(component.to_id()),
-                )
-            });
-        types.chain(components).take(count).collect()
+        // The SNBT of the vanilla harness: what `TagParser` reads, and the canonical text that
+        // vanilla saves for it.
+        let given = CanPlaceOnImpl::read_data(&parse_snbt(
+            r#"{nbt:"{a:0x10,b:1_000,c:5ub,d:bool(1),e:[ B ; 1b ]}"}"#,
+        ).unwrap())
+        .unwrap();
+        assert_eq!(
+            given.write_data(),
+            as_list(parse_snbt(r#"{nbt:"{a:16,b:1000,c:5b,d:1b,e:[B;1B]}"}"#).unwrap())
+        );
+        let bytes = write_component(&given, ContentIds::Display);
+        assert_eq!(read(&bytes).unwrap().write_data(), given.write_data());
+        // Vanilla rejects these `nbt` strings, so the component does not load.
+        for nbt in ["{a:", "[1]", "{a:00012}"] {
+            let saved = NbtTag::Compound(compound(&[("nbt", NbtTag::String(nbt.into()))]));
+            assert!(CanPlaceOnImpl::read_data(&saved).is_none(), "{nbt}");
+        }
     }
 
     #[test]
@@ -709,47 +594,50 @@ mod tests {
         assert!(read(&partial(1, 15)).is_err());
         assert!(read(&partial(0, unknown_component)).is_err());
         // The known ids decode.
-        assert!(read(&partial(1, 14)).is_ok());
+        assert!(read(&[predicate_bytes(&[0, 1, 1, 14]), vec![8, 0, 6]].concat()
+            .into_iter()
+            .chain(*b"plains")
+            .collect::<Vec<_>>())
+        .is_ok());
         assert!(read(&partial(0, i32::from(DataComponent::Food.to_id()))).is_ok());
     }
 
+    /// The 64th entry is the last one that decodes, and a predicate type is named once.
     #[test]
-    fn partial_predicates_are_bounded_unique_and_tagged() {
-        let two = |first: u8, second: u8| {
-            [
-                predicate_bytes(&[0, 2, 1, i32::from(first)]),
-                END_TAG.to_vec(),
-                vec![1, second],
-                END_TAG.to_vec(),
-            ]
-            .concat()
-        };
-        assert!(read(&two(0, 0)).is_err(), "a predicate type twice");
-        assert!(read(&two(0, 1)).is_ok());
-        // The value is a tag, never the end tag.
-        assert!(read(&[predicate_bytes(&[0, 1, 1, 0]), vec![0]].concat()).is_err());
-        // The 64th entry is the last one that decodes.
-        let wire = |names: &[(String, u8, i32)]| {
-            let mut bytes = predicate_bytes(&[0, names.len() as i32]);
-            for (_, either, id) in names {
-                bytes.extend([*either, *id as u8]);
+    fn partial_predicates_are_bounded_and_a_type_is_unique() {
+        let entries = |count: usize, either: u8, id: u8| {
+            let mut bytes = predicate_bytes(&[0, count as i32]);
+            for _ in 0..count {
+                bytes.extend([either, id]);
                 bytes.extend(END_TAG);
             }
             bytes
         };
-        let names = partial_names(64);
-        assert_eq!(names.len(), 64);
-        assert_eq!(read(&wire(&names)).unwrap().write_data(), {
-            let entries: Vec<_> = names
-                .iter()
-                .map(|(n, ..)| (n.as_str(), NbtTag::Compound(NbtCompound::new())))
-                .collect();
-            let predicates = NbtTag::Compound(compound(&entries));
-            NbtTag::List(vec![NbtTag::Compound(compound(&[(
-                "predicates",
-                predicates,
-            )]))])
-        });
+        // The vanilla decoder throws "Duplicate key" on a predicate type twice. It keeps an "any
+        // value" check twice, and a predicate type with the check of the component of its name.
+        // Its hash of these maps has both entries under one key, which the saved form that the
+        // fork hashes cannot hold, so only the bytes are compared.
+        assert!(read(&entries(2, 1, 0)).is_err(), "a predicate type twice");
+        let food_twice = unhex("01000000000200170a0000170a00");
+        let decoded = read(&food_twice).unwrap();
+        assert_eq!(write_component(decoded.as_ref(), ContentIds::Display), food_twice);
+        // The fork writes the check before the type of the same name; the vanilla decoder reads
+        // `01000000000200030a0001000a00` to the saved form and the hash of the input.
+        let type_and_check = unhex("01000000000201000a0000030a00");
+        let decoded = read(&type_and_check).unwrap();
+        assert_eq!(
+            write_component(decoded.as_ref(), ContentIds::Display),
+            unhex("01000000000200030a0001000a00")
+        );
+        let mut many = predicate_bytes(&[0, 64]);
+        let components = (0..DataComponent::COUNT)
+            .filter_map(|id| DataComponent::try_from_id(u8::try_from(id).ok()?))
+            .take(64);
+        for component in components {
+            many.extend([0, component.to_id()]);
+            many.extend(END_TAG);
+        }
+        assert!(read(&many).is_ok());
         assert!(read(&predicate_bytes(&[0, 65])).is_err());
     }
 
@@ -823,39 +711,23 @@ mod tests {
         }
     }
 
+    /// A saved form that is not a predicate does not load.
     #[test]
-    fn a_saved_form_that_is_not_a_predicate_does_not_write() {
-        let write_field = |name: &str, tag: NbtTag| {
-            let predicate = NbtTag::Compound(compound(&[(name, tag)]));
-            write(&NbtTag::List(vec![predicate]), ContentIds::Display)
-        };
+    fn a_saved_form_that_is_not_a_predicate_does_not_load() {
+        let field = |name: &str, tag: NbtTag| NbtTag::Compound(compound(&[(name, tag)]));
         let nothing = NbtTag::Compound(NbtCompound::new());
-        let one = |name: &str, tag: NbtTag| NbtTag::Compound(compound(&[(name, tag)]));
-        assert!(write_field("blocks", text("minecraft:nothing")).is_err());
-        assert!(write_field("state", text("facing")).is_err());
-        assert!(write_field("state", one("facing", NbtTag::Int(1))).is_err());
-        assert!(write_field("nbt", text("{a:")).is_err());
-        assert!(write_field("nbt", text("[1]")).is_err());
-        assert!(write_field("components", one("minecraft:nothing", NbtTag::Int(1))).is_err());
-        assert!(write_field("components", one("minecraft:damage", text("x"))).is_err());
-        assert!(
-            write_field(
-                "components",
-                one("minecraft:creative_slot_lock", nothing.clone())
-            )
-            .is_err()
-        );
-        assert!(write_field("predicates", one("minecraft:nothing", nothing.clone())).is_err());
-        assert!(write(&text("minecraft:stone"), ContentIds::Display).is_err());
-        let predicates = |count: usize| {
-            let names = partial_names(count);
-            let entries: Vec<_> = names
-                .iter()
-                .map(|(name, ..)| (name.as_str(), nothing.clone()))
-                .collect();
-            NbtTag::Compound(compound(&entries))
-        };
-        assert!(write_field("predicates", predicates(64)).is_ok());
-        assert!(write_field("predicates", predicates(65)).is_err());
+        let text = |value: &str| NbtTag::String(value.into());
+        for saved in [
+            field("blocks", text("minecraft:nothing")),
+            field("state", text("facing")),
+            field("state", field("facing", NbtTag::Int(1))),
+            field("components", field("minecraft:nothing", NbtTag::Int(1))),
+            field("components", field("minecraft:damage", text("x"))),
+            field("components", field("minecraft:creative_slot_lock", nothing.clone())),
+            field("predicates", field("minecraft:nothing", nothing.clone())),
+            text("minecraft:stone"),
+        ] {
+            assert!(CanPlaceOnImpl::read_data(&saved).is_none(), "{saved:?}");
+        }
     }
 }

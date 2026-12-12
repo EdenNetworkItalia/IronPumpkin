@@ -1,5 +1,6 @@
 use crate::Block;
 use crate::Enchantment;
+use crate::data_component_impl::adventure_predicate::AdventureModePredicate;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
 use crate::data_component_impl::basic::SoundEvent;
@@ -346,80 +347,64 @@ impl DataComponentImpl for EnchantmentsImpl {
     default_impl!(Enchantments);
 }
 
-fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
-    match predicate {
-        NbtTag::Compound(c) => {
-            if let Some(list) = c.get_list("predicates") {
-                return list.iter().any(|p| block_predicate_matches(p, block));
-            }
-            if let Some(blocks_tag) = c.get("blocks") {
-                IDSet::<Block>::read(blocks_tag).is_some_and(|idset| match &idset {
-                    IDSet::Tag(tag) => block.is_tagged_with(tag).unwrap_or(false),
-                    IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
-                })
-            } else {
-                true
-            }
-        }
-        NbtTag::List(list) => list.iter().any(|p| block_predicate_matches(p, block)),
-        _ => false,
-    }
+/// Reads the saved form of an adventure mode predicate. A value that the codec of vanilla
+/// rejects is not read, and the reason is logged.
+fn read_adventure_predicate(component: &str, data: &NbtTag) -> Option<AdventureModePredicate> {
+    AdventureModePredicate::read(data)
+        .inspect_err(|reason| tracing::warn!("Dropping {component}: {reason}"))
+        .ok()
 }
 
-/// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
-/// since Pumpkin does not yet model block predicates.
-// TODO: replace `predicate` with a typed block predicate once block predicates are modelled.
+/// `can_place_on`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanPlaceOnImpl {
-    pub predicate: NbtTag,
+    pub predicate: AdventureModePredicate,
 }
 impl CanPlaceOnImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate("minecraft:can_place_on", data)?,
         })
     }
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        self.predicate.matches_block(block)
     }
 }
 impl DataComponentImpl for CanPlaceOnImpl {
     fn write_data(&self) -> NbtTag {
-        self.predicate.clone()
+        self.predicate.write()
     }
     fn get_hash(&self) -> i32 {
-        hash_ops::adventure_predicate(&self.predicate) as i32
+        self.predicate.hash() as i32
     }
     default_impl!(CanPlaceOn);
 }
 
-/// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
-/// since Pumpkin does not yet model block predicates.
-// TODO: replace `predicate` with a typed block predicate once block predicates are modelled.
+/// `can_break`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanBreakImpl {
-    pub predicate: NbtTag,
+    pub predicate: AdventureModePredicate,
 }
 impl CanBreakImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: data.clone(),
+            predicate: read_adventure_predicate("minecraft:can_break", data)?,
         })
     }
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        self.predicate.matches_block(block)
     }
 }
 impl DataComponentImpl for CanBreakImpl {
     fn write_data(&self) -> NbtTag {
-        self.predicate.clone()
+        self.predicate.write()
     }
     fn get_hash(&self) -> i32 {
-        hash_ops::adventure_predicate(&self.predicate) as i32
+        self.predicate.hash() as i32
     }
     default_impl!(CanBreak);
 }

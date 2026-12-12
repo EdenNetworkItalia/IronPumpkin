@@ -300,7 +300,7 @@ fn a_block_predicate_keeps_an_exact_mod_component() {
     let saved = NbtTag::List(vec![NbtTag::Compound(predicate)]);
     assert_eq!(decoded.write_data(), saved);
 
-    let sent = CanPlaceOnImpl { predicate: saved };
+    let sent = CanPlaceOnImpl::read_data(&saved).unwrap();
     let mut bytes = Vec::new();
     serialize(
         DataComponent::CanPlaceOn,
