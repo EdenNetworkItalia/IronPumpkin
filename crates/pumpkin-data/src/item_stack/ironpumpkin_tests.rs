@@ -213,3 +213,109 @@ fn read_item_stack_cleans_the_saved_patch() {
     expected.sort_by_key(|(id, _)| id.to_id());
     assert_eq!(ids, expected);
 }
+
+/// The saved form of an iron sword template. The sword has `max_stack_size` 1 by default and no
+/// `unbreakable`, so vanilla cleans both entries when it builds a stack and keeps both in a
+/// template.
+fn redundant_iron_sword() -> pumpkin_nbt::compound::NbtCompound {
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let mut components = NbtCompound::new();
+    components.put_int("minecraft:max_stack_size", 1);
+    components.put_compound("!minecraft:unbreakable", NbtCompound::new());
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:iron_sword".to_string());
+    nbt.put_int("count", 2);
+    nbt.put_compound("components", components);
+    nbt
+}
+
+/// `ItemStackTemplate.MAP_CODEC` holds the `DataComponentPatch` as decoded, and only
+/// `ItemStackTemplate.create` builds a stack with `fromPatch`.
+#[test]
+fn a_template_keeps_its_patch_as_read() {
+    let nbt = redundant_iron_sword();
+    let template = ItemStack::read_item_stack_template(&NbtTag::Compound(nbt.clone())).unwrap();
+    // The entries of a compound have no fixed order.
+    let mut kept = patch_ids(&template);
+    kept.sort_by_key(|(id, _)| id.to_id());
+    let mut expected = vec![
+        (DataComponent::MaxStackSize, true),
+        (DataComponent::Unbreakable, false),
+    ];
+    expected.sort_by_key(|(id, _)| id.to_id());
+    assert_eq!(kept, expected);
+    // The saved form of the template is the one that was read.
+    let saved = template.write_item_stack_template();
+    assert_eq!(
+        saved.extract_compound().unwrap().get_compound("components"),
+        nbt.get_compound("components")
+    );
+
+    // A stack is cleaned: the same compound read as a stack has an empty patch.
+    assert!(ItemStack::read_item_stack(&nbt).unwrap().patch.is_empty());
+}
+
+/// Each component that holds templates keeps their patches: `BundleContents`,
+/// `ItemContainerContents`, `ChargedProjectiles`, `PotDecorations`, `UseRemainder` and
+/// `SulfurCubeContent`.
+#[test]
+fn components_with_templates_keep_the_patch_of_each_template() {
+    use crate::data_component_impl::{
+        BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, PotDecorationsImpl,
+        SulfurCubeContentImpl, UseRemainderImpl,
+    };
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let template = redundant_iron_sword();
+    let entries = |stack: &ItemStack| stack.patch.len();
+
+    let bundle =
+        BundleContentsImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(template.clone())]))
+            .unwrap();
+    assert_eq!(entries(&bundle.items[0]), 2);
+
+    let mut slot = NbtCompound::new();
+    slot.put_int("slot", 3);
+    slot.put_compound("item", template.clone());
+    let container = ContainerImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(slot)])).unwrap();
+    assert_eq!(entries(&container.items[0].1), 2);
+
+    let charged =
+        ChargedProjectilesImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(template.clone())]))
+            .unwrap();
+    charged.with_stacks(|stacks| assert_eq!(entries(&stacks[0]), 2));
+
+    let mut sides = NbtCompound::new();
+    sides.put_compound("back", template.clone());
+    let pot = PotDecorationsImpl::read_data(&NbtTag::Compound(sides)).unwrap();
+    assert_eq!(entries(pot.back.as_ref().unwrap()), 2);
+
+    let remainder = UseRemainderImpl::read_data(&NbtTag::Compound(template.clone())).unwrap();
+    assert_eq!(entries(remainder.remainder.as_ref().unwrap()), 2);
+
+    let cube = SulfurCubeContentImpl::read_data(&NbtTag::Compound(template)).unwrap();
+    assert_eq!(entries(&cube.item), 2);
+}
+
+/// `ItemStackTemplate.create` builds the stack with `fromPatch`: a stack taken out of a bundle
+/// or made from a use remainder has a clean patch, while the template keeps its patch.
+#[test]
+fn a_stack_created_from_a_template_is_cleaned() {
+    use crate::data_component_impl::{BundleContentsImpl, UseRemainderImpl};
+
+    let template = ItemStack::read_item_stack_raw(&redundant_iron_sword()).unwrap();
+    assert_eq!(template.patch.len(), 2);
+    assert!(template.clone().create().patch.is_empty());
+
+    let mut bundle = BundleContentsImpl::new(vec![template.clone()]);
+    assert_eq!(bundle.items[0].patch.len(), 2);
+    assert!(bundle.try_extract().unwrap().patch.is_empty());
+
+    let remainder = UseRemainderImpl {
+        remainder: Some(template),
+    };
+    let made = remainder.convert_into_remainder(ItemStack::EMPTY.clone(), 1, false, |_| {});
+    assert!(made.patch.is_empty());
+    assert_eq!(made.item, &Item::IRON_SWORD);
+}

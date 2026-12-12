@@ -189,7 +189,7 @@ impl BlockEntity for CampfireBlockEntity {
                 if let Some(cell) = self.items.get(*slot as usize) {
                     *cell
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone();
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone().create();
                 }
             }
         }

@@ -355,7 +355,7 @@ pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]
     };
     for (slot, item) in &container.items {
         if let Some(target) = items.get_mut(*slot as usize) {
-            *target = item.clone();
+            *target = item.clone().create();
         }
     }
     true

@@ -128,7 +128,7 @@ impl BlockEntity for ShelfBlockEntity {
         for (slot, item) in &container.items {
             let idx = usize::from(*slot);
             if idx < Self::INVENTORY_SIZE {
-                items[idx] = item.clone();
+                items[idx] = item.clone().create();
             }
         }
     }

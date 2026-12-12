@@ -88,7 +88,7 @@ fn nested_template_patch_has_no_length_prefix() {
         .unwrap();
     bytes.write_var_int(&VarInt(300)).unwrap(); // `ByteBufCodecs.VAR_INT`
     bytes
-        .write_var_int(&VarInt(i32::from(DataComponent::Lore.to_id())))
+        .write_var_int(&VarInt(i32::from(DataComponent::Unbreakable.to_id())))
         .unwrap();
 
     let mut slice = bytes.as_slice();
@@ -107,10 +107,13 @@ fn nested_template_patch_has_no_length_prefix() {
         stack
             .patch
             .iter()
-            .any(|(id, data)| *id == DataComponent::Lore && data.is_none())
+            .any(|(id, data)| *id == DataComponent::Unbreakable && data.is_none())
     );
 
     let mut encoded = Vec::new();
     bundle.serialize(&mut encoded).unwrap();
     assert_eq!(encoded, bytes);
+    // `HashOps` of the harness on vanilla 26.3 for these bytes: the removal of a component that
+    // the sword lacks stays in the template, as `ItemStackTemplate.STREAM_CODEC` decodes it.
+    assert_eq!(bundle.get_hash(), -2_097_488_550);
 }

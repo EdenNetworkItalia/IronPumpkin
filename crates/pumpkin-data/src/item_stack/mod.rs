@@ -214,6 +214,14 @@ impl ItemStack {
             uid: ITEM_STACK_ID_GEN.next_id(),
         }
     }
+    /// Vanilla `ItemStackTemplate.create`: the stack built from a template has its patch cleaned
+    /// against the item, while the template keeps the patch as read.
+    #[must_use]
+    pub fn create(mut self) -> Self {
+        self.patch = apply_patch(self.item, std::mem::take(&mut self.patch));
+        self
+    }
+
     #[must_use]
     pub fn get_data_component_mut<T: DataComponentImpl + 'static>(&mut self) -> Option<&mut T> {
         let to_get_id = T::get_enum();
@@ -987,10 +995,22 @@ impl ItemStack {
         Some(compound)
     }
 
+    /// Vanilla `ItemStack.CODEC`: the patch is cleaned against the item, as `fromPatch` does.
     #[must_use]
     pub fn read_item_stack(compound: &NbtCompound) -> Option<Self> {
+        Self::read_item_stack_with(compound, true)
+    }
+
+    /// Vanilla `ItemStackTemplate.MAP_CODEC`: the stack keeps its patch as saved. Only
+    /// `ItemStackTemplate.create` cleans a patch, when it builds the stack.
+    #[must_use]
+    pub fn read_item_stack_raw(compound: &NbtCompound) -> Option<Self> {
+        Self::read_item_stack_with(compound, false)
+    }
+
+    fn read_item_stack_with(compound: &NbtCompound, clean: bool) -> Option<Self> {
         let level = nesting::NestingGuard::enter()?;
-        let stack = Self::read_item_stack_level(compound);
+        let stack = Self::read_item_stack_level(compound, clean);
         if level.is_outermost() && nesting::take_dropped_levels() {
             tracing::warn!(
                 "A saved {} holds item stacks nested deeper than {} levels, which do not load",
@@ -1001,8 +1021,8 @@ impl ItemStack {
         stack
     }
 
-    /// One level of [`Self::read_item_stack`].
-    fn read_item_stack_level(compound: &NbtCompound) -> Option<Self> {
+    /// One level of [`Self::read_item_stack_with`].
+    fn read_item_stack_level(compound: &NbtCompound, clean: bool) -> Option<Self> {
         // Get ID, which is a string like "minecraft:diamond_sword"
         let full_id = compound.get_string("id")?;
 
@@ -1069,7 +1089,11 @@ impl ItemStack {
                 }
             }
         }
-        item_stack.patch = apply_patch(item, patch);
+        item_stack.patch = if clean {
+            apply_patch(item, patch)
+        } else {
+            last_entry_wins(patch)
+        };
 
         Some(item_stack)
     }
@@ -1122,7 +1146,7 @@ impl ItemStack {
                 Some(Self::new(1, item))
             }
             NbtTag::Compound(compound) => {
-                let stack = Self::read_item_stack(compound)?;
+                let stack = Self::read_item_stack_raw(compound)?;
                 if stack.is_empty() || stack.item_count > 99 {
                     return None;
                 }
@@ -1169,6 +1193,21 @@ pub fn apply_patch(
         }
     }
     cleaned
+}
+
+/// A decoded `DataComponentPatch` is a map, so a later entry for a type replaces an earlier one.
+fn last_entry_wins(
+    patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+) -> Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> {
+    let mut kept: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> =
+        Vec::with_capacity(patch.len());
+    for (id, value) in patch {
+        match kept.iter_mut().find(|(entry_id, _)| *entry_id == id) {
+            Some(entry) => entry.1 = value,
+            None => kept.push((id, value)),
+        }
+    }
+    kept
 }
 
 /// Whether a component name of a save is outside `minecraft`, so it names a mod component type.

@@ -1430,7 +1430,7 @@ fn deserialize_item_stack_template(
         }
     }
 
-    Ok(patch.into_stack(count, item))
+    Ok(patch.into_template(count, item))
 }
 
 fn serialize_item_stack_template(

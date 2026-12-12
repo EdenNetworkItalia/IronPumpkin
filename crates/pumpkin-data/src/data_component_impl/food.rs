@@ -646,7 +646,7 @@ impl UseRemainderImpl {
         if has_infinite_materials || used_stack.item_count >= stack_count_before_using {
             return used_stack;
         }
-        let Some(remainder_stack) = self.remainder.clone() else {
+        let Some(remainder_stack) = self.remainder.clone().map(ItemStack::create) else {
             return used_stack;
         };
         if used_stack.is_empty() {

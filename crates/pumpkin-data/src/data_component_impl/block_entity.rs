@@ -159,7 +159,7 @@ impl ContainerImpl {
                         .and_then(|slot| u8::try_from(slot).ok())
                     && let Some(item_compound) = c.get_compound("item")
                     && let Some(stack) =
-                        crate::item_stack::ItemStack::read_item_stack(item_compound)
+                        crate::item_stack::ItemStack::read_item_stack_raw(item_compound)
                 {
                     items.push((slot, stack));
                 }
@@ -353,7 +353,7 @@ impl std::fmt::Debug for SulfurCubeContentImpl {
 impl SulfurCubeContentImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let item = crate::item_stack::ItemStack::read_item_stack(compound)?;
+        let item = crate::item_stack::ItemStack::read_item_stack_raw(compound)?;
         Some(Self { item })
     }
 }

@@ -684,18 +684,16 @@ mod tests {
 
     #[test]
     fn template_hash_has_count_and_patch_with_removed_keys() {
-        let stack = ItemStack::new_with_component(
-            2,
-            &Item::IRON_SWORD,
-            vec![
-                (
-                    DataComponent::Damage,
-                    Some(DamageImpl { damage: 5 }.to_dyn()),
-                ),
-                // The iron sword has `lore` by default, so the removal stays in the patch.
-                (DataComponent::Lore, None),
-            ],
-        );
+        // A template keeps the patch as decoded, so the sword keeps a removal of `unbreakable`
+        // that it lacks, which `ItemStack::new_with_component` would drop.
+        let mut stack = ItemStack::new(2, &Item::IRON_SWORD);
+        stack.patch = vec![
+            (
+                DataComponent::Damage,
+                Some(DamageImpl { damage: 5 }.to_dyn()),
+            ),
+            (DataComponent::Unbreakable, None),
+        ];
         let bundle = BundleContentsImpl {
             items: vec![stack],
             selected_item: -1,
@@ -708,7 +706,7 @@ mod tests {
                 vanilla::map(&[
                     ("minecraft:damage", vanilla::int(5)),
                     // `Removed.CODEC` is `MapCodec.unitCodec`: an empty map.
-                    ("!minecraft:lore", vanilla::map(&[])),
+                    ("!minecraft:unbreakable", vanilla::map(&[])),
                 ]),
             ),
         ])]);

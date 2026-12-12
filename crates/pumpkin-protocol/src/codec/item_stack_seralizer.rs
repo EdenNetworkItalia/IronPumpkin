@@ -80,8 +80,17 @@ impl DecodedPatch {
         self.custom.retain(|(entry, _)| *entry != id);
     }
 
+    /// `ItemStack.OPTIONAL_STREAM_CODEC`: the stack gets a patch cleaned against the item.
     pub(crate) fn into_stack(self, count: u8, item: &'static Item) -> ItemStack {
         let mut stack = ItemStack::new_with_component(count, item, self.patch);
+        stack.custom_components = self.custom;
+        stack
+    }
+
+    /// `ItemStackTemplate.STREAM_CODEC`: the template keeps the patch as decoded.
+    pub(crate) fn into_template(self, count: u8, item: &'static Item) -> ItemStack {
+        let mut stack = ItemStack::new(count, item);
+        stack.patch = self.patch;
         stack.custom_components = self.custom;
         stack
     }
@@ -1509,7 +1518,7 @@ mod tests {
 
     /// Charged projectiles keep their saved form and load one level at a time, so the write and
     /// the hash count each level in the nesting limit. The client gets the levels within the
-    /// limit, and a decoded copy of them hashes the same after another round trip.
+    /// limit, and its hash of them matches the hash of the saved stack.
     #[test]
     fn charged_projectiles_count_in_the_nesting_limit() {
         use crate::codec::data_component::{deserialize, serialize};
@@ -1531,18 +1540,7 @@ mod tests {
         .unwrap();
         let decoded = deserialize(DataComponent::ChargedProjectiles, &mut bytes.as_slice())
             .expect("the levels within the limit decode");
-        // A reader cleans the empty list of the innermost level away like the default, so the
-        // decoded levels write and hash the same after another round trip.
-        let mut again = Vec::new();
-        serialize(
-            DataComponent::ChargedProjectiles,
-            decoded.as_ref(),
-            &mut again,
-            ContentIds::Display,
-        )
-        .unwrap();
-        let second = deserialize(DataComponent::ChargedProjectiles, &mut again.as_slice()).unwrap();
-        assert_eq!(second.get_hash(), decoded.get_hash());
+        assert_eq!(decoded.get_hash(), charged.get_hash());
     }
 
     /// A var int id above the id type is an error, not a truncated id of another entry.

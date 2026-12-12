@@ -568,7 +568,7 @@ impl ChargedProjectilesImpl {
         let stacks: Vec<_> = self
             .projectiles
             .iter()
-            .filter_map(crate::item_stack::ItemStack::read_item_stack)
+            .filter_map(crate::item_stack::ItemStack::read_item_stack_raw)
             .filter(|stack| !stack.is_empty())
             .collect();
         f(&stacks)
@@ -684,7 +684,7 @@ impl BundleContentsImpl {
         if let NbtTag::List(l) = tag {
             for item_tag in l {
                 if let NbtTag::Compound(c) = item_tag
-                    && let Some(stack) = crate::item_stack::ItemStack::read_item_stack(c)
+                    && let Some(stack) = crate::item_stack::ItemStack::read_item_stack_raw(c)
                 {
                     items.push(stack);
                 }
@@ -815,7 +815,8 @@ impl BundleContentsImpl {
         };
         let removed = self.items.remove(remove_index);
         self.toggle_selected_item(Self::NO_SELECTED_ITEM_INDEX);
-        Some(removed)
+        // `BundleContents.Mutable.removeOne` builds the stack with `ItemStackTemplate.create`.
+        Some(removed.create())
     }
 }
 impl DataComponentImpl for BundleContentsImpl {

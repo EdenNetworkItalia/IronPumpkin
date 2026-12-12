@@ -104,7 +104,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
             for (slot, item) in &container.items {
                 if let Some(target) = items.get_mut(*slot as usize) {
-                    *target = item.clone();
+                    *target = item.clone().create();
                 }
             }
         }
