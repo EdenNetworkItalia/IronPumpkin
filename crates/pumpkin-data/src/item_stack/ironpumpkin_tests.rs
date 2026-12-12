@@ -401,3 +401,64 @@ fn an_empty_bucket_entity_data_is_the_default_of_a_bucket() {
     );
     assert_eq!(patch_ids(&stack), [(DataComponent::BucketEntityData, true)]);
 }
+
+/// `PatchedDataComponentMap` never keeps a value equal to the default. A bundle that a player
+/// empties in place goes back to the default `bundle_contents`, so its patch is empty.
+#[test]
+fn a_component_edited_in_place_back_to_the_default_leaves_no_entry() {
+    use crate::data_component_impl::{BundleContentsImpl, EnchantmentsImpl};
+
+    let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+    // The edit clones the default into the patch, and nothing changes.
+    drop(bundle.get_data_component_mut::<BundleContentsImpl>());
+    assert!(bundle.patch.is_empty());
+
+    let item = ItemStack::new(1, &Item::DIAMOND);
+    assert!(
+        bundle
+            .get_data_component_mut::<BundleContentsImpl>()
+            .is_some()
+    );
+    bundle.set_data_component(BundleContentsImpl::new(vec![item]));
+    assert_eq!(patch_ids(&bundle), [(DataComponent::BundleContents, true)]);
+    let mut contents = bundle
+        .get_data_component_mut::<BundleContentsImpl>()
+        .unwrap();
+    assert!(contents.try_extract().is_some());
+    drop(contents);
+    assert!(bundle.patch.is_empty());
+
+    let mut arrows = ItemStack::new(32, &Item::ARROW);
+    arrows.enchant(&Enchantment::POWER, 1);
+    assert_eq!(patch_ids(&arrows), [(DataComponent::Enchantments, true)]);
+    arrows
+        .get_data_component_mut::<EnchantmentsImpl>()
+        .unwrap()
+        .enchantment
+        .to_mut()
+        .clear();
+    assert!(arrows.patch.is_empty());
+}
+
+/// Every setter that takes a value goes through the clean `set`: a value equal to the default
+/// leaves no entry, also when the value is boxed or comes from `set_lore`.
+#[test]
+fn setters_with_a_default_value_leave_no_entry() {
+    use crate::data_component_impl::EnchantmentsImpl;
+
+    let mut arrows = ItemStack::new(32, &Item::ARROW);
+    arrows.enchant(&Enchantment::POWER, 1);
+    arrows.set_data_component_dyn(
+        DataComponent::Enchantments,
+        EnchantmentsImpl {
+            enchantment: Cow::Owned(Vec::new()),
+        }
+        .to_dyn(),
+    );
+    assert!(arrows.patch.is_empty());
+
+    // The iron sword has an empty `lore` by default.
+    let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+    sword.set_lore(Vec::new());
+    assert!(sword.patch.is_empty());
+}

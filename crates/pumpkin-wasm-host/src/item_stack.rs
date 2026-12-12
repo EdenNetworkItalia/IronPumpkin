@@ -473,22 +473,9 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             current_encs.push((enc, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
         }
 
-        if let Some((_, data)) = stack
-            .patch
-            .iter_mut()
-            .find(|(id, _)| *id == DataComponent::Enchantments)
-        {
-            *data = Some(Box::new(EnchantmentsImpl {
-                enchantment: Cow::from(current_encs),
-            }));
-        } else {
-            stack.patch.push((
-                DataComponent::Enchantments,
-                Some(Box::new(EnchantmentsImpl {
-                    enchantment: Cow::from(current_encs),
-                })),
-            ));
-        }
+        stack.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::from(current_encs),
+        });
         Ok(())
     }
 
@@ -594,22 +581,9 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
                 current_encs.push((vanilla, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
             }
 
-            if let Some((_, data)) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::Enchantments)
-            {
-                *data = Some(Box::new(EnchantmentsImpl {
-                    enchantment: Cow::from(current_encs),
-                }));
-            } else {
-                stack.patch.push((
-                    DataComponent::Enchantments,
-                    Some(Box::new(EnchantmentsImpl {
-                        enchantment: Cow::from(current_encs),
-                    })),
-                ));
-            }
+            stack.set_data_component(EnchantmentsImpl {
+                enchantment: Cow::from(current_encs),
+            });
         }
 
         Ok(())
@@ -861,18 +835,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
         if let Some(name) = name {
-            if let Some((_, data)) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::CustomName)
-            {
-                *data = Some(Box::new(CustomNameImpl { name }));
-            } else {
-                stack.patch.push((
-                    DataComponent::CustomName,
-                    Some(Box::new(CustomNameImpl { name })),
-                ));
-            }
+            stack.set_data_component(CustomNameImpl { name });
         } else {
             stack
                 .patch
@@ -969,11 +932,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let mut cursor = std::io::Cursor::new(value);
 
         if let Ok(component_impl) = deserialize(id, &mut cursor) {
-            if let Some((_, data)) = stack.patch.iter_mut().find(|(pid, _)| *pid == id) {
-                *data = Some(component_impl);
-            } else {
-                stack.patch.push((id, Some(component_impl)));
-            }
+            stack.set_data_component_dyn(id, component_impl);
         }
         Ok(())
     }

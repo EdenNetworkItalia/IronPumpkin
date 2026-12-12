@@ -240,12 +240,7 @@ impl SmithingTableScreenHandler {
             if let Some(target_item) = Item::from_registry_key(res_key) {
                 let mut result = base.transmute_copy(target_item, recipe.result.count);
                 for (component, value) in recipe.result.components {
-                    let boxed = Some(value.clone_dyn());
-                    if let Some((_, c)) = result.patch.iter_mut().find(|(id, _)| id == component) {
-                        *c = boxed;
-                    } else {
-                        result.patch.push((*component, boxed));
-                    }
+                    result.set_data_component_dyn(*component, value.clone_dyn());
                 }
                 return Some(result);
             }

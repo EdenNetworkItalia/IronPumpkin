@@ -823,10 +823,14 @@ pub trait ScreenHandler: Send + Sync {
         {
             return;
         }
-        if let Some(bundle) =
-            stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+        if stack
+            .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(
+                |bundle| {
+                    bundle.toggle_selected_item(selected_item_index);
+                },
+            )
+            .is_some()
         {
-            bundle.toggle_selected_item(selected_item_index);
             slot.get_inventory().set_stack(slot.get_index(), stack);
         }
     }
@@ -1179,7 +1183,7 @@ pub trait ScreenHandler: Send + Sync {
                                 let mut taken =
                                     slot.safe_take(slot_stack.item_count, max_to_add, player);
                                 if !taken.is_empty()
-                                    && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                                    && let Some(mut bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                                 {
                                     bundle.try_insert(&mut taken);
                                 }
@@ -1189,7 +1193,7 @@ pub trait ScreenHandler: Send + Sync {
                         return;
                     } else if click_type == MouseClick::Right && slot_stack.is_empty() {
                         if can_put
-                            && let Some(bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
+                            && let Some(mut bundle) = cursor_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
                             && let Some(extracted) = bundle.try_extract()
                         {
                             let mut remainder = if slot.can_insert(&extracted) {
@@ -1221,10 +1225,14 @@ pub trait ScreenHandler: Send + Sync {
                             })
                         {
                             let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>() {
-                                bundle.toggle_selected_item(
-                                    pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                                );
+                            if inner_slot_stack
+                                .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(|bundle| {
+                                    bundle.toggle_selected_item(
+                                        pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+                                    );
+                                })
+                                .is_some()
+                            {
                                 slot.get_inventory()
                                     .set_stack(slot.get_index(), inner_slot_stack);
                             }
@@ -1235,8 +1243,11 @@ pub trait ScreenHandler: Send + Sync {
                             && slot.can_insert(&cursor_stack)
                         {
                             let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                                && bundle.try_insert(&mut cursor_stack)
+                            if inner_slot_stack
+                                .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(|bundle| {
+                                    bundle.try_insert(&mut cursor_stack)
+                                })
+                                == Some(true)
                             {
                                 if cursor_stack.item_count == 0 {
                                     *cursor_stack = ItemStack::EMPTY.clone();
@@ -1249,8 +1260,9 @@ pub trait ScreenHandler: Send + Sync {
                     } else if click_type == MouseClick::Right && cursor_stack.is_empty() {
                         if can_grab && slot.allow_modification(player) {
                             let mut inner_slot_stack = slot.get_stack();
-                            if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>()
-                                && let Some(extracted) = bundle.try_extract()
+                            if let Some(extracted) = inner_slot_stack
+                                .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(pumpkin_data::data_component_impl::BundleContentsImpl::try_extract)
+                                .flatten()
                             {
                                 *cursor_stack = extracted;
                                 slot.set_stack(inner_slot_stack);
@@ -1266,10 +1278,14 @@ pub trait ScreenHandler: Send + Sync {
                         })
                     {
                         let mut inner_slot_stack = slot.get_stack();
-                        if let Some(bundle) = inner_slot_stack.get_data_component_mut::<pumpkin_data::data_component_impl::BundleContentsImpl>() {
-                            bundle.toggle_selected_item(
-                                pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
-                            );
+                        if inner_slot_stack
+                            .edit_data_component::<pumpkin_data::data_component_impl::BundleContentsImpl, _>(|bundle| {
+                                bundle.toggle_selected_item(
+                                    pumpkin_data::data_component_impl::BundleContentsImpl::NO_SELECTED_ITEM_INDEX,
+                                );
+                            })
+                            .is_some()
+                        {
                             slot.get_inventory()
                                 .set_stack(slot.get_index(), inner_slot_stack);
                         }

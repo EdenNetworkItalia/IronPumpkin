@@ -71,8 +71,9 @@ impl ItemBehaviour for BundleItem {
             return;
         }
 
-        if let Some(bundle_contents) = held.get_data_component_mut::<BundleContentsImpl>()
-            && let Some(extracted_stack) = bundle_contents.try_extract()
+        if let Some(extracted_stack) = held
+            .edit_data_component::<BundleContentsImpl, _>(BundleContentsImpl::try_extract)
+            .flatten()
         {
             let position = player.position();
             player.world().play_sound_fine(
