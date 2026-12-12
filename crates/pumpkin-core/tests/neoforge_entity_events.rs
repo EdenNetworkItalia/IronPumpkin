@@ -27,6 +27,7 @@ use pumpkin_core::{
     command::CommandSender,
     entity::{
         Entity, EntityBase,
+        boss::ender_dragon::EnderDragonPart,
         experience_orb::ExperienceOrbEntity,
         mob::{enderman::EndermanEntity, slime::SlimeEntity, warden::WardenEntity},
         projectile::ProjectileHit,
@@ -1300,4 +1301,113 @@ fn a_display_an_interaction_and_a_marker_fire_no_invulnerability_check() {
         assert!(!damaged, "{}", entity_type.resource_name);
         assert!(live, "{}", entity_type.resource_name);
     }
+}
+
+/// Vanilla `Projectile.hurtServer` reads `isInvulnerableToBase` and never takes damage, for every
+/// projectile that is not an `AbstractHurtingProjectile`.
+#[test]
+fn a_projectile_fires_the_invulnerability_check() {
+    for (slot, entity_type) in [
+        (61, &EntityType::ARROW),
+        (62, &EntityType::SNOWBALL),
+        (63, &EntityType::EGG),
+        (64, &EntityType::TRIDENT),
+        (65, &EntityType::ENDER_PEARL),
+        (66, &EntityType::EXPERIENCE_BOTTLE),
+        (67, &EntityType::SPLASH_POTION),
+        (68, &EntityType::LINGERING_POTION),
+        (69, &EntityType::LLAMA_SPIT),
+        (70, &EntityType::FIREWORK_ROCKET),
+    ] {
+        let (seen, damaged, live) = hit_while_invulnerable(slot, entity_type);
+
+        assert_eq!(seen, ["generic"], "{}", entity_type.resource_name);
+        assert!(!damaged, "{}", entity_type.resource_name);
+        assert!(live, "{}", entity_type.resource_name);
+    }
+}
+
+/// `Projectile.hurtServer` marks the projectile hurt, which sends its velocity again, unless it
+/// is invulnerable to the damage.
+#[test]
+fn a_projectile_marks_itself_hurt_unless_invulnerable() {
+    let pos = spot(71);
+    load(pos);
+    let hurt = spawn(&EntityType::ARROW, center(pos));
+    let protected = spawn(&EntityType::ARROW, center(pos));
+    let protected_id = id(&protected);
+    on::<EntityInvulnerabilityCheckEvent, _>(move |event| {
+        if event.entity.get_entity().entity_id == protected_id {
+            event.invulnerable = true;
+        }
+    });
+
+    for arrow in [&hurt, &protected] {
+        arrow
+            .get_entity()
+            .sync_velocity
+            .store(false, Ordering::SeqCst);
+        assert!(!arrow.damage(arrow.as_ref(), 1.0, DamageType::GENERIC));
+    }
+
+    assert!(hurt.get_entity().sync_velocity.load(Ordering::SeqCst));
+    assert!(!protected.get_entity().sync_velocity.load(Ordering::SeqCst));
+}
+
+/// Vanilla `AbstractHurtingProjectile.hurtServer`, `ShulkerBullet.hurtServer`,
+/// `EyeOfEnder.hurtServer` and `EvokerFangs.hurtServer` do not read `isInvulnerableToBase`.
+#[test]
+fn a_hurting_projectile_and_its_kin_fire_no_invulnerability_check() {
+    for (slot, entity_type) in [
+        (72, &EntityType::FIREBALL),
+        (73, &EntityType::SMALL_FIREBALL),
+        (74, &EntityType::WITHER_SKULL),
+        (75, &EntityType::WIND_CHARGE),
+        (76, &EntityType::DRAGON_FIREBALL),
+        (77, &EntityType::SHULKER_BULLET),
+        (78, &EntityType::EYE_OF_ENDER),
+        (79, &EntityType::EVOKER_FANGS),
+    ] {
+        let (seen, _, _) = hit_while_invulnerable(slot, entity_type);
+
+        assert!(seen.is_empty(), "{}: {seen:?}", entity_type.resource_name);
+    }
+}
+
+/// Vanilla `FallingBlockEntity.hurtServer` reads `isInvulnerableToBase`.
+#[test]
+fn a_falling_block_fires_the_invulnerability_check() {
+    let (seen, damaged, live) = hit_while_invulnerable(80, &EntityType::FALLING_BLOCK);
+
+    assert_eq!(seen, ["generic"]);
+    assert!(!damaged);
+    assert!(live);
+}
+
+/// Vanilla `EnderDragonPart.hurtServer` reads `isInvulnerableToBase` before it hurts the parent.
+/// A part is not in the world, so the damage goes through the dragon as the target.
+#[test]
+fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
+    let _serial = support::serial();
+    let pos = spot(81);
+    load(pos);
+    let dragon = spawn(&EntityType::ENDER_DRAGON, center(pos));
+    let health = |dragon: &Arc<dyn EntityBase>| dragon.get_living_entity().unwrap().health.load();
+    let part = |invulnerable: bool| {
+        let part = EnderDragonPart::new(
+            Entity::new(support::world(), center(pos), &EntityType::ENDER_DRAGON),
+            dragon.get_entity().entity_uuid,
+        );
+        part.entity
+            .invulnerable
+            .store(invulnerable, Ordering::Relaxed);
+        part
+    };
+    let before = health(&dragon);
+
+    part(true).damage(dragon.as_ref(), 1.0, DamageType::GENERIC);
+    assert_eq!(health(&dragon), before);
+
+    part(false).damage(dragon.as_ref(), 1.0, DamageType::GENERIC);
+    assert!(health(&dragon) < before);
 }

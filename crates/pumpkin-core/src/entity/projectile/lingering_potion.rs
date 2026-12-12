@@ -68,6 +68,19 @@ impl EntityBase for LingeringPotionEntity {
         super::knockback_away_from(self.get_entity(), hurt)
     }
 
+    /// Vanilla `Projectile.hurtServer`.
+    fn damage_with_context(
+        &self,
+        _caller: &dyn EntityBase,
+        _amount: f32,
+        damage_type: pumpkin_data::damage::DamageType,
+        _position: Option<pumpkin_util::math::vector3::Vector3<f64>>,
+        _source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        super::projectile_hurt_server(self.get_entity(), &damage_type, cause)
+    }
+
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown.owner)
     }

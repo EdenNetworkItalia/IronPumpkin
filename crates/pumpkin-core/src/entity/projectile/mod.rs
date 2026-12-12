@@ -483,6 +483,22 @@ fn wrap_towards(mut previous: f32, rotation: f32) -> f32 {
     previous
 }
 
+/// Vanilla `Projectile.hurtServer` and `FallingBlockEntity.hurtServer`.
+///
+/// The entity takes no damage. Unless it is invulnerable to `damage_type`, it is marked hurt, so
+/// its velocity is sent again. `AbstractHurtingProjectile` and `ShulkerBullet` override the
+/// method and skip the check.
+pub fn projectile_hurt_server(
+    entity: &Entity,
+    damage_type: &pumpkin_data::damage::DamageType,
+    cause: Option<&dyn EntityBase>,
+) -> bool {
+    if !entity.is_invulnerable_to(damage_type, cause) {
+        entity.mark_hurt();
+    }
+    false
+}
+
 /// Knocks `hurt` straight away from the projectile instead of along its flight, for projectiles
 /// that burst.
 #[must_use]
