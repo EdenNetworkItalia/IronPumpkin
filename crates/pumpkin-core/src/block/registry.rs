@@ -1331,7 +1331,7 @@ impl BlockRegistry {
                 UpdateEntityMovementAfterFallOnArgs { block, entity },
             );
         } else if block.bounce_restitution > 0.0 {
-            bounce_entity_after_fall(entity, f64::from(block.bounce_restitution));
+            bounce_entity_after_fall(entity, f64::from(block.bounce_restitution), || {});
         } else {
             stop_vertical_movement_after_fall(entity);
         }

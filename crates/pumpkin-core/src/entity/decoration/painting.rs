@@ -192,22 +192,20 @@ impl PaintingEntity {
         fitting_variants.choose(&mut rng).copied()
     }
 
-    fn drop_and_remove(
-        &self,
-        caused_by: Option<&dyn EntityBase>,
-        attributed_to: Option<&dyn EntityBase>,
-    ) {
+    /// `cause` is `source.getEntity()`, which `BlockAttachedEntity.hurtServer` passes to both
+    /// `kill` and `dropItem`.
+    fn drop_and_remove(&self, cause: Option<&dyn EntityBase>) {
         let entity = &self.entity;
         let world = entity.world.load();
         // `BlockAttachedEntity.hurtServer` kills first, then drops.
-        entity.kill_and_emit_die(attributed_to);
+        entity.kill_and_emit_die(cause);
         world.play_sound(
             Sound::EntityPaintingBreak,
             SoundCategory::Blocks,
             &entity.pos.load(),
         );
 
-        let is_creative = caused_by.is_some_and(|c| {
+        let is_creative = cause.is_some_and(|c| {
             c.cast_any()
                 .downcast_ref::<Player>()
                 .is_some_and(Player::is_creative)
@@ -291,7 +289,7 @@ impl EntityBase for PaintingEntity {
 
     fn damage_with_context(
         &self,
-        caller: &dyn EntityBase,
+        _caller: &dyn EntityBase,
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
@@ -302,7 +300,7 @@ impl EntityBase for PaintingEntity {
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
-        self.drop_and_remove(Some(caller), cause);
+        self.drop_and_remove(cause);
         true
     }
 
