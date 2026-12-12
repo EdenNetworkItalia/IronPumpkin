@@ -319,9 +319,14 @@ pub trait ScreenHandler: Send + Sync {
         self.get_behaviour().sync_id
     }
 
-    /// Checks if the player can use this container.
-    fn can_use(&self, _player: &dyn InventoryPlayer) -> bool {
-        true
+    /// Checks if the player can use this container: vanilla `AbstractContainerMenu.stillValid`.
+    ///
+    /// A handler without a [`validity_check`](ScreenHandlerBehaviour::validity_check) stays valid.
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        self.get_behaviour()
+            .validity_check
+            .as_ref()
+            .is_none_or(|check| check(player))
     }
 
     /// Gets a reference to the screen handler behaviour.
@@ -1482,6 +1487,9 @@ pub trait ScreenHandlerListener: Send + Sync {
 
 pub type SharedScreenHandler = Arc<Mutex<dyn ScreenHandler>>;
 
+/// Tells whether a player may keep a screen open, as vanilla `stillValid` does.
+pub type ContainerValidityCheck = Box<dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync>;
+
 pub trait ScreenHandlerFactory: Send + Sync {
     fn create_screen_handler(
         &self,
@@ -1531,6 +1539,8 @@ pub struct ScreenHandlerBehaviour {
     /// Makes the next pickup click skip the item click overrides (the bundle logic), as a
     /// cancelled `ItemStackedOnOtherEvent` with a `false` result does. The click clears it.
     pub skip_item_click_overrides: bool,
+    /// The `stillValid` rule of the screen. `None` keeps the screen open.
+    pub validity_check: Option<ContainerValidityCheck>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1569,6 +1579,7 @@ impl ScreenHandlerBehaviour {
             allow_put_items: true,
             container_slots: 0,
             skip_item_click_overrides: false,
+            validity_check: None,
         }
     }
 

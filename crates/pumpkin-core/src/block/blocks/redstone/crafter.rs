@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use rand::{Rng, RngExt, rng};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -338,11 +339,14 @@ impl BlockBehaviour for CrafterBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let crafter = Arc::downcast::<CrafterBlockEntity>(block_entity).ok()?;
-        Some(Box::new(CrafterScreenFactory {
-            crafter,
-            recipe_manager: args.server.recipe_manager.clone(),
-        }))
+        let crafter = Arc::downcast::<CrafterBlockEntity>(block_entity.clone()).ok()?;
+        Some(with_block_entities(
+            Box::new(CrafterScreenFactory {
+                crafter,
+                recipe_manager: args.server.recipe_manager.clone(),
+            }),
+            &[block_entity],
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -82,8 +83,11 @@ impl BlockBehaviour for HopperBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-        let inventory = block_entity.get_inventory()?;
-        Some(Box::new(HopperBlockScreenFactory(inventory)))
+        let inventory = block_entity.clone().get_inventory()?;
+        Some(with_block_entities(
+            Box::new(HopperBlockScreenFactory(inventory)),
+            &[block_entity],
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

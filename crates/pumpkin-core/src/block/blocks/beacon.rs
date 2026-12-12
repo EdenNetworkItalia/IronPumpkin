@@ -1,3 +1,5 @@
+use crate::block::screen_validity::with_block;
+use pumpkin_data::Block;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -71,6 +73,10 @@ impl BlockBehaviour for BeaconBlock {
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
         let inventory = block_entity.get_inventory()?;
-        Some(Box::new(BeaconScreenFactory(inventory)))
+        Some(with_block(
+            Box::new(BeaconScreenFactory(inventory)),
+            *args.position,
+            |block| block.id == Block::BEACON.id,
+        ))
     }
 }

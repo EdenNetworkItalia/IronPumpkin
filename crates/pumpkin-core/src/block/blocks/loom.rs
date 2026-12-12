@@ -1,6 +1,8 @@
 use crate::block::registry::BlockActionResult;
+use crate::block::screen_validity::with_block;
 use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs};
 use crate::entity::EntityBase;
+use pumpkin_data::Block;
 
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::WallTorchLikeProperties;
@@ -47,9 +49,13 @@ impl BlockBehaviour for LoomBlock {
 
     fn get_screen_handler_factory(
         &self,
-        _args: GetScreenHandlerFactoryArgs<'_>,
+        args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        Some(Box::new(LoomScreenFactory))
+        Some(with_block(
+            Box::new(LoomScreenFactory),
+            *args.position,
+            |block| block.id == Block::LOOM.id,
+        ))
     }
 }
 

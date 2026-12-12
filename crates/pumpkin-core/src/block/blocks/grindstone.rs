@@ -1,3 +1,4 @@
+use crate::block::screen_validity::with_block;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -52,9 +53,13 @@ impl BlockBehaviour for GrindstoneBlock {
 
     fn get_screen_handler_factory(
         &self,
-        _args: GetScreenHandlerFactoryArgs<'_>,
+        args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        Some(Box::new(GrindstoneScreenFactory))
+        Some(with_block(
+            Box::new(GrindstoneScreenFactory),
+            *args.position,
+            |block| block.id == Block::GRINDSTONE.id,
+        ))
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {

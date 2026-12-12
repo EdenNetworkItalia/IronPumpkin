@@ -8,7 +8,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_hopper};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
-    InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+    InventoryPlayer, ScreenHandler, ScreenHandlerFactory, SharedScreenHandler,
 };
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_nbt::compound::NbtCompound;
@@ -269,7 +269,7 @@ impl ScreenHandlerFactory for MinecartScreenFactory {
             create_generic_9x3(sync_id, player_inventory, inventory, player)
         };
         if let Some(vehicle) = self.vehicle.clone() {
-            handler.validity_check = Some(Box::new(move |player| {
+            handler.get_behaviour_mut().validity_check = Some(Box::new(move |player| {
                 chest_vehicle_still_valid(&vehicle, player)
             }));
         }

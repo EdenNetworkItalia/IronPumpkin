@@ -1,5 +1,7 @@
 use crate::block::registry::BlockActionResult;
+use crate::block::screen_validity::with_block;
 use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs};
+use pumpkin_data::Block;
 
 use pumpkin_data::translation;
 use pumpkin_inventory::crafting::crafting_screen_handler::CraftingTableScreenHandler;
@@ -41,7 +43,11 @@ impl BlockBehaviour for CraftingTableBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let recipe_manager = args.server.recipe_manager.clone();
-        Some(Box::new(CraftingTableScreenFactory(recipe_manager)))
+        Some(with_block(
+            Box::new(CraftingTableScreenFactory(recipe_manager)),
+            *args.position,
+            |block| block.id == Block::CRAFTING_TABLE.id,
+        ))
     }
 }
 
