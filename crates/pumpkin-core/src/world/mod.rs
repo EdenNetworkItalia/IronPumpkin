@@ -12272,6 +12272,99 @@ mod tests {
         Ok(())
     }
 
+    /// A watched chunk that leaves FULL and is FULL again before its unload
+    /// task runs keeps one live copy of each entity and its cached entity chunk.
+    #[tokio::test]
+    async fn a_watched_chunk_full_again_before_its_unload_keeps_one_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.update_active_chunks();
+        while !is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let copies = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .count();
+        let cached = world
+            .level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk));
+        let live = chunk.live.load(Ordering::Acquire);
+        world.level.shutdown().await;
+        assert_eq!(copies, 1);
+        assert!(live);
+        assert!(cached);
+        Ok(())
+    }
+
+    /// A watched chunk that is FULL again after its unload took the entities
+    /// out gets them back once, from the same cached entity chunk.
+    #[tokio::test]
+    async fn a_watched_chunk_full_again_after_its_unload_snapshot_keeps_one_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world as test_world;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let pos = Vector2::new(0, 0);
+        force_test_chunk(&world);
+        world.level.mark_chunks_as_newly_watched(&[pos]);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        let (record, uuid) = cow_record(&world);
+        chunk.data.lock().unwrap().push(record);
+        world.update_active_chunks();
+        while !is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+
+        world.set_chunk_forced_for_test(pos, false);
+        world.update_active_chunks();
+        while is_live(&world, uuid) {
+            tokio::task::yield_now().await;
+        }
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+        world.level.wait_for_tasks().await;
+
+        let copies = world
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| entity.get_entity().entity_uuid == uuid)
+            .count();
+        let cached = world
+            .level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|cached| Arc::ptr_eq(&cached, &chunk));
+        let live = chunk.live.load(Ordering::Acquire);
+        world.level.shutdown().await;
+        assert_eq!(copies, 1);
+        assert!(live);
+        assert!(cached);
+        Ok(())
+    }
+
     /// No entity goes live after the world started to close: the final save already ran.
     #[tokio::test]
     async fn an_activation_after_the_world_started_to_close_keeps_the_records()
