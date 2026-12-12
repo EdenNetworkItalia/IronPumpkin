@@ -1,8 +1,40 @@
-use super::{TextComponentBase, TextContent};
+use super::{MAX_TEXT_NESTING, TextComponentBase, TextContent};
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt::Formatter;
+use std::marker::PhantomData;
+
+thread_local! {
+    static NESTING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// One level of text component nesting. The level ends when the guard drops.
+///
+/// Deserialization is synchronous, so a thread-local counter sees every level of one component.
+struct NestingGuard(PhantomData<*const ()>);
+
+impl NestingGuard {
+    fn enter<E: Error>() -> Result<Self, E> {
+        NESTING.with(|nesting| {
+            let current = nesting.get();
+            if current >= MAX_TEXT_NESTING {
+                return Err(E::custom(format_args!(
+                    "text component nested deeper than {MAX_TEXT_NESTING} levels"
+                )));
+            }
+            nesting.set(current + 1);
+            Ok(Self(PhantomData))
+        })
+    }
+}
+
+impl Drop for NestingGuard {
+    fn drop(&mut self) {
+        NESTING.with(|nesting| nesting.set(nesting.get() - 1));
+    }
+}
 
 /// A component in `ComponentSerialization.CODEC`'s forms: a string is that
 /// text, a list is its first component with the rest as `extra`, a compound
@@ -102,6 +134,7 @@ impl<'de> Visitor<'de> for ComponentVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let _level = NestingGuard::enter()?;
         let mut first = seq
             .next_element::<Component>()?
             .ok_or_else(|| A::Error::invalid_length(0, &self))?
@@ -113,6 +146,7 @@ impl<'de> Visitor<'de> for ComponentVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let _level = NestingGuard::enter()?;
         TextComponentBase::deserialize(serde::de::value::MapAccessDeserializer::new(map))
     }
 }

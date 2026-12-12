@@ -521,3 +521,33 @@ fn nesting_deeper_than_the_limit_is_rejected() {
         .join()
         .unwrap();
 }
+
+/// The SNBT parser and the binary NBT reader count each list and compound as one level, as
+/// vanilla `NbtAccounter.pushDepth` does, so what a command writes at the limit reads back.
+#[test]
+fn the_deepest_snbt_reads_back_from_binary() {
+    use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperJava};
+
+    let limit = pumpkin_nbt::MAX_NBT_DEPTH;
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let maps = format!("{}1{}", "{a:".repeat(limit), "}".repeat(limit));
+            let lists = format!("{{a:{}1{}}}", "[".repeat(limit - 1), "]".repeat(limit - 1));
+            let mixed = format!("{}1{}", "{a:[".repeat(limit / 2), "]}".repeat(limit / 2));
+            for snbt in [maps, lists, mixed] {
+                let Ok(NbtTag::Compound(root)) = parse(&snbt) else {
+                    panic!("the parser accepts {limit} levels");
+                };
+                let bytes = Nbt::new(String::new(), root.clone()).write();
+                let read = Nbt::read(&mut NbtReadHelperJava::new(std::io::Cursor::new(
+                    &bytes[..],
+                )))
+                .expect("the binary reader accepts what the parser accepts");
+                assert_eq!(read.root_tag, root);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

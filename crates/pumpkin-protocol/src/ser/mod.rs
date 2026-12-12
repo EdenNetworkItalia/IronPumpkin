@@ -458,6 +458,11 @@ impl<'a> NetworkReadSliceExt<'a> for &'a [u8] {
                 .map_err(|e| ReadingError::Message(format!("Invalid component NBT: {e}")))?;
             let bytes_read = cursor.position() as usize;
             *self = &self[bytes_read..];
+            if nbt.nesting_depth() > pumpkin_util::text::MAX_TEXT_NBT_DEPTH {
+                return Err(ReadingError::Message(
+                    "Component NBT nested too deep".into(),
+                ));
+            }
             let json_value = nbt_tag_to_json(&nbt);
             serde_json::from_value(json_value).map_err(|e| {
                 ReadingError::Message(format!("Failed to parse component from NBT: {e}"))

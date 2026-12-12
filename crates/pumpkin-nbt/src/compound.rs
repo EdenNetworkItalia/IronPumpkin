@@ -54,12 +54,13 @@ impl NbtCompound {
         Self::skip_content_depth(reader, 0)
     }
 
-    /// Advances a reader past a compound's payload with depth tracking.
+    /// Advances a reader past a compound's payload. `depth` counts the lists and compounds
+    /// around this compound.
     pub fn skip_content_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
         depth: usize,
     ) -> Result<(), Error> {
-        if depth > crate::MAX_NBT_DEPTH {
+        if depth >= crate::MAX_NBT_DEPTH {
             return Err(Error::MaxDepthExceeded);
         }
 
@@ -88,12 +89,13 @@ impl NbtCompound {
         Self::deserialize_content_depth(reader, 0)
     }
 
-    /// Deserializes a compound payload with depth tracking.
+    /// Deserializes a compound payload. `depth` counts the lists and compounds around this
+    /// compound.
     pub fn deserialize_content_depth<'a, R: NbtReadHelper<'a>>(
         reader: &mut R,
         depth: usize,
     ) -> Result<Self, Error> {
-        if depth > crate::MAX_NBT_DEPTH {
+        if depth >= crate::MAX_NBT_DEPTH {
             return Err(Error::MaxDepthExceeded);
         }
 
