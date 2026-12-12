@@ -10,6 +10,7 @@ use super::{
     BoxFuture, DynEventHandler, EventHandler, EventPriority, EventSlot, HandlerMap, Payload,
     PluginManager, QueuedEvent, QueuedEventInner, TypedEventHandler,
 };
+use crate::plugin::api::events::living::LivingEventLivingVisibilityEvent;
 use crate::server::Server;
 
 /// Handles a concrete parent event and each event that names it as a parent.
@@ -126,6 +127,13 @@ pub(crate) fn insert_handler_if(
 )]
 #[inline(always)]
 pub(crate) fn has_handlers_in(map: &HandlerMap, event_name: &str, parent_names: &[&str]) -> bool {
+    // The visibility query of a target test decides the brain callback that asks it, so it fires
+    // in place. A handler of it must not lock the brain of the looking mob.
+    debug_assert!(
+        !crate::entity::mob::holds_brain_lock()
+            || event_name == LivingEventLivingVisibilityEvent::get_name_static(),
+        "{event_name} fires under the brain lock of a mob"
+    );
     let listens = |name: &str| map.get(name).is_some_and(|handlers| !handlers.is_empty());
     listens(event_name) || parent_names.iter().any(|name| listens(name))
 }

@@ -155,6 +155,31 @@ impl SteeredMob<'_> {
     }
 }
 
+thread_local! {
+    static HELD_BRAIN_LOCKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this thread runs a callback of [`MobEntity::with_brain`]. No event fires there: a
+/// handler that reads the mob, such as a save, takes the same brain lock.
+pub(crate) fn holds_brain_lock() -> bool {
+    HELD_BRAIN_LOCKS.get() != 0
+}
+
+struct HeldBrainLock;
+
+impl HeldBrainLock {
+    fn enter() -> Self {
+        HELD_BRAIN_LOCKS.set(HELD_BRAIN_LOCKS.get() + 1);
+        Self
+    }
+}
+
+impl Drop for HeldBrainLock {
+    fn drop(&mut self) {
+        HELD_BRAIN_LOCKS.set(HELD_BRAIN_LOCKS.get() - 1);
+    }
+}
+
 pub struct MobEntity {
     pub living_entity: LivingEntity,
     pub goals_selector: GoalSelector,
@@ -821,6 +846,7 @@ impl MobEntity {
                 .brain
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _held = HeldBrainLock::enter();
             let brain = slot.get_or_insert_with(|| mob.make_brain(&PackedMemories::empty()));
             if self.take_brain_memory_clear_request() {
                 brain.clear_memories();
@@ -3982,6 +4008,84 @@ mod tests {
             assert!(brain.get(types::ATTACK_TARGET).is_none());
         });
         server.shutdown().await;
+        Ok(())
+    }
+
+    /// The `LAST_SLEPT` memory of a save, or `None` for a brain without it.
+    fn saved_last_slept(mob: &BrainMob) -> Option<i64> {
+        use super::PackedMemories;
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        mob.0.write_mob_nbt(mob, &mut nbt);
+        let mut brain = Brain::default();
+        brain.register_memory(types::LAST_SLEPT.id());
+        brain.load_packed(&PackedMemories::from_nbt(nbt.get_compound("Brain")?));
+        brain.get(types::LAST_SLEPT).copied()
+    }
+
+    /// A chunk save writes a mob from its own thread while the brain of the mob ticks. The brain
+    /// stays in its mutex for the whole tick: a save that comes while a callback runs waits for
+    /// it, and a save that comes while an effect runs outside the lock writes the memories of
+    /// the callbacks before the effect. No save writes an empty brain.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_save_during_the_brain_tick_writes_the_memories() -> TestResult {
+        use crate::entity::ai::brain::behavior::OneShot;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mob = Arc::new(BrainMob(MobEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::PIGLIN,
+        ))));
+        let (saved, saves) = mpsc::channel();
+        let save_from_another_thread = {
+            let mob = mob.clone();
+            move || {
+                let (mob, saved) = (mob.clone(), saved.clone());
+                std::thread::spawn(move || {
+                    let _ = saved.send(saved_last_slept(&mob));
+                })
+            }
+        };
+        let mut brain = Brain::default();
+        brain.register_memory(types::LAST_SLEPT.id());
+        brain.set(types::LAST_SLEPT, 7);
+        brain.add_activity(ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![
+                Box::new(OneShot::new("SaveUnderTheLock", Vec::new(), {
+                    let save = save_from_another_thread.clone();
+                    move |tick| {
+                        save();
+                        tick.state.set(types::LAST_SLEPT, 8);
+                        true
+                    }
+                })),
+                Box::new(OneShot::new(
+                    "SaveDuringAnEffect",
+                    Vec::new(),
+                    move |tick| {
+                        let save = save_from_another_thread.clone();
+                        tick.defer(move |_| {
+                            let _ = save().join();
+                        });
+                        true
+                    },
+                )),
+            ],
+        ));
+        mob.0.set_brain(brain);
+
+        mob.0.tick_brain(mob.as_ref());
+        let written: Vec<_> = (0..2)
+            .map(|_| saves.recv_timeout(Duration::from_secs(10)).ok())
+            .collect();
+        world.level.shutdown().await;
+
+        assert_eq!(written, [Some(Some(8)), Some(Some(8))]);
         Ok(())
     }
 

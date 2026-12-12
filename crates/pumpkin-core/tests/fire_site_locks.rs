@@ -525,3 +525,210 @@ fn the_hotbar_equipment_change_of_a_creative_slot_set_fires_the_hooks_outside_th
     assert!(!read.is_empty(), "the event did not fire");
     assert!(read.iter().all(|free| *free), "{read:?}");
 }
+
+/// An axolotl that plays dead gives itself regeneration in the start of a behavior of its brain
+/// tick. The effect fires `MobEffectEvent.Applicable` after the brain lock: a handler writes the
+/// NBT of the axolotl, which takes the brain lock, and its veto keeps the effect off.
+#[test]
+fn a_mob_effect_handler_of_a_behavior_can_write_the_nbt_of_the_mob() {
+    use pumpkin_core::{
+        entity::{ai::brain::memory::types, r#type::from_type},
+        plugin::living::{MobEffectEventApplicable, MobEffectEventApplicableResult},
+    };
+    use pumpkin_data::{effect::StatusEffect, entity::EntityType};
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_640;
+    place(&world, BlockPos::new(x, 99, 0), &Block::STONE);
+    let axolotl = from_type(
+        &EntityType::AXOLOTL,
+        Vector3::new(f64::from(x) + 0.5, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(axolotl.clone());
+    // An axolotl plays dead only in water.
+    axolotl
+        .get_entity()
+        .touching_water
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let attacker = from_type(
+        &EntityType::COD,
+        Vector3::new(f64::from(x) + 2.5, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(attacker.clone());
+    let mob = axolotl.get_mob().expect("a mob");
+    mob.get_mob_entity().with_brain(mob, |brain| {
+        brain.set(types::PLAY_DEAD_TICKS, 200);
+        brain.set(types::HURT_BY_ENTITY, attacker);
+    });
+    let vetoed = Arc::new(Mutex::new(0));
+    let (count, cause) = (vetoed.clone(), axolotl.clone());
+    let id = axolotl.get_entity().entity_id;
+    on::<MobEffectEventApplicable, _>(move |event| {
+        if event.entity.get_entity().entity_id == id
+            && event.effect.effect_type == &StatusEffect::REGENERATION
+        {
+            // `write_nbt` takes the brain lock.
+            cause.write_nbt(&mut NbtCompound::new());
+            event.result = MobEffectEventApplicableResult::DoNotApply;
+            *count.lock().unwrap() += 1;
+        }
+    });
+
+    let ticking = axolotl.clone();
+    within_timeout(move || {
+        let mob = ticking.get_mob().expect("a mob");
+        for _ in 0..3 {
+            mob.custom_server_ai_step(ticking.as_ref());
+        }
+    });
+
+    assert_eq!(*vetoed.lock().unwrap(), 1, "the axolotl did not play dead");
+    let living = axolotl.get_living_entity().expect("a living entity");
+    assert!(!living.has_effect(&StatusEffect::REGENERATION));
+}
+
+/// A villager rings the bell of its meeting point in a behavior of its brain tick. The ring
+/// fires `BellRingEvent` after the brain lock: a handler writes the NBT of the villager, which
+/// takes the brain lock, and its veto keeps the bell still.
+#[test]
+fn a_bell_ring_handler_of_a_behavior_can_write_the_nbt_of_the_mob() {
+    use pumpkin_core::{
+        block::entities::bell::BellBlockEntity,
+        entity::{
+            ai::brain::{
+                Brain,
+                activity::ActivityData,
+                behavior::rest::create_ring_bell,
+                memory::{GlobalPos, types},
+            },
+            r#type::from_type,
+        },
+        plugin::block::bell_ring::BellRingEvent,
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType, environment_attribute::Activity};
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_580;
+    let bell = BlockPos::new(x, 100, 0);
+    place(&world, bell.down(), &Block::STONE);
+    place(&world, bell, &Block::BELL);
+    let villager = from_type(
+        &EntityType::VILLAGER,
+        Vector3::new(f64::from(x) + 1.5, 100.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    world.spawn_entity(villager.clone());
+    let mob = villager.get_mob().expect("a mob");
+    let mut brain = Brain::default();
+    brain.register_memory(types::MEETING_POINT.id());
+    brain.set(
+        types::MEETING_POINT,
+        GlobalPos::new(&Dimension::OVERWORLD, bell),
+    );
+    brain.add_activity(ActivityData::with_priority_start(
+        Activity::Core,
+        0,
+        vec![Box::new(create_ring_bell())],
+    ));
+    mob.get_mob_entity().set_brain(brain);
+    let vetoed = Arc::new(Mutex::new(0));
+    let (count, cause) = (vetoed.clone(), villager.clone());
+    on::<BellRingEvent, _>(move |event| {
+        if event.block_pos == bell {
+            // `write_nbt` takes the brain lock.
+            cause.write_nbt(&mut NbtCompound::new());
+            event.cancelled = true;
+            *count.lock().unwrap() += 1;
+        }
+    });
+
+    // The behavior rings in one tick of 20: 400 ticks miss the ring once in 10^9 runs.
+    let ticking = villager.clone();
+    within_timeout(move || {
+        let mob = ticking.get_mob().expect("a mob");
+        for _ in 0..400 {
+            mob.get_mob_entity().tick_brain(mob);
+        }
+    });
+
+    assert!(*vetoed.lock().unwrap() >= 1, "the villager did not ring");
+    let block_entity = world.get_block_entity(&bell).expect("a bell block entity");
+    let bell_entity = block_entity
+        .as_any()
+        .downcast_ref::<BellBlockEntity>()
+        .expect("a bell");
+    assert!(
+        !bell_entity.ringing.load(),
+        "the veto did not keep the bell still"
+    );
+}
+
+/// The brain melee attack (`MeleeAttack`, the axolotl in this fork: no piglin or zombie ticks a
+/// brain here) hurts its target after the brain lock. A `LivingIncomingDamageEvent` handler
+/// writes the NBT of the attacker, which takes the brain lock, and its veto keeps the hit off.
+#[test]
+fn a_melee_attack_damage_handler_can_write_the_nbt_of_the_attacker() {
+    use pumpkin_core::{
+        entity::{ai::brain::memory::types, r#type::from_type},
+        plugin::entity::entity_damage::EntityDamageEvent,
+    };
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_520;
+    place(&world, BlockPos::new(x, 99, 0), &Block::STONE);
+    let spawn = |entity_type, dx: f64| {
+        let entity = from_type(
+            entity_type,
+            Vector3::new(f64::from(x) + dx, 100.0, 0.5),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        entity
+            .get_entity()
+            .touching_water
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        world.spawn_entity(entity.clone());
+        entity
+    };
+    let axolotl = spawn(&EntityType::AXOLOTL, 0.5);
+    let cod = spawn(&EntityType::COD, 1.0);
+    let mob = axolotl.get_mob().expect("a mob");
+    let target = cod.clone();
+    mob.get_mob_entity()
+        .with_brain(mob, move |brain| brain.set(types::ATTACK_TARGET, target));
+    let vetoed = Arc::new(Mutex::new(0));
+    let (count, cause) = (vetoed.clone(), axolotl.clone());
+    let cod_id = cod.get_entity().entity_id;
+    on::<EntityDamageEvent, _>(move |event| {
+        if event.entity_id == cod_id {
+            // `write_nbt` takes the brain lock.
+            cause.write_nbt(&mut NbtCompound::new());
+            event.cancelled = true;
+            *count.lock().unwrap() += 1;
+        }
+    });
+
+    let ticking = axolotl.clone();
+    within_timeout(move || {
+        let mob = ticking.get_mob().expect("a mob");
+        for _ in 0..60 {
+            mob.custom_server_ai_step(ticking.as_ref());
+        }
+    });
+
+    assert!(*vetoed.lock().unwrap() >= 1, "the axolotl did not attack");
+    let living = cod.get_living_entity().expect("a living entity");
+    assert!((living.health.load() - living.get_max_health()).abs() < f32::EPSILON);
+}
