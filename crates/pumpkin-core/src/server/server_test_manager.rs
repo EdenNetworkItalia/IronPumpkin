@@ -1637,14 +1637,20 @@ impl GameTestWorld for ServerGameTestWorld {
         max: &BlockPos,
     ) -> GameTestResult<()> {
         if max.0.x > min.0.x && max.0.z > min.0.z {
+            let mut chunks = Vec::new();
             for chunk_x in (min.0.x >> 4)..=((max.0.x - 1) >> 4) {
                 for chunk_z in (min.0.z >> 4)..=((max.0.z - 1) >> 4) {
-                    let pos = Vector2::new(chunk_x, chunk_z);
                     self.ensure_chunk_loaded(&BlockPos::new(chunk_x * 16, 0, chunk_z * 16))
                         .await;
-                    let chunk = self.world.level.get_entity_chunk(pos).await;
-                    self.world.activate_entity_chunk(&chunk);
+                    chunks.push(Vector2::new(chunk_x, chunk_z));
                 }
+            }
+            // A chunk that loaded after its lease's update is not full yet, and an unload of a
+            // chunk below FULL would take the entities activated here.
+            self.world.update_active_chunks();
+            for pos in chunks {
+                let chunk = self.world.level.get_entity_chunk(pos).await;
+                self.world.activate_entity_chunk(&chunk);
             }
         }
 
@@ -2312,6 +2318,41 @@ mod tests {
 
         drop(adapter);
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// A chunk that loaded after its lease's own `update_active_chunks` is not yet full. The
+    /// clear registers it before it activates the entities, so an unload of a chunk below FULL
+    /// cannot take them away from the clear.
+    #[tokio::test]
+    async fn clearing_test_entities_registers_a_leased_chunk_as_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let pos = Vector2::new(0, 0);
+        let world = create_world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(0, 0));
+        world.set_chunk_forced_for_test(pos, true);
+        let adapter = ServerGameTestWorld {
+            world: world.clone(),
+            forced_chunks: StdMutex::new(HashSet::from([(pos.x, pos.y)])),
+            simulated_players: StdMutex::new(Vec::new()),
+        };
+        assert!(!world.is_entity_chunk_full(pos));
+
+        adapter
+            .clear_non_player_entities(&BlockPos::new(0, 64, 0), &BlockPos::new(16, 80, 16))
+            .await?;
+
+        let full = world.is_entity_chunk_full(pos);
+        drop(adapter);
+        world.level.shutdown().await;
+        assert!(
+            full,
+            "the clear activated a chunk that is not registered as full"
+        );
         Ok(())
     }
 }
