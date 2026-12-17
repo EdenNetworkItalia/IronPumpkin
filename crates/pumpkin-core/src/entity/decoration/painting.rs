@@ -19,11 +19,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-<<<<<<< HEAD
-=======
-use pumpkin_util::version::JavaMinecraftVersion;
 use std::sync::Arc;
->>>>>>> upstream/master
 
 /// The world stores a painting facing as a horizontal value: 0 south, 1 west,
 /// 2 north, 3 east (`Direction.get2DDataValue`). The entity data, and the spawn
@@ -197,17 +193,11 @@ impl PaintingEntity {
         fitting_variants.choose(&mut rng).copied()
     }
 
-<<<<<<< HEAD
-    /// `cause` is `source.getEntity()`, which `BlockAttachedEntity.hurtServer` passes to both
-    /// `kill` and `dropItem`.
-    fn drop_and_remove(&self, cause: Option<&dyn EntityBase>) {
-=======
-    fn drop_painting(&self, caused_by: Option<&dyn EntityBase>) {
->>>>>>> upstream/master
+    /// Vanilla `Painting.dropItem`. `cause` is `source.getEntity()`, which
+    /// `BlockAttachedEntity.hurtServer` passes to both `kill` and `dropItem`.
+    fn drop_painting(&self, cause: Option<&dyn EntityBase>) {
         let entity = &self.entity;
         let world = entity.world.load();
-        // `BlockAttachedEntity.hurtServer` kills first, then drops.
-        entity.kill_and_emit_die(cause);
         // `Painting.dropItem`: the sound and the drop both follow `entity_drops`.
         if !matches!(
             world.get_game_rule(&GameRule::EntityDrops),
@@ -352,13 +342,7 @@ impl EntityBase for PaintingEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-<<<<<<< HEAD
-        // Vanilla `BlockAttachedEntity.hurtServer`.
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
-            return false;
-        }
-        self.drop_and_remove(cause);
-=======
+        // Vanilla `BlockAttachedEntity.hurtServer`: kill first, then drop.
         if self.entity.is_invulnerable_to(&damage_type, cause)
             || super::mob_damage_blocked(&self.entity, cause)
         {
@@ -367,7 +351,6 @@ impl EntityBase for PaintingEntity {
         if super::kill_with_damage(self, &self.last_damage, cause) {
             self.drop_painting(cause);
         }
->>>>>>> upstream/master
         true
     }
 

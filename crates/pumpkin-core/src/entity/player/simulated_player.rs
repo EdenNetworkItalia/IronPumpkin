@@ -123,10 +123,6 @@ impl SimulatedPlayer {
         if !self.player.change_selected_slot(&server, slot) {
             return Err("Held slot change was cancelled".to_string());
         }
-<<<<<<< HEAD
-        self.player.inventory.set_selected_slot(slot);
-=======
->>>>>>> upstream/master
         Ok(())
     }
 

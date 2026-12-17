@@ -1,18 +1,11 @@
 use crate::{
-<<<<<<< HEAD
     entity::player::{ChatMode, ParticleStatus, Player},
     net::{
         bedrock::BedrockClient,
         java::{
-            JavaClient,
+            Enqueued, JavaClient,
             neoforge::{NOT_NEGOTIATED, NegotiatedState},
         },
-=======
-    entity::player::{ChatMode, Player},
-    net::{
-        bedrock::BedrockClient,
-        java::{Enqueued, JavaClient},
->>>>>>> upstream/master
     },
     server::Server,
 };

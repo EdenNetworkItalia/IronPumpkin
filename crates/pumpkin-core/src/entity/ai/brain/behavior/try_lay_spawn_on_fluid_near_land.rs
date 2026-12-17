@@ -50,16 +50,11 @@ pub fn create(spawn_block: &'static Block) -> OneShot {
                                 let source: &dyn EntityBase = mob;
                                 world.emit_game_event_with_context(
                                     pumpkin_data::game_event::GameEvent::BlockPlace.name(),
-<<<<<<< HEAD
                                     spawn_pos.to_centered_f64(),
                                     &GameEventContext::of_entity_state(
                                         Some(source),
                                         spawn_block.default_state.id,
                                     ),
-=======
-                                    spawn_pos.to_f64(),
-                                    &GameEventContext::new(Some(source), None),
->>>>>>> upstream/master
                                 );
                                 world.play_sound(
                                     Sound::EntityFrogLaySpawn,

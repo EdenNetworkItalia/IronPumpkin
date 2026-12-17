@@ -32,12 +32,8 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, EncodingKey, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-<<<<<<< HEAD
-        client::{config::CConfigDisconnect, login::CLoginDisconnect},
-        neoforge::{Accepted, SplitPacketPayload, SplitPacketReassembler},
-=======
         client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
->>>>>>> upstream/master
+        neoforge::{Accepted, SplitPacketPayload, SplitPacketReassembler},
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
     },
@@ -102,12 +98,8 @@ use pending::PendingConnection;
 use crate::entity::player::Player;
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
-<<<<<<< HEAD
-    ClientPlatform, GameProfile, MAX_PENDING_BYTES, PacketRateLimiter, PlayerConfig,
-    decrement_pending_bytes, java::neoforge::NegotiatedState,
-=======
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
->>>>>>> upstream/master
+    java::neoforge::NegotiatedState,
 };
 use crate::plugin::api::events::world::chunk_send::ChunkSend;
 use crate::plugin::guest_call::{self, GuestCall};
@@ -248,13 +240,10 @@ pub struct JavaClient {
     pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
-<<<<<<< HEAD
     /// What the connection negotiated in the configuration phase. It never changes in play.
     negotiated: NegotiatedState,
-=======
     /// Set by the outgoing writer while it runs a `PacketSentEvent` transform.
     writer_in_transform: Arc<AtomicBool>,
->>>>>>> upstream/master
 }
 
 impl JavaClient {
@@ -306,11 +295,8 @@ impl JavaClient {
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
-<<<<<<< HEAD
             negotiated,
-=======
             writer_in_transform: Arc::new(AtomicBool::new(false)),
->>>>>>> upstream/master
         }
     }
 
@@ -574,13 +560,9 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
-<<<<<<< HEAD
         let key = self.encoding_key();
-        let world = player.world();
-=======
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
->>>>>>> upstream/master
         let (tx, rx) = oneshot::channel();
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
@@ -593,13 +575,9 @@ impl JavaClient {
                     serialized.push((pos, None));
                     continue;
                 }
-<<<<<<< HEAD
-                if let Err(err) = CChunkData::new(&world, &chunk).write_packet_data(&mut buf, &key)
-=======
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-                if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
-                    .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
->>>>>>> upstream/master
+                if let Err(err) = CChunkData::new(&world, &chunk, &biomes, has_skylight)
+                    .write_packet_data(&mut buf, &key)
                 {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
@@ -657,19 +635,13 @@ impl JavaClient {
             }
         }
 
-<<<<<<< HEAD
-        // Count only queued chunks -> a `PacketSentEvent` cancel drops one without closing.
-        // A chunk that a guest call defers counts as sent before its event runs: a later cancel
-        // leaves the count one too high (see `Self::deferring_guest_call`).
-        self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
-            .await;
-=======
-        // Every counted chunk has reached the writer's completion.
+        // Every counted chunk has reached the writer's completion. A chunk that a guest call
+        // defers counts as sent before its event runs: a later cancel leaves the count one too
+        // high (see `Self::deferring_guest_call`).
         if uses_chunk_batches {
             self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
                 .await;
         }
->>>>>>> upstream/master
         outcome
     }
 
@@ -734,13 +706,6 @@ impl JavaClient {
     /// (cancellable) for packets in the play state when `observe` is set, so packet-level
     /// plugins (anti-cheats, protocol libraries) see every outbound packet. `observe` is
     /// `false` for packets a plugin injected itself, to avoid echoing them back.
-<<<<<<< HEAD
-    fn translate_outgoing(&self, packet_data: Bytes, observe: bool) -> (Option<Bytes>, Vec<Bytes>) {
-        let Some((player, server)) = self.packet_sent_target(observe) else {
-            return (Some(packet_data), Vec::new());
-        };
-        let current_version = self.version.load() == CURRENT_MC_VERSION;
-=======
     fn outgoing_event(&self, observe: bool) -> Option<OutgoingEvent> {
         let current_version = self.version.load() == CURRENT_MC_VERSION;
         if current_version
@@ -754,7 +719,6 @@ impl JavaClient {
         if !server.plugin_manager.has_handlers::<PacketSentEvent>() {
             return None;
         }
->>>>>>> upstream/master
 
         Some(OutgoingEvent {
             player,
@@ -793,6 +757,17 @@ impl JavaClient {
         current: impl Fn() -> bool + Send + 'static,
         filter_stale: impl Fn(Bytes) -> Option<Bytes> + Send + 'static,
     ) {
+        if let Some((call, player)) = self.deferring_guest_call(true) {
+            call.defer(
+                "entity packet send",
+                Box::new(move || {
+                    if let ClientPlatform::Java(java) = player.client.as_ref() {
+                        java.enqueue_entity_packets(data, power, current, filter_stale);
+                    }
+                }),
+            );
+            return;
+        }
         if self.close_token.is_cancelled() {
             return;
         }
@@ -812,11 +787,6 @@ impl JavaClient {
         } else {
             PacketGroup::Single
         };
-<<<<<<< HEAD
-        let payload = packet_data.slice(packet_data.len() - reader.len()..);
-        let mut event = PacketSentEvent::new_raw(player, packet_id.0, payload);
-        event = server.plugin_manager.fire_blocking(&server, event);
-=======
         let Some(reserved) = self.reserve_bytes(data.len() + power.as_ref().map_or(0, Bytes::len))
         else {
             return;
@@ -863,7 +833,7 @@ impl JavaClient {
                 }
                 if bundle
                     && let Ok(delimiter) =
-                        Self::serialize_packet_for_version(&CBundleDelimiter, version)
+                        Self::serialize_packet_for_version(&CBundleDelimiter, version.into())
                 {
                     packets.insert(0, delimiter.clone());
                     packets.insert(bundle_end + 1, delimiter);
@@ -887,28 +857,11 @@ impl JavaClient {
             reserved,
         );
     }
->>>>>>> upstream/master
 
     #[cfg(test)]
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
         self.send_and_wait(packet, OutgoingPacket::high_priority, false)
             .await
-    }
-
-    /// The player and the server of the `PacketSentEvent` that a send fires, or `None` when the
-    /// send fires no event.
-    fn packet_sent_target(&self, observe: bool) -> Option<(Arc<Player>, Arc<Server>)> {
-        if self.version.load() == CURRENT_MC_VERSION
-            && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
-        {
-            return None;
-        }
-        let player = self.player.load_full().as_ref().clone()?;
-        let server = player.world().server.upgrade()?;
-        server
-            .plugin_manager
-            .has_handlers::<PacketSentEvent>()
-            .then_some((player, server))
     }
 
     /// The guest call that defers a send of this connection, and the player of the connection.
@@ -917,11 +870,12 @@ impl JavaClient {
     /// the guest call holds, so the event and the send run after the guest call.
     fn deferring_guest_call(&self, observe: bool) -> Option<(Arc<dyn GuestCall>, Arc<Player>)> {
         let call = guest_call::current()?;
-        let (player, server) = self.packet_sent_target(observe)?;
-        server
+        let outgoing = self.outgoing_event(observe)?;
+        outgoing
+            .server
             .plugin_manager
             .has_wasm_handlers::<PacketSentEvent>()
-            .then_some((call, player))
+            .then_some((call, outgoing.player))
     }
 
     /// Moves the send to the deferred queue of the guest call that runs on this thread, and
@@ -951,22 +905,16 @@ impl JavaClient {
         self.try_enqueue_packet_data(packet_data);
     }
 
-<<<<<<< HEAD
-    /// `false` when the packet was dropped instead (cancelled, closed, buffer full). `true` also
-    /// when a guest call deferred the send: see [`Self::defer_in_guest_call`].
+    /// `false` when the packet was dropped instead (closed, buffer full). A
+    /// `PacketSentEvent` cancel happens later, on the writer; see
+    /// [`Self::try_enqueue_packet_data_tracked`] to learn about it. `true` also when a guest call
+    /// deferred the send: see [`Self::defer_in_guest_call`].
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
         if self.defer_in_guest_call(&packet_data, true) {
             return true;
         }
-        let Some((packet_data, packet_len, extras)) = self.reserve_pending_bytes(packet_data, true)
-=======
-    /// `false` when the packet was dropped instead (closed, buffer full). A
-    /// `PacketSentEvent` cancel happens later, on the writer; see
-    /// [`Self::try_enqueue_packet_data_tracked`] to learn about it.
-    pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
         let Some((packet_data, packet_len, transform)) =
             self.reserve_pending_bytes(packet_data, true)
->>>>>>> upstream/master
         else {
             return false;
         };
@@ -1047,6 +995,17 @@ impl JavaClient {
         packet_data: Bytes,
         still_current: impl FnOnce() -> bool + Send + 'static,
     ) -> bool {
+        if let Some((call, player)) = self.deferring_guest_call(true) {
+            call.defer(
+                "packet send",
+                Box::new(move || {
+                    if let ClientPlatform::Java(java) = player.client.as_ref() {
+                        java.try_enqueue_packet_data_if(packet_data, still_current);
+                    }
+                }),
+            );
+            return true;
+        }
         let Some((data, len, transform)) = self.reserve_pending_bytes(packet_data, true) else {
             return false;
         };
@@ -1067,14 +1026,10 @@ impl JavaClient {
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
     /// current-version clients. For packets that a plugin already observed itself.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
-<<<<<<< HEAD
         if self.defer_in_guest_call(&packet_data, false) {
             return true;
         }
-        let Some((packet_data, packet_len, extras)) =
-=======
         let Some((packet_data, packet_len, transform)) =
->>>>>>> upstream/master
             self.reserve_pending_bytes(packet_data, false)
         else {
             return false;
@@ -1086,14 +1041,10 @@ impl JavaClient {
     }
 
     /// Queues an already-formatted raw Java packet (`packet_id` + client-version `payload`)
-<<<<<<< HEAD
     /// directly onto the wire queue without firing `PacketSentEvent`. In a guest call that defers
     /// the sends of this connection, the packet goes to the same queue, so that it keeps its place
     /// between the deferred sends. `true` also when the guest call deferred it.
-=======
-    /// directly onto the wire queue without firing `PacketSentEvent`.
     /// Use this for packets independent of a tracking event.
->>>>>>> upstream/master
     pub fn try_enqueue_raw_packet_direct(&self, packet_id: i32, payload: &[u8]) -> bool {
         if let Some((call, player)) = self.deferring_guest_call(true) {
             let payload = payload.to_vec();
@@ -1191,7 +1142,6 @@ impl JavaClient {
     /// Sends the disconnect packet and closes the connection. In a guest call that defers the
     /// sends of this connection, the packet and the close run after the guest call.
     pub fn try_kick(&self, reason: &TextComponent) {
-<<<<<<< HEAD
         // The kick defers when the sends of this connection defer, so that it does not overtake
         // them: `true`, although the disconnect packet itself fires no event on this version.
         if let Some((call, player)) = self.deferring_guest_call(true) {
@@ -1206,14 +1156,8 @@ impl JavaClient {
             );
             return;
         }
-        if let Some(data) = self
-            .serialize_disconnect(reason)
-            .and_then(|data| self.translate_outgoing(data, false).0)
-        {
-=======
         if let Some(data) = self.serialize_disconnect(reason) {
             let transform = self.outgoing_transform(false);
->>>>>>> upstream/master
             let packet_len = data.len();
             let _ = self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
             // The writer drains and flushes it after `close()`
@@ -1297,19 +1241,13 @@ impl JavaClient {
         self.send_packet_now_data(packet).await;
     }
 
-<<<<<<< HEAD
-    /// Enqueue on the per-connection FIFO and wait until the writer has
-    /// `write_frame`d into the `BufWriter`. Never waits for a TCP flush.
-    /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
-    /// In a guest call that defers the sends of this connection, the packet goes to the deferred
-    /// queue with the normal priority, and this call returns `true` without waiting for the write.
-=======
     /// Enqueues a packet and waits for the writer to write it into the `BufWriter`
     /// before the TCP flush. Returns `false` if enqueueing fails or the writer drops it.
     ///
     /// If the writer is already running a `PacketSentEvent` handler when the send starts,
     /// returns the enqueue result. A handler can still cancel the queued packet later.
->>>>>>> upstream/master
+    /// In a guest call that defers the sends of this connection, the packet goes to the deferred
+    /// queue with the normal priority, and this call returns `true` without waiting for the write.
     pub async fn send_packet_now_data(&self, packet: Bytes) -> bool {
         self.send_and_wait(
             packet,
@@ -1320,26 +1258,22 @@ impl JavaClient {
     }
 
     /// Enqueue and wait for the writer's completion, `Framed` or `Flushed` per `make`.
-<<<<<<< HEAD
-    /// `false` when the packet was dropped instead of queued. In a guest call that defers the
-    /// sends of this connection, the packet goes to the deferred queue with the normal priority,
-    /// and this call returns `true` without waiting for the write: see
-    /// [`Self::deferring_guest_call`].
-=======
     /// `false` when the packet was dropped instead of queued, or cancelled by a
     /// `PacketSentEvent` handler.
     ///
     /// Called while this client's writer runs a `PacketSentEvent` handler (the handler
     /// itself sending to the player), it returns once the packet is queued: the writer
     /// only gets to it after the handler returns, so waiting would never end.
->>>>>>> upstream/master
+    ///
+    /// In a guest call that defers the sends of this connection, the packet goes to the deferred
+    /// queue with the normal priority, and this call returns `true` without waiting for the write:
+    /// see [`Self::deferring_guest_call`].
     async fn send_and_wait(
         &self,
         packet: Bytes,
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
     ) -> bool {
-<<<<<<< HEAD
         if self.defer_in_guest_call(&packet, true) {
             return true;
         }
@@ -1347,42 +1281,30 @@ impl JavaClient {
             return false;
         };
 
-        if completion_rx.await.is_err() && !self.close_token.is_cancelled() {
-=======
-        let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
-            return false;
-        };
-
-        let (completion_tx, completion_rx) = oneshot::channel();
-        if !self.queue_outgoing(
-            make(packet, completion_tx).with_transform(transform),
-            packet_len,
-        ) {
-            return false;
-        }
-
         let written = wait_for_write(reentrant, completion_rx).await;
         if written.is_err() && !self.close_token.is_cancelled() {
->>>>>>> upstream/master
             // The outgoing packet task dropped before confirming the write.
             self.close();
         }
         written.unwrap_or(false)
     }
 
-    /// Queues `packet`, made by `make`, and its extra packets. The receiver completes when the
-    /// writer completes the packet. `None` when the packet was dropped instead of queued.
+    /// Queues `packet`, made by `make`, with its `PacketSentEvent` transform. The receiver
+    /// completes when the writer completes the packet: `false` when a handler cancelled it. `None`
+    /// when the packet was dropped instead of queued.
     fn queue_with_completion(
         &self,
         packet: Bytes,
-        make: fn(Bytes, oneshot::Sender<()>) -> OutgoingPacket,
-    ) -> Option<oneshot::Receiver<()>> {
-        let (packet, packet_len, extras) = self.reserve_pending_bytes(packet, true)?;
+        make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
+    ) -> Option<oneshot::Receiver<bool>> {
+        let (packet, packet_len, transform) = self.reserve_pending_bytes(packet, true)?;
         let (completion_tx, completion_rx) = oneshot::channel();
-        if !self.queue_outgoing(make(packet, completion_tx), packet_len) {
+        if !self.queue_outgoing(
+            make(packet, completion_tx).with_transform(transform),
+            packet_len,
+        ) {
             return None;
         }
-        self.queue_extra_packets(extras);
         Some(completion_rx)
     }
 

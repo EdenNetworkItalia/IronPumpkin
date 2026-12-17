@@ -1371,13 +1371,10 @@ impl SectionBiomePalette {
 
 #[cfg(test)]
 mod tests {
-<<<<<<< HEAD
-    use super::{BlockPalette, ContentIds, NetworkPalette, PalettedContainer};
-=======
     use super::{
-        BiomePalette, BlockPalette, NetworkPalette, PalettedContainer, SectionBiomePalette,
+        BiomePalette, BlockPalette, ContentIds, NetworkPalette, PalettedContainer,
+        SectionBiomePalette,
     };
->>>>>>> upstream/master
     use pumpkin_data::{Block, BlockStateId};
 
     #[test]

@@ -496,7 +496,6 @@ pub mod block_state;
 #[cfg(feature = "block")]
 mod blocks;
 #[cfg(feature = "block")]
-<<<<<<< HEAD
 pub mod dynamic;
 #[cfg(feature = "block")]
 pub mod dynamic_registries;
@@ -506,9 +505,8 @@ pub mod dynamic_shapes;
 pub mod dynamic_types;
 #[cfg(feature = "block")]
 pub mod voxel_shape;
-=======
+#[cfg(feature = "block")]
 pub mod speleothem;
->>>>>>> upstream/master
 
 #[cfg(feature = "block")]
 pub use block_direction::{BlockDirection, FacingExt, HorizontalFacingExt};

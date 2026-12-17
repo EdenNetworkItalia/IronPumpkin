@@ -1,9 +1,6 @@
 pub mod absorption;
-<<<<<<< HEAD
 pub mod custom;
-=======
 pub mod freezing;
->>>>>>> upstream/master
 pub mod heal_or_harm;
 pub mod hunger;
 pub mod infested;

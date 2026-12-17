@@ -67,12 +67,8 @@ use crate::{
     world::{BlockAccessor, WorldPortalExt},
 };
 use pumpkin_data::tag::get_tag_ids;
-<<<<<<< HEAD
-use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-=======
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
->>>>>>> upstream/master
 
 use crate::generation::structure::template::BlockPlacer;
 use crate::tick::{SavedTick, TickPriority};
@@ -186,17 +182,15 @@ impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
     }
 }
 
-<<<<<<< HEAD
 /// The structure starts whose pieces reach a chunk, with their piece collectors, and the packed
 /// start chunks of the starts whose bounding box reaches it.
 pub(crate) type StructureReferences = (
     Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
     Vec<(StructureKeys, i64)>,
 );
-=======
+
 const DIMENSION_MIN_Y: i32 = -2032;
 const WAY_BELOW_MIN_Y: i32 = DIMENSION_MIN_Y << 4;
->>>>>>> upstream/master
 
 pub struct ProtoChunk {
     pub x: i32,
@@ -699,19 +693,10 @@ impl ProtoChunk {
             proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
         }
         proto_chunk.stage = saved_stage;
-<<<<<<< HEAD
-        if let super::generator::WorldGenerator::Noise(generator) = generator
-            && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
-        {
+        if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // The saved `structures` tag holds no pieces to place, so rebuild the starts and
             // references when resuming before features. Before the structure stages the tag is
             // empty and generation fills it; past them, keep it so that saving does not drop it.
-=======
-        if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
-            // Structure starts and references are currently transient proto-chunk data.
-            // Rebuild them when resuming a partially generated chunk so structures that
-            // cross chunk boundaries are not truncated at the unload boundary.
->>>>>>> upstream/master
             proto_chunk.stage = StagedChunkEnum::Biomes;
             generator.with_structure_context(|ctx| proto_chunk.set_structure_starts_in(ctx));
             if saved_stage >= StagedChunkEnum::StructureReferences {
@@ -2356,10 +2341,7 @@ impl ProtoChunk {
         chunk_min_y: i32,
         chunk_height: u16,
         wanted: impl Fn(StructureKeys) -> bool,
-<<<<<<< HEAD
     ) -> StructureReferences {
-=======
-    ) -> Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)> {
         let StructureContext {
             generator,
             starts,
@@ -2367,7 +2349,6 @@ impl ProtoChunk {
             height_sampler,
             biome_supplier,
         } = ctx;
->>>>>>> upstream/master
         let random_config = &generator.random_config;
         let settings = generator.settings;
         let noise_router = &generator.base_router;
@@ -2549,13 +2530,8 @@ impl ProtoChunk {
         // height = Math.min(heightAccessor.getHeight(), generator.getGenDepth())
         let chunk_min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
         let chunk_height = self.generation_height().min(self.height());
-<<<<<<< HEAD
         let (references, packed_references) = Self::structure_references_in_chunk(
-            generator,
-=======
-        let references = Self::structure_references_in_chunk(
             ctx,
->>>>>>> upstream/master
             self.x,
             self.z,
             chunk_min_y,

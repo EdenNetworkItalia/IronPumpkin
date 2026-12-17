@@ -3,7 +3,6 @@ use crate::content::spawn_placements::spawn_restriction;
 use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
-use crate::plugin::level::EntitySpawnReason;
 use crate::plugin::{entity_events, level_events};
 use crate::world::World;
 use arc_swap::ArcSwap;
@@ -727,26 +726,12 @@ pub fn spawn_mobs_for_chunk_generation(
                     let spawn_pos_f64 = Vector3::new(fx, f64::from(pos.0.y), fz);
                     let check_pos = BlockPos::new(fx.floor() as i32, pos.0.y, fz.floor() as i32);
 
-<<<<<<< HEAD
-                    if !region.is_space_empty(entity_type.get_spawn_bounding_box(
-                        fx,
-                        f64::from(pos.0.y),
-                        fz,
-                    )) || !check_spawn_rules(
-                        entity_type,
-                        &region,
-                        &check_pos,
-                        false,
-                        EntitySpawnReason::ChunkGeneration,
-                    ) {
-=======
                     let spawn_bb = entity_type.get_spawn_bounding_box(fx, f64::from(pos.0.y), fz);
                     let reason = EntitySpawnReason::ChunkGeneration(region.get_biome(&check_pos));
                     // WorldGenRegion has no live entities in its collision query.
                     if !region.is_space_empty(spawn_bb)
                         || !check_spawn_rules(entity_type, &region, &check_pos, false, reason)
                     {
->>>>>>> upstream/master
                         continue;
                     }
 
@@ -755,27 +740,11 @@ pub fn spawn_mobs_for_chunk_generation(
                         .get_entity()
                         .set_rotation(rng.random::<f32>() * 360.0, 0.0);
                     if entity.get_mob().is_some_and(|mob| {
-                        entity_events::check_spawn_position(
-                            &entity,
-                            world,
-                            EntitySpawnReason::ChunkGeneration,
-                            None,
-                            || {
-                                mob.check_spawn_rules(&region)
-                                    && mob.check_spawn_obstruction(&region)
-                            },
-                        )
+                        entity_events::check_spawn_position(&entity, world, reason, None, || {
+                            mob.check_spawn_rules(&region) && mob.check_spawn_obstruction(&region)
+                        })
                     }) {
-<<<<<<< HEAD
-                        group_data = finalize_spawn(
-                            &entity,
-                            world,
-                            EntitySpawnReason::ChunkGeneration,
-                            group_data,
-                        );
-=======
                         group_data = finalize_spawn(&entity, world, reason, group_data);
->>>>>>> upstream/master
                         entity.init_data_tracker();
                         world.spawn_entity_non_save(entity);
                         success = true;
@@ -1132,23 +1101,15 @@ pub fn can_spawn_mob_at(
     let target = spawner
         .r#type
         .strip_prefix("minecraft:")
-<<<<<<< HEAD
-        .unwrap_or(spawner_type);
+        .unwrap_or(spawner.r#type);
     let is_target = |s: &Spawner| {
         let name = s.r#type.strip_prefix("minecraft:").unwrap_or(s.r#type);
-        name == target
+        name == target && s.min_count == spawner.min_count && s.max_count == spawner.max_count
     };
     level_events::potential_spawns(world, category, pos, spawners).map_or_else(
         || spawners.iter().any(is_target),
         |spawns| spawns.into_iter().any(is_target),
     )
-=======
-        .unwrap_or(spawner.r#type);
-    spawners.iter().any(|s| {
-        let name = s.r#type.strip_prefix("minecraft:").unwrap_or(s.r#type);
-        name == target && s.min_count == spawner.min_count && s.max_count == spawner.max_count
-    })
->>>>>>> upstream/master
 }
 
 /// Picks a weighted random spawner for `category` at `block_pos`, checking structure spawn
@@ -1176,20 +1137,11 @@ fn get_random_spawn_mob_at_with_rng<R: rand::Rng + ?Sized>(
     {
         None
     } else {
-<<<<<<< HEAD
         let spawners = mobs_at(world, category, block_pos);
         level_events::potential_spawns(world, category, block_pos, spawners).map_or_else(
-            || choose_spawner(spawners, &mut rng()),
-            |spawns| {
-                spawns
-                    .choose_weighted(&mut rng(), |s| s.weight)
-                    .ok()
-                    .copied()
-            },
+            || choose_spawner(spawners, rng),
+            |spawns| spawns.choose_weighted(rng, |s| s.weight).ok().copied(),
         )
-=======
-        choose_spawner(mobs_at(world, category, block_pos), rng)
->>>>>>> upstream/master
     }
 }
 

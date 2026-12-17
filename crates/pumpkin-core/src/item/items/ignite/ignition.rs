@@ -1,16 +1,12 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
 use crate::entity::player::Player;
-<<<<<<< HEAD
 use crate::plugin::level::FIRESTARTER_LIGHT;
 use crate::plugin::level_events;
-use crate::world::{BlockFlags, World};
-use pumpkin_data::fluid::Fluid;
-use pumpkin_data::item_stack::ItemStack;
-=======
 use crate::world::World;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
->>>>>>> upstream/master
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
@@ -23,57 +19,50 @@ pub struct Ignition;
 
 impl Ignition {
     /// Lights `block` at `location` itself if it can be lit (campfires, candles, candle
-<<<<<<< HEAD
-    /// cakes), otherwise places a fire block at `fire_pos`. `player` uses `item`.
-=======
     /// cakes), otherwise places a fire block at `fire_pos`.
     /// Returns whether a loaded target was selected. The dispenser owns the write and its effects.
->>>>>>> upstream/master
     pub fn ignite_block<F>(
         ignite_logic: F,
         world: &Arc<World>,
         location: BlockPos,
         fire_pos: BlockPos,
         block: &Block,
-        player: &Player,
-        item: &ItemStack,
     ) -> bool
     where
         F: FnOnce(Arc<World>, BlockPos, BlockStateId),
     {
-        let Some((pos, _, state)) = Self::target(world, location, fire_pos, block) else {
+        let Some((pos, _, state)) = Self::target(world, location, fire_pos, block, None) else {
             return false;
         };
         ignite_logic(world.clone(), pos, state);
         true
     }
 
-<<<<<<< HEAD
-        let state_id = world.get_block_state_id(&location);
-
-        if let Some(new_state_id) = level_events::tool_modification(
-            world,
-            &location,
-            Some(player),
-            item,
-            FIRESTARTER_LIGHT,
-            || can_be_lit(block, state_id),
-        ) {
-            ignite_logic(world.clone(), location, new_state_id);
-            return true;
-=======
+    /// `user` is the player and the item that it uses, for the `FIRESTARTER_LIGHT` tool event
+    /// (`BlockState.getToolModifiedState` in the `NeoForge` `useOn` of the fire starters).
     fn target(
         world: &Arc<World>,
         location: BlockPos,
         fire_pos: BlockPos,
         block: &Block,
+        user: Option<(&Player, &ItemStack)>,
     ) -> Option<(BlockPos, BlockStateId, BlockStateId)> {
         let clicked = world.get_block_state_id(&location);
         if clicked.to_block().id != block.id {
             return None;
->>>>>>> upstream/master
         }
-        if let Some(lit) = can_be_lit(block, clicked) {
+        let lit = match user {
+            Some((player, item)) => level_events::tool_modification(
+                world,
+                &location,
+                Some(player),
+                item,
+                FIRESTARTER_LIGHT,
+                || can_be_lit(block, clicked),
+            ),
+            None => can_be_lit(block, clicked),
+        };
+        if let Some(lit) = lit {
             return Some((location, clicked, lit));
         }
         let previous = world.get_block_state_if_loaded(&fire_pos)?;
@@ -88,16 +77,19 @@ impl Ignition {
         ))
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn ignite_by_player(
         world: &Arc<World>,
         player: &Player,
+        item: &ItemStack,
         location: BlockPos,
         fire_pos: BlockPos,
         block: &Block,
         fire_event_pos: BlockPos,
         before_write: impl FnOnce(BlockPos),
     ) -> Option<BlockPos> {
-        let (pos, expected, state) = Self::target(world, location, fire_pos, block)?;
+        let (pos, expected, state) =
+            Self::target(world, location, fire_pos, block, Some((player, item)))?;
         if !Arc::ptr_eq(world, &player.world()) {
             return None;
         }

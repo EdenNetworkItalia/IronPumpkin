@@ -1,10 +1,6 @@
 use std::any::Any;
-<<<<<<< HEAD
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-=======
 use std::sync::atomic::{AtomicBool, Ordering};
->>>>>>> upstream/master
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crossbeam::atomic::AtomicCell;
@@ -59,52 +55,16 @@ fn is_music_disc(stack: &ItemStack) -> bool {
     stack.get_data_component::<JukeboxPlayableImpl>().is_some()
 }
 
-pub struct JukeboxBlockEntity {
-    position: BlockPos,
-    world: OnceLock<Weak<World>>,
-    /// The record item stored in the jukebox (`RecordItem` in NBT)
-<<<<<<< HEAD
-    record_stack: Arc<Mutex<ItemStack>>,
-    /// Serializes record snapshots and storage. A change pushes its effect under this lock.
-    record_transition: Mutex<()>,
-    /// The effects of the record changes, in storage order. One drainer applies them with no lock
-    /// held, so a mod handler can touch the jukebox, and two threads cannot apply them out of
-    /// order.
-    effects: Mutex<VecDeque<RecordEffect>>,
-    /// Whether a thread drains `effects`.
-    draining: AtomicBool,
-    /// Ticks since the current song started playing
-    ticks_since_song_started: AtomicU64,
-    /// Length of the current song in ticks (0 if not playing)
-    song_length_ticks: AtomicU64,
-=======
-    item: Mutex<ItemStack>,
-    song_player: Mutex<SongPlayer>,
-    playlist_position: AtomicCell<Option<i32>>,
->>>>>>> upstream/master
-    dirty: AtomicBool,
-    comparator_dirty: AtomicBool,
-}
-
-<<<<<<< HEAD
-const RECORD_ITEM_NBT_KEY: &str = "RecordItem";
-const TICKS_SINCE_SONG_STARTED_NBT_KEY: &str = "ticks_since_song_started";
-
 /// Emits a jukebox game event with the block state of the jukebox as its context, as vanilla
 /// `Context.of(getBlockState())`.
-fn emit_jukebox_event(
-    world: &World,
-    event: pumpkin_data::game_event::GameEvent,
-    position: &pumpkin_util::math::position::BlockPos,
-) {
+fn emit_jukebox_event(world: &World, event: GameEvent, position: &BlockPos) {
     // A jukebox that the world replaced is no longer at the position: its state is the one of a
     // jukebox without a record, as the state that vanilla caches in the block entity.
     let state = world.get_block_state_id(position);
-    let state = if pumpkin_data::Block::from_state_id(state) == &pumpkin_data::Block::JUKEBOX {
+    let state = if Block::from_state_id(state) == &Block::JUKEBOX {
         state
     } else {
-        pumpkin_data::block_properties::JukeboxLikeProperties { has_record: false }
-            .to_state_id(&pumpkin_data::Block::JUKEBOX)
+        Block::JUKEBOX.default_state.id
     };
     world.emit_game_event_with_context(
         event.name(),
@@ -113,20 +73,30 @@ fn emit_jukebox_event(
     );
 }
 
-/// What a record change does once the record transition lock is released.
-enum RecordEffect {
-    /// Vanilla `itemChanged`: `has_record` and `block_change`, then the song of the record.
-    Changed {
-        has_record: bool,
-        /// The id and the length in ticks of the song that starts.
-        song: Option<(i32, u64)>,
-    },
-    /// The song stops.
-    Stop,
+/// What a change of the item does once the item lock is released: vanilla `setTheItem` after the
+/// store.
+struct ItemChange {
+    inserted: bool,
+    song: Option<JukeboxSong>,
 }
 
-=======
->>>>>>> upstream/master
+pub struct JukeboxBlockEntity {
+    position: BlockPos,
+    world: OnceLock<Weak<World>>,
+    /// The record item stored in the jukebox (`RecordItem` in NBT)
+    item: Mutex<ItemStack>,
+    song_player: Mutex<SongPlayer>,
+    playlist_position: AtomicCell<Option<i32>>,
+    /// The effects of the item changes, in storage order. One drainer applies them with no lock
+    /// held, so a mod handler can touch the jukebox, and two threads cannot apply them out of
+    /// order.
+    effects: Mutex<VecDeque<ItemChange>>,
+    /// Whether a thread drains `effects`.
+    draining: AtomicBool,
+    dirty: AtomicBool,
+    comparator_dirty: AtomicBool,
+}
+
 impl BlockEntity for JukeboxBlockEntity {
     fn resource_location(&self) -> &'static str {
         Self::ID
@@ -160,18 +130,11 @@ impl BlockEntity for JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
-<<<<<<< HEAD
-            record_stack: Arc::new(Mutex::new(record_stack)),
-            record_transition: Mutex::new(()),
-            effects: Mutex::new(VecDeque::new()),
-            draining: AtomicBool::new(false),
-            ticks_since_song_started: AtomicU64::new(ticks_since_song_started),
-            song_length_ticks: AtomicU64::new(song_length_ticks),
-=======
             item: Mutex::new(item),
             song_player: Mutex::new(song_player),
             playlist_position: AtomicCell::new(nbt.get_int(PLAYLIST_POSITION_NBT_KEY)),
->>>>>>> upstream/master
+            effects: Mutex::new(VecDeque::new()),
+            draining: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -193,35 +156,6 @@ impl BlockEntity for JukeboxBlockEntity {
 
     fn tick(&self, world: &Arc<World>) {
         self.world.get_or_init(|| Arc::downgrade(world));
-<<<<<<< HEAD
-        let song_length = self.song_length_ticks.load(Ordering::Relaxed);
-        if song_length > 0 {
-            let ticks = self.ticks_since_song_started.load(Ordering::Relaxed);
-            if ticks >= song_length {
-                self.stop_playing();
-            } else {
-                if ticks.is_multiple_of(20) {
-                    emit_jukebox_event(
-                        world,
-                        pumpkin_data::game_event::GameEvent::JukeboxPlay,
-                        &self.position,
-                    );
-                    let random_color = rand::rng().random_range(0..4) as f32 / 24.0;
-                    world.spawn_particle(
-                        pumpkin_util::math::vector3::Vector3::new(
-                            f64::from(self.position.0.x) + 0.5,
-                            f64::from(self.position.0.y) + 1.2,
-                            f64::from(self.position.0.z) + 0.5,
-                        ),
-                        pumpkin_util::math::vector3::Vector3::new(random_color, 0.0, 0.0),
-                        1.0,
-                        0,
-                        pumpkin_data::particle::Particle::Note,
-                    );
-                }
-                self.ticks_since_song_started
-                    .fetch_add(1, Ordering::Relaxed);
-=======
         let state = world.get_block_state_id(&self.position);
         if world.get_block(&self.position) != &Block::JUKEBOX {
             return;
@@ -232,7 +166,6 @@ impl BlockEntity for JukeboxBlockEntity {
                 self.tick_song_player(world);
             } else if self.should_loop(world) {
                 self.try_to_advance_playlist(world, true);
->>>>>>> upstream/master
             }
         } else if props.playlist_mode {
             self.try_to_advance_playlist(world, false);
@@ -255,23 +188,6 @@ impl BlockEntity for JukeboxBlockEntity {
         self.dirty.store(false, Ordering::Relaxed);
     }
 
-<<<<<<< HEAD
-=======
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        if let Ok(record) = self.item.try_lock()
-            && let Some(record_nbt) = record.to_nbt()
-        {
-            nbt.put(RECORD_ITEM_NBT_KEY, NbtTag::Compound(record_nbt));
-        }
-        nbt.put_long(
-            TICKS_SINCE_SONG_STARTED_NBT_KEY,
-            self.song_player().ticks_since_song_started as i64,
-        );
-        Some(nbt)
-    }
-
->>>>>>> upstream/master
     fn bedrock_block_actor_data(
         &self,
         _state_id: pumpkin_data::BlockStateId,
@@ -296,41 +212,9 @@ impl BlockEntity for JukeboxBlockEntity {
         Some(self)
     }
 
-<<<<<<< HEAD
-    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
-        self.world.get_or_init(|| Arc::downgrade(world));
-        let record = self.clear_record();
-        if !record.is_empty() {
-            let spawn_pos = pumpkin_util::math::vector3::Vector3::new(
-                f64::from(position.0.x) + 0.5 + rand::rng().random_range(-0.35..0.35),
-                f64::from(position.0.y) + 1.01,
-                f64::from(position.0.z) + 0.5 + rand::rng().random_range(-0.35..0.35),
-            );
-            let entity = crate::entity::Entity::new(
-                world.clone(),
-                spawn_pos,
-                &pumpkin_data::entity::EntityType::ITEM,
-            );
-            let item_entity = Arc::new(crate::entity::item::ItemEntity::new(entity, record));
-            world.spawn_entity(item_entity);
-        }
-        emit_jukebox_event(
-            world,
-            pumpkin_data::game_event::GameEvent::JukeboxStopPlay,
-            position,
-        );
-        world.sync_world_event(
-            pumpkin_data::world::WorldEvent::SoundStopJukeboxSong,
-            *position,
-            0,
-=======
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
         self.pop_out_the_item(world);
-        world.emit_game_event(
-            GameEvent::JukeboxStopPlay.name(),
-            self.position.to_centered_f64(),
->>>>>>> upstream/master
-        );
+        emit_jukebox_event(world, GameEvent::JukeboxStopPlay, &self.position);
         world.sync_world_event(WorldEvent::SoundStopJukeboxSong, self.position, 0);
     }
 }
@@ -354,18 +238,11 @@ impl JukeboxBlockEntity {
         Self {
             position,
             world: OnceLock::new(),
-<<<<<<< HEAD
-            record_stack: Arc::new(Mutex::new(ItemStack::EMPTY.clone())),
-            record_transition: Mutex::new(()),
-            effects: Mutex::new(VecDeque::new()),
-            draining: AtomicBool::new(false),
-            ticks_since_song_started: AtomicU64::new(0),
-            song_length_ticks: AtomicU64::new(0),
-=======
             item: Mutex::new(ItemStack::EMPTY.clone()),
             song_player: Mutex::new(SongPlayer::default()),
             playlist_position: AtomicCell::new(None),
->>>>>>> upstream/master
+            effects: Mutex::new(VecDeque::new()),
+            draining: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
         }
@@ -415,90 +292,44 @@ impl JukeboxBlockEntity {
     }
 
     pub fn set_the_item(&self, world: &Arc<World>, stack: ItemStack) {
-        let song = song_from_stack(&stack);
-        let item_was_inserted = !stack.is_empty();
-        *self
-            .item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
-<<<<<<< HEAD
-        self.mark_dirty();
+        self.replace_the_item(world, stack);
     }
 
-    /// Clear the stack and return what was there - used for dropping. As vanilla `setTheItem`
-    /// with an empty stack: `has_record` and `block_change`, then the stop of the song.
-    pub fn clear_record(&self) -> ItemStack {
-        let transition = self.lock_record_transition();
-        let taken = std::mem::replace(
-            &mut *self
-                .record_stack
+    fn remove_the_item(&self, world: &Arc<World>) -> ItemStack {
+        self.replace_the_item(world, ItemStack::EMPTY.clone())
+    }
+
+    /// Vanilla `setTheItem`: stores `stack` and returns the item it replaces. The effects run
+    /// after the item lock is released, in storage order.
+    fn replace_the_item(&self, world: &Arc<World>, stack: ItemStack) -> ItemStack {
+        let change = ItemChange {
+            inserted: !stack.is_empty(),
+            song: song_from_stack(&stack),
+        };
+        let previous = {
+            let mut item = self
+                .item
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ItemStack::EMPTY.clone(),
-        );
-        self.push_effect(RecordEffect::Changed {
-            has_record: false,
-            song: None,
-        });
-        self.mark_dirty();
-        drop(transition);
-        self.drain_effects();
-        taken
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Queued under the item lock, so the queue order is the storage order.
+            self.queue_change(change);
+            std::mem::replace(&mut *item, stack)
+        };
+        self.drain_changes(world);
+        previous
     }
 
-    fn lock_record_transition(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.record_transition
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Start playing a song with the given length in ticks
-    pub fn start_playing(&self, length_in_ticks: u64) {
-        self.ticks_since_song_started.store(0, Ordering::Relaxed);
-        self.song_length_ticks
-            .store(length_in_ticks, Ordering::Relaxed);
-        self.mark_dirty();
-    }
-
-    /// The song of `record`, as vanilla `JukeboxSong.fromStack`.
-    fn song_of(record: &ItemStack) -> Option<JukeboxSong> {
-        record
-            .get_data_component::<JukeboxPlayableImpl>()
-            .and_then(|playable| playable.song.rsplit(':').next())
-            .and_then(JukeboxSong::from_name)
-    }
-
-    /// The effect of the record now in the slot, as vanilla `itemChanged`: a record with a song
-    /// starts it, anything else stops the playing song.
-    fn changed_effect(record: &ItemStack) -> RecordEffect {
-        RecordEffect::Changed {
-            has_record: !record.is_empty(),
-            song: if record.is_empty() {
-                None
-            } else {
-                Self::song_of(record).map(|song| {
-                    (
-                        song.get_id() as i32,
-                        song.length_in_ticks() + Self::SONG_END_PADDING_TICKS,
-                    )
-                })
-            },
-        }
-    }
-
-    /// Queues `effect` after the effects of the earlier changes. The caller holds the record
-    /// transition lock, so the queue order is the storage order.
-    fn push_effect(&self, effect: RecordEffect) {
+    fn queue_change(&self, change: ItemChange) {
         self.effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_back(effect);
+            .push_back(change);
     }
 
-    /// Applies the queued effects in order, with no lock held. When another thread drains, it
-    /// applies the effects that this call queued, and a handler that changes the record while the
-    /// drainer applies an effect only queues its own effect.
-    fn drain_effects(&self) {
+    /// Applies the queued changes in order, with no lock held. When another thread drains, it
+    /// applies the changes that this call queued, and a handler that changes the item while the
+    /// drainer applies a change only queues its own change.
+    fn drain_changes(&self, world: &Arc<World>) {
         loop {
             if self
                 .draining
@@ -508,18 +339,22 @@ impl JukeboxBlockEntity {
                 return;
             }
             loop {
-                // The guard of the queue ends with this statement: a handler queues an effect
+                // The guard of the queue ends with this statement: a handler queues a change
                 // while the drainer applies one.
                 let next = self
                     .effects
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .pop_front();
-                let Some(effect) = next else { break };
-                self.apply_effect(&effect);
+                let Some(change) = next else { break };
+                self.notify_item_changed_in_jukebox(world, change.inserted);
+                match change.song {
+                    Some(song) if change.inserted => self.play(world, song),
+                    _ => self.stop(world),
+                }
             }
             self.draining.store(false, Ordering::Release);
-            // An effect that was queued after the last pop needs a drainer.
+            // A change that was queued after the last pop needs a drainer.
             if self
                 .effects
                 .lock()
@@ -529,74 +364,6 @@ impl JukeboxBlockEntity {
                 return;
             }
         }
-    }
-
-    /// Resets the song state and tells whether a song was playing.
-    fn stop_song(&self) -> bool {
-        self.ticks_since_song_started.store(0, Ordering::Relaxed);
-        let playing = self.song_length_ticks.swap(0, Ordering::Relaxed) != 0;
-        self.mark_dirty();
-        playing
-    }
-
-    /// Runs an effect in the order of vanilla `itemChanged`: `has_record` and `block_change`
-    /// first, then the start or the stop of the song. The block state change, the world events,
-    /// the neighbor updates and the game events run mod handlers, so no lock is held.
-    fn apply_effect(&self, effect: &RecordEffect) {
-        let world = self.world.get().and_then(Weak::upgrade);
-        let song = match effect {
-            RecordEffect::Changed { has_record, song } => {
-                if let Some(world) = &world {
-                    let (block, _) = world.get_block_and_state(&self.position);
-                    if block == &pumpkin_data::Block::JUKEBOX {
-                        world.set_block_state(
-                            &self.position,
-                            pumpkin_data::block_properties::JukeboxLikeProperties {
-                                has_record: *has_record,
-                            }
-                            .to_state_id(block),
-                            pumpkin_world::world::BlockFlags::NOTIFY_LISTENERS,
-                        );
-                        emit_jukebox_event(
-                            world,
-                            pumpkin_data::game_event::GameEvent::BlockChange,
-                            &self.position,
-                        );
-                    }
-                }
-                *song
-            }
-            RecordEffect::Stop => None,
-        };
-        if let Some((song_id, length_in_ticks)) = song {
-            self.start_playing(length_in_ticks);
-            if let Some(world) = &world {
-                world.sync_world_event(
-                    pumpkin_data::world::WorldEvent::SoundPlayJukeboxSong,
-                    self.position,
-                    song_id,
-                );
-                world.update_neighbors(&self.position, None);
-            }
-        } else if self.stop_song()
-            && let Some(world) = &world
-        {
-            emit_jukebox_event(
-                world,
-                pumpkin_data::game_event::GameEvent::JukeboxStopPlay,
-                &self.position,
-=======
-        self.notify_item_changed_in_jukebox(world, item_was_inserted);
-        match song {
-            Some(song) if item_was_inserted => self.play(world, song),
-            _ => self.stop(world),
-        }
-    }
-
-    fn remove_the_item(&self, world: &Arc<World>) -> ItemStack {
-        let removed = self.get_the_item();
-        self.set_the_item(world, ItemStack::EMPTY.clone());
-        removed
     }
 
     fn notify_item_changed_in_jukebox(&self, world: &Arc<World>, was_inserted: bool) {
@@ -612,29 +379,16 @@ impl JukeboxBlockEntity {
             BlockFlags::NOTIFY_LISTENERS,
         );
         if !was_inserted || !Self::is_in_playlist_mode(world, &self.position) {
-            world.emit_game_event(
-                GameEvent::BlockChange.name(),
-                self.position.to_centered_f64(),
->>>>>>> upstream/master
-            );
+            emit_jukebox_event(world, GameEvent::BlockChange, &self.position);
         }
     }
 
-<<<<<<< HEAD
-    /// Stop playing the current song
-    pub fn stop_playing(&self) {
-        let transition = self.lock_record_transition();
-        self.push_effect(RecordEffect::Stop);
-        drop(transition);
-        self.drain_effects();
-=======
     fn on_song_changed(&self, world: &Arc<World>) {
         if !self.is_playing() && self.should_loop(world) {
             self.try_to_advance_playlist(world, true);
         }
         world.update_neighbors_at(&self.position, &Block::JUKEBOX, None);
         self.mark_dirty();
->>>>>>> upstream/master
     }
 
     fn play(&self, world: &Arc<World>, song: JukeboxSong) {
@@ -655,10 +409,7 @@ impl JukeboxBlockEntity {
             return;
         }
         self.set_song_player(SongPlayer::default());
-        world.emit_game_event(
-            GameEvent::JukeboxStopPlay.name(),
-            self.position.to_centered_f64(),
-        );
+        emit_jukebox_event(world, GameEvent::JukeboxStopPlay, &self.position);
         world.sync_world_event(WorldEvent::SoundStopJukeboxSong, self.position, 0);
         self.on_song_changed(world);
     }
@@ -676,10 +427,7 @@ impl JukeboxBlockEntity {
             return;
         }
         if ticks_since_song_started.is_multiple_of(PLAY_EVENT_INTERVAL_TICKS) {
-            world.emit_game_event(
-                GameEvent::JukeboxPlay.name(),
-                self.position.to_centered_f64(),
-            );
+            emit_jukebox_event(world, GameEvent::JukeboxPlay, &self.position);
             self.spawn_music_particles(world);
         }
         self.set_song_player(SongPlayer {
@@ -717,11 +465,23 @@ impl JukeboxBlockEntity {
     }
 
     pub fn pop_out_the_item(&self, world: &Arc<World>) {
-        let item_before_popping_out = self.get_the_item();
-        if item_before_popping_out.is_empty() {
-            return;
-        }
-        self.remove_the_item(world);
+        // Vanilla reads the item, then removes it. One swap keeps two callers from both popping
+        // the same record out.
+        let item_before_popping_out = {
+            let mut item = self
+                .item
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if item.is_empty() {
+                return;
+            }
+            self.queue_change(ItemChange {
+                inserted: false,
+                song: None,
+            });
+            std::mem::replace(&mut *item, ItemStack::EMPTY.clone())
+        };
+        self.drain_changes(world);
         let pos = self.position;
         let item_pos = if Self::is_in_playlist_mode(world, &pos) {
             pos.to_f64().add_raw(0.5, f64::from(2.2f32), 0.5)
@@ -866,28 +626,6 @@ impl Inventory for JukeboxBlockEntity {
     }
 
     fn remove_stack(&self, _slot: usize) -> ItemStack {
-<<<<<<< HEAD
-        let transition = self.lock_record_transition();
-        let taken = std::mem::replace(
-            &mut *self
-                .record_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            ItemStack::EMPTY.clone(),
-        );
-        self.push_effect(if taken.is_empty() {
-            RecordEffect::Stop
-        } else {
-            RecordEffect::Changed {
-                has_record: false,
-                song: None,
-            }
-        });
-        self.mark_dirty();
-        drop(transition);
-        self.drain_effects();
-        taken
-=======
         self.world().map_or_else(
             || {
                 std::mem::replace(
@@ -900,7 +638,6 @@ impl Inventory for JukeboxBlockEntity {
             },
             |world| self.remove_the_item(&world),
         )
->>>>>>> upstream/master
     }
 
     fn remove_stack_specific(&self, _slot: usize, _amount: u8) -> ItemStack {
@@ -908,41 +645,6 @@ impl Inventory for JukeboxBlockEntity {
     }
 
     fn set_stack(&self, _slot: usize, stack: ItemStack) {
-<<<<<<< HEAD
-        let transition = self.lock_record_transition();
-        let effect = Self::changed_effect(&stack);
-        *self
-            .record_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = stack;
-        self.push_effect(effect);
-        self.mark_dirty();
-        drop(transition);
-        self.drain_effects();
-    }
-
-    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        if slot >= self.size() {
-            return false;
-        }
-        let transition = self.lock_record_transition();
-        let (updated, inserted_or_removed, record) = {
-            let mut record = self
-                .record_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let had_record = !record.is_empty();
-            let updated = update(&mut record);
-            let changed = updated && had_record == record.is_empty();
-            (updated, changed, record.clone())
-        };
-        if inserted_or_removed {
-            self.push_effect(Self::changed_effect(&record));
-        }
-        drop(transition);
-        self.drain_effects();
-        updated
-=======
         match self.world() {
             Some(world) => self.set_the_item(&world, stack),
             None => {
@@ -953,7 +655,36 @@ impl Inventory for JukeboxBlockEntity {
             }
         }
         self.mark_dirty();
->>>>>>> upstream/master
+    }
+
+    /// The default reads the item, then sets it: a hopper and a player could both take the record.
+    /// This one updates the item under its lock and queues the change of vanilla `setTheItem`.
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        if slot >= self.size() {
+            return false;
+        }
+        let world = self.world();
+        let updated = {
+            let mut item = self
+                .item
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let updated = update(&mut item);
+            if updated && world.is_some() {
+                self.queue_change(ItemChange {
+                    inserted: !item.is_empty(),
+                    song: song_from_stack(&item),
+                });
+            }
+            updated
+        };
+        if updated {
+            if let Some(world) = &world {
+                self.drain_changes(world);
+            }
+            self.mark_dirty();
+        }
+        updated
     }
 
     fn get_max_count_per_stack(&self) -> u8 {
@@ -980,19 +711,7 @@ impl Inventory for JukeboxBlockEntity {
 
 impl Clearable for JukeboxBlockEntity {
     fn clear(&self) {
-<<<<<<< HEAD
-        let transition = self.lock_record_transition();
-        *self
-            .record_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
-        self.push_effect(RecordEffect::Stop);
-        self.mark_dirty();
-        drop(transition);
-        self.drain_effects();
-=======
         self.remove_stack(0);
->>>>>>> upstream/master
     }
 }
 
@@ -1059,6 +778,17 @@ mod tests {
         jukebox.tick_song_player(&world);
         assert!(allay.is_dancing());
         jukebox.remove_stack(0);
+        assert!(!allay.is_dancing());
+
+        // A hopper takes the record through `update_stack`.
+        jukebox.set_stack(0, ItemStack::new(1, &Item::MUSIC_DISC_CAT));
+        jukebox.tick_song_player(&world);
+        assert!(allay.is_dancing());
+        let record = ItemStack::new(1, &Item::MUSIC_DISC_CAT);
+        assert!(
+            crate::block::entities::hopper::HopperBlockEntity::take_one(&jukebox, 0, &record)
+                .is_some()
+        );
         assert!(!allay.is_dancing());
         world.level.shutdown().await;
         Ok(())

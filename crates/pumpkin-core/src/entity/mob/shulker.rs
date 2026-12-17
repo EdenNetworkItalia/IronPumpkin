@@ -260,38 +260,9 @@ impl ShulkerEntity {
         self.store_peek(amount);
     }
 
-<<<<<<< HEAD
-        if amount == 0 {
-            world.play_sound_fine(
-                Sound::EntityShulkerClose,
-                SoundCategory::Hostile,
-                &pos,
-                1.0,
-                1.0,
-            );
-            world.emit_game_event_by(
-                pumpkin_data::game_event::GameEvent::ContainerClose.name(),
-                pos,
-                entity,
-            );
-        } else if self.peek_amount.load(Ordering::Relaxed) == 0 {
-            world.play_sound_fine(
-                Sound::EntityShulkerOpen,
-                SoundCategory::Hostile,
-                &pos,
-                1.0,
-                1.0,
-            );
-        }
-
-        self.peek_amount.store(amount, Ordering::Relaxed);
-
-        entity.set_synced_data(pumpkin_data::tracked_data::shulker::PEEK_ID, amount);
-=======
     // Vanilla's direct DATA_PEEK_ID writes leave the covered modifier unchanged.
     fn store_peek(&self, amount: u8) {
         self.state.store_peek(self.get_entity(), amount);
->>>>>>> upstream/master
     }
 
     pub fn is_closed(&self) -> bool {
@@ -657,28 +628,8 @@ impl Mob for ShulkerEntity {
         {
             self.find_new_attachment();
         }
-<<<<<<< HEAD
-    }
-
-    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
-        self.on_shulker_damage();
-    }
-
-    fn pre_damage(&self, damage_type: DamageType, _source: Option<&dyn EntityBase>) -> bool {
-        !(self.is_closed() && damage_type == DamageType::ARROW)
-    }
-
-    fn modify_incoming_damage(&self, amount: f32, damage_type: DamageType) -> f32 {
-        if self.is_closed() && !crate::entity::living::bypasses_armor_durability(&damage_type) {
-            const ARMOR: f32 = 20.0;
-            let f1 = (ARMOR - amount * 0.5f32).clamp(ARMOR * 0.2f32, 20.0f32);
-            amount * (1.0f32 - f1 / 25.0f32)
-        } else {
-            amount
-=======
         if self.update_peek_amount() {
             self.on_peek_amount_change();
->>>>>>> upstream/master
         }
 
         if self.get_attach_face() == BlockDirection::Down {

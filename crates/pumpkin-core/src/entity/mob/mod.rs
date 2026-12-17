@@ -52,11 +52,6 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
-<<<<<<< HEAD
-use pumpkin_util::random::{RandomGenerator, get_seed};
-=======
-use pumpkin_util::version::JavaMinecraftVersion;
->>>>>>> upstream/master
 use rand::RngExt;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
@@ -2366,7 +2361,6 @@ pub trait Mob: EntityBase + Send + Sync {
         let equip_sound = equipped
             .get_data_component::<EquippableImpl>()
             .and_then(|equippable| equippable.equip_sound.clone());
-        living.send_equipment_changes(&[(EquipmentSlot::BODY, equipped)]);
         let entity = self.get_entity();
         let world = entity.world.load();
         if let Some(sound) = equip_sound
@@ -2374,7 +2368,7 @@ pub trait Mob: EntityBase + Send + Sync {
         {
             world.play_sound_event(&sound, self.sound_source(), &entity.pos.load());
         }
-        world.emit_game_event(GameEvent::Equip.name(), entity.pos.load());
+        world.emit_game_event_by(GameEvent::Equip.name(), entity.pos.load(), entity);
     }
 
     fn is_saddled(&self) -> bool {
@@ -2463,11 +2457,7 @@ pub trait Mob: EntityBase + Send + Sync {
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
             entity.pos.load(),
-<<<<<<< HEAD
-            &crate::world::game_event::GameEventContext::of_entity(Some(player.as_ref())),
-=======
             &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
->>>>>>> upstream/master
         );
         let item_id = stack.item.registry_key.to_string();
         let dropped = !stack.is_empty() && !stack.is_broken();
@@ -3992,14 +3982,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             }
         }
 
-<<<<<<< HEAD
-=======
-        mob_entity.check_despawn(self);
-        if mob_entity.living_entity.entity.is_removed() || !self.prepare_mob_tick() {
+        // The world runs the despawn check before this tick, outside the entity tick event.
+        if !self.prepare_mob_tick() {
             return;
         }
-
->>>>>>> upstream/master
         if let Some(neutral) = self.as_neutral()
             && !neutral.updates_anger_in_ai_step()
         {
@@ -4350,11 +4336,7 @@ fn emit_entity_interact(entity: &Entity, player: &Arc<Player>) {
     entity.world.load().emit_game_event_with_context(
         GameEvent::EntityInteract.name(),
         entity.pos.load(),
-<<<<<<< HEAD
-        &crate::world::game_event::GameEventContext::of_entity(Some(player.as_ref())),
-=======
         &crate::world::game_event::GameEventContext::new(Some(player.as_ref()), None),
->>>>>>> upstream/master
     );
 }
 

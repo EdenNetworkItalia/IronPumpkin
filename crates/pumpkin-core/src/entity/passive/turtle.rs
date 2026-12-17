@@ -695,11 +695,7 @@ impl TurtleLayEggGoal {
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
             egg_pos.to_centered_f64(),
-<<<<<<< HEAD
-            &GameEventContext::of_entity_state(Some(source), egg_state),
-=======
-            &GameEventContext::new(Some(source), None),
->>>>>>> upstream/master
+            &GameEventContext::new(Some(source), Some(egg_state.to_state())),
         );
         turtle.set_has_egg(false);
         turtle.set_laying_egg(false);

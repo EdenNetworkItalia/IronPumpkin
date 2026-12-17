@@ -289,14 +289,9 @@ pub fn hit_target_or_deflect_self(
 
 fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
     let world = projectile.get_entity().world.load();
-<<<<<<< HEAD
-    let mut land_block = None;
-    let land_pos = match &hit {
-=======
     // Hit callbacks can discard the projectile before its landing event is delivered.
-    let mut context = GameEventContext::new(Some(projectile), None);
+    let owner = world.get_entity_by_id(projectile.get_entity().entity_id);
     let (land_pos, block_pos) = match &hit {
->>>>>>> upstream/master
         ProjectileHit::Entity {
             entity, hit_pos, ..
         } => {
@@ -307,7 +302,6 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
         }
         ProjectileHit::Block { pos, hit_pos, .. } => {
             let (block, state) = world.get_block_and_state(pos);
-            land_block = Some(*pos);
             world
                 .block_registry
                 .on_projectile_hit(block, &world, projectile, pos, state, hit_pos, server);
@@ -315,18 +309,16 @@ fn on_hit(projectile: &dyn EntityBase, hit: ProjectileHit, server: &Server) {
         }
     };
     projectile.on_hit(hit);
-<<<<<<< HEAD
     // Vanilla reads the state after `onHitBlock`.
-    let land_state = land_block.map(|pos| world.get_block_state_id(&pos));
-    world.emit_game_event_with_context(
-        GameEvent::ProjectileLand.name(),
-        land_pos,
-        &GameEventContext::of_entity(Some(projectile)).with_state(land_state),
-    );
-=======
-    context.affected_state = block_pos.map(|pos| world.get_block_state(&pos));
+    let land_state = block_pos.map(|pos| world.get_block_state_id(&pos));
+    let context = owner
+        .as_ref()
+        .map_or_else(
+            || GameEventContext::of_entity(Some(projectile)),
+            GameEventContext::of_owner,
+        )
+        .with_state(land_state);
     world.emit_game_event_with_context(GameEvent::ProjectileLand.name(), land_pos, &context);
->>>>>>> upstream/master
 }
 
 /// A projectile that speeds itself up along its direction instead of falling: fireballs, wither

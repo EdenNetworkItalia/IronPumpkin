@@ -63,23 +63,8 @@ impl ItemBehaviour for EndCrystalItem {
         let entity = Entity::new(world.clone(), spawn_pos, &EntityType::END_CRYSTAL);
         let end_crystal = Arc::new(EndCrystalEntity::new(entity));
         end_crystal.set_show_bottom(false);
-<<<<<<< HEAD
-        world.spawn_entity(end_crystal);
-        world.emit_game_event_by(
-            GameEvent::EntityPlace.name(),
-            location.to_f64(),
-            &player.living_entity.entity,
-        );
-        item.decrement_unless_creative(player.gamemode.load(), 1);
-
-        if let Some(ref fight_mutex) = world.dragon_fight
-            && let Ok(mut fight) = fight_mutex.lock()
-        {
-            fight.try_respawn(&world);
-=======
         if !world.spawn_entity(end_crystal) {
             return BlockActionResult::Fail;
->>>>>>> upstream/master
         }
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),

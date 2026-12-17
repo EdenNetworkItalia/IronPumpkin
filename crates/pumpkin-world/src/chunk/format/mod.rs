@@ -8,14 +8,10 @@ use std::{
 };
 
 use bytes::{Buf, BufMut, Bytes};
-<<<<<<< HEAD
 use pumpkin_data::{
     Block, BlockId, BlockStateId, biome::Biome, chunk::ChunkStatus, fluid::Fluid,
     structures::StructureKeys,
 };
-=======
-use pumpkin_data::{Block, BlockId, BlockStateId, biome::Biome, chunk::ChunkStatus, fluid::Fluid};
->>>>>>> upstream/master
 use pumpkin_nbt::compound::NbtCompound;
 use rustc_hash::FxHashMap;
 use tracing::{error, warn};
@@ -33,12 +29,8 @@ use crate::{
         structure::start::{StructureStart, unpack_chunk_pos},
     },
     level::LevelFolder,
-<<<<<<< HEAD
     tick::{SavedTick, TickPriority, scheduler::ChunkTickScheduler},
-=======
-    tick::{ScheduledTick, TickPriority, scheduler::ChunkTickScheduler},
     world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION},
->>>>>>> upstream/master
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -282,7 +274,6 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
     }
 }
 
-<<<<<<< HEAD
 /// The biome of a section whose palette names none, or one the registry does not know. Vanilla
 /// and the chunk writer use plains too.
 const DEFAULT_BIOME: u8 = Biome::PLAINS.id;
@@ -290,26 +281,31 @@ const DEFAULT_BIOME: u8 = Biome::PLAINS.id;
 /// Biome names the chunk palette reader has warned about, once each for the whole process.
 static UNKNOWN_PALETTE_BIOMES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
-fn palette_biome_id(name: &str) -> u8 {
-    Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name)).map_or_else(
-        || {
-            if first_report(&UNKNOWN_PALETTE_BIOMES, name) {
-                warn!(
-                    "Biome {name} in a chunk palette is not registered: it loads as plains. Other references to it are not logged"
-                );
-            }
-            DEFAULT_BIOME
-        },
-        |biome| biome.id,
-    )
+/// The id of a biome palette entry. A biome of a namespace other than `minecraft` that is not
+/// registered may belong to a plugin that registers it later, so the chunk waits for it. Any
+/// other unknown name loads as plains, as vanilla `PalettedContainer` reads it.
+fn palette_biome_id(name: &str) -> Result<u8, ChunkParsingError> {
+    let vanilla_name = name.strip_prefix("minecraft:");
+    if let Some(biome) = Biome::from_name(vanilla_name.unwrap_or(name)) {
+        return Ok(biome.id);
+    }
+    if let Some(custom) = crate::biome::custom::id(name) {
+        return Ok(custom);
+    }
+    if vanilla_name.is_none() && name.contains(':') {
+        return Err(ChunkParsingError::MissingCustomBiome(Box::from(name)));
+    }
+    if first_report(&UNKNOWN_PALETTE_BIOMES, name) {
+        warn!(
+            "Biome {name} in a chunk palette is not registered: it loads as plains. Other references to it are not logged"
+        );
+    }
+    Ok(DEFAULT_BIOME)
 }
 
-fn extract_u8_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[u8]>> {
-=======
 fn extract_u8_array(
     tag: &pumpkin_nbt::tag::NbtTag,
 ) -> Result<Option<Box<[u8]>>, ChunkParsingError> {
->>>>>>> upstream/master
     match tag {
         pumpkin_nbt::tag::NbtTag::ByteArray(arr) => {
             Ok(Some(arr.iter().map(|&x| x as u8).collect()))
@@ -322,33 +318,12 @@ fn extract_u8_array(
                     pumpkin_nbt::tag::NbtTag::Byte(x) => *x as u8,
                     pumpkin_nbt::tag::NbtTag::Int(x) => *x as u8,
                     pumpkin_nbt::tag::NbtTag::Short(x) => *x as u8,
-<<<<<<< HEAD
-                    pumpkin_nbt::tag::NbtTag::String(s) => palette_biome_id(s),
+                    pumpkin_nbt::tag::NbtTag::String(s) => palette_biome_id(s)?,
                     _ => DEFAULT_BIOME,
-                })
-                .collect();
-            Some(bytes)
-=======
-                    pumpkin_nbt::tag::NbtTag::String(s) => {
-                        let name = s.strip_prefix("minecraft:").unwrap_or(s);
-                        if let Some(biome) = pumpkin_data::biome::Biome::from_name(name) {
-                            biome.id
-                        } else if let Some(custom) = crate::biome::custom::id(s) {
-                            custom
-                        } else if s.contains(':') {
-                            return Err(ChunkParsingError::MissingCustomBiome(Box::from(
-                                s.as_ref(),
-                            )));
-                        } else {
-                            0
-                        }
-                    }
-                    _ => 0,
                 };
                 bytes.push(id);
             }
             Ok(Some(bytes.into_boxed_slice()))
->>>>>>> upstream/master
         }
         _ => Ok(None),
     }
@@ -474,9 +449,17 @@ fn read_pump_light(
     }
 }
 
+/// The schema version of `MoveNoiseBiomesFix` in `DataFixers`. From it on vanilla saves the
+/// section biomes as `noise_biomes` and the status as `status`, which this reader does not read.
+const MOVE_NOISE_BIOMES_FIX_VERSION: i32 = 5116;
+
+/// Accepts the data versions whose chunk shape this reader reads: the shape vanilla wrote before
+/// `MoveNoiseBiomesFix` (26.3 and older, what IronPumpkin wrote before 26.4), and the version the
+/// writer declares.
 fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
-    if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
-        .contains(&data_version)
+    if data_version < MOVE_NOISE_BIOMES_FIX_VERSION
+        || (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
+            .contains(&data_version)
     {
         Ok(())
     } else {
@@ -510,9 +493,8 @@ impl ChunkData {
 
         let root_tag = nbt.root_tag;
 
-        let data_version = root_tag.get_int("DataVersion").ok_or_else(|| {
-            ChunkParsingError::ErrorDeserializingChunk("Missing DataVersion".to_string())
-        })?;
+        // Vanilla reads a missing version as the oldest one.
+        let data_version = root_tag.get_int("DataVersion").unwrap_or(-1);
         check_chunk_data_version(data_version)?;
 
         let x_pos = root_tag.get_int("xPos").ok_or_else(|| {
@@ -636,15 +618,10 @@ impl ChunkData {
                             .map(|arr| arr.to_vec().into_boxed_slice());
                         let palette = b_compound
                             .get("palette")
-<<<<<<< HEAD
-                            .and_then(extract_u8_array)
-                            .unwrap_or_else(|| vec![DEFAULT_BIOME].into_boxed_slice());
-=======
                             .map(extract_u8_array)
                             .transpose()?
                             .flatten()
-                            .unwrap_or_else(|| vec![0].into_boxed_slice());
->>>>>>> upstream/master
+                            .unwrap_or_else(|| vec![DEFAULT_BIOME].into_boxed_slice());
 
                         biome_palettes[index] =
                             BiomePalette::from_disk_nbt(ChunkSectionBiomes { data, palette });
@@ -733,11 +710,7 @@ impl ChunkData {
                 }
             }
         }
-        // Vanilla reads a missing version as the oldest one.
-        fix_signs_op_flag(
-            root_tag.get_int("DataVersion").unwrap_or(-1),
-            &mut block_entities,
-        );
+        fix_signs_op_flag(data_version, &mut block_entities);
 
         let light_correct = root_tag.get_bool("isLightOn").unwrap_or(false);
 
@@ -792,15 +765,10 @@ impl ChunkData {
             ),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
-<<<<<<< HEAD
-            structure_spawn_bounds: std::sync::OnceLock::new(),
+            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
         };
         crate::attachments::read_chunk(&chunk, &root_tag);
         Ok(chunk)
-=======
-            structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
-        })
->>>>>>> upstream/master
     }
 
     pub fn internal_to_bytes(&self) -> Bytes {
@@ -1023,16 +991,11 @@ impl ChunkData {
     }
 
     #[allow(clippy::too_many_lines)]
-<<<<<<< HEAD
-    pub fn internal_to_pump_bytes(&self) -> Bytes {
-        const PUMP_CHUNK_VERSION: u8 = 2;
+    pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
         if self.attachments.has_attachments() {
             crate::attachments::warn_pump_drop((self.x, self.z));
         }
 
-=======
-    pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
->>>>>>> upstream/master
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
             let entities_guard = self
@@ -1270,10 +1233,7 @@ impl ChunkData {
         }
 
         let data_version = buf.get_i32();
-<<<<<<< HEAD
-=======
         check_chunk_data_version(data_version)?;
->>>>>>> upstream/master
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {

@@ -108,18 +108,10 @@ impl ItemBehaviour for GlassBottleItem {
                     SoundCategory::Neutral,
                     &player.position(),
                 );
-<<<<<<< HEAD
-                world.emit_game_event_by(
-                    GameEvent::FluidPickup.name(),
-                    player.position(),
-                    &player.living_entity.entity,
-                );
-=======
                 player
                     .get_entity()
                     .emit_own_game_event(player, GameEvent::FluidPickup);
                 player.trigger_interacted_with_entity(&cloud.entity, &held);
->>>>>>> upstream/master
                 Self::turn_bottle_into_item(
                     player,
                     hand,

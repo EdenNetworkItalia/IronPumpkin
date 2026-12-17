@@ -295,12 +295,8 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
-<<<<<<< HEAD
     use pumpkin_data::packet::clientbound::play::SOUND_ENTITY;
-=======
-    use pumpkin_data::packet::clientbound::play::SOUND;
     use pumpkin_protocol::IdOr;
->>>>>>> upstream/master
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
@@ -325,18 +321,12 @@ mod tests {
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-<<<<<<< HEAD
                 // Vanilla `ShootTongue` plays its sounds from the frog: `ClientboundSoundEntityPacket`.
-                if event.packet_id == SOUND_ENTITY.0 {
-                    let mut observations = self
-                        .observations
-=======
-                if event.packet_id == SOUND.0
+                if event.packet_id == SOUND_ENTITY.0
                     && let Ok(IdOr::Id(id)) = IdOr::read(&mut event.payload.as_ref(), |_| Ok(()))
                     && [Sound::EntityFrogTongue as u16, Sound::EntityFrogEat as u16].contains(&id)
                 {
                     self.0
->>>>>>> upstream/master
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push(id);

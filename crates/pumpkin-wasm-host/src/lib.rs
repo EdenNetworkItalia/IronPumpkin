@@ -1247,11 +1247,7 @@ mod tests {
                 destroy_stage,
             });
 
-<<<<<<< HEAD
-            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_3.into());
-=======
-            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4);
->>>>>>> upstream/master
+            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4.into());
             assert_eq!(
                 bytes.as_ref().and_then(|bytes| bytes.last()),
                 Some(&(destroy_stage as u8))

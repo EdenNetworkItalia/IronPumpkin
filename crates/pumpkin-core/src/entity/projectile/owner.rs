@@ -146,11 +146,9 @@ impl ProjectileOwner {
             world.emit_game_event_with_context(
                 GameEvent::ProjectileShoot.name(),
                 projectile.pos.load(),
-<<<<<<< HEAD
-                &GameEventContext::of_entity(owner.as_deref()),
-=======
-                &GameEventContext::from_source(owner.as_ref(), None),
->>>>>>> upstream/master
+                &owner
+                    .as_ref()
+                    .map_or(GameEventContext::NONE, GameEventContext::of_owner),
             );
         }
         self.check_left_owner(projectile);

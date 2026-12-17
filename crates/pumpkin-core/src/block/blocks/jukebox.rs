@@ -9,15 +9,7 @@ use crate::block::{
 };
 use crate::world::World;
 use pumpkin_data::data_component_impl::JukeboxPlayableImpl;
-<<<<<<< HEAD
-use pumpkin_data::entity::EntityType;
-use pumpkin_data::game_event::GameEvent;
-use pumpkin_data::jukebox_song::JukeboxSong;
-use pumpkin_data::{Block, BlockStateId, block_properties::JukeboxLikeProperties};
-use pumpkin_inventory::Inventory;
-=======
 use pumpkin_data::{BlockStateId, block_properties::JukeboxLikeProperties};
->>>>>>> upstream/master
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockFlags;
@@ -36,41 +28,6 @@ impl JukeboxBlock {
         Some(f(jukebox))
     }
 
-<<<<<<< HEAD
-    fn set_record_state(has_record: bool, block: &Block, position: &BlockPos, world: &Arc<World>) {
-        let new_state = JukeboxLikeProperties { has_record };
-        world.set_block_state(
-            position,
-            new_state.to_state_id(block),
-            BlockFlags::NOTIFY_ALL,
-        );
-    }
-
-    /// Drops the record from the jukebox - matches vanilla's `JukeboxBlockEntity.dropRecord()`
-    /// Spawns item at (pos + 0.5, pos + 1.01, pos + 0.5) with horizontal random offset
-    fn drop_record(position: &BlockPos, world: &Arc<World>) {
-        if let Some(block_entity) = world.get_block_entity(position)
-            && let Some(jukebox_entity) = block_entity.as_any().downcast_ref::<JukeboxBlockEntity>()
-        {
-            let record = jukebox_entity.clear_record();
-            if !record.is_empty() {
-                // Vanilla: Vec3d.add(pos, 0.5, 1.01, 0.5).addHorizontalRandom(random, 0.7F)
-                // addHorizontalRandom adds random in range [-0.35, 0.35] to x and z
-                let spawn_pos = Vector3::new(
-                    f64::from(position.0.x) + 0.5 + rng().random_range(-0.35..0.35),
-                    f64::from(position.0.y) + 1.01,
-                    f64::from(position.0.z) + 0.5 + rng().random_range(-0.35..0.35),
-                );
-
-                let entity = Entity::new(world.clone(), spawn_pos, &EntityType::ITEM);
-                // Vanilla: setToDefaultPickupDelay() = 10 ticks
-                let item_entity = Arc::new(ItemEntity::new(entity, record));
-                world.spawn_entity(item_entity);
-                // Vanilla `popOutTheItem` ends with `onSongChanged`.
-                world.update_neighbors(position, None);
-            }
-        }
-=======
     fn with_updated_playlist_mode(
         state_id: BlockStateId,
         world: &World,
@@ -83,7 +40,6 @@ impl JukeboxBlock {
         }
         props.playlist_mode = should_be_in_playlist_mode;
         props.to_state_id(&pumpkin_data::Block::JUKEBOX)
->>>>>>> upstream/master
     }
 }
 
@@ -126,12 +82,6 @@ impl BlockBehaviour for JukeboxBlock {
         }
     }
 
-<<<<<<< HEAD
-        // Vanilla: if (state.get(HAS_RECORD) && world.getBlockEntity(pos) instanceof JukeboxBlockEntity lv)
-        if Self::has_record_state(args.block, state_id) {
-            // The block entity clears `has_record` and stops the song, as `popOutTheItem`.
-            Self::drop_record(args.position, args.world);
-=======
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
@@ -147,7 +97,6 @@ impl BlockBehaviour for JukeboxBlock {
             })
             .is_some()
         {
->>>>>>> upstream/master
             return BlockActionResult::Success;
         }
         BlockActionResult::Pass
@@ -163,46 +112,6 @@ impl BlockBehaviour for JukeboxBlock {
         let item_stack = &mut *args.item_stack;
         if item_stack
             .get_data_component::<JukeboxPlayableImpl>()
-<<<<<<< HEAD
-            .map(|i| i.song);
-
-        // Vanilla: if (lv == null) return PASS_TO_DEFAULT_BLOCK_ACTION
-        let Some(jukebox_playable) = jukebox_playable else {
-            return BlockActionResult::PassToDefaultBlockAction;
-        };
-
-        let Some(song_name) = jukebox_playable.rsplit(':').next() else {
-            return BlockActionResult::PassToDefaultBlockAction;
-        };
-
-        if JukeboxSong::from_name(song_name).is_none() {
-            error!("Jukebox playable song not registered: {song_name}");
-            return BlockActionResult::PassToDefaultBlockAction;
-        }
-
-        // Vanilla: ItemStack lv3 = stack.splitUnlessCreative(1, player)
-        let record = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
-
-        // Vanilla `JukeboxPlayable.tryInsertIntoJukebox` reads the state before the insert.
-        let old_state = world.get_block_state_id(args.position);
-
-        // Vanilla: `setTheItem`: `has_record`, `block_change`, then the song.
-        if let Some(block_entity) = world.get_block_entity(args.position)
-            && let Some(jukebox_entity) = block_entity.as_any().downcast_ref::<JukeboxBlockEntity>()
-        {
-            jukebox_entity.set_world(Arc::downgrade(world));
-            jukebox_entity.set_stack(0, record);
-            world.emit_game_event_with_context(
-                GameEvent::BlockChange.name(),
-                args.position.to_centered_f64(),
-                &crate::world::game_event::GameEventContext::of_entity_state(
-                    Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
-                    old_state,
-                ),
-            );
-        }
-
-=======
             .is_none()
         {
             return BlockActionResult::PassToDefaultBlockAction;
@@ -214,13 +123,17 @@ impl BlockBehaviour for JukeboxBlock {
         })
         .is_some()
         {
-            world.emit_game_event(
+            // Vanilla `JukeboxPlayable.tryInsertIntoJukebox`: the state before the insert.
+            world.emit_game_event_with_context(
                 pumpkin_data::game_event::GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),
+                &crate::world::game_event::GameEventContext::of_entity_state(
+                    Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
+                    state_id,
+                ),
             );
         }
 
->>>>>>> upstream/master
         args.player.increment_stat(
             pumpkin_data::statistic::StatisticCategory::Custom,
             pumpkin_data::statistic::CustomStatistic::PlayRecord as i32,

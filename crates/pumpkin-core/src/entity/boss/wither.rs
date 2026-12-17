@@ -392,6 +392,7 @@ impl WitherEntity {
         ) {
             let (block, state) = world.get_block_and_state(&bpos);
             if Self::can_destroy(block)
+                && crate::plugin::living_events::destroy_block(entity, bpos, || state)
                 && world
                     .break_block_if_state(&bpos, state.id, BlockFlags::NOTIFY_ALL, Some(self))
                     .is_some()
@@ -399,7 +400,7 @@ impl WitherEntity {
                 world.emit_game_event_with_context(
                     GameEvent::BlockDestroy.name(),
                     bpos.to_centered_f64(),
-                    &GameEventContext::new(Some(self), Some(state)),
+                    &GameEventContext::of_entity_state(Some(self), state.id),
                 );
                 destroyed = true;
             }
@@ -544,56 +545,10 @@ impl WitherEntity {
                 self.destroy_blocks_tick
                     .store(next_destroy, Ordering::Relaxed);
 
-<<<<<<< HEAD
                 if next_destroy == 0
                     && crate::plugin::entity_events::can_entity_grief(&world, entity)
                 {
-                    let bb = entity.bounding_box.load();
-                    let bb_width = bb.max.x - bb.min.x;
-                    let bb_height = bb.max.y - bb.min.y;
-                    let width = (bb_width as f32 / 2.0 + 1.0).floor() as i32;
-                    let height = (bb_height as f32).floor() as i32;
-                    let min_pos = entity.block_pos.load();
-                    let mut destroyed = false;
-
-                    for dx in -width..=width {
-                        for dy in 0..=height {
-                            for dz in -width..=width {
-                                let bpos = BlockPos::new(
-                                    min_pos.0.x + dx,
-                                    min_pos.0.y + dy,
-                                    min_pos.0.z + dz,
-                                );
-                                let block = world.get_block(&bpos);
-                                if Self::can_destroy(block)
-                                    && crate::plugin::living_events::destroy_block(
-                                        entity,
-                                        bpos,
-                                        || world.get_block_state(&bpos),
-                                    )
-                                {
-                                    world.set_block_state(
-                                        &bpos,
-                                        Block::AIR.default_state.id,
-                                        BlockFlags::NOTIFY_ALL,
-                                    );
-                                    destroyed = true;
-                                }
-                            }
-                        }
-                    }
-
-                    if destroyed && !entity.silent.load(Ordering::Relaxed) {
-                        world.sync_world_event(
-                            WorldEvent::SoundWitherBlockBreak,
-                            entity.block_pos.load(),
-                            0,
-                        );
-                    }
-=======
-                if next_destroy == 0 && world.level_info.load().game_rules.mob_griefing {
                     self.destroy_blocks();
->>>>>>> upstream/master
                 }
             }
 
@@ -661,11 +616,6 @@ impl Mob for WitherEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        // Vanilla `checkDespawn` keeps the Wither active.
-        self.mob_entity
-            .living_entity
-            .no_action_time
-            .store(0, Ordering::Relaxed);
         // Vanilla `aiStep` keeps steering toward the last target during the death animation.
         self.tick_wither_movement();
     }
@@ -712,38 +662,23 @@ impl Mob for WitherEntity {
         true
     }
 
-<<<<<<< HEAD
-    /// Vanilla `WitherBoss.dropCustomDeathLoot`. The death runs it inside the lethal hit and only
-    /// with `mob_drops` on, so a save between the hit and a later tick can't lose the star.
+    /// Vanilla `WitherBoss.dropCustomDeathLoot`: the death runs it inside the lethal hit, after the
+    /// loot table and only with `mob_drops` on, so a save before a later tick can't lose the star.
     fn drop_custom_death_loot(&self) {
-        if !self.dropped_loot.swap(true, Ordering::SeqCst) {
-            self.mob_entity
-                .living_entity
-                .entity
-                .spawn_at_location(ItemStack::new(1, &Item::NETHER_STAR));
-        }
+        self.get_entity().spawn_at_location_with_lifetime(
+            ItemStack::new(1, &Item::NETHER_STAR),
+            Vector3::default(),
+            true,
+        );
     }
 
-    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
-=======
     fn on_damage_attempt(&self, _damage_type: DamageType, _cause: Option<&dyn EntityBase>) {
->>>>>>> upstream/master
         if self.destroy_blocks_tick.load(Ordering::Relaxed) <= 0 {
             self.destroy_blocks_tick.store(20, Ordering::Relaxed);
         }
 
         for idle in &self.idle_head_updates {
             idle.fetch_add(3, Ordering::Relaxed);
-        }
-    }
-
-    fn pre_drop_death_loot(&self) {
-        if Mob::should_drop_loot(self) {
-            self.get_entity().spawn_at_location_with_lifetime(
-                ItemStack::new(1, &Item::NETHER_STAR),
-                Vector3::default(),
-                true,
-            );
         }
     }
 

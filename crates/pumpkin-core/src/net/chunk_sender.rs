@@ -21,11 +21,8 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
-<<<<<<< HEAD
-use crate::world::World;
-=======
 use crate::net::java::Enqueued;
->>>>>>> upstream/master
+use crate::world::World;
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -542,19 +539,14 @@ impl ChunkSender {
                 {
                     return None;
                 }
-<<<<<<< HEAD
-                if CChunkData::new(world, chunk)
-                    .write_packet_data(&mut chunk_buf, key)
-=======
                 let biomes = CachedChunkBiomeResolver::new(
                     chunk,
                     &batch.loaded_chunks,
                     batch.biome_zoom_seed,
                 )
                 .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
->>>>>>> upstream/master
+                if CChunkData::new(world, chunk, &biomes, batch.has_skylight)
+                    .write_packet_data(&mut chunk_buf, key)
                     .is_err()
                 {
                     return None;
@@ -602,19 +594,14 @@ impl ChunkSender {
                 {
                     return None;
                 }
-<<<<<<< HEAD
-                if CChunkData::new(world, chunk)
-                    .write_packet_data(&mut chunk_buf, &EncodingKey::from(CURRENT_MC_VERSION))
-=======
                 let biomes = CachedChunkBiomeResolver::new(
                     chunk,
                     &batch.loaded_chunks,
                     batch.biome_zoom_seed,
                 )
                 .fill_sections();
-                if CChunkData::new(chunk, &biomes, batch.has_skylight)
-                    .write_packet_data(&mut chunk_buf, &CURRENT_MC_VERSION)
->>>>>>> upstream/master
+                if CChunkData::new(world, chunk, &biomes, batch.has_skylight)
+                    .write_packet_data(&mut chunk_buf, &EncodingKey::from(CURRENT_MC_VERSION))
                     .is_err()
                 {
                     return None;

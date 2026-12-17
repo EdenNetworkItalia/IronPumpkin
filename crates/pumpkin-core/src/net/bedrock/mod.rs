@@ -623,8 +623,7 @@ impl BedrockClient {
         }
     }
 
-<<<<<<< HEAD
-    pub async fn kick(&self, reason: DisconnectReason, message: String) {
+    pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
         if let Some((call, client)) = self.deferring_guest_call(true) {
             let data = self
                 .serialize_packet(&CDisconnect::new(reason as i32, message))
@@ -632,9 +631,6 @@ impl BedrockClient {
             Self::defer_kick(&call, client, data);
             return;
         }
-=======
-    pub async fn kick(self: &Arc<Self>, reason: DisconnectReason, message: String) {
->>>>>>> upstream/master
         warn!("Closing connection for {}: {message}", self.address);
         self.send_disconnect_and_close(CDisconnect::new(reason as i32, message))
             .await;
@@ -1001,7 +997,13 @@ impl BedrockClient {
         call.defer(
             "packet send",
             Box::new(move || {
-                client.try_enqueue_packet_data_inner(packet_data, observe, false);
+                client.try_enqueue_packet_data_inner(
+                    packet_data,
+                    observe,
+                    |_| true,
+                    |_| Some(()),
+                    |_| None,
+                );
             }),
         );
         true
@@ -1211,14 +1213,10 @@ impl BedrockClient {
     }
 
     /// Queues an already-formatted raw Bedrock packet (`packet_id` + client-version `payload`)
-<<<<<<< HEAD
     /// directly onto the wire queue without firing `PacketSentEvent`. In a guest call that defers
     /// the sends of this connection, the packet goes to the same queue, so that it keeps its place
     /// between the deferred sends. `true` also when the guest call deferred it.
-=======
-    /// directly onto the wire queue without firing `PacketSentEvent`.
     /// Use this for packets independent of a tracking event.
->>>>>>> upstream/master
     pub fn try_enqueue_raw_packet_direct(&self, packet_id: u16, payload: &[u8]) -> bool {
         if let Some((call, client)) = self.deferring_guest_call(true) {
             let payload = payload.to_vec();
@@ -1258,17 +1256,12 @@ impl BedrockClient {
         if self.is_closed() {
             return false;
         }
-<<<<<<< HEAD
         // The sent event runs after the guest call, and the result of the deferred send is not
-        // known here: `require_primary` reports `true`.
+        // known here: a deferred send reports `true`. The deferred send runs without the
+        // tracking checks of the caller.
         if self.defer_in_guest_call(&packet_data, observe) {
             return true;
         }
-        let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
-        match packet_data {
-            Some(packet_data) => self.queue_translated_packet(packet_data, extras),
-            None => self.queue_extra_packets(extras) && !require_primary,
-=======
         let (mut packet_data, extras) = self.translate_outgoing(packet_data, observe);
         let Some(_guard) = lock_if_current(packet_data.as_mut()) else {
             self.queue_extra_packets(super::stale_tracking_extras(
@@ -1283,7 +1276,6 @@ impl BedrockClient {
         } else {
             let accepted = accept_replacement(&extras);
             self.queue_extra_packets(extras) && accepted
->>>>>>> upstream/master
         }
     }
 
@@ -1340,20 +1332,6 @@ impl BedrockClient {
         }
     }
 
-<<<<<<< HEAD
-    async fn send_and_wait_translated(&self, translated: (Option<Bytes>, Vec<Bytes>)) {
-        if let Some(written) = self.queue_translated_with_completion(translated) {
-            let _ = written.await;
-        }
-    }
-
-    /// Queues the translated packets. The receiver completes when the writer takes the last one.
-    /// `None` when nothing was queued.
-    fn queue_translated_with_completion(
-        &self,
-        (packet_data, extras): (Option<Bytes>, Vec<Bytes>),
-    ) -> Option<oneshot::Receiver<()>> {
-=======
     /// Scoreboard transitions queue their packets under a lock. Run plugin callbacks on the writer.
     pub(crate) fn try_enqueue_scoreboard_packet<P: BClientPacket>(&self, packet: &P) {
         let data = match self.serialize_packet(packet) {
@@ -1377,8 +1355,20 @@ impl BedrockClient {
         self.queue_outgoing(packet, packet_len);
     }
 
-    async fn send_and_wait_translated(&self, (packet_data, extras): (Option<Bytes>, Vec<Bytes>)) {
->>>>>>> upstream/master
+    async fn send_and_wait_translated(&self, translated: (Option<Bytes>, Vec<Bytes>)) {
+        if let Some(written) = self.queue_translated_with_completion(translated)
+            && !self.is_in_writer_callback()
+        {
+            let _ = written.await;
+        }
+    }
+
+    /// Queues the translated packets. The receiver completes when the writer takes the last one.
+    /// `None` when nothing was queued.
+    fn queue_translated_with_completion(
+        &self,
+        (packet_data, extras): (Option<Bytes>, Vec<Bytes>),
+    ) -> Option<oneshot::Receiver<()>> {
         if self.is_closed() {
             return None;
         }
@@ -1402,15 +1392,8 @@ impl BedrockClient {
         self.queue_outgoing(
             OutgoingPacket::priority(last_packet, self.sub_client_id, self.id, tx),
             last_len,
-<<<<<<< HEAD
         )
         .then_some(rx)
-=======
-        ) && !self.is_in_writer_callback()
-        {
-            let _ = rx.await;
-        }
->>>>>>> upstream/master
     }
 
     /// Sends the packet and waits until the writer takes it. In a guest call that defers the
@@ -1815,17 +1798,12 @@ impl BedrockClient {
         }
         self.close().await;
         self.await_tasks().await;
-<<<<<<< HEAD
+        // A player that never joined is neither announced as leaving nor saved.
         player.remove(joined).await;
-        server.remove_player(player);
-        if joined && let Err(error) = server.player_data_storage.handle_player_leave(player) {
-            error!("Failed to save sub-client player data on disconnect: {error}");
+        if joined {
+            player.save_on_disconnect(server).await;
         }
-=======
-        player.remove().await;
-        player.save_on_disconnect(server).await;
         server.remove_player(player);
->>>>>>> upstream/master
         if let Some(parent) = parent {
             parent
                 .saving_sub_clients

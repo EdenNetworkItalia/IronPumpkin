@@ -141,16 +141,7 @@ impl VehicleEntity {
 
     /// Vanilla `Entity.kill`: removes the vehicle and lets listeners know it died.
     pub fn kill(&self) {
-<<<<<<< HEAD
         self.entity.kill_and_emit_die(None);
-=======
-        self.entity.remove();
-        self.entity.world.load().emit_game_event_with_context(
-            GameEvent::EntityDie.name(),
-            self.entity.pos.load(),
-            &GameEventContext::new(Some(&self.entity), None),
-        );
->>>>>>> upstream/master
     }
 
     pub fn kill_and_drop_self(&self) {
@@ -261,11 +252,7 @@ impl VehicleEntity {
         self.entity.world.load().emit_game_event_with_context(
             GameEvent::EntityDamage.name(),
             self.entity.pos.load(),
-<<<<<<< HEAD
             &GameEventContext::of_entity(cause),
-=======
-            &GameEventContext::new(cause, None),
->>>>>>> upstream/master
         );
         new_strength
     }

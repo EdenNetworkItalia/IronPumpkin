@@ -498,11 +498,7 @@ mod tests {
         );
 
         let java = meta
-<<<<<<< HEAD
-            .to_java_spawn_metadata(JavaMinecraftVersion::V_26_3.into())
-=======
-            .to_java_spawn_metadata(JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+            .to_java_spawn_metadata(JavaMinecraftVersion::V_26_4.into())
             .expect("java metadata");
         assert!(!java.is_empty());
         assert_eq!(*java.last().unwrap(), 255);

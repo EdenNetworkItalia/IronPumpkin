@@ -8,12 +8,8 @@ use pumpkin_util::{
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
 };
 
-<<<<<<< HEAD
-use crate::{server::server_test_manager::server_world, world::World};
-=======
 use crate::entity::EntityBase;
-use crate::server::server_test_manager::server_world;
->>>>>>> upstream/master
+use crate::{server::server_test_manager::server_world, world::World};
 
 pub(super) async fn test_world_block_use_and_break(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(5, 5, 5).await?;

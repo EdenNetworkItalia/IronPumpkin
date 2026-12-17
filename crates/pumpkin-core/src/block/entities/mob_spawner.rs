@@ -40,16 +40,11 @@ pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtComp
 
     if let Some(entity_type) = params.entity_type {
         let mut spawn_entry = NbtCompound::new();
-<<<<<<< HEAD
-        let mut entity_nbt = NbtCompound::new();
+        let mut entity_nbt = params.entity_nbt.as_deref().cloned().unwrap_or_default();
         entity_nbt.put_string(
             "id",
             pumpkin_data::dynamic::namespaced_name(entity_type.resource_name).into_owned(),
         );
-=======
-        let mut entity_nbt = params.entity_nbt.as_deref().cloned().unwrap_or_default();
-        entity_nbt.put_string("id", format!("minecraft:{}", entity_type.resource_name));
->>>>>>> upstream/master
         spawn_entry.put_compound("entity", entity_nbt);
         nbt.put_compound("SpawnData", spawn_entry);
     }
@@ -141,9 +136,6 @@ fn is_near_player(world: &World, position: BlockPos, required_player_range: i32)
     })
 }
 
-<<<<<<< HEAD
-#[expect(clippy::too_many_lines)]
-=======
 pub(super) fn spawn_position(
     entity_nbt: Option<&NbtCompound>,
     spawner_pos: BlockPos,
@@ -203,7 +195,7 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
     true
 }
 
->>>>>>> upstream/master
+#[expect(clippy::too_many_lines)]
 pub(crate) fn tick_spawner<F: FnOnce()>(
     world: &Arc<World>,
     position: BlockPos,
@@ -278,11 +270,6 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         {
             continue;
         }
-<<<<<<< HEAD
-        let entity =
-            crate::entity::r#type::from_type(entity_type, spawn_pos, world, uuid::Uuid::new_v4());
-        let yaw = rand::random::<f32>() * 360.0;
-        entity.get_entity().set_rotation(yaw, 0.0);
         if entity.get_mob().is_some()
             && !crate::plugin::entity_events::check_spawn_position(
                 &entity,
@@ -294,8 +281,6 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         {
             continue;
         }
-=======
->>>>>>> upstream/master
 
         let mut event = crate::plugin::api::events::entity::spawner_spawn::SpawnerSpawnEvent::new(
             entity.get_entity().entity_id,

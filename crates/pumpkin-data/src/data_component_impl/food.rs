@@ -1,12 +1,7 @@
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
-<<<<<<< HEAD
-    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_str_hash, hash_ops,
-    put_idor,
-=======
-    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_idor_hash,
-    get_idset_hash, get_optional_idor, get_str_hash, put_idor,
->>>>>>> upstream/master
+    DataComponentImpl, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor, get_optional_idor,
+    get_str_hash, hash_ops, put_idor,
 };
 use crate::effect::StatusEffect;
 use crate::item::Item;
@@ -474,7 +469,6 @@ impl ConsumableImpl {
     }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-<<<<<<< HEAD
         // `Consumable.CODEC` omits the fields that equal their default.
         let consume_seconds = compound.get_numeric_float("consume_seconds").unwrap_or(1.6);
         let animation = match compound.get_string("animation") {
@@ -483,17 +477,8 @@ impl ConsumableImpl {
             Some("horn") => ConsumeAnimation::TootHorn,
             Some(name) => name.parse::<ConsumeAnimation>().ok()?,
         };
-        let sound_event = get_idor(compound, "sound", Sound::EntityGenericEat);
-        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(true);
-=======
-        let consume_seconds = compound.get_float("consume_seconds")?;
-        let animation = compound
-            .get_string("animation")?
-            .parse::<ConsumeAnimation>()
-            .ok()?;
         let sound_event = get_optional_idor(compound, "sound");
-        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(false);
->>>>>>> upstream/master
+        let consume_particles = compound.get_bool("has_consume_particles").unwrap_or(true);
         let opt_list = compound.get_list("on_consume_effects");
         let effects: Cow<'static, [ConsumeEffect]> = if let Some(effect_list) = opt_list {
             effect_list
@@ -526,28 +511,15 @@ impl DataComponentImpl for ConsumableImpl {
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
-<<<<<<< HEAD
         let mut fields = hash_ops::MapHasher::new();
         if !hash_ops::same_float(self.consume_seconds, 1.6) {
             fields.put("consume_seconds", hash_ops::float(self.consume_seconds));
-=======
-        let mut digest = Digest::new();
-        digest.update(&[2u8]);
-        digest.update(&get_f32_hash(self.consume_seconds).to_le_bytes());
-        digest.update(&get_i32_hash(self.animation as i32).to_le_bytes());
-        if let Some(sound_event) = &self.sound_event {
-            digest.update(&get_idor_hash(sound_event).to_be_bytes());
-        }
-        digest.update(&[self.consume_particles as u8]);
-        for effect in self.effects.iter() {
-            digest.update(&effect.get_hash().to_le_bytes());
->>>>>>> upstream/master
         }
         if self.animation != ConsumeAnimation::Eat {
             fields.put("animation", hash_ops::string(self.animation.to_str()));
         }
-        if !hash_ops::is_registry_sound(&self.sound_event, "entity.generic.eat") {
-            fields.put("sound", hash_ops::sound(&self.sound_event));
+        if let Some(sound_event) = &self.sound_event {
+            fields.put("sound", hash_ops::sound(sound_event));
         }
         if !self.consume_particles {
             fields.put("has_consume_particles", hash_ops::boolean(false));

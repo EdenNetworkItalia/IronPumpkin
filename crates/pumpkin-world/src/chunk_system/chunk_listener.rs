@@ -26,18 +26,15 @@ impl ChunkListener {
         }
     }
 
-<<<<<<< HEAD
-    /// Registers a listener that receives the chunk at `pos` the next time it is published.
+    /// Registers a listener that receives the chunk at `pos` the next time it is published,
+    /// or the error of its generation.
     ///
     /// Listeners whose receiver was dropped (a fetch that was cancelled or found the chunk
     /// already loaded) are pruned here, so they live only until the next registration.
-    pub fn add_single_chunk_listener(&self, pos: ChunkPos) -> oneshot::Receiver<SyncChunk> {
-=======
     pub fn add_single_chunk_listener(
         &self,
         pos: ChunkPos,
     ) -> oneshot::Receiver<Result<SyncChunk, String>> {
->>>>>>> upstream/master
         let (tx, rx) = oneshot::channel();
         let mut single = self
             .single

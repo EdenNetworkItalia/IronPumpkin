@@ -139,34 +139,6 @@ impl HoglinEntity {
                 });
             },
         );
-<<<<<<< HEAD
-
-        let zoglin_base = zoglin.get_entity();
-        zoglin_base.set_rotation(entity.yaw.load(), entity.pitch.load());
-        zoglin_base.head_yaw.store(entity.head_yaw.load());
-        zoglin_base.velocity.store(entity.velocity.load());
-
-        if let Some(living) = zoglin.get_living_entity() {
-            living.set_health(self.mob_entity.living_entity.health.load());
-        }
-
-        if let Some(custom_name) = &**entity.custom_name.load() {
-            zoglin_base.set_custom_name(custom_name.clone());
-        }
-
-        // Vanilla ConversionType.SINGLE keeps the baby state.
-        if self.is_baby()
-            && let Some(mob) = zoglin.get_mob()
-        {
-            mob.spawn_as_baby();
-        }
-
-        crate::plugin::attachments::copy_on_conversion(entity, zoglin.get_entity());
-        crate::plugin::living_events::conversion_post(entity, &zoglin);
-        world.spawn_entity(zoglin);
-        entity.remove();
-=======
->>>>>>> upstream/master
     }
 }
 

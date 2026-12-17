@@ -27,12 +27,8 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
-<<<<<<< HEAD
 use pumpkin_protocol::EncodingKey;
-use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent, Metadata};
-=======
 use pumpkin_protocol::java::client::play::{CEntityStatus, CGameEvent, GameEvent, Metadata};
->>>>>>> upstream/master
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use std::borrow::Cow;

@@ -153,7 +153,7 @@ pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::Sou
     let sound_compound = nbt.get_compound(key)?;
     Some(IdOr::Value(basic::SoundEvent {
         sound_name: sound_compound.get_string("sound_id")?.to_string(),
-        range: sound_compound.get_float("range"),
+        range: sound_compound.get_numeric_float("range"),
     }))
 }
 
@@ -749,7 +749,6 @@ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataCompone
         DataComponent::EnchantmentGlintOverride => {
             boxed(EnchantmentGlintOverrideImpl::read_data, data)
         }
-<<<<<<< HEAD
         DataComponent::DeathProtection => boxed(DeathProtectionImpl::read_data, data),
         DataComponent::BlocksAttacks => boxed(BlocksAttacksImpl::read_data, data),
         DataComponent::AdditionalTradeCost => boxed(AdditionalTradeCostImpl::read_data, data),
@@ -774,55 +773,13 @@ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataCompone
         DataComponent::Waxed => boxed(WaxedImpl::read_data, data),
         DataComponent::InteractAnimation => boxed(InteractAnimationImpl::read_data, data),
         DataComponent::BlockTransformer => boxed(BlockTransformerImpl::read_data, data),
+        DataComponent::DispenseBehavior => boxed(DispenseBehaviorImpl::read_data, data),
         DataComponent::VillagerFood => boxed(VillagerFoodImpl::read_data, data),
         DataComponent::MobVisibility => boxed(MobVisibilityImpl::read_data, data),
         DataComponent::ProvidesPotteryPattern => boxed(ProvidesPotteryPatternImpl::read_data, data),
         DataComponent::SignTextFront => boxed(SignTextFrontImpl::read_data, data),
         DataComponent::SignTextBack => boxed(SignTextBackImpl::read_data, data),
         DataComponent::CushionColor => boxed(CushionColorImpl::read_data, data),
-=======
-        DataComponent::DeathProtection => Some(DeathProtectionImpl::read_data(data)?.to_dyn()),
-        DataComponent::BlocksAttacks => Some(BlocksAttacksImpl::read_data(data)?.to_dyn()),
-        DataComponent::AdditionalTradeCost => {
-            Some(AdditionalTradeCostImpl::read_data(data)?.to_dyn())
-        }
-        DataComponent::Dye => Some(DyeImpl::read_data(data)?.to_dyn()),
-        DataComponent::MapDecorations => Some(MapDecorationsImpl::read_data(data)?.to_dyn()),
-        DataComponent::DebugStickState => Some(DebugStickStateImpl::read_data(data)?.to_dyn()),
-        DataComponent::EntityData => Some(EntityDataImpl::read_data(data)?.to_dyn()),
-        DataComponent::BucketEntityData => Some(BucketEntityDataImpl::read_data(data)?.to_dyn()),
-        DataComponent::Instrument => Some(InstrumentImpl::read_data(data)?.to_dyn()),
-        DataComponent::ProvidesTrimMaterial => {
-            Some(ProvidesTrimMaterialImpl::read_data(data)?.to_dyn())
-        }
-        DataComponent::JukeboxPlayable => Some(JukeboxPlayableImpl::read_data(data)?.to_dyn()),
-        DataComponent::ProvidesBannerPatterns => {
-            Some(ProvidesBannerPatternsImpl::read_data(data)?.to_dyn())
-        }
-        DataComponent::Recipes => Some(RecipesImpl::read_data(data)?.to_dyn()),
-        DataComponent::PotDecorations => Some(PotDecorationsImpl::read_data(data)?.to_dyn()),
-        DataComponent::Bees => Some(BeesImpl::read_data(data)?.to_dyn()),
-        DataComponent::SulfurCubeContent => Some(SulfurCubeContentImpl::read_data(data)?.to_dyn()),
-        DataComponent::BreakSound => Some(BreakSoundImpl::read_data(data)?.to_dyn()),
-        DataComponent::AttributeModifiers => {
-            Some(AttributeModifiersImpl::read_data(data)?.to_dyn())
-        }
-        DataComponent::BrewingFuel => Some(BrewingFuelImpl::read_data(data)?.to_dyn()),
-        DataComponent::CookingFuel => Some(CookingFuelImpl::read_data(data)?.to_dyn()),
-        DataComponent::Compostable => Some(CompostableImpl::read_data(data)?.to_dyn()),
-        DataComponent::Waxed => Some(WaxedImpl::read_data(data)?.to_dyn()),
-        DataComponent::InteractAnimation => Some(InteractAnimationImpl::read_data(data)?.to_dyn()),
-        DataComponent::BlockTransformer => Some(BlockTransformerImpl::read_data(data)?.to_dyn()),
-        DataComponent::DispenseBehavior => Some(DispenseBehaviorImpl::read_data(data)?.to_dyn()),
-        DataComponent::VillagerFood => Some(VillagerFoodImpl::read_data(data)?.to_dyn()),
-        DataComponent::MobVisibility => Some(MobVisibilityImpl::read_data(data)?.to_dyn()),
-        DataComponent::ProvidesPotteryPattern => {
-            Some(ProvidesPotteryPatternImpl::read_data(data)?.to_dyn())
-        }
-        DataComponent::SignTextFront => Some(SignTextFrontImpl::read_data(data)?.to_dyn()),
-        DataComponent::SignTextBack => Some(SignTextBackImpl::read_data(data)?.to_dyn()),
-        DataComponent::CushionColor => Some(CushionColorImpl::read_data(data)?.to_dyn()),
->>>>>>> upstream/master
     }
 }
 /// Loads one component into a box, in a frame of its own. A nested saved stack loads through

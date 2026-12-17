@@ -52,27 +52,6 @@ impl ItemBehaviour for FlintAndSteelItem {
             }
         }
 
-<<<<<<< HEAD
-        let ignited = Ignition::ignite_block(
-            |world: Arc<World>, pos: BlockPos, new_state_id: BlockStateId| {
-                let pitch = rand::RngExt::random::<f32>(&mut rand::rng()).mul_add(0.4, 0.8);
-                world.play_sound_raw_expect(
-                    player,
-                    pumpkin_data::sound::Sound::ItemFlintandsteelUse as u16,
-                    pumpkin_data::sound::SoundCategory::Blocks,
-                    &pos.to_centered_f64(),
-                    1.0,
-                    pitch,
-                );
-                world.set_block_state(&pos, new_state_id, BlockFlags::NOTIFY_ALL);
-                let event = if pos == location {
-                    GameEvent::BlockChange
-                } else {
-                    GameEvent::BlockPlace
-                };
-                world.emit_game_event_by(event.name(), pos.to_f64(), &player.living_entity.entity);
-            },
-=======
         let play_sound = |pos: BlockPos| {
             let pitch = rand::RngExt::random::<f32>(&mut rand::rng()).mul_add(0.4, 0.8);
             world.play_sound_raw(
@@ -84,19 +63,12 @@ impl ItemBehaviour for FlintAndSteelItem {
             );
         };
         let Some(pos) = Ignition::ignite_by_player(
->>>>>>> upstream/master
             &world,
             player,
+            item,
             location,
             location.offset(face.to_offset()),
             block,
-<<<<<<< HEAD
-            player,
-            item,
-        );
-
-        if ignited && player.gamemode.load() != pumpkin_util::GameMode::Creative {
-=======
             location,
             |target| {
                 if target == location {
@@ -110,7 +82,6 @@ impl ItemBehaviour for FlintAndSteelItem {
             play_sound(pos);
         }
         if player.gamemode.load() != pumpkin_util::GameMode::Creative {
->>>>>>> upstream/master
             let _ = item.damage_item(1);
         }
         BlockActionResult::Success

@@ -1,10 +1,6 @@
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
-<<<<<<< HEAD
-use crate::block_properties::{NoteblockInstrument, SOUND_TYPES};
-=======
-use crate::block_properties::{COLLISION_SHAPES, SOUND_TYPES};
->>>>>>> upstream/master
+use crate::block_properties::SOUND_TYPES;
 use crate::blocks::SuffocationPredicate;
 use crate::sound::Sound;
 use crate::tag::{self, Taggable};
@@ -325,7 +321,7 @@ impl BlockState {
         let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
         self.visual_shapes()
             .iter()
-            .map(move |&id| COLLISION_SHAPES[id as usize].shift(offset))
+            .map(move |&id| shape_box(id).shift(offset))
     }
 
     pub fn get_block_outline_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {

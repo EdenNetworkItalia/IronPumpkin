@@ -38,19 +38,13 @@ impl crate::ClientPacket for SCustomClickAction<'_> {
     fn write_packet_data(
         &self,
         mut write: impl std::io::Write,
-<<<<<<< HEAD
         _version: &crate::EncodingKey,
-    ) -> Result<(), crate::ser::WritingError> {
-        use crate::ser::NetworkWriteExt;
-=======
-        _version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
         let tag = match self.payload {
             None => &[END_ID][..],
             Some(tag @ [BYTE_ID..=LONG_ARRAY_ID, _, ..]) if tag.len() <= MAX_PAYLOAD_SIZE => tag,
             Some(_) => return Err(WritingError::Message("Invalid custom click payload".into())),
         };
->>>>>>> upstream/master
         write.write_string(self.action_id)?;
         write.write_var_int(&VarInt(tag.len() as i32))?;
         write.write_slice(tag)

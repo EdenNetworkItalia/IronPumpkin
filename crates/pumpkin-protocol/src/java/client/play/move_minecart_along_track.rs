@@ -67,11 +67,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         CMoveMinecartAlongTrack::new(VarInt(5), &[step])
-<<<<<<< HEAD
-            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_3.into())
-=======
-            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         // id, step count, six doubles, `ROTATION_BYTE` yaw and pitch, float weight.
         assert_eq!(buf.len(), 1 + 1 + 6 * 8 + 2 + 4);

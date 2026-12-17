@@ -184,19 +184,6 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
                 .write_nbt(),
         );
     }
-<<<<<<< HEAD
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-=======
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        nbt.put_int(
-            "last_vibration_frequency",
-            self.last_vibration_frequency.load(Ordering::Relaxed),
-        );
-        Some(nbt)
-    }
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
@@ -218,7 +205,6 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
                 );
             },
         );
->>>>>>> upstream/master
     }
 }
 #[cfg(test)]

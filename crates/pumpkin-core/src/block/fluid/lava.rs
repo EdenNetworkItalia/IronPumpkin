@@ -1,9 +1,5 @@
-<<<<<<< HEAD
 use super::flowing_trait::{FlowingFluid, spread_is_cancelled};
-=======
-use super::flowing_trait::FlowingFluid;
 use super::form_from_fluid;
->>>>>>> upstream/master
 use crate::{
     block::{
         FluidMetadata,
@@ -268,15 +264,6 @@ impl FlowingFluid for FlowingLava {
         let current_state_id = world.get_block_state_id(pos);
         let block = Block::from_state_id(current_state_id);
 
-<<<<<<< HEAD
-        if new_props.level == Level::L8 && new_props.falling == Falling::True {
-            // Stone creation when lava meets water
-            if block == &Block::WATER {
-                if spread_is_cancelled(world, fluid, from, pos) {
-                    return;
-                }
-                world.set_block_state(pos, Block::STONE.default_state.id, BlockFlags::NOTIFY_ALL);
-=======
         // Vanilla `LavaFluid.spreadTo` down into water: water turns to stone, a waterlogged
         // block stays, and both fizz.
         // TODO: pass the spread direction; a falling level 8 stands in for `direction == DOWN`.
@@ -286,10 +273,12 @@ impl FlowingFluid for FlowingLava {
                 .get_fluid(pos)
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
         {
+            if spread_is_cancelled(world, from, pos, block, new_props.to_state_id(fluid)) {
+                return;
+            }
             if block != &Block::WATER
                 || form_from_fluid(world, pos, &Block::WATER, &Block::STONE).is_none()
             {
->>>>>>> upstream/master
                 world.sync_world_event(WorldEvent::LavaFizz, *pos, 0);
             }
             return;

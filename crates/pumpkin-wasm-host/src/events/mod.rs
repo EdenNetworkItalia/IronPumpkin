@@ -9,20 +9,15 @@ use pumpkin_util::{
 };
 use wasmtime::component::Resource;
 
-<<<<<<< HEAD
-use crate::pumpkin::{self, plugin::event::Event as WasmEvent};
-use crate::{
-    plugin::WasmPlugin,
-    state::{FromResource, ItemHookScope, PluginHostState},
-};
-=======
 use crate::pumpkin::{
     self,
     plugin::event::{Event as WasmEvent, TeleportDetails},
 };
-use crate::{plugin::WasmPlugin, state::PluginHostState};
+use crate::{
+    plugin::WasmPlugin,
+    state::{FromResource, ItemHookScope, PluginHostState},
+};
 use pumpkin_core::plugin::events::player::PlayerTeleportEvent;
->>>>>>> upstream/master
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},

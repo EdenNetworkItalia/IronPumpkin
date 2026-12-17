@@ -57,62 +57,6 @@ impl PlacedFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-<<<<<<< HEAD
-        let Some(feature) = (match &self.feature {
-            Feature::Named(name) => CONFIGURED_FEATURES.get(name),
-            Feature::Inlined(feature) => Some(feature.as_ref()),
-        }) else {
-            return false;
-        };
-        let min_y = chunk.generation_bottom_y();
-        let height = chunk.generation_height();
-        if !matches!(
-            feature,
-            ConfiguredFeature::SculkPatch(_) | ConfiguredFeature::Sequence(_)
-        ) {
-            return self.generate(
-                chunk,
-                block_registry,
-                min_y,
-                height,
-                feature_name,
-                random,
-                pos,
-            );
-        }
-        // The sculk patch of an ancient city is the first feature of a sequence. Both use their
-        // proto-chunk entry point, after the placement modifiers as in vanilla `FeaturePlacer`.
-        generate_with_modifiers(
-            chunk,
-            0,
-            self.placement.len(),
-            random,
-            pos,
-            &|chunk, modifier_index, random, pos| {
-                self.placement[modifier_index].get_positions(
-                    chunk,
-                    block_registry,
-                    min_y,
-                    height,
-                    feature_name,
-                    random,
-                    pos,
-                )
-            },
-            &|chunk, random, pos| match feature {
-                ConfiguredFeature::SculkPatch(feature) => {
-                    feature.generate_in_proto_chunk(chunk, random, pos)
-                }
-                ConfiguredFeature::Sequence(feature) => feature.generate_in_proto_chunk(
-                    chunk,
-                    block_registry,
-                    feature_name,
-                    random,
-                    pos,
-                ),
-                _ => unreachable!(),
-            },
-=======
         let min_y = chunk.generation_bottom_y();
         let height = chunk.generation_height();
         self.generate(
@@ -123,7 +67,6 @@ impl PlacedFeature {
             feature_name,
             random,
             pos,
->>>>>>> upstream/master
         )
     }
 
@@ -215,11 +158,7 @@ where
 pub enum PlacementModifier {
     BlockPredicateFilter(BlockFilterPlacementModifier),
     RarityFilter(RarityFilterPlacementModifier),
-<<<<<<< HEAD
     RandomChance(RandomChancePlacementModifier),
-=======
-    RandomChance(f32),
->>>>>>> upstream/master
     SurfaceRelativeThresholdFilter(SurfaceThresholdFilterPlacementModifier),
     SurfaceWaterDepthFilter(SurfaceWaterDepthFilterPlacementModifier),
     Biome(BiomePlacementModifier),
@@ -253,9 +192,6 @@ impl PlacementModifier {
         match self {
             Self::BlockPredicateFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)
-            }
-            Self::RandomChance(chance) => {
-                Box::new((random.next_f32() < *chance).then_some(pos).into_iter())
             }
             Self::RarityFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)

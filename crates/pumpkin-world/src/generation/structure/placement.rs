@@ -52,19 +52,11 @@ pub struct GlobalStructureCache {
     stronghold_job: Option<StrongholdJob>,
     stronghold_job_started: Once,
     stronghold_bounds: OnceLock<StrongholdRingBounds>,
-<<<<<<< HEAD
-    /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z).
-    ///
-    /// A jigsaw structure's placement is fully determined by its start chunk and the
-    /// world seed, so it is computed once here instead of being recomputed for every
-    /// surrounding chunk whose structure references overlap it.
-    structure_starts: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
+    structure_starts: StructureStartCache,
     /// Structure starts read from the `structures` tag of loaded chunks, keyed like
     /// `structure_starts`. They carry no pieces to place, so generation never reads them.
     /// Never evicted: bounded by the structures whose chunks this run loaded.
     saved_starts: OnceLock<DashMap<(StructureKeys, i32, i32), StructureStart>>,
-=======
-    structure_starts: StructureStartCache,
 }
 
 /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z). Only valid
@@ -135,7 +127,6 @@ impl StructureStartLookup<'_> {
             .cloned()
             .unwrap_or_else(std::convert::identity)
     }
->>>>>>> upstream/master
 }
 
 struct StrongholdJob {
@@ -169,12 +160,8 @@ impl GlobalStructureCache {
             stronghold_job: None,
             stronghold_job_started: Once::new(),
             stronghold_bounds: OnceLock::new(),
-<<<<<<< HEAD
-            structure_starts: OnceLock::new(),
-            saved_starts: OnceLock::new(),
-=======
             structure_starts: StructureStartCache::default(),
->>>>>>> upstream/master
+            saved_starts: OnceLock::new(),
         }
     }
 

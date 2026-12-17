@@ -269,11 +269,7 @@ impl Mob for SnowGolemEntity {
                 world.emit_game_event_with_context(
                     GameEvent::BlockPlace.name(),
                     snow_pos.to_centered_f64(),
-<<<<<<< HEAD
-                    &GameEventContext::of_entity_state(Some(self), new_state),
-=======
-                    &GameEventContext::new(Some(self), None),
->>>>>>> upstream/master
+                    &GameEventContext::new(Some(self), Some(new_state.to_state())),
                 );
             }
         }

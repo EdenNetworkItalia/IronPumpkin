@@ -308,14 +308,14 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
     }
 }
 
-<<<<<<< HEAD
 /// The translation key of an entity type, as vanilla `Util.makeDescriptionId` builds it:
 /// `entity.<namespace>.<path>` with `/` in the path replaced by `.`.
 fn description_id(entity_type: &EntityType) -> String {
     let name = entity_type.resource_name;
     let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
     format!("entity.{namespace}.{}", path.replace('/', "."))
-=======
+}
+
 /// The default [`EntityBase::push`], for overrides that extend it.
 pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityBase) {
     if this.get_mob().is_some_and(|mob| !mob.mob_can_push()) {
@@ -355,7 +355,6 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
     if !other_entity.has_passengers() && entity.is_pushable() && entity.apply_push_impulse(push) {
         other_entity.velocity_dirty.store(true, Ordering::SeqCst);
     }
->>>>>>> upstream/master
 }
 
 pub trait EntityBase: Send + Sync + std::any::Any {
@@ -1208,14 +1207,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Emits the entity's Java spawn packets through the caller's sender.
     fn send_java_spawn_packets(&self, client: &JavaClient, send: &mut dyn FnMut(bytes::Bytes)) {
         let entity = self.get_entity();
-<<<<<<< HEAD
         let metadata = self.java_spawn_metadata(client.encoding_key());
-        let spawn_packet = entity.create_spawn_packet();
-=======
-        let metadata = self.java_spawn_metadata(CURRENT_MC_VERSION);
         let mut spawn_packet = entity.create_spawn_packet();
         spawn_packet.data = self.java_spawn_data();
->>>>>>> upstream/master
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
             send(data);
         }
@@ -4067,7 +4061,7 @@ impl Entity {
             self.world.load().emit_game_event_with_context(
                 GameEvent::Step.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext::new(Some(caller), Some(state)),
+                &crate::world::game_event::GameEventContext::of_entity_state(Some(caller), state.id),
             );
         }
         true
@@ -4155,11 +4149,7 @@ impl Entity {
         self.world.load().emit_game_event_with_context(
             event.name(),
             self.pos.load(),
-<<<<<<< HEAD
             &crate::world::game_event::GameEventContext::of_entity(Some(caller)),
-=======
-            &crate::world::game_event::GameEventContext::new(Some(caller), None),
->>>>>>> upstream/master
         );
     }
 
@@ -4658,12 +4648,20 @@ impl Entity {
 
     /// Removes the `Entity` from their current `World`
     pub(crate) fn kill_and_emit_event(&self, caller: &dyn EntityBase) {
-        if self
-            .world
-            .load()
-            .remove_entity_with_reason(caller, RemovalReason::Killed)
-        {
-            self.emit_own_game_event(caller, GameEvent::EntityDie);
+        let world = self.world.load();
+        // The world no longer lists the entity after the removal, so the event takes its owner,
+        // as `kill_and_emit_die` does.
+        let owner = world.get_entity_by_id(self.entity_id);
+        if world.remove_entity_with_reason(caller, RemovalReason::Killed) {
+            let context = owner.as_ref().map_or_else(
+                || crate::world::game_event::GameEventContext::of_entity(Some(caller)),
+                crate::world::game_event::GameEventContext::of_owner,
+            );
+            world.emit_game_event_with_context(
+                GameEvent::EntityDie.name(),
+                self.pos.load(),
+                &context,
+            );
         }
     }
 
@@ -6274,14 +6272,8 @@ impl Entity {
             world.emit_game_event_with_context(
                 GameEvent::Shear.name(),
                 self.pos.load(),
-<<<<<<< HEAD
                 &crate::world::game_event::GameEventContext::of_entity(
                     player.map(|player| player.as_ref() as &dyn EntityBase),
-=======
-                &crate::world::game_event::GameEventContext::new(
-                    player.map(|player| player.as_ref() as &dyn EntityBase),
-                    None,
->>>>>>> upstream/master
                 ),
             );
             world.play_sound(
@@ -6717,27 +6709,7 @@ impl Entity {
         }
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
-<<<<<<< HEAD
-            let world = self.world.load_full();
-            let below = self.get_pos_with_y_offset(0.2).0;
-            let block = world.get_block(&below);
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
-            // The affected state is the supporting block, else the block below.
-            let on_state =
-                world.get_block_state_id(&self.supporting_block_pos.load().unwrap_or(below));
-            world.emit_game_event_with_context(
-                GameEvent::HitGround.name(),
-                self.pos.load(),
-                &crate::world::game_event::GameEventContext::of_entity_state(
-                    Some(caller),
-                    on_state,
-                ),
-            );
-=======
             self.land_on_block(caller, fall_distance);
->>>>>>> upstream/master
         }
     }
 
@@ -6758,7 +6730,7 @@ impl Entity {
         world.emit_game_event_with_context(
             GameEvent::HitGround.name(),
             self.pos.load(),
-            &crate::world::game_event::GameEventContext::new(Some(caller), Some(support)),
+            &crate::world::game_event::GameEventContext::of_entity_state(Some(caller), support.id),
         );
     }
 
@@ -6838,8 +6810,9 @@ impl Entity {
         }
         let world = self.world.load();
         let pos = self.pos.load() + offset;
+        // A captured drop counts as spawned: `spawnAtLocation` returns the entity it captured.
         let Some(stack) = crate::world::hold_back_item_drop(pos, stack) else {
-            return;
+            return true;
         };
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);
         if !world.fire_item_spawn_event(&entity, &stack) {
@@ -7062,7 +7035,6 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
 
-<<<<<<< HEAD
         // `Entity.startRiding` triggers `StartedRiding` only with `sendEventAndTriggers`.
         if send_event_and_triggers {
             if let Some(player) = passenger.get_player() {
@@ -7071,7 +7043,10 @@ impl Entity {
                     .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
                 player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                        vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                        vehicle_type: Some(format!(
+                            "minecraft:{}",
+                            vehicle_entity.entity_type.resource_name
+                        )),
                         passenger_type: other_passenger_type,
                     },
                 );
@@ -7082,7 +7057,7 @@ impl Entity {
                             crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
                                 vehicle_type: Some(format!(
                                     "minecraft:{}",
-                                    self.entity_type.resource_name
+                                    vehicle_entity.entity_type.resource_name
                                 )),
                                 passenger_type: Some(format!(
                                     "minecraft:{}",
@@ -7091,36 +7066,6 @@ impl Entity {
                             },
                         );
                     }
-=======
-        if let Some(player) = passenger.get_player() {
-            let other_passenger_type = passengers
-                .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
-            player.trigger_advancement(
-                crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!(
-                        "minecraft:{}",
-                        vehicle_entity.entity_type.resource_name
-                    )),
-                    passenger_type: other_passenger_type,
-                },
-            );
-        } else {
-            for p in passengers.iter() {
-                if let Some(player) = p.get_player() {
-                    player.trigger_advancement(
-                        crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                vehicle_entity.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
-                        },
-                    );
->>>>>>> upstream/master
                 }
             }
         }
@@ -7702,23 +7647,8 @@ impl Entity {
         nbt.put_bool("OnGround", self.on_ground.load(Relaxed));
         nbt.put_bool("Invulnerable", self.invulnerable.load(Relaxed));
         nbt.put_int("PortalCooldown", self.portal_cooldown.load(Relaxed) as i32);
-<<<<<<< HEAD
         if let Some(custom_name) = self.saved_custom_name() {
             nbt.put("CustomName", custom_name);
-=======
-        if let Some(custom_name) = &**self.custom_name.load() {
-            let mut tag = custom_name
-                .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
-            // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
-            if let NbtTag::String(text) = &tag
-                && text.starts_with('{')
-            {
-                let mut literal = NbtCompound::new();
-                literal.put_string("text", text.to_string());
-                tag = NbtTag::Compound(literal);
-            }
-            nbt.put("CustomName", tag);
->>>>>>> upstream/master
         }
         if self.custom_name_visible.load(Relaxed) {
             nbt.put_bool("CustomNameVisible", true);
@@ -7830,7 +7760,7 @@ impl Entity {
         let mut tag = custom_name
             .as_ref()
             .as_ref()?
-            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3);
+            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4);
         // A literal string starting with '{' would read back as legacy JSON, so keep it a compound.
         if let NbtTag::String(text) = &tag
             && text.starts_with('{')

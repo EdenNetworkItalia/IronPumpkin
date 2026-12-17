@@ -66,20 +66,9 @@ impl BlockEntity for SculkShriekerBlockEntity {
         );
     }
 
-<<<<<<< HEAD
-    fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
-        if self.shrieking_can_summon.swap(false, Ordering::Relaxed) {
-=======
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        nbt.put_int("warning_level", *self.warning_level.try_lock().ok()?);
-        Some(nbt)
-    }
-
     fn pre_remove_side_effects(&self, world: &Arc<World>, state: BlockStateId) {
         let props = SculkShriekerLikeProperties::from_state_id(state);
         if props.shrieking && props.can_summon {
->>>>>>> upstream/master
             let warning_level = *self
                 .warning_level
                 .lock()

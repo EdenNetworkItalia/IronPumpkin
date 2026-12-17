@@ -22,11 +22,9 @@ pub mod viewer;
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::server::Server;
-use crate::world::game_event::GameEventContext;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
 use pumpkin_protocol::java::server::play::SUseItemOn;
@@ -49,60 +47,6 @@ pub trait FluidMetadata {
     fn ids() -> Box<[u16]>;
 }
 
-<<<<<<< HEAD
-pub(crate) fn stop_vertical_movement_after_fall(entity: &dyn EntityBase) {
-    let entity = entity.get_entity();
-    let mut velocity = entity.velocity.load();
-    velocity.y = 0.0;
-    entity.velocity.store(velocity);
-}
-
-/// `bounce_on` is `Block.bounceOn`: it runs when the entity bounced, before the `bounce` event.
-pub(crate) fn bounce_entity_after_fall(
-    entity: &dyn EntityBase,
-    bounce_multiplier: f64,
-    bounce_on: impl FnOnce(),
-) {
-    let base_entity = entity.get_entity();
-    let mut velocity = base_entity.velocity.load();
-
-    if base_entity.is_sneaking() {
-        velocity.y = 0.0;
-    } else if velocity.y < 0.0 {
-        // `Entity.restituteMovementAfterCollisions` bounces only a fall faster than gravity, and
-        // `bounced` is what emits the game event.
-        let gravity = entity.get_living_entity().map_or_else(
-            || {
-                if base_entity.has_no_gravity() {
-                    0.0
-                } else {
-                    entity.get_gravity()
-                }
-            },
-            |living| living.get_effective_gravity(entity),
-        );
-        let bounced = -velocity.y > gravity;
-        let entity_factor = if entity.get_living_entity().is_some() {
-            1.0
-        } else {
-            0.8
-        };
-        velocity.y = -velocity.y * bounce_multiplier * entity_factor;
-        if bounced {
-            bounce_on();
-            base_entity.world.load().emit_game_event_with_context(
-                GameEvent::Bounce.name(),
-                base_entity.pos.load(),
-                &GameEventContext::of_entity(Some(entity)),
-            );
-        }
-    }
-
-    base_entity.velocity.store(velocity);
-}
-
-=======
->>>>>>> upstream/master
 pub trait BlockBehaviour: Send + Sync {
     fn is_valid_bonemeal_target(&self, _args: BonemealArgs<'_>) -> bool {
         false
@@ -186,14 +130,6 @@ pub trait BlockBehaviour: Send + Sync {
             .cause_fall_damage(args.entity, reduced_fall_distance, 1.0);
     }
 
-<<<<<<< HEAD
-    fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        if args.block.bounce_restitution > 0.0 {
-            bounce_entity_after_fall(args.entity, f64::from(args.block.bounce_restitution), || {});
-        } else {
-            stop_vertical_movement_after_fall(args.entity);
-        }
-=======
     /// Vanilla `bounceOn`: after an entity bounced off this block. The bounce itself comes from
     /// the block's `bounce_restitution`.
     fn bounce_on(&self, _args: BounceOnArgs<'_>) {}
@@ -217,7 +153,6 @@ pub trait BlockBehaviour: Send + Sync {
     /// Vanilla `PistonMovingBlockEntity.isStickyForEntities`: drags the entities on top along.
     fn is_sticky_for_entities(&self) -> bool {
         false
->>>>>>> upstream/master
     }
 
     /// Called when a player starts digging this block, except in creative.
@@ -584,32 +519,34 @@ pub struct BlockEvent {
     pub data: u8,
 }
 
-/// `Block.getDrops`: rolls the loot table of `block` with `params`, as `LootContextParamSets.BLOCK`
-/// sets it. The origin is the center of `pos`, whatever `params` says, and the block entity is the
-/// one at `pos`. The caller sets the block state, the tool and the breaker.
-fn roll_block_loot(
+/// Rolls the block's loot table and fires `BlockDropItemEvent`, without spawning anything.
+pub fn collect_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
-    block_entity: Option<&dyn BlockEntity>,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    finish_loot(world, block, pos, roll_loot(world, block, params))
+    finish_loot(world, block, pos, roll_loot(world, block, pos, params))
 }
 
-/// Evaluate predicates against the live block without firing drop callbacks.
+/// `Block.getDrops`: rolls the loot table of `block` with `params`, as `LootContextParamSets.BLOCK`
+/// sets it. The origin is the center of `pos`, whatever `params` says, and the block entity is the
+/// one at `pos`. The caller sets the block state, the tool and the breaker. It evaluates the
+/// predicates against the live block and fires no drop callback.
 pub(crate) fn roll_loot(
     world: &Arc<World>,
     block: &Block,
+    pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
     let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
         return Vec::new();
     };
+    let block_entity = world.get_block_entity(pos);
     let params = LootContextParameters {
         world: Some(world),
         position: Some(pos.to_centered_f64()),
-        block_entity,
+        block_entity: block_entity.as_deref(),
         tool: Some(
             params
                 .tool
@@ -618,7 +555,6 @@ pub(crate) fn roll_loot(
         ),
         ..params.clone()
     };
-<<<<<<< HEAD
     crate::world::loot::roll_loot(&loot_table, 0, &params)
 }
 
@@ -644,23 +580,9 @@ pub fn block_drops(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
-    let block_entity = world.get_block_entity(pos);
-    let mut items = roll_block_loot(world, block, pos, block_entity.as_deref(), params);
-    collect_block_entity_components(block, block_entity.as_ref(), &mut items);
+    let mut items = roll_loot(world, block, pos, params);
+    collect_block_entity_components(block, world.get_block_entity(pos).as_ref(), &mut items);
     items
-}
-
-/// Rolls the block's loot table and fires `BlockDropItemEvent`, without spawning anything.
-pub fn collect_loot(
-    world: &Arc<World>,
-    block: &Block,
-    pos: &BlockPos,
-    params: &LootContextParameters,
-) -> Vec<ItemStack> {
-    let block_entity = world.get_block_entity(pos);
-    let items = roll_block_loot(world, block, pos, block_entity.as_deref(), params);
-=======
-    crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params)
 }
 
 pub(crate) fn finish_loot(
@@ -669,7 +591,6 @@ pub(crate) fn finish_loot(
     pos: &BlockPos,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
->>>>>>> upstream/master
     if items.is_empty() {
         return items;
     }
@@ -689,7 +610,7 @@ pub(crate) fn finish_loot(
     }
 
     let mut items = event.items;
-    collect_block_entity_components(block, block_entity.as_ref(), &mut items);
+    collect_block_entity_components(block, world.get_block_entity(pos).as_ref(), &mut items);
     items
 }
 
@@ -700,7 +621,7 @@ pub fn drop_loot(
     experience: bool,
     params: &LootContextParameters,
 ) {
-    let items = roll_loot(world, block, params);
+    let items = roll_loot(world, block, pos, params);
     drop_rolled_loot(world, block, pos, experience, params, items);
 }
 
@@ -754,18 +675,13 @@ pub fn drop_experience(world: &Arc<World>, pos: &BlockPos, amount: u32) {
     }
 }
 
-<<<<<<< HEAD
 pub fn calc_block_breaking(
     player: &Player,
     state: &BlockState,
     block: &'static Block,
     pos: &BlockPos,
 ) -> f32 {
-    let hardness = state.hardness;
-=======
-pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static Block) -> f32 {
     let hardness = block.hardness;
->>>>>>> upstream/master
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable

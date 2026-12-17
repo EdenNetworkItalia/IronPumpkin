@@ -25,18 +25,13 @@ impl ChestMinecart {
         &self.inventory
     }
 
-<<<<<<< HEAD
     pub(super) fn interact(
         &self,
         entity: &crate::entity::Entity,
         player: &Arc<Player>,
         minecart: &dyn crate::entity::EntityBase,
     ) -> bool {
-        container::open(
-=======
-    pub(super) fn interact(&self, entity: &crate::entity::Entity, player: &Arc<Player>) -> bool {
         let opened = container::open(
->>>>>>> upstream/master
             entity,
             player,
             &self.inventory,
@@ -46,16 +41,12 @@ impl ChestMinecart {
                 [],
             ),
             false,
-<<<<<<< HEAD
             Some(minecart),
-        )
-=======
         );
         if opened {
             PiglinAi::anger_nearby_piglins(&entity.world.load(), player, true);
         }
         opened
->>>>>>> upstream/master
     }
 
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {

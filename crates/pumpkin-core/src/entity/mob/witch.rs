@@ -346,11 +346,7 @@ impl WitchEntity {
         entity.world.load().emit_game_event_with_context(
             GameEvent::Drink.name(),
             entity.pos.load(),
-<<<<<<< HEAD
-            &GameEventContext::of_entity(Some(self)),
-=======
             &GameEventContext::new(Some(self), None),
->>>>>>> upstream/master
         );
         living.update_attribute(&Attributes::MOVEMENT_SPEED, |speed| {
             speed.remove_modifier(SPEED_MODIFIER_DRINKING_ID);

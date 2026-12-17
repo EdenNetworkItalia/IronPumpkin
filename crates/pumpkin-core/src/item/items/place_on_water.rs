@@ -102,20 +102,13 @@ impl ItemBehaviour for PlaceOnWaterBlockItem {
             return;
         }
         world.play_sound(sound, SoundCategory::Blocks, &above_pos.to_f64());
-<<<<<<< HEAD
-        world.emit_game_event_by(
-            GameEvent::BlockPlace.name(),
-            above_pos.to_f64(),
-            &player.living_entity.entity,
-=======
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
             above_pos.to_centered_f64(),
-            &crate::world::game_event::GameEventContext::new(
+            &crate::world::game_event::GameEventContext::of_entity_state(
                 Some(player),
-                Some(world.get_block_state(&above_pos)),
+                world.get_block_state_id(&above_pos),
             ),
->>>>>>> upstream/master
         );
 
         let mut stack = player.inventory.get_stack_in_hand(hand);

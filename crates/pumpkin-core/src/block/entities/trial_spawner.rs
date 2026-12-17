@@ -1686,14 +1686,10 @@ impl BlockEntity for TrialSpawnerBlockEntity {
             false
         };
 
-<<<<<<< HEAD
-        self.with_spawner(|spawner| spawner.tick_server(world, self.position, is_ominous));
-=======
+        // The update tag fields are copied before the game event, with the spawner unlocked.
         let spawned = self
-            .trial_spawner
-            .lock()
-            .ok()
-            .and_then(|mut spawner| spawner.tick_server(world, self.position, is_ominous));
+            .with_spawner(|spawner| spawner.tick_server(world, self.position, is_ominous))
+            .flatten();
         if let Some(spawned) = spawned {
             world.emit_game_event_with_context(
                 GameEvent::EntityPlace.name(),
@@ -1701,7 +1697,6 @@ impl BlockEntity for TrialSpawnerBlockEntity {
                 &GameEventContext::new(Some(spawned.entity.as_ref()), None),
             );
         }
->>>>>>> upstream/master
     }
 
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
@@ -1777,8 +1772,15 @@ impl TrialSpawnerBlockEntity {
 
     /// Spawns one mob of the spawner now, as a tick does, and returns its UUID.
     pub fn spawn_mob(&self, world: &Arc<World>) -> Option<Uuid> {
-        self.with_spawner(|spawner| spawner.spawn_mob(world, self.position))
-            .flatten()
+        let spawned = self
+            .with_spawner(|spawner| spawner.spawn_mob(world, self.position))
+            .flatten()?;
+        world.emit_game_event_with_context(
+            GameEvent::EntityPlace.name(),
+            spawned.position.to_centered_f64(),
+            &GameEventContext::new(Some(spawned.entity.as_ref()), None),
+        );
+        Some(spawned.entity.get_entity().entity_uuid)
     }
 
     #[must_use]

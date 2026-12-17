@@ -86,14 +86,10 @@ impl Square {
 #[derive(Default)]
 pub(super) struct ActiveChunkTracker {
     pub players: FxHashMap<Uuid, ActivePlayerArea>,
-<<<<<<< HEAD
     /// Block ticking chunks that are loaded and had their block entities migrated.
     pub loaded_block_ticking_chunks: FxHashSet<Vector2<i32>>,
     entity_counts: FxHashMap<Vector2<i32>, u32>,
     block_counts: FxHashMap<Vector2<i32>, u32>,
-=======
-    watcher_counts: FxHashMap<Vector2<i32>, u32>,
->>>>>>> upstream/master
     forced_chunks: FxHashSet<Vector2<i32>>,
 }
 
@@ -112,13 +108,8 @@ impl ActiveChunkTracker {
         };
         *count -= 1;
         if *count == 0 {
-<<<<<<< HEAD
             self.entity_counts.remove(&pos);
             sets.entity.remove(&pos);
-=======
-            self.watcher_counts.remove(&pos);
-            active_chunks.remove(&pos);
->>>>>>> upstream/master
         }
     }
 

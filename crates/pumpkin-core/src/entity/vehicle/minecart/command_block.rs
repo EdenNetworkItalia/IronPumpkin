@@ -241,7 +241,6 @@ impl CommandBlockMinecart {
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_string("Command", self.get_command());
         nbt.put_int("SuccessCount", self.get_success_count());
-<<<<<<< HEAD
         let saved = |text: &StdMutex<Option<TextComponent>>,
                      kept: &StdMutex<Option<Box<NbtTag>>>| {
             kept.lock()
@@ -252,36 +251,17 @@ impl CommandBlockMinecart {
                     text.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .as_ref()
-                        .map(|text| text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3))
+                        .map(|text| text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4))
                 })
         };
         if let Some(custom_name) = saved(&self.custom_name, &self.kept_custom_name) {
             nbt.put("CustomName", custom_name);
-=======
-        if let Some(custom_name) = self
-            .custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-        {
-            nbt.put(
-                "CustomName",
-                custom_name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
-            );
->>>>>>> upstream/master
         }
         let track_output = self.is_track_output();
         nbt.put_bool("TrackOutput", track_output);
         if track_output && let Some(last_output) = saved(&self.last_output, &self.kept_last_output)
         {
-<<<<<<< HEAD
             nbt.put("LastOutput", last_output);
-=======
-            nbt.put(
-                "LastOutput",
-                last_output.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
-            );
->>>>>>> upstream/master
         }
         let update_last = self.update_last_execution.load(Ordering::Relaxed);
         nbt.put_bool("UpdateLastExecution", update_last);

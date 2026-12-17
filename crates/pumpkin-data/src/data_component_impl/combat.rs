@@ -4,13 +4,8 @@ use crate::attributes::Attributes;
 use crate::damage::DamageType;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
-<<<<<<< HEAD
     DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, get_f32_hash, get_i32_hash,
-    get_idor, get_str_hash, hash_ops, put_idor,
-=======
-    DataComponentImpl, EquipmentSlot, IDSet, IdOr, get_f32_hash, get_i32_hash, get_idor,
-    get_idor_hash, get_idset_hash, get_optional_idor, get_str_hash, put_idor,
->>>>>>> upstream/master
+    get_idor, get_optional_idor, get_str_hash, hash_ops, put_idor,
 };
 use crate::dynamic::DynamicTaggable;
 use crate::entity_type::EntityType;
@@ -900,22 +895,10 @@ impl EquippableImpl {
 }
 impl DataComponentImpl for EquippableImpl {
     fn get_hash(&self) -> i32 {
-<<<<<<< HEAD
         let mut fields = hash_ops::MapHasher::new();
         fields.put("slot", hash_ops::string(self.slot.to_name()));
-        if !hash_ops::is_registry_sound(&self.equip_sound, "item.armor.equip_generic") {
-            fields.put("equip_sound", hash_ops::sound(&self.equip_sound));
-=======
-        let mut digest = Digest::new();
-        digest.update(&[16u8]);
-        digest.update(&get_i32_hash(self.slot.get_slot_index()).to_le_bytes());
         if let Some(equip_sound) = &self.equip_sound {
-            digest.update(&get_idor_hash(equip_sound).to_le_bytes());
-        }
-        if let Some(asset) = &self.asset_id {
-            digest.update(&[1u8]);
-            digest.update(&get_str_hash(asset).to_le_bytes());
->>>>>>> upstream/master
+            fields.put("equip_sound", hash_ops::sound(equip_sound));
         }
         if let Some(asset_id) = &self.asset_id {
             fields.put("asset_id", hash_ops::id(asset_id));
@@ -926,7 +909,6 @@ impl DataComponentImpl for EquippableImpl {
         if let Some(allowed_entities) = &self.allowed_entities {
             fields.put("allowed_entities", hash_ops::holder_set(allowed_entities));
         }
-<<<<<<< HEAD
         for (key, value, default) in [
             ("dispensable", self.dispensable, true),
             ("swappable", self.swappable, true),
@@ -938,21 +920,10 @@ impl DataComponentImpl for EquippableImpl {
                 fields.put(key, hash_ops::boolean(value));
             }
         }
-        if !hash_ops::is_registry_sound(&self.shearing_sound, "item.shears.snip") {
-            fields.put("shearing_sound", hash_ops::sound(&self.shearing_sound));
+        if let Some(shearing_sound) = &self.shearing_sound {
+            fields.put("shearing_sound", hash_ops::sound(shearing_sound));
         }
         fields.finish() as i32
-=======
-        digest.update(&[self.dispensable as u8]);
-        digest.update(&[self.swappable as u8]);
-        digest.update(&[self.damage_on_hurt as u8]);
-        digest.update(&[self.equip_on_interact as u8]);
-        digest.update(&[self.can_be_sheared as u8]);
-        if let Some(shearing_sound) = &self.shearing_sound {
-            digest.update(&get_idor_hash(shearing_sound).to_le_bytes());
-        }
-        digest.finalize() as i32
->>>>>>> upstream/master
     }
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();

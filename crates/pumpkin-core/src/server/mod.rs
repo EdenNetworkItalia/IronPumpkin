@@ -57,11 +57,7 @@ use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use std::fs;
 use std::net::IpAddr;
-<<<<<<< HEAD
-use std::path::Path;
-=======
 use std::path::{Component, Path, PathBuf};
->>>>>>> upstream/master
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
@@ -129,14 +125,11 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
-<<<<<<< HEAD
     /// The profiles with a player in a world, or with a disconnect that has not saved it yet.
     pub online_profiles: Arc<OnlineProfiles>,
-=======
     /// Held from the loaded-world check until the new world is published.
     world_creation: std::sync::Mutex<()>,
     metadata_save: std::sync::Mutex<()>,
->>>>>>> upstream/master
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -416,12 +409,9 @@ impl Server {
             network_registry: crate::net::java::neoforge::NetworkRegistry::new(),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
-<<<<<<< HEAD
             online_profiles: Arc::default(),
-=======
             world_creation: std::sync::Mutex::default(),
             metadata_save: std::sync::Mutex::default(),
->>>>>>> upstream/master
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -1483,39 +1473,6 @@ impl Server {
         Ok(Arc::new(SimulatedPlayer::new(player, Arc::downgrade(self))))
     }
 
-<<<<<<< HEAD
-    pub(crate) async fn disconnect_simulated_player(
-        self: &Arc<Self>,
-        player: &Arc<Player>,
-    ) -> Result<(), String> {
-        if !player
-            .world()
-            .get_player_by_uuid(player.gameprofile.id)
-            .is_some_and(|current| Arc::ptr_eq(&current, player))
-        {
-            return Ok(());
-        }
-        player.remove(true).await;
-        self.remove_player(player);
-        if !player.client.should_persist_player_data() {
-            return Ok(());
-        }
-
-        let save_player = player.clone();
-        let server = self.clone();
-        self.runtime
-            .spawn_blocking(move || server.player_data_storage.handle_player_leave(&save_player))
-            .await
-            .map_err(|error| format!("Failed to save simulated player: {error}"))?
-            .map_err(|error| format!("Failed to save simulated player data: {error}"))?;
-        self.advancement_manager
-            .save_player(player)
-            .await
-            .map_err(|error| format!("Failed to save simulated player advancements: {error}"))
-    }
-
-=======
->>>>>>> upstream/master
     pub fn remove_player(&self, player: &Player) {
         if self.telemetry_config.enabled {
             self.telemetry_sessions.record_leave(player);
@@ -2263,7 +2220,6 @@ impl Server {
     }
 }
 
-<<<<<<< HEAD
 /// Vanilla `ServerLoginPacketListenerImpl.MAX_TICKS_BEFORE_LOGIN`.
 const MAX_TICKS_BEFORE_LOGIN: u64 = 600;
 
@@ -2275,7 +2231,8 @@ fn duplicate_login_disconnect_message() -> TextComponent {
         translation::bedrock::DISCONNECTIONSCREEN_LOGGEDINOTHERLOCATION,
         [],
     )
-=======
+}
+
 fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
@@ -2742,5 +2699,4 @@ mod tests {
         }
         server.shutdown().await;
     }
->>>>>>> upstream/master
 }

@@ -57,6 +57,7 @@ impl ItemBehaviour for FireChargeItem {
         let ignited = Ignition::ignite_by_player(
             &world,
             player,
+            item,
             location,
             fire_pos,
             block,
@@ -70,23 +71,7 @@ impl ItemBehaviour for FireChargeItem {
                     1.0,
                     pitch,
                 );
-<<<<<<< HEAD
-                let event = if pos == location {
-                    GameEvent::BlockChange
-                } else {
-                    GameEvent::BlockPlace
-                };
-                world.emit_game_event_by(event.name(), pos.to_f64(), &player.living_entity.entity);
             },
-            &world,
-            location,
-            location.offset(face.to_offset()),
-            block,
-            player,
-            item,
-=======
-            },
->>>>>>> upstream/master
         );
 
         if ignited.is_some() {

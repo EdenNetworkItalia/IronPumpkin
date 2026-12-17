@@ -71,11 +71,7 @@ fn shear_with_player(
     world.emit_game_event_with_context(
         GameEvent::Shear.name(),
         pos,
-<<<<<<< HEAD
         &GameEventContext::of_entity(Some(player.as_ref())),
-=======
-        &GameEventContext::new(Some(player.as_ref()), None),
->>>>>>> upstream/master
     );
     // Without a hand, the interact handler writes `tool` back to the hand and counts the break.
     match hand {

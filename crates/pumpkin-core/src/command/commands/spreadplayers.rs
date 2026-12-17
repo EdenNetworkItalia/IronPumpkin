@@ -420,23 +420,19 @@ impl CommandExecutor for SpreadPlayersExecutor {
             for (target, &index) in targets.iter().zip(&pile_of_target) {
                 let pile = piles[index];
                 let (y, _) = pile.read_column(&world, max_height).await;
-<<<<<<< HEAD
                 let destination =
                     Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5);
                 if let Some(destination) =
                     crate::plugin::entity_events::spread_players(target, &world, destination)
                 {
-                    target.teleport(destination, None, None, world.clone());
+                    target.teleport_with_cause(
+                        destination,
+                        None,
+                        None,
+                        world.clone(),
+                        TeleportCause::Command,
+                    );
                 }
-=======
-                target.teleport_with_cause(
-                    Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5),
-                    None,
-                    None,
-                    world.clone(),
-                    TeleportCause::Command,
-                );
->>>>>>> upstream/master
             }
 
             let average_distance = average_min_distance(&piles, &pile_of_target);

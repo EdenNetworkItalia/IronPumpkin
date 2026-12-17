@@ -192,14 +192,12 @@ impl ExplosionDamageCalculator for SimpleExplosionDamageCalculator {
     }
 }
 
-<<<<<<< HEAD
 /// The smallest radius for which `ServerExplosion.hurtEntities` looks for entities.
 const MIN_EXPLOSION_RADIUS: f32 = 1.0e-5;
-=======
+
 fn is_wind_charge(entity_type: &EntityType) -> bool {
     entity_type == &EntityType::WIND_CHARGE || entity_type == &EntityType::BREEZE_WIND_CHARGE
 }
->>>>>>> upstream/master
 
 /// The loaded chunks around an explosion, looked up once. Its rays and exposure checks read
 /// blocks through them instead of finding the chunk in the level for every block.
@@ -771,11 +769,6 @@ impl<'a> Explosion<'a> {
             None => &default_calc,
         };
 
-<<<<<<< HEAD
-        // TODO vanilla also checks `doTeamsAllowDamage`, gives redirectable projectiles the damage
-        // source's owner and calls `onExplosionHit`.
-=======
->>>>>>> upstream/master
         for entity_base in entities {
             let entity = entity_base.get_entity();
             if entity_base.ignore_explosion(self, world) {
@@ -786,17 +779,6 @@ impl<'a> Explosion<'a> {
             if entity_base.is_spectator() {
                 continue;
             }
-
-<<<<<<< HEAD
-            let entity = entity_base.get_entity();
-=======
-            if self
-                .source
-                .is_some_and(|source| source.get_entity().entity_id == entity.entity_id)
-            {
-                continue;
-            }
->>>>>>> upstream/master
 
             let distance = (entity.pos.load().squared_distance_to_vec(&self.pos)).sqrt() / radius;
             if distance > 1.0 {
@@ -848,22 +830,6 @@ impl<'a> Explosion<'a> {
             });
             let knockback_power =
                 (1.0 - distance) * exposure * knockback_multiplier * (1.0 - knockback_resistance);
-<<<<<<< HEAD
-            let knockback = level_events::explosion_knockback(
-                world,
-                self.pos,
-                self.power,
-                &entity_base,
-                direction * knockback_power,
-                affected,
-            );
-            // Vanilla `ServerExplosion.hurtEntities`: creative flyers get no knockback packet.
-            if !entity_base
-                .get_player()
-                .is_some_and(|player| player.is_creative() && player.is_flying())
-            {
-=======
-            let knockback = direction * knockback_power;
             // Vanilla `isPushedByExplosions`: passengers and creative flyers get no knockback.
             // Wind charges ignore the impulse but still participate in owner redirection.
             let pushed = entity_base.accepts_push_impulses()
@@ -873,7 +839,15 @@ impl<'a> Explosion<'a> {
                     .get_player()
                     .is_some_and(|player| player.is_creative() && player.is_flying());
             if pushed {
->>>>>>> upstream/master
+                // `NeoForge` `EventHooks.getExplosionKnockback` runs inside `isPushedByExplosions`.
+                let knockback = level_events::explosion_knockback(
+                    world,
+                    self.pos,
+                    self.power,
+                    &entity_base,
+                    direction * knockback_power,
+                    affected,
+                );
                 // A living entity's goes through `EntityKnockbackEvent`
                 let knockback = if entity_base.get_living_entity().is_some() {
                     entity.fire_knockback_events(knockback_power, knockback, None)
@@ -1080,11 +1054,7 @@ impl<'a> Explosion<'a> {
         world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::Explode.name(),
             self.pos,
-<<<<<<< HEAD
-            &crate::world::game_event::GameEventContext::of_entity(self.source),
-=======
             &crate::world::game_event::GameEventContext::new(self.source, None),
->>>>>>> upstream/master
         );
         let mut entities = self.entities_in_range(world);
         // Vanilla `hurtEntities` does nothing below this radius, so `ExplosionEvent.Detonate` never posts.
