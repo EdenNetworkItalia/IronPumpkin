@@ -449,13 +449,18 @@ impl Drop for SuspendedItemDropCapture {
 
 /// Records the drop of `stack` at `position` when this thread captures, and returns `None`. Else
 /// returns the stack, which the caller spawns.
-pub fn hold_back_item_drop(position: Vector3<f64>, stack: ItemStack) -> Option<ItemStack> {
+pub fn hold_back_item_drop(
+    position: Vector3<f64>,
+    stack: ItemStack,
+    extended_lifetime: bool,
+) -> Option<ItemStack> {
     CAPTURED_DROPS.with_borrow_mut(|captured| match captured {
         Some(drops) => {
             drops.push(ItemDrop {
                 stack,
                 position,
                 velocity: crate::entity::item::ItemEntity::default_velocity(),
+                extended_lifetime,
             });
             None
         }
@@ -476,12 +481,16 @@ impl World {
             if self.item_spawn_cancelled(&entity, &drop.stack) {
                 continue;
             }
-            self.spawn_entity(Arc::new(ItemEntity::new_with_velocity(
+            let item_entity = ItemEntity::new_with_velocity(
                 entity,
                 drop.stack,
                 drop.velocity,
                 ItemEntity::DEFAULT_PICKUP_DELAY,
-            )));
+            );
+            if drop.extended_lifetime {
+                item_entity.set_extended_lifetime();
+            }
+            self.spawn_entity(Arc::new(item_entity));
         }
     }
 }

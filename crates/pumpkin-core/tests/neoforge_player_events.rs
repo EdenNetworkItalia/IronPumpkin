@@ -3102,6 +3102,7 @@ fn a_player_death_fires_the_drops_event_once_with_every_stack() {
             stack: ItemStack::new(3, &Item::EMERALD),
             position: Vector3::new(6300.0, 100.0, 0.0),
             velocity: Vector3::new(0.0, 0.2, 0.0),
+            extended_lifetime: false,
         });
     });
 

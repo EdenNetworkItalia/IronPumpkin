@@ -691,6 +691,7 @@ fn a_mob_death_fires_the_drops_event_once_and_spawns_the_list_that_the_handler_l
             stack: ItemStack::new(2, &Item::EMERALD),
             position: Vector3::new(6400.5, 120.0, 0.5),
             velocity: Vector3::new(0.0, 0.2, 0.0),
+            extended_lifetime: false,
         });
     });
 

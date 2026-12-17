@@ -187,7 +187,7 @@ impl ItemEntity {
             .clamp(0, i32::from(u8::MAX)) as u8
     }
 
-    pub(super) fn set_extended_lifetime(&self) {
+    pub(crate) fn set_extended_lifetime(&self) {
         self.item_age.store(-LIFETIME, Ordering::Relaxed);
     }
 

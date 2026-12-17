@@ -9075,7 +9075,7 @@ impl World {
         if stack.is_empty() {
             return;
         }
-        let Some(stack) = ironpumpkin::hold_back_item_drop(spawn_pos, stack) else {
+        let Some(stack) = ironpumpkin::hold_back_item_drop(spawn_pos, stack, false) else {
             return;
         };
         let entity = Entity::new(self.clone(), spawn_pos, &EntityType::ITEM);

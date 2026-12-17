@@ -6813,7 +6813,7 @@ impl Entity {
         let world = self.world.load();
         let pos = self.pos.load() + offset;
         // A captured drop counts as spawned: `spawnAtLocation` returns the entity it captured.
-        let Some(stack) = crate::world::hold_back_item_drop(pos, stack) else {
+        let Some(stack) = crate::world::hold_back_item_drop(pos, stack, extended) else {
             return true;
         };
         let entity = Self::new(world.clone(), pos, &EntityType::ITEM);

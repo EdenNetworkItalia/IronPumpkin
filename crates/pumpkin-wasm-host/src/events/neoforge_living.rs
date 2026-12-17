@@ -313,7 +313,15 @@ impl ToFromWasmEvent for LivingDropsEvent {
         // The list that the guest hands back replaces the list of the event: the drops it kept,
         // the drops it added and none of the drops it removed. The stack of an entry is its own
         // or a new one. An entry at a position or with a velocity that is not finite is dropped:
-        // an item entity there is out of reach of every client.
+        // an item entity there is out of reach of every client. The record has no lifetime flag:
+        // a drop keeps the extended lifetime of a drop of the event with the same item and
+        // components (the nether star of a wither).
+        let extended: Vec<ItemStack> = self
+            .drops
+            .iter()
+            .filter(|drop| drop.extended_lifetime)
+            .map(|drop| drop.stack.clone())
+            .collect();
         self.drops = data
             .drops
             .into_iter()
@@ -325,10 +333,14 @@ impl ToFromWasmEvent for LivingDropsEvent {
                 let finite = |vector: &Vector3<f64>| {
                     vector.x.is_finite() && vector.y.is_finite() && vector.z.is_finite()
                 };
+                let extended_lifetime = extended
+                    .iter()
+                    .any(|kept| kept.are_items_and_components_equal(&stack));
                 (finite(&position) && finite(&velocity)).then_some(ItemDrop {
                     stack,
                     position,
                     velocity,
+                    extended_lifetime,
                 })
             })
             .collect();
