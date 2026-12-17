@@ -668,20 +668,18 @@ impl BlockBehaviour for CauldronBlock {
                                     .map(|p| p as Arc<dyn EntityBase>)
                             });
                         // Powder snow cauldrons melt into a lowered water cauldron when extinguishing fire.
+                        let lowered = lowered_state_id(&Block::WATER_CAULDRON, level);
                         if change_cauldron(
                             args.world,
                             *args.position,
                             args.state.id,
                             i32::from(level),
                             i32::from(level.saturating_sub(1)),
-                            lowered_state_id(&Block::WATER_CAULDRON, level),
+                            lowered,
                             CauldronChangeReason::Extinguish,
                             entity_arc,
                         ) {
-                            args.world.emit_game_event(
-                                GameEvent::BlockChange.name(),
-                                args.position.to_centered_f64(),
-                            );
+                            emit_cauldron_change(args.world, args.position, lowered);
                         }
                     }
                 }
