@@ -170,21 +170,19 @@ fn fire_wind_charge(tick: &mut BrainTick<'_>, aim_at: Vector3<f64>) {
 
     let direction = aim_at - firing_position;
     let difficulty = i32::from(u8::from(tick.world.level_info.load().difficulty));
-    let projectile = Entity::new(
-        tick.world.clone(),
-        firing_position,
-        &EntityType::BREEZE_WIND_CHARGE,
-    );
-    let thrown = ThrownItemEntity::owned(projectile, breeze, WIND_CHARGE_GRAVITY);
-    thrown.set_velocity(
-        direction.x,
-        direction.y,
-        direction.z,
-        f64::from(PROJECTILE_MOVEMENT_SCALE),
-        f64::from(UNCERTAINTY_BASE - difficulty * UNCERTAINTY_MULTIPLIER),
-    );
+    let world = tick.world.clone();
 
+    // The constructor fires `EntityConstructing`, which must not run under the brain lock.
     tick.defer(move |shooter| {
+        let projectile = Entity::new(world, firing_position, &EntityType::BREEZE_WIND_CHARGE);
+        let thrown = ThrownItemEntity::owned(projectile, shooter.get_entity(), WIND_CHARGE_GRAVITY);
+        thrown.set_velocity(
+            direction.x,
+            direction.y,
+            direction.z,
+            f64::from(PROJECTILE_MOVEMENT_SCALE),
+            f64::from(UNCERTAINTY_BASE - difficulty * UNCERTAINTY_MULTIPLIER),
+        );
         let charge = Arc::new(WindChargeEntity::new_breeze(thrown));
         let world = charge.get_entity().world.load_full();
         if world.spawn_entity(charge.clone()) {

@@ -751,8 +751,11 @@ mod tests {
         }
     }
 
+    /// Vanilla 26.4 `WitherBoss.hurtServer` arms the block breaking and the idle heads before
+    /// `LivingEntity.hurtServer`, where `NeoForge` fires `LivingIncomingDamageEvent`
+    /// (`EntityDamageEvent` here): an immune hit does not arm them, a cancelled one does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn immune_and_cancelled_arrows_do_not_trigger_wither_retaliation()
+    async fn immune_arrows_skip_wither_retaliation_and_cancelled_ones_trigger_it()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
@@ -786,13 +789,14 @@ mod tests {
                 EventPriority::Normal,
                 None,
             );
-        assert!(!hit(None));
         assert_eq!(wither.destroy_blocks_tick.load(Ordering::Relaxed), 0);
+        assert!(!hit(None));
+        assert_eq!(wither.destroy_blocks_tick.load(Ordering::Relaxed), 20);
         assert!(
             wither
                 .idle_head_updates
                 .iter()
-                .all(|idle| idle.load(Ordering::Relaxed) == 0)
+                .all(|idle| idle.load(Ordering::Relaxed) == 3)
         );
         assert!(hit(None));
         assert_eq!(wither.destroy_blocks_tick.load(Ordering::Relaxed), 20);
@@ -800,7 +804,7 @@ mod tests {
             wither
                 .idle_head_updates
                 .iter()
-                .all(|idle| idle.load(Ordering::Relaxed) == 3)
+                .all(|idle| idle.load(Ordering::Relaxed) == 6)
         );
         // Vanilla increments the counters before checking the hurt cooldown. The hit above
         // left the Wither powered, which would reject the arrow before the counters.
@@ -810,7 +814,7 @@ mod tests {
             wither
                 .idle_head_updates
                 .iter()
-                .all(|idle| idle.load(Ordering::Relaxed) == 6)
+                .all(|idle| idle.load(Ordering::Relaxed) == 9)
         );
         server.shutdown().await;
         Ok(())

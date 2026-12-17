@@ -246,8 +246,8 @@ fn a_dying_living_entity_emits_entity_die() {
 }
 
 /// `Entity.kill` of an entity that is not alive removes it, then emits `entity_die` with the
-/// removed entity as the cause. An armor stand killed by a player has the player as the cause
-/// (`ArmorStand.kill(level, attributedTo)`).
+/// removed entity as the cause. An armor stand that a player breaks is its own cause too: vanilla
+/// 26.4 `ArmorStand.kill(level, source)` keeps the source and calls `ArmorStand.kill(level)`.
 #[test]
 fn a_killed_entity_that_is_not_alive_emits_entity_die() {
     let _serial = support::serial();
@@ -266,8 +266,8 @@ fn a_killed_entity_that_is_not_alive_emits_entity_die() {
         &EntityType::ARMOR_STAND,
         Vector3::new(x, 100.0, 0.5),
     );
+    let stand_id = stand.get_entity().entity_id;
     let player = support::player("StandBreaker");
-    let player_id = player.living_entity.entity.entity_id;
     let seen = watch(x);
     stand.damage_with_context(
         stand.as_ref(),
@@ -278,7 +278,7 @@ fn a_killed_entity_that_is_not_alive_emits_entity_die() {
         Some(player.as_ref()),
     );
     assert!(stand.get_entity().is_removed());
-    assert_eq!(deaths(&seen), [Some(player_id)]);
+    assert_eq!(deaths(&seen), [Some(stand_id)]);
 }
 
 /// A container block whose last viewer closes emits `container_close` at the block center, with
@@ -820,17 +820,18 @@ fn a_killed_vehicle_is_the_cause_of_entity_die() {
     assert_eq!(deaths(&seen), [Some(id)]);
 }
 
-/// A leash knot that an attacker breaks emits `entity_die` with the attacker as the cause
-/// (`BlockAttachedEntity.kill(level, source.getEntity())`), else with the knot itself.
+/// A broken leash knot emits `entity_die` with the knot itself as the cause, also when an
+/// attacker breaks it: vanilla 26.4 `BlockAttachedEntity.kill(level, source)` keeps the source and
+/// calls `Entity.kill(level)`, which emits the event from the knot.
 #[test]
-fn a_broken_leash_knot_emits_entity_die_with_the_attacker_or_itself() {
+fn a_broken_leash_knot_emits_entity_die_with_itself() {
     let _serial = support::serial();
     let world = support::world();
     let player = support::player("KnotBreaker");
-    let player_id = player.living_entity.entity.entity_id;
 
     let x = 34_550.0;
     let knot = spawn(&world, &EntityType::LEASH_KNOT, Vector3::new(x, 100.0, 0.5));
+    let attacked_knot_id = knot.get_entity().entity_id;
     let seen = watch(x);
     knot.damage_with_context(
         knot.as_ref(),
@@ -841,7 +842,7 @@ fn a_broken_leash_knot_emits_entity_die_with_the_attacker_or_itself() {
         Some(player.as_ref()),
     );
     assert!(knot.get_entity().is_removed());
-    assert_eq!(deaths(&seen), [Some(player_id)]);
+    assert_eq!(deaths(&seen), [Some(attacked_knot_id)]);
 
     let x = 34_560.0;
     let knot = spawn(&world, &EntityType::LEASH_KNOT, Vector3::new(x, 100.0, 0.5));
