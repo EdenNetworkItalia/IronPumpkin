@@ -727,6 +727,14 @@ impl Brain {
         Vec::new()
     }
 
+    /// Whether the next brain tick runs a sensor of type `ty`.
+    #[must_use]
+    pub fn sensor_runs_next_tick(&self, ty: SensorType) -> bool {
+        self.sensors
+            .iter()
+            .any(|sensor| sensor.sensor_type() == ty && sensor.runs_next_tick())
+    }
+
     #[must_use]
     pub fn is_brain_dead(&self) -> bool {
         self.state.memories.is_empty() && self.sensors.is_empty() && self.behaviors.is_empty()

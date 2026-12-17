@@ -192,6 +192,12 @@ impl SensorEntry {
         self.sensor.requires()
     }
 
+    /// Whether the next call of [`Self::tick`] runs the sensor.
+    #[must_use]
+    pub const fn runs_next_tick(&self) -> bool {
+        self.time_to_tick <= 1
+    }
+
     pub fn tick(&mut self, tick: &mut BrainTick<'_>) {
         self.time_to_tick -= 1;
         if self.time_to_tick <= 0 {

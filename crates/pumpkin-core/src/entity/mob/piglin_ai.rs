@@ -2332,6 +2332,106 @@ mod tests {
         Ok(())
     }
 
+    /// Counts the `EntityMobGriefingEvent`s of each piglin, and denies griefing to one of them.
+    struct DenyGriefing {
+        denied: i32,
+        seen: std::sync::Mutex<Vec<(i32, bool)>>,
+    }
+
+    impl EventRwHandler<crate::plugin::api::events::level::entity::EntityMobGriefingEvent>
+        for DenyGriefing
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::api::events::level::entity::EntityMobGriefingEvent,
+        ) -> BoxFuture<'a, ()> {
+            let id = event.entity.get_entity().entity_id;
+            self.seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((id, crate::entity::mob::holds_brain_lock()));
+            if id == self.denied {
+                event.can_grief = false;
+            }
+            Box::pin(async {})
+        }
+    }
+
+    /// `NeoForge` `Piglin.wantsToPickUp` asks `EventHooks.canEntityGrief`, which the nearest item
+    /// sensor calls. The piglin fires the event before it takes the brain lock, once on each tick
+    /// that the sensor runs, and a handler that denies griefing keeps it from wanting the item.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_griefing_handler_decides_the_wanted_item_outside_the_brain_lock() -> TestResult {
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let denied = spawn_piglin(&world, 0.5)?;
+        let allowed = spawn_piglin(&world, 1.5)?;
+        let gold_ingot = Arc::new(ItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(5.5, 64.0, 0.5),
+                &EntityType::ITEM,
+            ),
+            ItemStack::new(1, &Item::GOLD_INGOT),
+        ));
+        world.spawn_entity(gold_ingot.clone());
+        let handler = Arc::new(DenyGriefing {
+            denied: denied.get_entity().entity_id,
+            seen: std::sync::Mutex::new(Vec::new()),
+        });
+        server.plugin_manager.register_blocking::<
+            crate::plugin::api::events::level::entity::EntityMobGriefingEvent,
+            _,
+        >(handler.clone(), EventPriority::Normal, None);
+
+        // A sensor runs once in any `DEFAULT_SCAN_RATE` ticks.
+        for _ in 0..crate::entity::ai::brain::sensing::DEFAULT_SCAN_RATE {
+            for piglin in [&denied, &allowed] {
+                piglin.custom_server_ai_step(piglin.as_ref());
+            }
+        }
+        let wanted = |piglin: &Arc<PiglinEntity>| {
+            piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+                (
+                    brain
+                        .get(types::NEAREST_VISIBLE_WANTED_ITEM)
+                        .map(|item| item.get_entity().entity_id),
+                    brain.has_memory_value(types::WALK_TARGET.id()),
+                )
+            })
+        };
+        let (denied_wants, denied_walks) = wanted(&denied);
+        let (allowed_wants, _) = wanted(&allowed);
+        world.level.shutdown().await;
+
+        let seen = handler
+            .seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for piglin in [&denied, &allowed] {
+            let id = piglin.get_entity().entity_id;
+            assert_eq!(
+                seen.iter().filter(|(seen_id, _)| *seen_id == id).count(),
+                1,
+                "{seen:?}"
+            );
+        }
+        assert!(seen.iter().all(|(_, locked)| !locked));
+        assert_eq!((denied_wants, denied_walks), (None, false));
+        assert_eq!(allowed_wants, Some(gold_ingot.get_entity().entity_id));
+        Ok(())
+    }
+
     fn place_guarded_containers(world: &Arc<World>) -> [BlockPos; 4] {
         use crate::block::entities::{
             BlockEntity, barrel::BarrelBlockEntity, chest::ChestBlockEntity,

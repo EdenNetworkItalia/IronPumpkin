@@ -128,6 +128,11 @@ pub fn constructing(entity: Entity) -> Entity {
     server.plugin_manager.fire_blocking(&server, event).entity
 }
 
+/// Whether a handler listens to `EntityMobGriefingEvent` in `world`.
+pub fn listens_to_mob_griefing(world: &World) -> bool {
+    listening::<EntityMobGriefingEvent>(world).is_some()
+}
+
 /// `EventHooks.canEntityGrief`: the `mobGriefing` game rule, or the result of
 /// `EntityMobGriefingEvent` for `entity`.
 pub fn can_entity_grief(world: &World, entity: &Entity) -> bool {

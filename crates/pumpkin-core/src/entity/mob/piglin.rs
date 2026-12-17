@@ -24,7 +24,7 @@ use crate::entity::living::prevents_armor_change;
 use crate::entity::player::Player;
 use crate::entity::{
     Entity, EntityBase,
-    ai::brain::{Brain, memory::PackedMemories},
+    ai::brain::{Brain, memory::PackedMemories, sensing::SensorType},
     mob::{
         Mob, MobEntity, MobMetadata,
         abstract_piglin::{self, AbstractPiglinData},
@@ -50,6 +50,8 @@ pub struct PiglinEntity {
     pub is_dancing: AtomicBool,
     pub inventory: Mutex<[ItemStack; Self::INVENTORY_SIZE]>,
     pub previous_activity: AtomicCell<Activity>,
+    /// The answer of `EntityMobGriefingEvent` for the item sensor of the running brain tick.
+    item_sensor_can_grief: AtomicCell<Option<bool>>,
 }
 
 impl PiglinEntity {
@@ -72,7 +74,22 @@ impl PiglinEntity {
             is_dancing: AtomicBool::new(false),
             inventory: Mutex::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
             previous_activity: AtomicCell::new(Activity::Idle),
+            item_sensor_can_grief: AtomicCell::new(None),
         })
+    }
+
+    /// Fires `EntityMobGriefingEvent` when a handler listens and the next brain tick runs the
+    /// nearest item sensor. The brain lock is released before the event fires.
+    fn can_grief_for_item_sensor(&self) -> Option<bool> {
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if !crate::plugin::entity_events::listens_to_mob_griefing(&world) {
+            return None;
+        }
+        let runs = self.mob_entity.with_brain(self, |brain| {
+            brain.sensor_runs_next_tick(SensorType::NearestItems)
+        });
+        runs.then(|| crate::plugin::entity_events::can_entity_grief(&world, entity))
     }
 
     #[must_use]
@@ -553,7 +570,12 @@ impl Mob for PiglinEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        // `NeoForge` `Piglin.wantsToPickUp` posts `EntityMobGriefingEvent` from the item sensor,
+        // inside the brain tick, where no event may fire: the piglin asks before the tick.
+        self.item_sensor_can_grief
+            .store(self.can_grief_for_item_sensor());
         self.mob_entity.tick_brain(self);
+        self.item_sensor_can_grief.store(None);
         PiglinAi::update_activity(self);
         abstract_piglin::tick_overworld_conversion(
             self,
@@ -570,9 +592,12 @@ impl Mob for PiglinEntity {
     ) -> bool {
         let entity = self.get_entity();
         let world = entity.world.load();
-        // The item sensor asks with the brain lock held, where no event may fire.
+        // The item sensor asks with the brain lock held: it reads the answer of the event that
+        // `custom_server_ai_step` fired before the tick.
         let can_grief = if brain.is_some() {
-            world.level_info.load().game_rules.mob_griefing
+            self.item_sensor_can_grief
+                .load()
+                .unwrap_or_else(|| world.level_info.load().game_rules.mob_griefing)
         } else {
             crate::plugin::entity_events::can_entity_grief(&world, entity)
         };
