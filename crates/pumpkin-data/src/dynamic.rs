@@ -2638,7 +2638,9 @@ mod tests {
     #[test]
     fn rejects_more_blocks_than_free_state_ids() {
         let free = usize::from(MAX_ID - BlockStateId::STATE_COUNT) + 1;
-        assert_eq!(free, 29_812);
+        // Vanilla 26.4 has 37 840 block states (`--reports` `blocks.json`: state ids 0..=37839),
+        // so the free ids are 65 535 - 37 840.
+        assert_eq!(free, 27_695);
         let mut builder = ContentBuilder::new();
         for index in 0..=free {
             builder
@@ -3218,26 +3220,28 @@ mod tests {
     #[test]
     fn snapshots_without_custom_content_hold_the_generated_entries() {
         let tables = ContentBuilder::new().build().unwrap();
-        // The lengths and the first and last names match the registry snapshots of a NeoForge
-        // 26.3.0.64-beta server: tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/.
+        // The lengths and the first and last names are the vanilla 26.4 registries (`--reports`
+        // `registries.json` of the 26.4 server jar, in protocol id order), which a NeoForge server
+        // lists first in its registry snapshots. The NeoForge 26.3.0.64-beta capture in
+        // tools/pumpkin-neoforge-client/captures/ holds the 26.3 lengths (1286, 1658, 161).
         let cases = [
             (
                 tables.block_snapshot(),
-                1286,
+                1311,
                 BlockId::COUNT,
                 "minecraft:air",
                 "minecraft:firefly_bush",
             ),
             (
                 tables.item_snapshot(),
-                1658,
+                1686,
                 Item::COUNT,
                 "minecraft:air",
                 "minecraft:ominous_bottle",
             ),
             (
                 tables.entity_type_snapshot(),
-                161,
+                163,
                 EntityType::COUNT,
                 "minecraft:acacia_boat",
                 "minecraft:fishing_bobber",
@@ -3265,7 +3269,7 @@ mod tests {
         let names = snapshot_names(&builder.build().unwrap().block_snapshot());
 
         let count = usize::from(BlockId::COUNT);
-        assert_eq!(count, 1286);
+        assert_eq!(count, 1311);
         assert_eq!(names.len(), count + 2);
         assert_eq!(names[0], "minecraft:air");
         assert_eq!(names[count - 1], "minecraft:firefly_bush");

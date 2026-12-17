@@ -138,7 +138,10 @@ fn neoforge_attributes_take_the_ids_of_a_neoforge_server() {
     assert_eq!(effects.len(), usize::from(StatusEffect::COUNT) + 1);
     assert_eq!(effects[0].1.to_string(), "minecraft:speed");
     let components = tables.data_component_type_snapshot();
-    assert_eq!(components[121].1.to_string(), "minecraft:cushion/color");
+    // Vanilla 26.4 `DataComponents`: `waxed` is registered at 121 and `cushion/color` last, at
+    // 122 (`--reports` `registries.json`).
+    assert_eq!(components[121].1.to_string(), "minecraft:waxed");
+    assert_eq!(components[122].1.to_string(), "minecraft:cushion/color");
     assert_eq!(components.len(), usize::from(DataComponent::COUNT) + 2);
 }
 
