@@ -220,27 +220,29 @@ pub fn is_valid_vibration(
     if !listenable.0.contains(&event.name()) {
         return false;
     }
-    if let Some(source) = context.source_entity {
-        if source.is_spectator() {
+    // A queued fire carries the facts of its source as they were at the emit.
+    if let Some(source) = context.source_facts() {
+        if source.spectator {
             return false;
         }
-        if source.is_stepping_carefully()
+        if source.stepping_carefully
             && tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
                 .0
                 .contains(&event.name())
         {
-            if can_trigger_avoid_vibration && let Some(player) = source.get_player() {
+            if can_trigger_avoid_vibration
+                && let Some(player) = context.source_entity.and_then(EntityBase::get_player)
+            {
                 player.trigger_advancement(AdvancementTrigger::AvoidVibration);
             }
             return false;
         }
-        if source.dampens_vibrations() {
+        if source.dampens_vibrations {
             return false;
         }
     }
     !context.affected_state.is_some_and(|state| {
-        pumpkin_data::Block::from_state_id(state.id)
-            .has_tag(&tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
+        pumpkin_data::Block::from_state_id(state).has_tag(&tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
     })
 }
 
