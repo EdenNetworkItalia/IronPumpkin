@@ -226,7 +226,7 @@ The table lists the events that have the NeoForge fire site, fields and cancel r
 | `ServerAboutToStartEvent` | `server::ServerAboutToStartEvent` | After the synced configs load and the content freeze, before the worlds load. Only native mods get it. The datapack recipes and tags are not loaded yet. See [Lifecycle](./lifecycle.md). |
 | `ServerStartingEvent` | `server::ServerStartingEvent` | After the worlds load, before the first tick and the first connection |
 | `ServerStartedEvent` | `server::ServerLoadEvent` | Before the first tick |
-| `ServerStoppingEvent` | `server::ServerStoppingEvent` | After the ticker thread exits (bound 30 s), before the server saves the players and the worlds |
+| `ServerStoppingEvent` | `server::ServerStoppingEvent` | After the ticker thread exits (no time limit), before the server saves the players and the worlds |
 | `ServerStoppedEvent` | `server::ServerStoppedEvent` | After the save. Only native mods get it. |
 | `ServerTickEvent.Pre` and `Post` | `server::ServerTickStartEvent` and `ServerTickEndEvent` | `has_time()` works as `hasTime` |
 | `LevelTickEvent.Pre` and `Post` | `world::LevelTickEventPre` and `LevelTickEventPost` | Once for each world and tick, also while the game is frozen. In a normal tick the worlds tick in parallel, so handlers of two worlds can run at the same time. |
