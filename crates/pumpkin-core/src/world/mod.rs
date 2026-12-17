@@ -13790,6 +13790,10 @@ mod tests {
         Ok(())
     }
 
+    /// A worldgen entity whose entity chunk never loaded stays live while its chunk is full, and
+    /// is saved when the chunk leaves full. Entities are live in full chunks, as vanilla 26.4
+    /// `PersistentEntitySectionManager.updateChunkStatus` (`Visibility.fromFullChunkStatus`), so
+    /// the full chunk stands where upstream's test marks the chunk entity ticking.
     #[tokio::test]
     async fn unwatched_worldgen_entity_survives_unload() -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
@@ -13797,6 +13801,7 @@ mod tests {
         };
         use pumpkin_data::entity::EntityType;
         use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::chunk::ChunkData;
 
         let folder = tempfile::tempdir()?;
         let world = test_world(&folder);
@@ -13808,12 +13813,24 @@ mod tests {
         let pos = cow.get_entity().chunk_pos.load();
         let uuid = cow.get_entity().entity_uuid;
         world.spawn_entity_non_save(cow);
-        *world.active_chunks.write().map_err(|_| "active chunks")? =
-            std::sync::Arc::new(std::iter::once(pos).collect());
+        world
+            .level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        world
+            .full_entity_chunks
+            .lock()
+            .map_err(|_| "full chunks")?
+            .insert(pos);
         assert!(world.entity_chunks_to_clean().is_empty());
         world.remove_entities_in_chunks([pos]).await;
         assert_eq!(world.entities.load().len(), 1);
-        *world.active_chunks.write().map_err(|_| "active chunks")? = std::sync::Arc::default();
+        world
+            .full_entity_chunks
+            .lock()
+            .map_err(|_| "full chunks")?
+            .remove(&pos);
+        world.level.loaded_chunks.remove(&pos);
 
         let chunks = world.entity_chunks_to_clean();
         world.remove_entities_in_chunks(&chunks).await;
@@ -13861,8 +13878,20 @@ mod tests {
         );
         drop(save);
 
-        // Pause the unload at the first read of the uncached entity chunk.
+        // Pause the unload at the first read of the uncached entity chunk. The chunk then becomes
+        // full, as the full chunk watcher of `update_active_chunks` records it: vanilla 26.4
+        // `PersistentEntitySectionManager.updateChunkStatus` makes the entities of a full chunk
+        // live, and a watcher alone does not.
         assert!(futures::poll!(&mut unload).is_pending());
+        world.level.loaded_chunks.insert(
+            pos,
+            pumpkin_world::chunk::ChunkData::empty_sync(pos.x, pos.y),
+        );
+        world
+            .full_entity_chunks
+            .lock()
+            .map_err(|_| "full chunks")?
+            .insert(pos);
         world.level.mark_chunks_as_newly_watched(&[pos]);
         world.level.spawn_entity_generation(pos);
         let chunk = world
