@@ -165,7 +165,9 @@ impl SculkSensorBlock {
         frequency != 0 && sculk_sensor_phase(block, state) == SculkSensorPhase::Inactive
     }
 
-    pub(crate) fn activate<const CALIBRATED: bool>(
+    /// Vanilla `SculkSensorBlock.activate`: `power` is the signal that the sensor outputs and
+    /// `frequency` the frequency of the vibration that woke it.
+    pub fn activate<const CALIBRATED: bool>(
         world: &Arc<World>,
         sensor: &Sensor<CALIBRATED>,
         power: u8,
