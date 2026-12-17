@@ -4063,7 +4063,10 @@ impl Entity {
             self.world.load().emit_game_event_with_context(
                 GameEvent::Step.name(),
                 self.pos.load(),
-                &crate::world::game_event::GameEventContext::of_entity_state(Some(caller), state.id),
+                &crate::world::game_event::GameEventContext::of_entity_state(
+                    Some(caller),
+                    state.id,
+                ),
             );
         }
         true
