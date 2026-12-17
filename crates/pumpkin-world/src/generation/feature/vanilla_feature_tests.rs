@@ -1,13 +1,16 @@
-//! Configured features compared with vanilla 26.3.
+//! Configured features compared with vanilla 26.4.
 //!
-//! Each file in `testdata/` is the output of a Java oracle. The oracle loads the world registries
-//! and the block tags from the vanilla data pack of the 26.3 server jar, as a server does, and runs
-//! the vanilla configured feature with `new XoroshiroRandomSource(seed)`. A `<feature>:<index>`
-//! capture runs entry `<index>` of a simple random selector through `FeaturePlacer`. Its level is one
-//! vanilla `ProtoChunk` at chunk (0, 0) for every chunk position, as the Pumpkin `ProtoChunk` of the
-//! test wraps x and z with `& 15`. The biome is plains and the sea level is 63. The first line gives
-//! the result of `place` and the next `nextInt()` of the random. Each other line is a block that
-//! differs from the start world, sorted by x, y and z, with its vanilla block state id.
+//! Each file in `testdata/` is the output of the Java oracle in `tools/vanilla-oracle`, which says
+//! how to record it again. The oracle loads the world registries and the block tags from the
+//! vanilla data pack of the 26.4 server jar, as a server does, and runs the vanilla configured
+//! feature with `new XoroshiroRandomSource(seed)`. A `<feature>:<index>` capture runs entry
+//! `<index>` of a simple random selector through `FeaturePlacer`. Its level is one vanilla
+//! `ProtoChunk` at chunk (0, 0) for every chunk position, as the Pumpkin `ProtoChunk` of the test
+//! wraps x and z with `& 15`. A `region=3x3` capture runs on the nine chunks around chunk (0, 0),
+//! each its own `ProtoChunk`, as a `WorldGenRegion` of the feature step; the test uses a
+//! `TestGridCache` of the same chunks. The biome is plains and the sea level is 63. The first line
+//! gives the result of `place` and the next `nextInt()` of the random. Each other line is a block
+//! that differs from the start world, sorted by x, y and z, with its vanilla block state id.
 //!
 //! Vanilla updates the shapes of a template at placement. Pumpkin updates speleothems and potent
 //! sulfur at placement too, and marks the other blocks for the full chunk, so a marked block is
@@ -20,7 +23,9 @@ use pumpkin_util::random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro}
 use super::configured_features::{CONFIGURED_FEATURES, ConfiguredFeature};
 use super::placed_features::tests::{TestPortal, empty_chunk};
 use crate::ProtoChunk;
+use crate::generation::get_world_gen;
 use crate::generation::proto_chunk::GenerationCache;
+use crate::generation::proto_chunk_test::stage_parity::TestGridCache;
 
 #[derive(Clone, Copy)]
 enum World {
@@ -48,6 +53,34 @@ impl World {
 
     fn chunk(self) -> ProtoChunk {
         let mut chunk = empty_chunk();
+        self.fill(&mut chunk);
+        chunk
+    }
+
+    /// The nine chunks around chunk (0, 0), each filled with this world.
+    fn region(self) -> TestGridCache {
+        let world_gen = get_world_gen(
+            pumpkin_util::world_seed::Seed(42),
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut chunks = std::collections::HashMap::new();
+        for chunk_x in -1..=1 {
+            for chunk_z in -1..=1 {
+                let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
+                self.fill(&mut chunk);
+                chunks.insert((chunk_x, chunk_z), chunk);
+            }
+        }
+        TestGridCache {
+            center_pos: (0, 0),
+            chunks,
+        }
+    }
+
+    fn fill(self, chunk: &mut ProtoChunk) {
         for y in -64..320 {
             let state = self.state(y);
             if state.id == BlockStateId::AIR {
@@ -59,7 +92,6 @@ impl World {
                 }
             }
         }
-        chunk
     }
 }
 
@@ -114,9 +146,43 @@ fn assert_matches_vanilla(
         world,
         seed,
         data,
+        &mut world.chunk(),
+        &[(0, 0)],
         |chunk, random| {
             CONFIGURED_FEATURES[&feature].generate(
                 chunk,
+                &TestPortal,
+                -64,
+                384,
+                pumpkin_data::placed_feature::PlacedFeature::DesertWell,
+                random,
+                origin,
+            )
+        },
+    );
+}
+
+/// Compares a feature that leaves its chunk with a `region=3x3` capture.
+fn assert_region_matches_vanilla(
+    feature: pumpkin_data::configured_feature::ConfiguredFeature,
+    world: World,
+    seed: u64,
+    origin: BlockPos,
+    data: &str,
+) {
+    let chunks: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| (x, z)))
+        .collect();
+    assert_place_matches_vanilla(
+        &format!("{feature:?}"),
+        world,
+        seed,
+        data,
+        &mut world.region(),
+        &chunks,
+        |region, random| {
+            CONFIGURED_FEATURES[&feature].generate(
+                region,
                 &TestPortal,
                 -64,
                 384,
@@ -145,6 +211,8 @@ fn assert_selector_entry_matches_vanilla(
         world,
         seed,
         data,
+        &mut world.chunk(),
+        &[(0, 0)],
         |chunk, random| {
             selector.features[index].generate(
                 chunk,
@@ -159,22 +227,31 @@ fn assert_selector_entry_matches_vanilla(
     );
 }
 
-fn assert_place_matches_vanilla(
+/// Places a feature on `level` and compares the blocks of `chunks` with the capture.
+fn assert_place_matches_vanilla<C: GenerationCache>(
     feature: &str,
     world: World,
     seed: u64,
     data: &str,
-    place: impl FnOnce(&mut ProtoChunk, &mut RandomGenerator) -> bool,
+    level: &mut C,
+    chunks: &[(i32, i32)],
+    place: impl FnOnce(&mut C, &mut RandomGenerator) -> bool,
 ) {
     let expected = parse(data);
-    let mut chunk = world.chunk();
     let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed));
-    let placed = place(&mut chunk, &mut random);
+    let placed = place(level, &mut random);
 
-    let marked: Vec<Vector3<i32>> = chunk
-        .post_processing
-        .positions(0, 0, -4)
-        .map(|pos| pos.0)
+    let marked: Vec<Vector3<i32>> = chunks
+        .iter()
+        .flat_map(|&(chunk_x, chunk_z)| {
+            level
+                .get_chunk(chunk_x, chunk_z)
+                .expect("the chunk is in the level")
+                .post_processing
+                .positions(chunk_x, chunk_z, -4)
+                .map(|pos| pos.0)
+                .collect::<Vec<_>>()
+        })
         .collect();
     let key = |&(x, y, z, state): &(i32, i32, i32, u16)| {
         if marked.contains(&Vector3::new(x, y, z)) {
@@ -189,10 +266,14 @@ fn assert_place_matches_vanilla(
         }
     };
     let mut blocks = Vec::new();
-    for x in 0..16 {
+    let min_x = chunks.iter().map(|&(x, _)| x * 16).min().unwrap_or(0);
+    let max_x = chunks.iter().map(|&(x, _)| x * 16 + 16).max().unwrap_or(0);
+    let min_z = chunks.iter().map(|&(_, z)| z * 16).min().unwrap_or(0);
+    let max_z = chunks.iter().map(|&(_, z)| z * 16 + 16).max().unwrap_or(0);
+    for x in min_x..max_x {
         for y in -64..320 {
-            for z in 0..16 {
-                let state = GenerationCache::get_block_state(&chunk, &Vector3::new(x, y, z));
+            for z in min_z..max_z {
+                let state = GenerationCache::get_block_state(level, &Vector3::new(x, y, z));
                 if state != world.state(y).id {
                     blocks.push(key(&(x, y, z, state.as_u16())));
                 }
@@ -262,8 +343,9 @@ fn sculk_patch_matches_vanilla() {
     use pumpkin_data::configured_feature::ConfiguredFeature::{
         SculkPatchAncientCity, SculkPatchDeepDark,
     };
-    // Seed 2 stops the sequence at the catalyst: the sculk stays and `place` gives false. Seed 1
-    // of the ancient city places shriekers.
+    // The patch spreads up to 12 blocks from the origin, out of its chunk, so the captures run on
+    // a region. Seed 2 stops the sequence at the catalyst: the sculk stays and `place` gives
+    // false. Seed 1 of the ancient city places shriekers.
     for (feature, seed, data) in [
         (
             SculkPatchDeepDark,
@@ -281,7 +363,7 @@ fn sculk_patch_matches_vanilla() {
             include_str!("testdata/sculk_patch_ancient_city_seed_1.txt"),
         ),
     ] {
-        assert_matches_vanilla(feature, World::DeepDark, seed, DEEP_DARK_ORIGIN, data);
+        assert_region_matches_vanilla(feature, World::DeepDark, seed, DEEP_DARK_ORIGIN, data);
     }
 }
 

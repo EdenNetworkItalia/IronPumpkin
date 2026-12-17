@@ -512,12 +512,12 @@ impl CuboidPlacementModifier {
         let width = self.xz_size.get(random);
         let length = self.xz_size.get(random);
         let mut positions = Vec::new();
-        for x in 0..=width {
-            let x_face = u8::from(x == 0 || x == width);
-            for y in 0..=height {
-                let y_face = u8::from(y == 0 || y == height);
-                for z in 0..=length {
-                    let faces = x_face + y_face + u8::from(z == 0 || z == length);
+        for x in 0..width {
+            let x_face = u8::from(x == 0 || x == width - 1);
+            for y in 0..height {
+                let y_face = u8::from(y == 0 || y == height - 1);
+                for z in 0..length {
+                    let faces = x_face + y_face + u8::from(z == 0 || z == length - 1);
                     // Two faces meet on an edge or corner, none means interior.
                     if (self.include_edges || faces < 2) && (self.include_interior || faces > 0) {
                         positions.push(origin.add(x, y, z));
@@ -818,16 +818,18 @@ pub(crate) mod tests {
         }))
     }
 
+    /// The sizes of `warm_ocean_vegetation` in vanilla 26.4, which counts the cuboid size in
+    /// blocks (`CuboidPlacement.modify`).
     fn cuboid(include_edges: bool, include_interior: bool) -> PlacementModifier {
         PlacementModifier::Cuboid(CuboidPlacementModifier {
-            xz_size: uniform(3, 5),
-            y_size: uniform(3, 5),
+            xz_size: uniform(4, 6),
+            y_size: uniform(4, 6),
             include_edges,
             include_interior,
         })
     }
 
-    // Expected values in these tests come from the vanilla 26.3 classes run on
+    // Expected values in these tests come from the vanilla 26.4 classes run on
     // `new XoroshiroRandomSource(seed)` with origin (0, 64, 0).
     #[test]
     fn random_chance_matches_vanilla() {
@@ -977,9 +979,8 @@ pub(crate) mod tests {
         assert_eq!(random.next_i32(), 1_790_576_565);
     }
 
-    // Vanilla 26.3 FeaturePlacer with the four modifiers of warm_ocean_vegetation entry 2 and a
-    // plain tube coral block; coral/block_decoration is left out because the `random_block`
-    // provider is not generated yet.
+    // Vanilla 26.4 FeaturePlacer with the four modifiers of warm_ocean_vegetation entry 2 and a
+    // plain tube coral block (`tools/vanilla-oracle`, `positions` mode).
     const VANILLA_CORAL_MUSHROOM: [(i32, i32, i32); 58] = [
         (5, 64, 6),
         (5, 64, 7),
