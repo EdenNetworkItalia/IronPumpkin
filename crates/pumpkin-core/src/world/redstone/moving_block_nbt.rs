@@ -85,10 +85,10 @@ mod tests {
         let mut nbt = NbtCompound::new();
         data.write(&mut nbt);
 
-        // Vanilla `BlockState.CODEC` layout: {Name, Properties}.
+        // Vanilla 26.4 `StateHolder.codec`, through `BlockState.CODEC`, keys the block as `id`.
         assert_eq!(
             nbt.get_compound("blockState")
-                .and_then(|block_state| block_state.get_string("Name")),
+                .and_then(|block_state| block_state.get_string("id")),
             Some("minecraft:sticky_piston")
         );
 
