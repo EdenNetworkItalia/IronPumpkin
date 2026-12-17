@@ -135,6 +135,11 @@ pub mod biome;
 pub mod chunk_status;
 
 #[cfg(feature = "chunk")]
+#[rustfmt::skip]
+#[path = "generated/legacy_ids.rs"]
+pub mod legacy_ids;
+
+#[cfg(feature = "chunk")]
 pub mod chunk {
     #[cfg(feature = "biome")]
     pub use super::biome::*;

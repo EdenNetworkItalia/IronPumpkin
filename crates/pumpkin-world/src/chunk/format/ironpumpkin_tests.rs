@@ -392,25 +392,37 @@ fn extract_u16_array_loads_an_unknown_bare_name_as_air_and_warns_once() {
     ));
 }
 
+/// An unknown biome without a namespace or in `minecraft` loads as plains. One of another
+/// namespace may belong to a plugin that registers it later, so the chunk waits for it
+/// (`MissingCustomBiome`, upstream's rule, which the owner kept on 2026-12-17).
 #[test]
 fn chunk_with_an_unknown_biome_loads_plains() {
     use crate::chunk::ChunkData;
     use pumpkin_util::math::vector2::Vector2;
 
-    let mut section = test_section(-4, "minecraft:stone", false);
-    let mut biomes = NbtCompound::new();
-    biomes.put(
-        "palette",
-        NbtTag::List(vec![NbtTag::String("test:unknown_chunk_biome".into())]),
-    );
-    section.put("biomes", NbtTag::Compound(biomes));
-    let bytes = test_chunk(vec![section]).write();
+    let load = |biome: &str| {
+        let mut section = test_section(-4, "minecraft:stone", false);
+        let mut biomes = NbtCompound::new();
+        biomes.put(
+            "palette",
+            NbtTag::List(vec![NbtTag::String(biome.to_string().into())]),
+        );
+        section.put("biomes", NbtTag::Compound(biomes));
+        ChunkData::from_bytes(&test_chunk(vec![section]).write(), Vector2::new(0, 0))
+    };
 
-    let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk parses");
-    assert_eq!(
-        chunk.section.get_rough_biome_absolute_y(0, -64, 0),
-        Some(Biome::PLAINS.id)
-    );
+    for biome in ["unknown_chunk_biome", "minecraft:unknown_chunk_biome"] {
+        let chunk = load(biome).expect("chunk parses");
+        assert_eq!(
+            chunk.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(Biome::PLAINS.id)
+        );
+    }
+    assert!(matches!(
+        load("test:unknown_chunk_biome"),
+        Err(ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)))
+            if &*name == "test:unknown_chunk_biome"
+    ));
 }
 
 /// A small chunk with a `structures` tag in the layout of vanilla 26.3
@@ -867,4 +879,348 @@ fn an_overdue_tick_survives_both_chunk_formats() {
     let due = pump.block_ticks.step_tick(true);
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].position.0.x, 1);
+}
+
+/// Pump chunks written with the ids of 26.3 (data version 5023). The ids below are the 26.3 ids
+/// of `blocks.json`, `fluids.json` and `biome.rs` at fork master 1cfedd03a.
+mod pump_chunks_of_26_3 {
+    use super::*;
+    use crate::block::state_nbt::block_state_to_nbt;
+    use crate::chunk::ChunkData;
+    use bytes::BufMut;
+    use pumpkin_util::math::vector2::Vector2;
+
+    const DATA_VERSION_26_3: i32 = 5023;
+    /// The block state count of 26.3: a higher id was a custom state.
+    const STATE_COUNT_26_3: u16 = 35_723;
+    const STONE_BRICKS: u16 = 9488;
+    const JUKEBOX_WITH_RECORD: u16 = 8633;
+    const JUKEBOX_WITHOUT_RECORD: u16 = 8634;
+    const FIRST_REDSTONE_WIRE: u16 = 5567;
+    const STONE_BRICKS_BLOCK: u16 = 376;
+    const FLOWING_WATER: u16 = 1;
+    const FLOWING_LAVA: u16 = 3;
+    const LAVA: u16 = 4;
+    const BADLANDS_BIOME: u8 = 0;
+    const WARM_OCEAN_BIOME: u8 = 60;
+    const WOODED_BADLANDS_BIOME: u8 = 66;
+
+    const fn cell(x: usize, y: usize, z: usize) -> usize {
+        (y * 16 + z) * 16 + x
+    }
+
+    fn indexed_blocks(palette: &[u16], cells: &[(usize, u8)]) -> Vec<u8> {
+        let mut indices = vec![0u8; 4096];
+        for &(cell, index) in cells {
+            indices[cell] = index;
+        }
+        let mut out = vec![1];
+        out.put_u16(palette.len() as u16);
+        for (index, &id) in palette.iter().enumerate() {
+            let count = indices.iter().filter(|&&i| usize::from(i) == index).count();
+            out.put_u16(id);
+            out.put_u16(count as u16);
+        }
+        out.extend_from_slice(&indices);
+        out
+    }
+
+    fn pump_chunk(
+        sections: &[(Vec<u8>, Vec<u8>)],
+        block_ticks: &[(i32, u16)],
+        fluid_ticks: &[(i32, u16)],
+    ) -> Vec<u8> {
+        let mut out = b"PCHK".to_vec();
+        out.put_u8(2);
+        out.put_i32(DATA_VERSION_26_3);
+        out.put_i32(0);
+        out.put_i32(0);
+        out.put_i32(-64);
+        out.put_u8(9); // Full status.
+        out.put_u8(0); // No heightmaps.
+        out.put_u64(0);
+        out.put_u16(sections.len() as u16);
+        for (blocks, biomes) in sections {
+            out.extend_from_slice(blocks);
+            out.extend_from_slice(biomes);
+            out.put_u8(0); // No light.
+        }
+        for ticks in [block_ticks, fluid_ticks] {
+            out.put_u32(ticks.len() as u32);
+            for &(x, raw_id) in ticks {
+                out.put_i32(x);
+                out.put_i32(-64);
+                out.put_i32(0);
+                out.put_u8(2);
+                out.put_i8(0);
+                out.put_u16(raw_id);
+            }
+        }
+        out.put_u32(0); // No block entities.
+        out
+    }
+
+    fn properties(state: BlockStateId) -> Vec<(String, String)> {
+        let nbt = block_state_to_nbt(state);
+        let mut properties: Vec<_> = nbt
+            .get_compound("properties")
+            .map(|properties| {
+                properties
+                    .child_tags
+                    .iter()
+                    .map(|(key, value)| {
+                        (key.to_string(), value.extract_string().unwrap().to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        properties.sort();
+        properties
+    }
+
+    /// Three sections, one per palette mode, with stone bricks, jukeboxes, an unknown custom state,
+    /// an id past the registry, a bad palette index and redstone wire; ticks of stone bricks, of the
+    /// flowing fluids and of unknown ids.
+    fn pump_chunk_with_26_3_ids() -> Vec<u8> {
+        let first_custom_state = STATE_COUNT_26_3 + 5;
+        let indexed = indexed_blocks(
+            &[
+                0,
+                STONE_BRICKS,
+                JUKEBOX_WITH_RECORD,
+                JUKEBOX_WITHOUT_RECORD,
+                first_custom_state,
+                u16::MAX,
+            ],
+            &[
+                (cell(0, 0, 0), 1),
+                (cell(1, 0, 0), 2),
+                (cell(2, 0, 0), 3),
+                (cell(3, 0, 0), 4),
+                (cell(4, 0, 0), 5),
+                (cell(5, 0, 0), 200),
+            ],
+        );
+        // Two entries, each an id and a count, then the 64 ids of the section.
+        let mut mixed_biomes = vec![1, 2, WARM_OCEAN_BIOME, 0, 1, 200, 0, 63];
+        let mut biome_cube = [200u8; 64];
+        biome_cube[0] = WARM_OCEAN_BIOME;
+        mixed_biomes.extend_from_slice(&biome_cube);
+
+        let homogeneous = [0, (STONE_BRICKS >> 8) as u8, STONE_BRICKS as u8].to_vec();
+
+        let mut dense = vec![2];
+        for index in 0..4096u16 {
+            let id = match index {
+                0 => STONE_BRICKS,
+                1 => first_custom_state,
+                _ => FIRST_REDSTONE_WIRE + index % 1296,
+            };
+            dense.put_u16(id);
+        }
+
+        pump_chunk(
+            &[
+                (indexed, mixed_biomes),
+                (homogeneous, vec![0, WOODED_BADLANDS_BIOME]),
+                (dense, vec![0, BADLANDS_BIOME]),
+            ],
+            &[(1, STONE_BRICKS_BLOCK), (2, 40_000)],
+            &[(1, FLOWING_WATER), (2, FLOWING_LAVA), (3, LAVA), (4, 9)],
+        )
+    }
+
+    /// The reader maps each 26.3 id to the 26.4 id of the same name. In 26.4 the state id 9488 is
+    /// an acacia trapdoor and the block id 376 a pale oak trapdoor; in 26.3 both were stone bricks.
+    #[test]
+    fn a_26_3_pump_chunk_reads_its_blocks_biomes_and_ticks_by_name() {
+        assert_eq!(
+            BlockStateId::new(BlockStateId::COUNT + 5),
+            None,
+            "the test needs a registry without custom states"
+        );
+        let bytes = pump_chunk_with_26_3_ids();
+        let chunk = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).unwrap();
+
+        let block = |x, y, z| chunk.section.get_block_absolute_y(x, y, z).unwrap();
+        assert_eq!(block(0, -64, 0), Block::STONE_BRICKS.default_state.id);
+        // Vanilla 26.4 `StateDefinition.appendPropertyCodec`: a property the saved state lacks
+        // takes its default value, so a 26.3 jukebox gets `playlist_mode=false`.
+        for (x, has_record) in [(1, "true"), (2, "false")] {
+            assert_eq!(Block::from_state_id(block(x, -64, 0)), &Block::JUKEBOX);
+            assert_eq!(
+                properties(block(x, -64, 0)),
+                [
+                    ("has_record".to_string(), has_record.to_string()),
+                    ("playlist_mode".to_string(), "false".to_string()),
+                ]
+            );
+        }
+        // An unknown custom state, an id past the registry and a bad palette index load as air.
+        for x in 3..=6 {
+            assert_eq!(block(x, -64, 0), BlockStateId::AIR, "x = {x}");
+        }
+        for (x, y, z) in [(0, -48, 0), (15, -33, 15)] {
+            assert_eq!(block(x, y, z), Block::STONE_BRICKS.default_state.id);
+        }
+        assert_eq!(block(0, -32, 0), Block::STONE_BRICKS.default_state.id);
+        assert_eq!(block(1, -32, 0), BlockStateId::AIR);
+        for index in 2..4096u16 {
+            let (x, y, z) = (index % 16, index / 256, index / 16 % 16);
+            let state = block(usize::from(x), -32 + i32::from(y), usize::from(z));
+            assert_eq!(state.as_u16(), FIRST_REDSTONE_WIRE + index % 1296);
+        }
+
+        let biome = |x, y, z| chunk.section.get_rough_biome_absolute_y(x, y, z).unwrap();
+        assert_eq!(biome(0, -64, 0), Biome::WARM_OCEAN.id);
+        // 26.3 had no runtime biome, so an id past its table loads as plains.
+        assert_eq!(biome(4, -64, 0), Biome::PLAINS.id);
+        assert_eq!(biome(0, -48, 0), Biome::WOODED_BADLANDS.id);
+        assert_eq!(biome(0, -32, 0), Biome::BADLANDS.id);
+
+        let block_ticks: Vec<_> = chunk
+            .block_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| (tick.position.0.x, tick.value.name))
+            .collect();
+        assert_eq!(block_ticks, [(1, "stone_bricks")]);
+        // Vanilla 26.4 `DataFixers` schema 5123, `FluidRenameFix`: the flowing fluids are gone.
+        let mut fluid_ticks: Vec<_> = chunk
+            .fluid_ticks
+            .to_vec()
+            .iter()
+            .map(|tick| (tick.position.0.x, tick.value.name))
+            .collect();
+        fluid_ticks.sort_unstable();
+        assert_eq!(fluid_ticks, [(1, "water"), (2, "lava"), (3, "lava")]);
+
+        let saved = chunk.internal_to_pump_bytes().expect("pump bytes");
+        assert_eq!(
+            i32::from_be_bytes(saved[5..9].try_into().unwrap()),
+            WORLD_DATA_VERSION
+        );
+        let reloaded = ChunkData::internal_from_pump_bytes(&saved, Vector2::new(0, 0)).unwrap();
+        for y in -64..-16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    assert_eq!(
+                        reloaded.section.get_block_absolute_y(x, y, z),
+                        chunk.section.get_block_absolute_y(x, y, z)
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            reloaded.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(Biome::WARM_OCEAN.id)
+        );
+    }
+
+    /// Chunk (0, 0) of one world that a 26.3 build of fork master generated in Anvil format, after
+    /// a `setblock` of two jukeboxes, stone bricks, stairs and a sign at y = 120, and then
+    /// converted with `--convert-world pump`: the same chunk in both formats.
+    #[test]
+    fn a_26_3_pump_chunk_of_a_real_world_matches_its_anvil_chunk() {
+        const ANVIL: &[u8] =
+            include_bytes!("../../../../../assets/tests/chunks_26_3/chunk_0_0.nbt.zst");
+        const PUMP: &[u8] =
+            include_bytes!("../../../../../assets/tests/chunks_26_3/chunk_0_0.pump.zst");
+        let unpack = |bytes| zrip::decompress_with_limit(bytes, 1 << 20).unwrap();
+        let pump_bytes = unpack(PUMP);
+        assert_eq!(&pump_bytes[..5], b"PCHK\x02");
+        assert_eq!(
+            i32::from_be_bytes(pump_bytes[5..9].try_into().unwrap()),
+            DATA_VERSION_26_3
+        );
+        let pos = Vector2::new(0, 0);
+        let anvil = ChunkData::internal_from_bytes(&unpack(ANVIL), pos).unwrap();
+        let pump = ChunkData::internal_from_bytes(&pump_bytes, pos).unwrap();
+
+        assert_eq!(pump.status, anvil.status);
+        let min_y = anvil.section.min_y;
+        for y in min_y..min_y + anvil.section.count as i32 * 16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    assert_eq!(
+                        pump.section.get_block_absolute_y(x, y, z),
+                        anvil.section.get_block_absolute_y(x, y, z),
+                        "block at {x} {y} {z}"
+                    );
+                    assert_eq!(
+                        pump.section.get_rough_biome_absolute_y(x, y, z),
+                        anvil.section.get_rough_biome_absolute_y(x, y, z),
+                        "biome at {x} {y} {z}"
+                    );
+                }
+            }
+        }
+        let block = |x, z| pump.section.get_block_absolute_y(x, 120, z).unwrap();
+        assert_eq!(block(3, 1), Block::STONE_BRICKS.default_state.id);
+        assert_eq!(
+            properties(block(1, 1)),
+            [
+                ("has_record".to_string(), "true".to_string()),
+                ("playlist_mode".to_string(), "false".to_string()),
+            ]
+        );
+        assert_eq!(Block::from_state_id(block(8, 1)), &Block::OAK_SIGN);
+
+        let ticks = |chunk: &ChunkData| {
+            let mut ticks: Vec<_> = chunk
+                .block_ticks
+                .to_vec()
+                .iter()
+                .map(|t| (t.position, t.value.name, t.priority as i8))
+                .chain(
+                    chunk
+                        .fluid_ticks
+                        .to_vec()
+                        .iter()
+                        .map(|t| (t.position, t.value.name, t.priority as i8)),
+                )
+                .collect();
+            ticks.sort_unstable_by_key(|t| (t.0.0.x, t.0.0.y, t.0.0.z, t.1));
+            ticks
+        };
+        assert_eq!(ticks(&pump), ticks(&anvil));
+        assert_eq!(
+            *pump.pending_block_entities.lock().unwrap(),
+            *anvil.pending_block_entities.lock().unwrap()
+        );
+        let light = |chunk: &ChunkData| {
+            let light = chunk.light_engine.lock().unwrap();
+            let mut levels = Vec::new();
+            for container in light.sky_light.iter().chain(light.block_light.iter()) {
+                for x in 0..16 {
+                    for y in 0..16 {
+                        for z in 0..16 {
+                            levels.push(container.get(x, y, z));
+                        }
+                    }
+                }
+            }
+            levels
+        };
+        assert_eq!(light(&pump), light(&anvil));
+    }
+
+    /// A data version without id tables is refused, so the chunk stays untouched on disk.
+    #[test]
+    fn a_pump_chunk_of_an_unknown_data_version_is_refused() {
+        let mut bytes = pump_chunk(&[(vec![0, 0, 0], vec![0, BADLANDS_BIOME])], &[], &[]);
+        assert!(ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).is_ok());
+        for data_version in [
+            4902,
+            DATA_VERSION_26_3 + 1,
+            WORLD_DATA_VERSION - 1,
+            WORLD_DATA_VERSION + 1,
+        ] {
+            bytes[5..9].copy_from_slice(&data_version.to_be_bytes());
+            assert!(matches!(
+                ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)),
+                Err(ChunkParsingError::UnsupportedDataVersion(version)) if version == data_version
+            ));
+        }
+    }
 }

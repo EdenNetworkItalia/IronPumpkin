@@ -9,8 +9,7 @@ use std::{
 
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_data::{
-    Block, BlockId, BlockStateId, biome::Biome, chunk::ChunkStatus, fluid::Fluid,
-    structures::StructureKeys,
+    Block, BlockStateId, biome::Biome, chunk::ChunkStatus, fluid::Fluid, structures::StructureKeys,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use rustc_hash::FxHashMap;
@@ -42,6 +41,7 @@ use super::{
 pub mod anvil;
 pub mod linear;
 pub mod pump;
+mod pump_ids;
 mod zstd;
 
 const PUMP_CHUNK_VERSION_RAW_BIOMES: u8 = 2;
@@ -82,6 +82,7 @@ fn write_pump_biome_names(
 
 fn read_pump_biome_names(
     buf: &mut &[u8],
+    mut ids: PumpBiomeIds,
     mut resolve: impl FnMut(u8, &str) -> Option<u8>,
 ) -> Result<PumpBiomeIds, ChunkParsingError> {
     let invalid =
@@ -92,7 +93,6 @@ fn read_pump_biome_names(
     }
 
     let mut seen = [false; BIOME_ID_COUNT];
-    let mut ids = std::array::from_fn(|id| id as u8);
     for _ in 0..count {
         let id = usize::from(buf.try_get_u8().map_err(|_| invalid())?);
         let len = usize::from(buf.try_get_u16().map_err(|_| invalid())?);
@@ -451,16 +451,6 @@ fn read_pump_light(
 
 const fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if is_readable_data_version(data_version) {
-        Ok(())
-    } else {
-        Err(ChunkParsingError::UnsupportedDataVersion(data_version))
-    }
-}
-
-/// The pump format saves block states, fluids and biomes by numeric id, and the ids move between
-/// Minecraft versions (26.4 renumbers block states), so it reads only the version it writes.
-const fn check_pump_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
-    if data_version == WORLD_DATA_VERSION {
         Ok(())
     } else {
         Err(ChunkParsingError::UnsupportedDataVersion(data_version))
@@ -1253,7 +1243,7 @@ impl ChunkData {
         }
 
         let data_version = buf.get_i32();
-        check_pump_data_version(data_version)?;
+        let ids = pump_ids::PumpIds::for_data_version(data_version)?;
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {
@@ -1306,9 +1296,14 @@ impl ChunkData {
             motion_blocking_no_leaves: read_heightmap(&mut buf, (flags & (1 << 3)) != 0)?,
         };
 
-        let biome_ids = (version == PUMP_CHUNK_VERSION_NAMED_BIOMES)
-            .then(|| read_pump_biome_names(&mut buf, resolve))
-            .transpose()?;
+        let biome_ids = if version == PUMP_CHUNK_VERSION_NAMED_BIOMES {
+            let raw_ids = ids
+                .biomes()
+                .unwrap_or_else(|| std::array::from_fn(|id| id as u8));
+            Some(read_pump_biome_names(&mut buf, raw_ids, resolve)?)
+        } else {
+            ids.biomes()
+        };
 
         if buf.remaining() < 2 {
             return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1328,7 +1323,9 @@ impl ChunkData {
         let mut sky_lights = Vec::with_capacity(section_count);
 
         for _ in 0..section_count {
-            block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
+            block_palettes.push(BlockPalette::read_pump_binary(&mut buf, |raw| {
+                ids.block_state(raw)
+            })?);
             biome_palettes.push(BiomePalette::read_pump_binary(
                 &mut buf,
                 biome_ids.as_ref(),
@@ -1395,7 +1392,7 @@ impl ChunkData {
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(block_id) = BlockId::new(raw_id)
+                && let Some(block_id) = ids.block(raw_id)
             {
                 block_ticks.push(SavedTick {
                     delay: i32::from(delay),
@@ -1426,7 +1423,7 @@ impl ChunkData {
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
             if let Ok(priority) = TickPriority::try_from(priority)
-                && let Some(fluid) = Fluid::from_id(raw_id)
+                && let Some(fluid) = ids.fluid(raw_id)
             {
                 fluid_ticks.push(SavedTick {
                     delay: i32::from(delay),
@@ -2002,7 +1999,9 @@ mod tests {
     fn pump_biome_table_rejects_truncated_names() {
         let mut table: &[u8] = &[0, 1, 245, 0, 4, b'a'];
         assert!(matches!(
-            read_pump_biome_names(&mut table, |id, _| Some(id)),
+            read_pump_biome_names(&mut table, std::array::from_fn(|id| id as u8), |id, _| {
+                Some(id)
+            }),
             Err(ChunkParsingError::ErrorDeserializingChunk(_))
         ));
     }

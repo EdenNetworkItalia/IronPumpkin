@@ -70,6 +70,7 @@ mod infested_blocks;
 mod instrument;
 mod item;
 mod jukebox_song;
+mod legacy_ids;
 pub mod loot_table;
 mod map_color;
 mod map_decoration;
@@ -208,6 +209,7 @@ pub fn main() {
         (material_rule::build, "material_rule.rs"),
         (noise_settings::build, "noise_settings.rs"),
         (fluid::build, "fluid.rs"),
+        (legacy_ids::build, "legacy_ids.rs"),
         (entity_status::build, "entity_status.rs"),
         (tag::build, "tag.rs"),
         (noise_router::build, "noise_router.rs"),
