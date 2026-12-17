@@ -531,14 +531,16 @@ mod tests {
         f.reload();
         f.tick(2);
         assert!(!f.shrieking());
-        let active = f
+        // Vanilla `VibrationSystem.Ticker.areAdjacentChunksTicking` reads
+        // `shouldTickBlocksAt`: the block ticking chunks, not the entity ticking ones.
+        let ticking = f
             .world
-            .active_chunks
+            .block_ticking_chunks
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         *f.world
-            .active_chunks
+            .block_ticking_chunks
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::default();
         f.tick(3);
@@ -547,9 +549,9 @@ mod tests {
             "Delivery must wait for the neighboring chunks"
         );
         *f.world
-            .active_chunks
+            .block_ticking_chunks
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = active;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ticking;
         f.tick(4);
         assert!(
             f.shrieking(),
