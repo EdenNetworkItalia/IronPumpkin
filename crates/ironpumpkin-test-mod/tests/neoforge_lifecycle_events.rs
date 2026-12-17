@@ -2,7 +2,9 @@
 //! written to its piped stdin, and checks that the test mod's lifecycle methods, config loading
 //! hooks and handlers of the server lifecycle and tick events ran, in `NeoForge` order. The
 //! child reruns this test binary with `SERVER_DIR` set and starts the server from that directory.
-//! The console command works on every platform, unlike a signal.
+//! The console command works on every platform, unlike a signal. The stop arrives while a tick
+//! that the probe mod of this binary holds for longer than the old 30 s join limit runs: the
+//! server fires `ServerStoppingEvent` only after that tick ends.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -14,14 +16,29 @@ use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
+use ironpumpkin_mods::{
+    ModInit, NativeMod,
+    event::{BoxFuture, EventHandler, EventPriority, server::ServerTickEndEvent},
+    register_mod,
+    server::Server,
+    tracing::info,
+};
 use ironpumpkin_test_mod::EVENT_LOG_PREFIX;
 
 const SERVER_DIR: &str = "SERVER_DIR";
 const TEST_NAME: &str = "neoforge_lifecycle_events";
 const BOOT_TIMEOUT: Duration = Duration::from_mins(3);
-const STOP_TIMEOUT: Duration = Duration::from_mins(1);
+const STOP_TIMEOUT: Duration = Duration::from_mins(2);
+/// The file in the server directory that makes the probe hold the next tick.
+const SLOW_TICK_FILE: &str = "slow-tick";
+/// Longer than the 30 s that the shutdown once waited for the running tick.
+const SLOW_TICK: Duration = Duration::from_secs(35);
 
 /// The events in the order `NeoForge` 26.3 fires them: the registration events after the
 /// construction, the local configs load before the common setup, `RegisterPayloadHandlersEvent`
@@ -47,6 +64,52 @@ const EVENTS: [&str; 18] = [
     "ServerStoppingEvent",
     "ServerStoppedEvent",
 ];
+
+/// Holds the first tick that ends after [`SLOW_TICK_FILE`] exists for [`SLOW_TICK`], and logs
+/// `SlowTickStart` and `SlowTickEnd` around it.
+struct SlowTickProbe;
+
+impl NativeMod for SlowTickProbe {
+    fn id(&self) -> &'static str {
+        "slow-tick-probe"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Slow Tick Probe"
+    }
+
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+
+    fn init(&self, cx: &mut ModInit) {
+        cx.register_event::<ServerTickEndEvent, _>(
+            Arc::new(SlowTick(AtomicBool::new(false))),
+            EventPriority::Normal,
+            true,
+            false,
+        );
+    }
+}
+
+register_mod!(SlowTickProbe);
+
+struct SlowTick(AtomicBool);
+
+impl EventHandler<ServerTickEndEvent> for SlowTick {
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut ServerTickEndEvent,
+    ) -> BoxFuture<'a, ()> {
+        if Path::new(SLOW_TICK_FILE).exists() && !self.0.swap(true, Ordering::SeqCst) {
+            info!("{EVENT_LOG_PREFIX}SlowTickStart");
+            std::thread::sleep(SLOW_TICK);
+            info!("{EVENT_LOG_PREFIX}SlowTickEnd");
+        }
+        Box::pin(async {})
+    }
+}
 
 fn free_port() -> u16 {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -142,6 +205,18 @@ fn neoforge_lifecycle_events() {
     let mut child = start(dir.path(), port);
     wait_for_boot(dir.path(), &mut child, port);
 
+    // The stop arrives while the probe holds a tick.
+    std::fs::write(dir.path().join(SLOW_TICK_FILE), b"").unwrap();
+    let start = Instant::now();
+    while !log(dir.path()).contains(&format!("{EVENT_LOG_PREFIX}SlowTickStart\n")) {
+        assert!(
+            start.elapsed() < BOOT_TIMEOUT,
+            "the probe did not hold a tick:\n{}",
+            log(dir.path())
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     // Keep the pipe open until the server exits: an EOF ends the console reader.
     let mut console = child.stdin.take().unwrap();
     console.write_all(b"stop\n").unwrap();
@@ -161,4 +236,12 @@ fn neoforge_lifecycle_events() {
     let log = log(dir.path());
     let positions = EVENTS.map(|event| position(&log, event));
     assert!(positions.is_sorted(), "{EVENTS:?} at {positions:?}:\n{log}");
+    assert!(
+        position(&log, "SlowTickEnd") < position(&log, "GameShuttingDownEvent"),
+        "the server stopped while a tick ran:\n{log}"
+    );
+    assert!(
+        log.contains("Waiting for the running tick to end before the server stops"),
+        "no warning while the shutdown waited for the tick:\n{log}"
+    );
 }

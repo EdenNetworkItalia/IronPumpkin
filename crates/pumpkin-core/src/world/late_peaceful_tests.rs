@@ -71,11 +71,9 @@ async fn late_peaceful_despawns_wither_before_explosion() -> Result<(), Box<dyn 
         .level
         .loaded_chunks
         .insert(chunk_pos, pumpkin_world::chunk::ChunkData::empty_sync(0, 0));
-    world
-        .forced_chunks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(chunk_pos);
+    // Entities tick only where the forced ticket gives the entity ticking level, as vanilla
+    // `ChunkLevel.isEntityTicking`.
+    world.set_chunk_forced_for_test(chunk_pos, true);
     world.set_difficulty(Difficulty::Normal);
 
     let position = Vector3::new(0.5, 64.0, 0.5);

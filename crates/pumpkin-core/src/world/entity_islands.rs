@@ -1208,17 +1208,15 @@ mod tests {
         }
     }
 
+    /// Entities tick only where the forced ticket gives the entity ticking level, as vanilla
+    /// `ChunkLevel.isEntityTicking`.
     fn force_separated_chunk(world: &World, index: usize) -> Vector2<i32> {
         let chunk = Vector2::new(index as i32 * 32, 0);
         world.level.loaded_chunks.insert(
             chunk,
             pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
         );
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(chunk);
+        world.set_chunk_forced_for_test(chunk, true);
         chunk
     }
 
