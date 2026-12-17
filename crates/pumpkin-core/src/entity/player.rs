@@ -5821,7 +5821,16 @@ impl Player {
         if !self.won_game.swap(false, Ordering::Relaxed) {
             return false;
         }
-        if !shown {
+        if shown {
+            // `PlayerList.respawn(player, true)` after the credits makes the new player: the
+            // `PlayerEvent.Clone` of the End exit. A later exit with `seenCredits` teleports the
+            // same player and fires none.
+            crate::plugin::player_events::cloned(
+                self,
+                false,
+                crate::plugin::player_events::clone_snapshot(self),
+            );
+        } else {
             self.seen_credits.store(false, Ordering::Relaxed);
         }
         let world = self.world();

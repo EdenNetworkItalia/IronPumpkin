@@ -2251,8 +2251,10 @@ fn player_event_clone_fires_on_a_death_respawn_before_the_respawn_event() {
     assert_eq!(entries(&seen), ["clone death true same true", "respawn"]);
 }
 
-/// The exit of the End fires it with `was_death` false: `PlayerList.respawn(player, true)`. The
-/// test leaves the End through the portal code that a player in the exit portal runs.
+/// The exit of the End fires it with `was_death` false when the credits end: vanilla 26.4
+/// `ServerGamePacketListenerImpl.handleClientCommand(PERFORM_RESPAWN)` with `wonGame` calls
+/// `PlayerList.respawn(player, true)`. The portal teleport of a player who has seen the credits
+/// (`EndPortalBlock.entityInside` with `seenCredits`) keeps the player and fires none.
 #[test]
 fn player_event_clone_fires_on_the_end_exit_without_a_death() {
     let _serial = support::serial();
@@ -2277,10 +2279,15 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
         &end,
         support::world(),
         player.as_ref(),
+        BlockPos::new(0, 64, 0),
         None,
     ));
-
     assert!(transition.is_some());
+    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
+
+    // The credits roll: the client ends them.
+    player.won_game.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(player.finish_end_credits());
     assert_eq!(entries(&seen), ["clone death false"]);
 }
 

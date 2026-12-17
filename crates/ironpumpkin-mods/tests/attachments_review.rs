@@ -39,7 +39,7 @@ use ironpumpkin_mods::{
             player::player_spawn_location::PlayerSpawnLocationEvent, startup::STARTUP_HOOK,
         },
         server::Server,
-        world::{World, portal::PortalType},
+        world::World,
     },
     pumpkin_data::{dimension::Dimension, entity::EntityType},
     pumpkin_util::math::{vector2::Vector2, vector3::Vector3},
@@ -427,8 +427,9 @@ fn the_respawn_position_event_sees_every_type_and_a_failed_copy_drops_one() {
     support::RUNTIME.block_on(world.remove_player(&player, false));
 }
 
-/// The End exit of Pumpkin (`PortalType::End` from the End): the copy rules of
-/// `PlayerList.respawn(player, true)`, every type with a serializer and nothing else.
+/// The End exit when the credits end (vanilla 26.4 `handleClientCommand(PERFORM_RESPAWN)` with
+/// `wonGame`): the copy rules of `PlayerList.respawn(player, true)`, every type with a serializer
+/// and nothing else.
 #[test]
 fn the_end_exit_keeps_every_serialized_type() {
     let overworld = started();
@@ -442,7 +443,8 @@ fn the_end_exit_keeps_every_serialized_type() {
             &LevelConfig::default(),
             root.path().to_path_buf(),
             0,
-        ),
+        )
+        .unwrap(),
         Arc::new(ArcSwap::from_pointee(LevelData::default(
             pumpkin_util::world_seed::Seed(0),
         ))),
@@ -461,13 +463,8 @@ fn the_end_exit_keeps_every_serialized_type() {
     entity.set_data(soul(), 3);
     entity.set_data(a(), 1);
 
-    let transition = support::RUNTIME.block_on(PortalType::End.get_portal_destination(
-        &end,
-        overworld.clone(),
-        player.as_ref(),
-        None,
-    ));
-    assert!(Arc::ptr_eq(&transition.unwrap().new_world, &overworld));
+    player.won_game.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(player.finish_end_credits());
     assert_eq!(entity.get_existing_data(fragile()), Some(7));
     assert_eq!(entity.get_existing_data(soul()), Some(3));
     assert!(!entity.has_data(a()), "no serializer");
