@@ -397,7 +397,7 @@ impl<T: ?Sized + Send + Sync + 'static, C: Send + Sync + 'static> Freeze for Blo
             providers.keys().any(|name| {
                 Block::from_name(name)
                     .filter(|block| block.id.as_u16() < BlockId::COUNT)
-                    .is_none_or(|block| block.default_state.block_entity_type == u16::MAX)
+                    .is_none_or(|block| block.block_entity_type == u16::MAX)
             })
         });
         let _ = self.plain.set(plain);
@@ -552,7 +552,7 @@ impl<T: ?Sized + Send + Sync + 'static, C: Clone + Send + Sync + 'static> BlockC
         let block_entity = match entity {
             EntityHint::Known(block_entity) => block_entity,
             EntityHint::Unknown
-                if state.block_entity_type == u16::MAX || data.block_entities.is_empty() =>
+                if block.block_entity_type == u16::MAX || data.block_entities.is_empty() =>
             {
                 None
             }
@@ -1085,7 +1085,7 @@ impl RegisterCapabilitiesEvent {
         }
         vanilla
             .and_then(|block| {
-                BLOCK_ENTITY_TYPES.get(usize::from(block.default_state.block_entity_type))
+                BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type))
             })
             .is_some_and(|path| capability.data.block_entities.contains(path))
     }
