@@ -287,10 +287,13 @@ fn a_neoforge_level_file_loads() {
     assert_eq!(world.get_existing_data(mana()), Some(9));
 
     // `LevelAttachmentsSavedData#isDirty` is always true: the file stays, with an empty data.
+    // The saved file carries the current data version, 5136 in 26.4 (`version.json`
+    // `world_version`; `SavedDataStorage.encodeUnchecked` calls `NbtUtils.addCurrentDataVersion`),
+    // not the 5023 of the older file that was read.
     world.remove_data(mana());
     hooks::save_level(&world);
     let root = read_gzip_compound_tag(std::fs::File::open(&path).unwrap()).unwrap();
-    assert_eq!(root.get_int("DataVersion"), Some(5023));
+    assert_eq!(root.get_int("DataVersion"), Some(5136));
     assert!(root.get_compound("data").unwrap().is_empty());
 }
 

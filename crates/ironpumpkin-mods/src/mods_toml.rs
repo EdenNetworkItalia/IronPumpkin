@@ -407,7 +407,7 @@ mod tests {
                 (
                     "minecraft",
                     DependencyType::Required,
-                    "[26.3]".to_owned(),
+                    "[26.4]".to_owned(),
                     Ordering::None,
                     DependencySide::Both
                 ),

@@ -270,8 +270,11 @@ at = { 1285 = "minecraft:firefly_bush" }  # optional: more names by id
   `neoforge:gliding_flight` (the three `NeoForgeMod` attributes at 40 to 42), data component type
   122 ids from `minecraft:custom_data` to `minecraft:cushion/color`.
 - `expected/pumpkin-neoforge-test-mod-registries.toml`: the same registries with the content of
-  `ironpumpkin-test-mod` at the first free ids, 1286, 1658, 161, 40, 43 and 122. The boot test
-  reads it.
+  `ironpumpkin-test-mod` at the first free ids, 1286, 1658, 161, 40, 43 and 122. `tests/capture.rs`
+  checks it against the 26.3 capture.
+- `expected/pumpkin-neoforge-test-mod-registries-26.4.toml`: the same for the vanilla 26.4
+  registries, with the first free ids 1311, 1686, 163, 41, 43 and 123. The boot test of
+  `ironpumpkin-test-mod` reads it.
 - `expected/pumpkin-play.txt`: the play expectation of `scripts/boot.toml` against IronPumpkin in
   creative mode without spawn protection. The play boot test of `ironpumpkin-test-mod`
   (`tests/neoforge_play.rs`) reads it, and checks the join, the chat message and the leave in the

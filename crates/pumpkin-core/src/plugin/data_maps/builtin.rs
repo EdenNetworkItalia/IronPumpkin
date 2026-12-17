@@ -908,9 +908,14 @@ mod tests {
             find("neoforge:raid_hero_gifts").as_object().map(Map::len),
             Some(13)
         );
+        // 26.4 `VillagerType.BY_BIOME` has 30 biomes: the 29 of 26.3 and `ice_caves`.
         assert_eq!(
             find("neoforge:villager_types").as_object().map(Map::len),
-            Some(29)
+            Some(30)
+        );
+        assert_eq!(
+            find("neoforge:villager_types")["minecraft:ice_caves"],
+            json!({ "villager_type": "minecraft:snow" })
         );
     }
 

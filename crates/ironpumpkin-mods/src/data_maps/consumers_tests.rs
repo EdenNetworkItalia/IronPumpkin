@@ -132,7 +132,9 @@ fn with_pack(files: &[(&str, &str, Value)], check: impl FnOnce(&BuiltinDataMaps)
 }
 
 /// The bytes of the sync of the defaults to a `NeoForge` client that names every built-in map:
-/// the sum that the play boot test of `ironpumpkin-test-mod` reads on the wire.
+/// the sum that the play boot test of `ironpumpkin-test-mod` reads on the wire. The values are the
+/// files of `NeoForge` 26.4 under `data/neoforge/data_maps` (the 26.4 additions are the frostbite
+/// in the parrot imitations, minus the happy ghast, and the `ice_caves` villager type).
 #[test]
 fn the_sync_of_the_defaults_has_the_size_of_the_play_boot_test() {
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
@@ -155,7 +157,7 @@ fn the_sync_of_the_defaults_has_the_size_of_the_play_boot_test() {
     let bytes: usize = payloads.iter().map(Vec::len).sum();
     drop(registered);
     clear_builtin_values();
-    assert_eq!(bytes, 19152);
+    assert_eq!(bytes, 19223);
 }
 
 fn id(text: &'static str) -> Identifier {
