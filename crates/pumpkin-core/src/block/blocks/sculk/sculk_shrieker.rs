@@ -136,17 +136,10 @@ impl SculkShriekerBlock {
         world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
         world.schedule_block_tick(block, *pos, SHRIEKING_TICKS, TickPriority::Normal);
         world.sync_world_event(WorldEvent::ParticlesSculkShriek, *pos, 0);
-<<<<<<< HEAD
-        world.emit_game_event_by(
-            GameEvent::Shriek.name(),
-            pos.to_centered_f64(),
-            &player.living_entity.entity,
-=======
         world.emit_game_event_with_context(
             GameEvent::Shriek.name(),
             pos.to_centered_f64(),
             &GameEventContext::new(Some(player.as_ref()), None),
->>>>>>> upstream/master
         );
     }
 
@@ -181,16 +174,12 @@ impl SculkShriekerBlock {
         }
         try_spawn_mob(
             &EntityType::WARDEN,
-<<<<<<< HEAD
-            WardenEntity::new,
-            EntitySpawnReason::Triggered,
-=======
             |entity| {
                 let warden = WardenEntity::new(entity);
                 warden.emerge();
                 warden
             },
->>>>>>> upstream/master
+            EntitySpawnReason::Triggered,
             world,
             pos,
             WARDEN_SPAWN_ATTEMPTS,

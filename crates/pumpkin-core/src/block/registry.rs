@@ -883,18 +883,14 @@ impl BlockRegistry {
             placed_block,
             clicked_block,
             final_block_pos,
-<<<<<<< HEAD
             new_state,
         ) {
             if let Ok(hand) = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0) {
                 player.resync_hand_slot(hand);
             }
-=======
-            true,
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
->>>>>>> upstream/master
+            return Ok(None);
+        }
+        if !Arc::ptr_eq(&player.world(), &world) {
             return Ok(None);
         }
 
@@ -1307,7 +1303,9 @@ impl BlockRegistry {
     /// chunk write in vanilla, before `onPlace`.
     pub fn create_missing_block_entity(&self, world: &Arc<World>, position: &BlockPos) {
         let state = world.get_block_state(position);
+        // Vanilla `MovingPistonBlock.newBlockEntity` is null: the piston adds the moving block.
         if state.has_block_entity()
+            && Block::from_state_id(state.id) != &Block::MOVING_PISTON
             && world.get_block_entity(position).is_none()
             && let Some(entity) =
                 crate::block::entities::create_block_entity_for_state(state.id, *position)
@@ -1325,20 +1323,7 @@ impl BlockRegistry {
         old_state_id: BlockStateId,
         notify: bool,
     ) {
-<<<<<<< HEAD
         self.create_missing_block_entity(world, position);
-=======
-        let state = world.get_block_state(position);
-        // Vanilla `MovingPistonBlock.newBlockEntity` is null: the piston adds the moving block.
-        if state.has_block_entity()
-            && block != &Block::MOVING_PISTON
-            && world.get_block_entity(position).is_none()
-            && let Some(entity) =
-                crate::block::entities::create_block_entity_for_state(state.id, *position)
-        {
-            world.add_block_entity(entity);
-        }
->>>>>>> upstream/master
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1400,15 +1385,6 @@ impl BlockRegistry {
         fall_distance: f64,
     ) {
         if let Some(pumpkin_block) = self.get_pumpkin_block(block.id) {
-<<<<<<< HEAD
-            pumpkin_block.update_entity_movement_after_fall_on(
-                UpdateEntityMovementAfterFallOnArgs { block, entity },
-            );
-        } else if block.bounce_restitution > 0.0 {
-            bounce_entity_after_fall(entity, f64::from(block.bounce_restitution), || {});
-        } else {
-            stop_vertical_movement_after_fall(entity);
-=======
             pumpkin_block.bounce_on(BounceOnArgs {
                 world,
                 block,
@@ -1417,7 +1393,6 @@ impl BlockRegistry {
                 entity,
                 fall_distance,
             });
->>>>>>> upstream/master
         }
     }
 

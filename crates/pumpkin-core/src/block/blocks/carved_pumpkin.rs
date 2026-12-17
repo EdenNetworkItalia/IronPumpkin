@@ -237,13 +237,6 @@ fn try_spawn_golem(world: &Arc<World>, top_pos: &BlockPos) {
             &EntityType::COPPER_GOLEM,
         ));
         let golem_entity: Arc<dyn EntityBase> = golem.clone();
-<<<<<<< HEAD
-        // Vanilla places the chest whether or not the golem joins the world.
-        let spawned = spawn_golem_in_world(world, &pattern, &golem_entity, pumpkin_pos);
-        CopperChestBlock::place_from_copper_block(world, &copper_pos, copper_block, facing);
-        if spawned {
-            golem.spawn(weather_state);
-=======
         if let Some(cells) = spawn_golem_in_world(world, &pattern, &golem_entity, pumpkin_pos)
             && let [(_, pumpkin), (copper_pos, copper)] = cells.as_slice()
         {
@@ -251,18 +244,11 @@ fn try_spawn_golem(world: &Arc<World>, top_pos: &BlockPos) {
             let copper_block = copper.to_block();
             CopperChestBlock::place_from_copper_block(world, copper_pos, copper_block, facing);
             golem.spawn(weather_state_from_copper_block(copper_block));
->>>>>>> upstream/master
         }
     }
 }
 
-<<<<<<< HEAD
-/// Vanilla `spawnGolemInWorld`: clears the pattern, spawns `golem`, then plays the break effects,
-/// triggers the advancement and updates the neighbours even when a plugin cancels the spawn.
-/// Returns `false` when the spawn was cancelled.
-=======
 /// Returns the blocks consumed by a successful summon in pattern order.
->>>>>>> upstream/master
 fn spawn_golem_in_world(
     world: &Arc<World>,
     pattern: &SummonPattern,
@@ -275,35 +261,10 @@ fn spawn_golem_in_world(
         f64::from(spawn_pos.0.y) + 0.05,
         f64::from(spawn_pos.0.z) + 0.5,
     ));
-<<<<<<< HEAD
-    let spawned = world.spawn_entity(golem.clone());
-    for (pos, state_id) in &cells {
-        world.sync_world_event(
-            WorldEvent::ParticlesAndSoundDestroyBlock,
-            *pos,
-            i32::from(state_id.as_u16()),
-        );
-    }
-
-    let entity_type = format!("minecraft:{}", pattern.entity_type.resource_name);
-    for player in world.get_players_at_box(&entity.bounding_box.load().expand_all(5.0)) {
-        player.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::SummonedEntity {
-                entity_type: entity_type.clone(),
-            },
-        );
-    }
-
-    for (pos, _) in &cells {
-        world.update_neighbors(pos, None);
-    }
-    spawned
-=======
     let entity_type = entity.entity_type;
     pattern.spawn(world, golem.clone(), 5.0, |cell, state| {
         cell_matches(cell, state, entity_type)
     })
->>>>>>> upstream/master
 }
 
 pub struct CarvedPumpkinBlock;

@@ -10,29 +10,22 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use std::sync::Arc;
 
-/// Fires `BlockFromToEvent` for `fluid` flowing from `from` to `to`. Returns whether a handler
-/// cancelled the spread.
+/// Fires `BlockFromToEvent` for the fluid state `fluid_state` flowing from `from` into `to`, before
+/// `to` changes. Returns whether a handler cancelled the spread or the block `replaced` left `to`.
 pub fn spread_is_cancelled(
     world: &Arc<World>,
-    fluid: &Fluid,
     from: &BlockPos,
     to: &BlockPos,
+    replaced: &Block,
+    fluid_state: BlockStateId,
 ) -> bool {
-    let flowing_block = if fluid.matches_type(&Fluid::LAVA) {
-        &Block::LAVA
-    } else {
-        &Block::WATER
-    };
-    let mut event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+    let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
         world.clone(),
         *from,
         *to,
-        flowing_block,
+        Block::from_state_id(fluid_state),
     );
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
-    }
-    event.cancelled
+    world.fire_block_event(to, replaced, event).is_none()
 }
 
 #[allow(async_fn_in_trait)]
@@ -344,7 +337,6 @@ pub trait FlowingFluid: Send + Sync {
     ) {
         let state_id = new_props.to_state_id(fluid);
         let current_state_id = world.get_block_state_id(pos);
-        let mut breaks_block = false;
         if let Some(current_props) = self.get_effective_props(fluid, current_state_id) {
             let current_level = i32::from(current_props.level.to_index()) + 1;
             let new_level = i32::from(new_props.level.to_index()) + 1;
@@ -384,27 +376,11 @@ pub trait FlowingFluid: Send + Sync {
                     return;
                 }
             }
-<<<<<<< HEAD
-        } else {
-            // Replace non-fluid blocks
-            breaks_block = world.get_block(pos).id != Block::AIR.id;
-        }
-
-        if spread_is_cancelled(world, fluid, from, pos) {
-=======
         }
 
         // Before the replaced block breaks, so a cancel leaves it in place.
-        // TODO: pass the source position as `from`, not the target.
         let replaced = Block::from_state_id(current_state_id);
-        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
-            world.clone(),
-            *pos,
-            *pos,
-            Block::from_state_id(state_id),
-        );
-        if world.fire_block_event(pos, replaced, event).is_none() {
->>>>>>> upstream/master
+        if spread_is_cancelled(world, from, pos, replaced, state_id) {
             return;
         }
         // Replace non-fluid blocks
@@ -415,9 +391,6 @@ pub trait FlowingFluid: Send + Sync {
             world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
         }
 
-        if breaks_block {
-            world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
-        }
         world.set_block_state(pos, state_id, BlockFlags::NOTIFY_ALL);
 
         // Check for infinite source formation after placing new fluid

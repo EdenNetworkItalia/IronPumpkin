@@ -132,27 +132,6 @@ trait CropBlockBase: PlantBlockBase {
                 rand::rng().random_range(0..=(25.0 / f).floor() as i64) == 0
             }) {
                 let new_state_id = self.state_with_age(block, state, age + 1);
-<<<<<<< HEAD
-                if let Some(server) = world.server.upgrade() {
-                    let mut event =
-                        crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
-                            world.clone(),
-                            block,
-                            state,
-                            block,
-                            new_state_id,
-                            *pos,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled {
-                        return;
-                    }
-                    world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_LISTENERS);
-                    crate::plugin::level_events::crop_grow_post(world, pos, state);
-                } else {
-                    world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_LISTENERS);
-                }
-=======
                 let event = crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
                     world.clone(),
                     block,
@@ -165,7 +144,7 @@ trait CropBlockBase: PlantBlockBase {
                     return;
                 };
                 world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_LISTENERS);
->>>>>>> upstream/master
+                crate::plugin::level_events::crop_grow_post(world, pos, state);
             }
         }
     }

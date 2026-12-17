@@ -57,67 +57,9 @@ pub(super) fn check_spawn(world: &Arc<World>, pos: &BlockPos) {
     let Some(pattern) = find_pattern(world, pos, &WITHER_FULL) else {
         return;
     };
-<<<<<<< HEAD
-
-    for dir in [BlockDirection::North, BlockDirection::West] {
-        let opposite = dir.opposite();
-        for center in [
-            *skull_pos,
-            skull_pos.offset(opposite.to_offset()),
-            skull_pos.offset(dir.to_offset()),
-        ] {
-            let top_middle = center.down();
-            let base = top_middle.down();
-            let arm1 = top_middle.offset(dir.to_offset());
-            let arm2 = top_middle.offset(opposite.to_offset());
-            let skull1_pos = arm1.up();
-            let skull2_pos = arm2.up();
-            let under_arm1 = arm1.down();
-            let under_arm2 = arm2.down();
-
-            if is_soul_block(world.get_block(&top_middle))
-                && is_soul_block(world.get_block(&base))
-                && is_soul_block(world.get_block(&arm1))
-                && is_soul_block(world.get_block(&arm2))
-                && is_skull(&center)
-                && is_skull(&skull1_pos)
-                && is_skull(&skull2_pos)
-                && world.get_block_state(&under_arm1).is_air()
-                && world.get_block_state(&under_arm2).is_air()
-            {
-                return Some(WitherPattern {
-                    blocks: [center, skull1_pos, skull2_pos, top_middle, arm1, arm2, base],
-                    center: base,
-                });
-            }
-        }
-    }
-
-    None
-}
-
-fn spawn_wither(world: &Arc<World>, pattern: &WitherPattern) {
-    for pos in pattern.blocks {
-        let state_id = world.get_block_state_id(&pos);
-        world.set_block_state(
-            &pos,
-            Block::AIR.default_state.id,
-            BlockFlags::NOTIFY_LISTENERS,
-        );
-        world.sync_world_event(
-            WorldEvent::ParticlesAndSoundDestroyBlock,
-            pos,
-            i32::from(state_id.as_u16()),
-        );
-    }
-
-    let mut spawn_pos = pattern.center.to_centered_f64();
-    spawn_pos.y = f64::from(pattern.center.0.y) + 0.55;
-=======
     let base = pattern.block_pos(1, 2);
     let mut spawn_pos = base.to_centered_f64();
     spawn_pos.y = f64::from(base.0.y) + 0.55;
->>>>>>> upstream/master
     let entity = Entity::new(world.clone(), spawn_pos, &EntityType::WITHER);
     let yaw = if pattern.forwards.to_axis() == Axis::X {
         0.0

@@ -184,7 +184,7 @@ impl DoorBlock {
         if !block.has_tag(&tag::Block::MINECRAFT_DOORS) {
             return;
         }
-        Self::set_open_in_state(world, block_pos, block, block_state, open);
+        Self::set_open_in_state(world, block_pos, block, block_state, open, source);
     }
 
     fn set_open_in_state(
@@ -193,6 +193,7 @@ impl DoorBlock {
         block: &Block,
         block_state: BlockStateId,
         open: bool,
+        source: Option<&Entity>,
     ) {
         let mut door_props = DoorProperties::from_state_id(block_state);
         if door_props.open == open {
@@ -235,27 +236,7 @@ impl DoorBlock {
         } else {
             pumpkin_data::game_event::GameEvent::BlockClose
         };
-<<<<<<< HEAD
         world.emit_game_event_by(game_event.name(), block_pos.to_centered_f64(), source);
-
-        world.set_block_state(
-            block_pos,
-            door_props.to_state_id(block),
-            BlockFlags::NOTIFY_LISTENERS,
-        );
-
-        if other_block.id == block.id {
-            let mut other_door_props = DoorProperties::from_state_id(other_state_id);
-            other_door_props.open = open;
-            world.set_block_state(
-                &other_pos,
-                other_door_props.to_state_id(other_block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
-        }
-=======
-        world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
->>>>>>> upstream/master
     }
 }
 
@@ -314,7 +295,7 @@ impl BlockBehaviour for DoorBlock {
         if block == args.block {
             let door = DoorProperties::from_state_id(state);
             if door.half == DoubleBlockHalf::Lower && !door.powered {
-                Self::set_open_in_state(args.world, args.position, block, state, !door.open);
+                Self::set_open_in_state(args.world, args.position, block, state, !door.open, None);
             }
         }
     }

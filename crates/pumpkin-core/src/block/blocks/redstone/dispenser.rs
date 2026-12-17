@@ -1100,22 +1100,12 @@ impl DispenserBlock {
         true
     }
 
-<<<<<<< HEAD
-    fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        if Self::shear_harvest_block(ctx, item)
-            || Self::shear_beehive(ctx, item)
-            || Self::shear_entity_in_front(ctx, item)
-        {
-            // `damage_item` already consumes the tool from the stack when it breaks.
-            let _ = item.damage_item(1);
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
-=======
     fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
-        if !Self::shear_beehive(ctx, item) && !Self::shear_entity_in_front(ctx, item) {
+        if !Self::shear_harvest_block(ctx, item)
+            && !Self::shear_beehive(ctx, item)
+            && !Self::shear_entity_in_front(ctx, item)
+        {
             return false;
->>>>>>> upstream/master
         }
         // `damage_item` already consumes the tool from the stack when it breaks.
         let _ = item.damage_item(1);

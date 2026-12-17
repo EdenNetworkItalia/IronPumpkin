@@ -3,12 +3,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crossbeam::atomic::AtomicCell;
-<<<<<<< HEAD
-use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
-use pumpkin_world::block::state_nbt::{block_state_from_nbt, block_state_to_nbt};
-=======
 use pumpkin_data::block_properties::{PistonHeadLikeProperties, PistonType};
 use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::{Block, BlockDirection, BlockState, FacingExt};
@@ -16,7 +10,6 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::{Axis, Vector3};
->>>>>>> upstream/master
 
 use crate::block::blocks::piston::piston::PistonProps;
 use crate::entity::{EntityBase, MoverType};
@@ -412,13 +405,6 @@ impl PistonBlockEntity {
         }
     }
 
-<<<<<<< HEAD
-const BLOCK_STATE: &str = "blockState";
-const FACING: &str = "facing";
-const LAST_PROGRESS: &str = "progress";
-const EXTENDING: &str = "extending";
-const SOURCE: &str = "source";
-=======
     /// Progress moves every tick without marking the entity dirty, so the chunk save
     /// compares it against the saved copy instead.
     pub(crate) fn progress_changed(&self, saved: &NbtCompound) -> bool {
@@ -435,7 +421,6 @@ const SOURCE: &str = "source";
         }
     }
 }
->>>>>>> upstream/master
 
 impl BlockEntity for PistonBlockEntity {
     fn resource_location(&self) -> &'static str {
@@ -484,18 +469,7 @@ impl BlockEntity for PistonBlockEntity {
     where
         Self: Sized,
     {
-<<<<<<< HEAD
-        let pushed_block_state = nbt
-            .get(BLOCK_STATE)
-            .and_then(block_state_from_nbt)
-            .map_or(Block::AIR.default_state, BlockStateId::to_state);
-        let facing = nbt.get_byte(FACING).unwrap_or(0);
-        let last_progress = nbt.get_float(LAST_PROGRESS).unwrap_or(0.0);
-        let extending = nbt.get_bool(EXTENDING).unwrap_or(false);
-        let source = nbt.get_bool(SOURCE).unwrap_or(false);
-=======
         let data = MovingBlockData::read(nbt);
->>>>>>> upstream/master
         Self {
             position,
             pushed_block_state: data.moved_state,
@@ -509,24 +483,12 @@ impl BlockEntity for PistonBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-<<<<<<< HEAD
-        nbt.put_compound(BLOCK_STATE, block_state_to_nbt(self.pushed_block_state.id));
-        nbt.put_byte(FACING, self.facing.to_index() as i8);
-        nbt.put_float(LAST_PROGRESS, self.last_progress.load());
-        nbt.put_bool(EXTENDING, self.extending);
-        nbt.put_bool(SOURCE, self.source);
-=======
         self.data().write(nbt);
->>>>>>> upstream/master
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
-<<<<<<< HEAD
-        self.write_nbt(&mut nbt);
-=======
         self.data().write(&mut nbt);
->>>>>>> upstream/master
         Some(nbt)
     }
 

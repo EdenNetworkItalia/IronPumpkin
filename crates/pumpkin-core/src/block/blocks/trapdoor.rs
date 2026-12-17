@@ -65,21 +65,11 @@ fn toggle_trapdoor(player: Option<&Player>, world: &Arc<World>, block_pos: &Bloc
     } else {
         pumpkin_data::game_event::GameEvent::BlockClose
     };
-<<<<<<< HEAD
     world.emit_game_event_by(
         game_event.name(),
         block_pos.to_centered_f64(),
-        &player.living_entity.entity,
+        player.map(|player| &player.living_entity.entity),
     );
-
-    world.set_block_state(
-        block_pos,
-        trapdoor_props.to_state_id(block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
-=======
-    world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
->>>>>>> upstream/master
 }
 
 fn can_open_trapdoor(block: &Block) -> bool {

@@ -388,26 +388,19 @@ fn get_chest_screen_handler_factory(
         None => first_inventory,
     };
 
-<<<<<<< HEAD
-    Some(with_block_entities(
-        Box::new(ChestScreenFactory {
-            inventory,
-            loot_pending,
-        }),
-        &halves,
-    ))
-=======
     let jukebox_data = other_pos
         .is_none()
         .then(|| JukeboxBlockEntity::menu_data_below(args.world, args.position))
         .flatten();
 
-    Some(Box::new(ChestScreenFactory {
-        inventory,
-        loot_pending,
-        jukebox_data,
-    }))
->>>>>>> upstream/master
+    Some(with_block_entities(
+        Box::new(ChestScreenFactory {
+            inventory,
+            loot_pending,
+            jukebox_data,
+        }),
+        &halves,
+    ))
 }
 
 fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {

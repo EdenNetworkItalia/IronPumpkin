@@ -12,16 +12,11 @@ use std::{array::from_fn, sync::Arc};
 
 use crate::block::entities::BlockEntity;
 use crate::block::viewer::{ViewerCountListener, ViewerCountTracker, ViewerCountTrackerExt};
-<<<<<<< HEAD
-use crate::world::World;
-use pumpkin_inventory::{Clearable, Inventory};
-=======
 use crate::entity::mob::shulker::ShulkerEntity;
 use crate::world::{BlockFlags, World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
-use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
->>>>>>> upstream/master
+use pumpkin_inventory::{Clearable, Inventory};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimationStatus {
