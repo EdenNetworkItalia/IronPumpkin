@@ -1002,6 +1002,10 @@ mod tests {
             .level
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
+        // Scheduled ticks run only in a block ticking chunk, as vanilla
+        // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
+        world.set_chunk_forced_for_test(pos.chunk_position(), true);
+        world.update_active_chunks();
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1076,6 +1080,10 @@ mod tests {
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        // Scheduled ticks run only in a block ticking chunk, as vanilla
+        // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
+        world.set_chunk_forced_for_test(chunk, true);
+        world.update_active_chunks();
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;

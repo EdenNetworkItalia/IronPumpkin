@@ -13405,11 +13405,8 @@ mod tests {
                 .level
                 .loaded_chunks
                 .insert(chunk_pos, std::sync::Arc::new(chunk));
-            world
-                .forced_chunks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(chunk_pos);
+            // The forced ticket gives the loading level that block ticking needs.
+            world.set_chunk_forced_for_test(chunk_pos, true);
             world.update_active_chunks();
             let neighbor = ChunkData::empty_sync(1, 0);
             neighbor.set_block_absolute_y(0, 64, 8, log);
@@ -13472,11 +13469,8 @@ mod tests {
         assert_eq!(world.get_block(&position.up()), &Block::AIR);
         assert_eq!(world.get_block(&position.down()), &Block::AIR);
 
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk_pos);
+        // The forced ticket gives the loading level that block ticking needs.
+        world.set_chunk_forced_for_test(chunk_pos, true);
         world.update_active_chunks();
         let heart = world
             .block_entities
