@@ -168,7 +168,7 @@ mod tests {
     };
     use pumpkin_util::PermissionLvl;
 
-    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::entity::ai::test_support::{java_sound_recipient, server, wait_for_java_packets};
     use crate::plugin::server::packet::PacketSentEvent;
     use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
     use crate::plugin::{BoxFuture, EventHandler, EventPriority};
@@ -273,7 +273,7 @@ mod tests {
         let server = server(&folder).await?;
         let world = server.worlds.load().first().cloned().ok_or("no world")?;
         let (sender, _sender_peer) = java_sound_recipient(&server, &world, "Sender")?;
-        let (_target, _target_peer) = java_sound_recipient(&server, &world, "Target")?;
+        let (target, mut target_peer) = java_sound_recipient(&server, &world, "Target")?;
         let (_wanted, _wanted_peer) = java_sound_recipient(&server, &world, "Wanted")?;
         let seen = Arc::new(DisguisedChats {
             name: "Target",
@@ -292,6 +292,9 @@ mod tests {
             seen.payloads.lock().unwrap().clear();
             let result = dispatcher.execute_input(&format!("msg Target hi {SELECTOR}"), &source);
             assert!(result.is_ok(), "level {level:?}: {result:?}");
+            // The writer task fires `PacketSentEvent`, so the handler has seen the message once the
+            // marker that follows it has reached the peer.
+            wait_for_java_packets(&target, &mut target_peer).await?;
             let payloads = seen.payloads.lock().unwrap();
             let [payload] = payloads.as_slice() else {
                 panic!("level {level:?}: {} private messages", payloads.len());
