@@ -46,7 +46,8 @@ fn structure_starts_survive_a_save_and_a_cleared_cache() {
         .get_compound("starts")
         .and_then(|starts| starts.get_compound("minecraft:village_plains"))
         .expect("the village start is saved");
-    assert_eq!(start.get_string("id"), Some("minecraft:village_plains"));
+    // Vanilla 26.4 `StructureStart.createTag` writes no `id`: the key names the structure.
+    assert_eq!(start.get_string("id"), None);
     assert_eq!(start.get_int("ChunkX"), Some(chunk_pos.x));
     assert_eq!(start.get_int("ChunkZ"), Some(chunk_pos.y));
     let first_piece = start
@@ -90,8 +91,9 @@ fn structure_starts_survive_a_save_and_a_cleared_cache() {
 }
 
 /// The village of `structure_starts_survive_a_save_and_a_cleared_cache` is written with the
-/// piece fields that vanilla 26.3 writes: the fixture is the start of chunk 36 -126 from a
-/// world that the vanilla server generated with the same seed.
+/// fields that vanilla 26.4 writes (`StructureStart.createTag`, without `id`): the fixture is
+/// the start of chunk 36 -126 from a world that the vanilla server generated with the same
+/// seed (`tools/vanilla-oracle/record-starts.sh`).
 #[test]
 fn village_start_tag_matches_vanilla() {
     use pumpkin_nbt::{nbt_compress::read_gzip_compound_tag, tag::NbtTag};
@@ -132,9 +134,10 @@ fn village_start_tag_matches_vanilla() {
     assert_eq!(start, &expected);
 }
 
-/// Template structure starts are written with the piece fields that vanilla 26.3 writes:
-/// the fixture holds the starts of a world that the vanilla server generated with the
-/// same seed, keyed by structure. Vanilla saved them after placement, which moves some
+/// Template structure starts are written with the fields that vanilla 26.4 writes: the fixture
+/// holds the starts of a world that the vanilla server generated with the same seed, keyed by
+/// structure (`tools/vanilla-oracle/record-starts.sh`). In 26.4 the cold ruin of 26.3 at chunk
+/// 40 -176 is a warm one, so the cold ruin is the nearest one of 26.4. Vanilla saved them after placement, which moves some
 /// pieces to the terrain height; this test stops before placement, so it leaves out the
 /// fields that placement changes.
 #[test]
@@ -193,8 +196,8 @@ fn template_start_tags_match_vanilla() {
         (
             "minecraft:ocean_ruin_cold",
             Dimension::OVERWORLD,
-            40,
-            -176,
+            64,
+            -199,
             &["BB", "TPY"][..],
         ),
         ("minecraft:end_city", Dimension::THE_END, 88, 24, &[][..]),
