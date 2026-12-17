@@ -188,6 +188,10 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
         let mut entity = NbtCompound::new();
         entity.put_string("id", "minecraft:sheep".into());
         proto.add_structure_entity(entity.clone());
+        // A template placed without `finalizeEntities` keeps its flag through the save.
+        let mut template_entity = NbtCompound::new();
+        template_entity.put_string("id", "minecraft:villager".into());
+        proto.add_template_entity(template_entity.clone(), false);
         let mut chunk = Chunk::Proto(Box::new(proto));
         chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
         let Chunk::Level(data) = chunk else {
@@ -197,8 +201,17 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
         let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap();
         let mut resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
         assert_eq!(resumed.stage, stage);
-        assert_eq!(resumed.take_pending_structure_entities(), [entity]);
+        assert_eq!(
+            resumed.take_pending_structure_entities(),
+            [(entity.clone(), true), (template_entity.clone(), false)]
+        );
         assert!(!resumed.preserved_tags.child_tags.contains_key("entities"));
+        assert!(
+            !resumed
+                .preserved_tags
+                .child_tags
+                .contains_key("PumpkinEntityFinalize")
+        );
     }
 }
 
@@ -514,8 +527,8 @@ fn scheduled_ticks_survive_chunk_data_resume() {
     // Two block ticks and two fluid ticks, in the order they were scheduled in.
     proto.schedule_block_tick(33, 70, 49, &Block::REDSTONE_LAMP);
     proto.schedule_block_tick(34, 70, 49, &Block::REDSTONE_TORCH);
-    proto.schedule_fluid_tick(35, 71, 50, &Fluid::FLOWING_WATER);
-    proto.schedule_fluid_tick(36, 71, 50, &Fluid::FLOWING_LAVA);
+    proto.schedule_fluid_tick(35, 71, 50, &Fluid::WATER);
+    proto.schedule_fluid_tick(36, 71, 50, &Fluid::LAVA);
     let mut staged = Chunk::Proto(Box::new(proto));
     staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
     let Chunk::Level(saved) = staged else {
@@ -530,7 +543,8 @@ fn scheduled_ticks_survive_chunk_data_resume() {
         ),
         (
             "pump file",
-            ChunkData::internal_from_pump_bytes(&saved.internal_to_pump_bytes(), pos).unwrap(),
+            ChunkData::internal_from_pump_bytes(&saved.internal_to_pump_bytes().unwrap(), pos)
+                .unwrap(),
         ),
     ];
     for (format, loaded) in formats {
@@ -562,8 +576,8 @@ fn scheduled_ticks_survive_chunk_data_resume() {
         assert_eq!(
             fluids,
             [
-                (BlockPos::new(35, 71, 50), Fluid::FLOWING_WATER.id),
-                (BlockPos::new(36, 71, 50), Fluid::FLOWING_LAVA.id),
+                (BlockPos::new(35, 71, 50), Fluid::WATER.id),
+                (BlockPos::new(36, 71, 50), Fluid::LAVA.id),
             ],
             "{format}: fluid ticks"
         );

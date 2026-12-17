@@ -266,12 +266,16 @@ struct VanillaPhaseCache {
     aquifer_sampler: Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
 }
 
+/// The preserved tag beside the vanilla `entities` list: whether each entity runs vanilla
+/// `Mob.finalizeSpawn` when the chunk spawns it.
+const ENTITY_FINALIZE_TAG: &str = "PumpkinEntityFinalize";
+
 /// The effects of completed vanilla decoration on a chunk the guest had already edited.
 pub struct VanillaFeatureEdits {
     blocks: Vec<((i32, i32, i32), BlockStateId)>,
     block_entities: Vec<NbtCompound>,
-    entities: Vec<NbtCompound>,
-    fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    entities: Vec<(NbtCompound, bool)>,
+    fluid_ticks: Vec<SavedTick<&'static Fluid>>,
     stage: StagedChunkEnum,
 }
 
@@ -604,9 +608,15 @@ impl ProtoChunk {
         }
         let entities = self.take_pending_structure_entities();
         if !entities.is_empty() {
-            self.preserved_tags.put_list(
-                "entities",
-                entities.into_iter().map(NbtTag::Compound).collect(),
+            let (entities, finalize): (Vec<_>, Vec<_>) = entities
+                .into_iter()
+                .map(|(nbt, finalize)| (NbtTag::Compound(nbt), i8::from(finalize)))
+                .unzip();
+            self.preserved_tags.put_list("entities", entities);
+            // Vanilla finalizes an entity before it stores it; Pumpkin finalizes at the spawn.
+            self.preserved_tags.put(
+                ENTITY_FINALIZE_TAG,
+                NbtTag::ByteArray(finalize.into_boxed_slice()),
             );
         }
     }
@@ -673,14 +683,26 @@ impl ProtoChunk {
                 .child_tags
                 .remove("PumpkinTerrainStage");
         }
+        let finalize = proto_chunk
+            .preserved_tags
+            .child_tags
+            .remove(ENTITY_FINALIZE_TAG);
         if saved_stage < StagedChunkEnum::Spawn
             && let Some(NbtTag::List(entities)) =
                 proto_chunk.preserved_tags.child_tags.remove("entities")
         {
+            let finalize = match finalize {
+                Some(NbtTag::ByteArray(flags)) => flags,
+                _ => Box::default(),
+            };
+            // An entity without a flag is a structure piece mob, which runs `finalizeSpawn`.
             proto_chunk.pending_structure_entities = entities
                 .into_iter()
-                .filter_map(|tag| match tag {
-                    NbtTag::Compound(entity) => Some(entity),
+                .enumerate()
+                .filter_map(|(index, tag)| match tag {
+                    NbtTag::Compound(entity) => {
+                        Some((entity, finalize.get(index).is_none_or(|flag| *flag != 0)))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -2744,7 +2766,7 @@ mod fluid_state_tests {
         // position. A proto chunk keeps only its own positions: a mark of another chunk would
         // wrap into this one.
         use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             pumpkin_util::world_seed::Seed(42),
             pumpkin_data::dimension::Dimension::OVERWORLD,
         )));
