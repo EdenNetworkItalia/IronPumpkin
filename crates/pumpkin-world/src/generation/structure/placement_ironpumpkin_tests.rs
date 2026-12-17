@@ -27,10 +27,14 @@ fn structure_starts_at_reads_computed_and_saved_starts() {
     };
 
     let cache = GlobalStructureCache::new();
-    let _ = cache.structure_starts().get_or_compute(StructureKeys::VillagePlains, 0, 0, || {
-        position(BlockBox::new(0, 60, 0, 20, 70, 20))
-    });
-    let _ = cache.structure_starts().get_or_compute(StructureKeys::Igloo, 0, 1, || None);
+    let _ = cache
+        .structure_starts()
+        .get_or_compute(StructureKeys::VillagePlains, 0, 0, || {
+            position(BlockBox::new(0, 60, 0, 20, 70, 20))
+        });
+    let _ = cache
+        .structure_starts()
+        .get_or_compute(StructureKeys::Igloo, 0, 1, || None);
     cache.add_saved_start(StructureStart {
         structure: StructureKeys::Mineshaft,
         chunk_pos: Vector2::new(1, 1),

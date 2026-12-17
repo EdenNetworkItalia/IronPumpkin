@@ -1084,9 +1084,7 @@ impl RegisterCapabilitiesEvent {
             return true;
         }
         vanilla
-            .and_then(|block| {
-                BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type))
-            })
+            .and_then(|block| BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type)))
             .is_some_and(|path| capability.data.block_entities.contains(path))
     }
 

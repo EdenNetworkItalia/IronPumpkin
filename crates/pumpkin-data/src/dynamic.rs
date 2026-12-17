@@ -989,7 +989,8 @@ impl ContentBuilder {
                 first_state += block.state_count;
                 let display = block.display.to_block();
                 // A typed block copies the physical data of its block type, like its states.
-                let source = dynamic_types::pending_block_type(name).map_or(display, BlockId::to_block);
+                let source =
+                    dynamic_types::pending_block_type(name).map_or(display, BlockId::to_block);
                 Block {
                     id,
                     name,

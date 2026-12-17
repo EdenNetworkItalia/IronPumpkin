@@ -1713,7 +1713,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        ).unwrap();
+        )
+        .unwrap();
         // Hold the only ChunkIO thread, so the region open of the first fetch waits.
         let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -1764,7 +1765,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        ).unwrap();
+        )
+        .unwrap();
         let chunks: Vec<_> = (0..100).map(|x| Vector2::new(x, 0)).collect();
         for &pos in &chunks {
             level.spawn_entity_generation(pos);

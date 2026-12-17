@@ -463,7 +463,9 @@ fn the_end_exit_keeps_every_serialized_type() {
     entity.set_data(soul(), 3);
     entity.set_data(a(), 1);
 
-    player.won_game.store(true, std::sync::atomic::Ordering::Relaxed);
+    player
+        .won_game
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(player.finish_end_credits());
     assert_eq!(entity.get_existing_data(fragile()), Some(7));
     assert_eq!(entity.get_existing_data(soul()), Some(3));

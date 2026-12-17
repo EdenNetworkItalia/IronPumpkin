@@ -2285,7 +2285,9 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
     assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
 
     // The credits roll: the client ends them.
-    player.won_game.store(true, std::sync::atomic::Ordering::Relaxed);
+    player
+        .won_game
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(player.finish_end_credits());
     assert_eq!(entries(&seen), ["clone death false"]);
 }

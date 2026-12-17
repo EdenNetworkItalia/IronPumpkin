@@ -13352,13 +13352,11 @@ mod tests {
                 TickPriority::Normal,
             );
             assert!(chunk.is_dirty());
-            let due = world
-                .level
-                .get_tick_data(
-                    &rustc_hash::FxHashSet::default(),
-                    &std::iter::once(chunk_pos).collect(),
-                    0,
-                );
+            let due = world.level.get_tick_data(
+                &rustc_hash::FxHashSet::default(),
+                &std::iter::once(chunk_pos).collect(),
+                0,
+            );
             let [check] = due.block_ticks.as_slice() else {
                 return Err("expected exactly one heart check".into());
             };

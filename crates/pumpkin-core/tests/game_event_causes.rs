@@ -186,7 +186,8 @@ fn a_block_entity_event_has_the_block_state() {
     let with_record = JukeboxLikeProperties {
         has_record: true,
         playlist_mode: false,
-    }.to_state_id(&Block::JUKEBOX);
+    }
+    .to_state_id(&Block::JUKEBOX);
     assert_eq!(
         taken(&seen),
         [("block_change".to_owned(), None, Some(with_record))]

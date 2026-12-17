@@ -1276,7 +1276,8 @@ mod tests {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
             let batch = Arc::new(ChunkBatch::new(true));
-            let end = serialize_packet(&CChunkBatchEnd::new(2), &CURRENT_MC_VERSION.into()).unwrap();
+            let end =
+                serialize_packet(&CChunkBatchEnd::new(2), &CURRENT_MC_VERSION.into()).unwrap();
             let pending = Arc::new(AtomicUsize::new(3 + end.len()));
             let expected_count = u8::from(keep_second_chunk);
             let end_id = CHUNK_BATCH_FINISHED.0 as u8;

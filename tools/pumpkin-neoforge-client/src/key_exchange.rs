@@ -79,7 +79,8 @@ pub fn derive(
     expand("b_to_a", &connection_params, &mut b_to_a)?;
     expand("verify", &auth_params, &mut integrity)?;
 
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&integrity).map_err(|e| e.to_string())?;
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(&integrity).map_err(|e| e.to_string())?;
     mac.update(&offer.protocol_version.to_be_bytes());
     mac.update(&[DIGEST_SEPARATOR]);
     mac.update(&offer.salt.to_be_bytes());
@@ -160,9 +161,21 @@ mod tests {
             hex::encode(keys.signature),
             "82ea16ffafb1811ca20f4b538fb4ed09e5ecd670eaccbf41f3b7eb474e229804"
         );
-        assert_eq!(hex::encode(keys.inbound_key), "2d1ba8e8b5360180709f60ba95ccf2ef");
-        assert_eq!(hex::encode(keys.outbound_key), "6287334e78899d73f835d1c415e7d96d");
-        assert_eq!(hex::encode(keys.inbound_iv), "fdd517036241fcab3999c85e81ece9ab");
-        assert_eq!(hex::encode(keys.outbound_iv), "5f804ddd27d3711f2c67bae3439469e8");
+        assert_eq!(
+            hex::encode(keys.inbound_key),
+            "2d1ba8e8b5360180709f60ba95ccf2ef"
+        );
+        assert_eq!(
+            hex::encode(keys.outbound_key),
+            "6287334e78899d73f835d1c415e7d96d"
+        );
+        assert_eq!(
+            hex::encode(keys.inbound_iv),
+            "fdd517036241fcab3999c85e81ece9ab"
+        );
+        assert_eq!(
+            hex::encode(keys.outbound_iv),
+            "5f804ddd27d3711f2c67bae3439469e8"
+        );
     }
 }

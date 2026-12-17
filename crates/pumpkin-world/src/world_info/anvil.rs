@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, WorldVersion,
-    is_readable_data_version,
     data_files::{
         find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
         read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
@@ -25,7 +24,7 @@ use crate::world_info::{
         write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
         write_world_clocks, write_world_gen_settings,
     },
-    default_data_packs,
+    default_data_packs, is_readable_data_version,
 };
 
 use super::{LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter};
