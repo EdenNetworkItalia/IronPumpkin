@@ -504,9 +504,9 @@ pub mod dynamic_shapes;
 #[cfg(feature = "block")]
 pub mod dynamic_types;
 #[cfg(feature = "block")]
-pub mod voxel_shape;
-#[cfg(feature = "block")]
 pub mod speleothem;
+#[cfg(feature = "block")]
+pub mod voxel_shape;
 
 #[cfg(feature = "block")]
 pub use block_direction::{BlockDirection, FacingExt, HorizontalFacingExt};
