@@ -258,7 +258,11 @@ impl FlowingFluidProperties {
     #[must_use]
     pub const fn to_state_id(self, fluid: &Fluid) -> BlockStateId {
         match fluid.liquid_block_source {
-            Some(source) => BlockStateId::new_or_air(source.as_u16() + self.block_level()),
+            // A liquid block is generated: its states never reach the custom block states.
+            Some(source) => match BlockStateId::new_vanilla(source.as_u16() + self.block_level()) {
+                Some(id) => id,
+                None => BlockStateId::AIR,
+            },
             None => fluid.default_state().block_state_id,
         }
     }
