@@ -402,7 +402,6 @@ impl Mob for CreeperEntity {
             this_entity: Some(killed),
             killer_entity: Some(self),
             direct_killer_entity: Some(self),
-            killed_by_player: Some(false),
             damage_type: killed
                 .get_living_entity()
                 .and_then(LivingEntity::get_last_damage_type),

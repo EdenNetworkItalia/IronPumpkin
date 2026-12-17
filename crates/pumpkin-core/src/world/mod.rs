@@ -8468,7 +8468,6 @@ impl World {
                 position.to_f64()
             }),
             this_entity: breaker,
-            killed_by_player: Some(cause.is_some()),
             ..Default::default()
         };
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
