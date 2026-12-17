@@ -57,16 +57,13 @@ impl TickSchedule {
 pub struct Ticker;
 
 impl Ticker {
-    pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<()> {
-        // Register before spawning so shutdown cannot miss the last tick.
-        let token = server.tasks.token();
+    /// Starts the tick loop on its own thread. The caller joins the handle before shutdown with
+    /// a timeout, so a stuck tick cannot block the stop: the thread holds no task token, which
+    /// `Server::shutdown` would wait for without a limit.
+    pub(crate) fn spawn(server: Arc<Server>) -> std::io::Result<std::thread::JoinHandle<()>> {
         std::thread::Builder::new()
             .name("Server-Ticker".into())
-            .spawn(move || {
-                let _token = token;
-                Self::run(&server);
-            })?;
-        Ok(())
+            .spawn(move || Self::run(&server))
     }
 
     /// Runs the main server tick loop on a dedicated thread.
