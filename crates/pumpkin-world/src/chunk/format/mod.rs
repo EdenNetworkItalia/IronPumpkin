@@ -457,6 +457,34 @@ fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> 
     }
 }
 
+/// The pump format saves block states, fluids and biomes by numeric id, and the ids move between
+/// Minecraft versions (26.4 renumbers block states), so it reads only the version it writes.
+fn check_pump_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
+    if data_version == WORLD_DATA_VERSION {
+        Ok(())
+    } else {
+        Err(ChunkParsingError::UnsupportedDataVersion(data_version))
+    }
+}
+
+/// The schema version of vanilla `FluidRenameFix` "Remove flowing fluid types fix" in
+/// `DataFixers`: 26.4 merges the flowing fluids into `water` and `lava`.
+const REMOVE_FLOWING_FLUIDS_FIX_VERSION: i32 = 5123;
+
+/// Vanilla `FluidRenameFix` for the fluid name `i` of a fluid tick saved before
+/// [`REMOVE_FLOWING_FLUIDS_FIX_VERSION`].
+fn rename_flowing_fluid(data_version: i32, tick: &mut NbtCompound) {
+    if data_version >= REMOVE_FLOWING_FLUIDS_FIX_VERSION {
+        return;
+    }
+    let renamed = match tick.get_string("i") {
+        Some("minecraft:flowing_water") => "minecraft:water",
+        Some("minecraft:flowing_lava") => "minecraft:lava",
+        _ => return,
+    };
+    tick.put_string("i", renamed.to_string());
+}
+
 impl ChunkData {
     #[allow(clippy::too_many_lines)]
     pub fn internal_from_bytes(
@@ -680,10 +708,12 @@ impl ChunkData {
         let mut fluid_ticks = Vec::new();
         if let Some(list) = root_tag.get_list("fluid_ticks") {
             for tag in list {
-                if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag
-                    && let Some(tick) = SavedTick::<&'static Fluid>::from_nbt_compound(compound)
-                {
-                    fluid_ticks.push(tick);
+                if let pumpkin_nbt::tag::NbtTag::Compound(compound) = tag {
+                    let mut compound = compound.clone();
+                    rename_flowing_fluid(data_version, &mut compound);
+                    if let Some(tick) = SavedTick::<&'static Fluid>::from_nbt_compound(&compound) {
+                        fluid_ticks.push(tick);
+                    }
                 }
             }
         }
@@ -1223,7 +1253,7 @@ impl ChunkData {
         }
 
         let data_version = buf.get_i32();
-        check_chunk_data_version(data_version)?;
+        check_pump_data_version(data_version)?;
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {
