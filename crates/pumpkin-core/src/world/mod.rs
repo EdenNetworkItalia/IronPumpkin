@@ -8473,7 +8473,7 @@ impl World {
         };
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
         let rolled = (infested && cause.is_none() && drops)
-            .then(|| crate::block::roll_loot(self, broken_block, &params));
+            .then(|| crate::block::roll_loot(self, broken_block, position, &params));
         // Publish the removal before a drop listener can replace the air.
         let removed = if broken_block == &Block::CREAKING_HEART {
             Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
@@ -8556,7 +8556,8 @@ impl World {
         pending: Option<BlockStateId>,
         experience: Option<u32>,
     ) -> bool {
-        let items = rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, params));
+        let items =
+            rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, position, params));
         crate::block::drop_rolled_loot(
             self,
             broken_block,
@@ -8766,7 +8767,8 @@ impl World {
             position: Some(position.to_f64()),
             ..Default::default()
         };
-        let items = claims_drops.then(|| crate::block::roll_loot(self, broken_block, &params));
+        let items =
+            claims_drops.then(|| crate::block::roll_loot(self, broken_block, position, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
         let removed = if infested {
             let Some(change) = self.remove_infested_block(position, broken_block_state.id, flags)

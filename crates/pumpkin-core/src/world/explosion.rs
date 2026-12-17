@@ -1107,7 +1107,7 @@ impl<'a> Explosion<'a> {
                             position: Some(pos.to_centered_f64()),
                             ..base_params.clone()
                         };
-                        roll_loot(world, block, &params)
+                        roll_loot(world, block, pos, &params)
                     });
                     let infested = block.id.host_by_infested().is_some();
                     let args = ExplodeArgs {
