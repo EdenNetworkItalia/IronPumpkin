@@ -238,19 +238,11 @@ impl AreaEffectCloudEntity {
 }
 
 impl EntityBase for AreaEffectCloudEntity {
-<<<<<<< HEAD
     /// Vanilla `AreaEffectCloud.getOwner`.
     fn get_owner_entity(&self) -> Option<Arc<dyn EntityBase>> {
         self.owner.get(&self.entity.world.load())
     }
 
-    fn init_data_tracker(&self) {
-        // Send initial radius and particle (color) so clients render correctly
-        let radius = *self
-            .radius
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-=======
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         for (name, value) in [
             ("Age", &self.age),
@@ -273,7 +265,6 @@ impl EntityBase for AreaEffectCloudEntity {
         if scale != 1.0 {
             nbt.put_float("potion_duration_scale", scale);
         }
->>>>>>> upstream/master
 
         let stack = self
             .item_stack

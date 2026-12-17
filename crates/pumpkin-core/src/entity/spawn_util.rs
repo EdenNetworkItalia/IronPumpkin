@@ -118,7 +118,11 @@ pub fn try_spawn_mob<T: Mob + 'static>(
             position,
             entity_type,
         ));
-<<<<<<< HEAD
+        if check_collisions
+            && !world.no_entity_collision(Some(mob.as_ref()), mob.get_entity().bounding_box.load())
+        {
+            continue;
+        }
         let entity = mob.clone() as Arc<dyn EntityBase>;
         if !crate::plugin::entity_events::check_spawn_position(
             &entity,
@@ -129,21 +133,7 @@ pub fn try_spawn_mob<T: Mob + 'static>(
         ) {
             continue;
         }
-        world.spawn_entity(entity);
-        return Some(mob);
-=======
-        if check_collisions
-            && !world.no_entity_collision(Some(mob.as_ref()), mob.get_entity().bounding_box.load())
-        {
-            continue;
-        }
-        if !mob.check_spawn_obstruction(world.as_ref()) {
-            continue;
-        }
-        return world
-            .spawn_entity(mob.clone() as Arc<dyn EntityBase>)
-            .then_some(mob);
->>>>>>> upstream/master
+        return world.spawn_entity(entity).then_some(mob);
     }
 
     None

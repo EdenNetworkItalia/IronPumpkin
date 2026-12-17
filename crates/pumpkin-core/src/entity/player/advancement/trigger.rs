@@ -185,24 +185,17 @@ impl Player {
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-<<<<<<< HEAD
-        let (to_finish, granted_for) = {
-            let Ok(mut adv) = self.advancements.try_lock() else {
-                return;
-            };
-=======
         if let Ok(adv) = self.advancements.try_lock() {
             Self::evaluate_criteria(adv, trigger_type, predicate_matcher);
         }
     }
->>>>>>> upstream/master
 
     fn evaluate_criteria(
         mut adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
         trigger_type: &str,
         predicate_matcher: impl Fn(&CriterionConditions) -> bool,
     ) {
-        let to_finish = {
+        let (to_finish, granted_for) = {
             let Some(listeners) = adv.active_listeners.get(trigger_type) else {
                 return;
             };

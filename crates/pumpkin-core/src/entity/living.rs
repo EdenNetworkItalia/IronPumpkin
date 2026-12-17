@@ -1,9 +1,5 @@
-<<<<<<< HEAD
 use pumpkin_data::dynamic_registries;
-=======
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use pumpkin_data::game_event::GameEvent;
->>>>>>> upstream/master
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -1861,17 +1857,17 @@ impl LivingEntity {
     }
 
     pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
-<<<<<<< HEAD
-        let can_be_affected = self.can_be_affected(&effect);
-        if !crate::plugin::living_events::effect_applicable(self, &effect, source, can_be_affected)
-=======
+        // Vanilla `EnderDragon.addEffect` and `WitherBoss.addEffect` refuse before the event.
         if self
             .entity
             .behavior
             .as_ref()
             .is_some_and(|behavior| !behavior.accepts_effects())
-            || !self.can_be_affected(effect.effect_type)
->>>>>>> upstream/master
+        {
+            return false;
+        }
+        let can_be_affected = self.can_be_affected(effect.effect_type);
+        if !crate::plugin::living_events::effect_applicable(self, &effect, source, can_be_affected)
         {
             return false;
         }
@@ -2457,7 +2453,6 @@ impl LivingEntity {
             if in_water || in_lava {
                 let mut velo = self.entity.velocity.load();
 
-<<<<<<< HEAD
                 // NeoForge `jumpInFluid`: the swim speed scales the upward push in water only. The
                 // bee overrides it with its own 0.01 push, which the swim speed does not scale.
                 let swim_speed = if in_lava || self.entity.entity_type == &EntityType::BEE {
@@ -2465,17 +2460,13 @@ impl LivingEntity {
                 } else {
                     self.get_attribute_value(&Attributes::NEOFORGE_SWIM_SPEED)
                 };
-                velo.y += caller
-                    .get_mob()
-                    .map_or(0.04, crate::entity::mob::Mob::fluid_jump_velocity)
-                    * swim_speed;
-=======
                 if let Some(mob) = caller.get_mob() {
+                    let before = velo.y;
                     mob.jump_in_liquid(&mut velo, in_lava && !in_water);
+                    velo.y = (velo.y - before).mul_add(swim_speed, before);
                 } else {
-                    velo.y += 0.04;
+                    velo.y += 0.04 * swim_speed;
                 }
->>>>>>> upstream/master
 
                 self.entity.velocity.store(velo);
             } else if on_ground && self.jumping_cooldown.load(SeqCst) == 0 {
@@ -3122,27 +3113,6 @@ impl LivingEntity {
                 let state = world.get_block_state(&self.entity.get_on_pos_legacy());
                 self.entity.emit_hit_ground(caller, &world, state);
             }
-<<<<<<< HEAD
-            let world = self.entity.world.load();
-            let below = self.entity.get_pos_with_y_offset(0.2).0;
-            let block = world.get_block(&below);
-            world
-                .block_registry
-                .on_landed_upon(block, &world, fall_distance, caller);
-            // `Entity.checkFallDamage`: the affected state is the supporting block, else the
-            // block below.
-            let on_state =
-                world.get_block_state_id(&self.entity.supporting_block_pos.load().unwrap_or(below));
-            world.emit_game_event_with_context(
-                pumpkin_data::game_event::GameEvent::HitGround.name(),
-                self.entity.pos.load(),
-                &crate::world::game_event::GameEventContext::of_entity_state(
-                    Some(caller),
-                    on_state,
-                ),
-            );
-=======
->>>>>>> upstream/master
         }
     }
 
@@ -3233,7 +3203,6 @@ impl LivingEntity {
                     effective
                 });
 
-<<<<<<< HEAD
         // NeoForge `CommonHooks.onLivingFall`, on the fall distance after the impulse context.
         let Some((effective_fall_distance, damage_modifier)) =
             crate::plugin::living_events::fall(self, effective_fall_distance, damage_modifier)
@@ -3241,15 +3210,11 @@ impl LivingEntity {
             return false;
         };
 
-        self.entity
-            .propagate_fall_to_passengers(effective_fall_distance, damage_modifier);
-=======
         self.entity.propagate_fall_to_passengers(
             effective_fall_distance,
             damage_modifier,
             damage_type,
         );
->>>>>>> upstream/master
         let damage = self.calculate_fall_damage(caller, effective_fall_distance, damage_modifier);
         if damage <= 0 {
             return false;
@@ -3430,25 +3395,17 @@ impl LivingEntity {
             let perished = killer
                 .and_then(EntityBase::get_mob)
                 .is_none_or(|mob| mob.killed_entity(&*dyn_self));
-<<<<<<< HEAD
             // `LivingEntity.die`: the event follows `killedEntity` and precedes the loot.
             if perished && !is_player {
                 emit_die();
             }
-            world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
-=======
+            // A mob that sends the death status after its loot, as vanilla `die` does.
             let emit_death_game_event = dyn_self
                 .get_mob()
                 .is_some_and(Mob::emits_entity_die_game_event);
-            if emit_death_game_event {
-                if perished {
-                    self.entity
-                        .emit_own_game_event(&*dyn_self, GameEvent::EntityDie);
-                }
-            } else {
+            if !emit_death_game_event {
                 world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
             }
->>>>>>> upstream/master
             let looting_level;
             let tool = if let Some(cause_ent) = cause {
                 if let Some(player) = cause_ent
@@ -3543,7 +3500,6 @@ impl LivingEntity {
                 self.entity.pose.store(EntityPose::Dying);
             }
 
-<<<<<<< HEAD
             // Players drop every inventory slot in `Player::handle_killed`.
             if should_drop_loot && dyn_self.get_player().is_none() {
                 // Vanilla `processEquipmentDropChance` asks `getEntityLootEnchantmentLevel` for
@@ -3561,15 +3517,10 @@ impl LivingEntity {
                 hold_drops(holds_drops, &mut held_drops, || {
                     self.drop_equipment(equipment_looting);
                 });
-=======
-            if should_drop_loot && dyn_self.get_player().is_none() {
-                self.drop_equipment(looting_level);
->>>>>>> upstream/master
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 hold_drops(holds_drops, &mut held_drops, || mob.drop_inventory());
             }
-<<<<<<< HEAD
             if perished && holds_drops {
                 crate::plugin::living_events::living_drops(
                     self,
@@ -3588,12 +3539,10 @@ impl LivingEntity {
             }
             // A kill that `killedEntity` refused keeps the drops of `on_die`, which ran before it.
             world.spawn_item_drops(held_drops);
-=======
             if emit_death_game_event {
                 world.send_entity_status(&self.entity, EntityStatus::Death, ActorEventID::Death);
                 self.entity.pose.store(EntityPose::Dying);
             }
->>>>>>> upstream/master
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
@@ -3818,36 +3767,19 @@ impl LivingEntity {
                     1,
                 );
 
-<<<<<<< HEAD
-                let resource_name = self.entity.entity_type.resource_name;
-                let criterion_key =
-                    pumpkin_data::dynamic::namespaced_name(resource_name).into_owned();
-                killer_player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilledEntity {
-                        entity_type_resource: criterion_key,
-                    },
-                );
-
-                if resource_name == "skeleton" {
-                    let distance_sq = killer_player
-                        .position()
-                        .squared_distance_to_vec(&self.entity.pos.load());
-                    if distance_sq >= 2500.0 {
-                        killer_player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::SniperDuel);
-=======
                 // Worlds tick concurrently. Apply remote rewards on the player's own tick.
                 let credit = |trigger| {
                     if Arc::ptr_eq(&killer_player.world(), &self.entity.world.load()) {
                         killer_player.credit_kill(&pending, trigger);
                     } else {
                         pending.push(trigger);
->>>>>>> upstream/master
                     }
                 };
                 let resource_name = self.entity.entity_type.resource_name;
                 let distance = killer_player.position() - self.entity.pos.load();
                 credit(AdvancementTrigger::PlayerKilledEntity {
-                    entity_type_resource: format!("minecraft:{resource_name}"),
+                    entity_type_resource: pumpkin_data::dynamic::namespaced_name(resource_name)
+                        .into_owned(),
                     horizontal_distance: distance.horizontal_length(),
                     absolute_distance: distance.length(),
                     damage_type,
@@ -3878,20 +3810,10 @@ impl LivingEntity {
             });
         let world = self.entity.world.load();
         if let Some(loot_table) = world.get_loot_table(&key) {
-<<<<<<< HEAD
             // `LivingEntity.getLootTableSeed`: 0 is no seed, so the roll draws from the sequence.
             let seed = mob.map_or(0, |mob| mob.death_loot_table_seed.load(Relaxed));
-            let pos = self.entity.block_pos.load();
             for stack in crate::world::loot::roll_loot(&loot_table, seed, params) {
-                world.drop_stack(&pos, stack);
-=======
-            let seed = mob
-                .map(|mob| mob.death_loot_table_seed.load(Relaxed))
-                .filter(|seed| *seed != 0)
-                .unwrap_or_else(rand::random);
-            for stack in crate::world::loot::generate_loot_from_handle(&loot_table, seed, params) {
                 self.entity.spawn_at_location(stack);
->>>>>>> upstream/master
             }
         }
     }
@@ -4098,29 +4020,19 @@ impl LivingEntity {
         amount: f32,
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
-<<<<<<< HEAD
         cause: Option<&dyn EntityBase>,
-    ) -> (f32, i32) {
+    ) -> Option<(f32, i32)> {
         // A damage that is not a number blocks nothing: vanilla clamps it without a check, and
         // `f32::clamp` panics on it.
-        if amount.is_nan() || amount <= 0.0 || !self.is_blocking() {
-            return (0.0, 0);
-=======
-    ) -> Option<f32> {
-        if !self.is_blocking() {
+        if amount.is_nan() || !self.is_blocking() {
             return None;
->>>>>>> upstream/master
         }
         if source.is_some_and(|src| {
             src.cast_any()
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
                 .is_some_and(|arrow| arrow.pierce_level.load(Ordering::Relaxed) > 0)
         }) {
-<<<<<<< HEAD
-            return (0.0, 0);
-=======
             return None;
->>>>>>> upstream/master
         }
 
         let blocks_attacks = {
@@ -4131,26 +4043,13 @@ impl LivingEntity {
             item_in_use
                 .as_ref()
                 .and_then(|stack| stack.get_data_component::<BlocksAttacksImpl>().cloned())
-<<<<<<< HEAD
-        }) else {
-            return (0.0, 0);
-        };
-=======
         }?;
->>>>>>> upstream/master
 
         // `NeoForge` moves the bypass check into the event.
         let original_blocked = !blocks_attacks
             .bypassed_by
             .as_ref()
-<<<<<<< HEAD
             .is_some_and(|bypassed| bypassed.contains(damage_type));
-=======
-            .is_some_and(|bypassed| bypassed.contains(damage_type))
-        {
-            return None;
-        }
->>>>>>> upstream/master
 
         let player_pos = self.entity.pos.load();
         let source_pos = position.or_else(|| source.map(|src| src.get_entity().pos.load()));
@@ -4167,9 +4066,31 @@ impl LivingEntity {
             }
         });
 
-<<<<<<< HEAD
+        let on_blocked = || {
+            if let Some(ref block_sound) = blocks_attacks.block_sound {
+                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
+            }
+            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
+        };
+
+        // `NeoForge` keeps this path before the event and without the bypass check.
+        if amount <= 0.0 {
+            let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
+                weapon
+                    .get_item()
+                    .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
+            });
+            if !knocks_back
+                || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0
+            {
+                return None;
+            }
+            on_blocked();
+            return Some((0.0, 0));
+        }
+
         let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
-        let Some((damage_blocked, shield_damage)) = crate::plugin::living_events::shield_block(
+        let (damage_blocked, shield_damage) = crate::plugin::living_events::shield_block(
             self,
             || {
                 crate::plugin::living_events::damage_source(
@@ -4183,36 +4104,7 @@ impl LivingEntity {
             amount,
             damage_blocked,
             original_blocked,
-        ) else {
-            return (0.0, 0);
-        };
-        if damage_blocked <= 0.0 {
-            return (0.0, 0);
-=======
-        let on_blocked = || {
-            if let Some(ref block_sound) = blocks_attacks.block_sound {
-                world.play_sound_event(block_sound, SoundCategory::Players, &player_pos);
-            }
-            world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
-        };
-
-        if amount <= 0.0 {
-            let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
-                weapon
-                    .get_item()
-                    .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
-            });
-            if !knocks_back
-                || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0
-            {
-                return None;
-            }
-            on_blocked();
-            return Some(0.0);
->>>>>>> upstream/master
-        }
-
-        let damage_blocked = blocks_attacks.resolve_blocked_damage(damage_type, amount, angle_rad);
+        )?;
         if damage_blocked <= 0.0 {
             return None;
         }
@@ -4349,11 +4241,7 @@ impl LivingEntity {
             }
         }
 
-<<<<<<< HEAD
-        (damage_blocked, item_damage)
-=======
-        Some(damage_blocked)
->>>>>>> upstream/master
+        Some((damage_blocked, item_damage))
     }
 
     pub fn do_hurt_equipment(&self, damage_type: DamageType, damage: f32, slots: &[EquipmentSlot]) {
@@ -4445,16 +4333,14 @@ impl LivingEntity {
         if !matched {
             return false;
         }
-        if result != DamageResult::Untouched {
-            if result == DamageResult::Broken {
-                world.send_entity_status(
-                    &self.entity,
-                    super::equipment_break_status(slot),
-                    ActorEventID::None,
-                );
-            }
-            // The client looks up the old stack when handling the break event.
-            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
+        // The equipment diff of the tick sends the new stack after the break event, whose
+        // handler on the client looks up the old stack.
+        if result == DamageResult::Broken {
+            world.send_entity_status(
+                &self.entity,
+                super::equipment_break_status(slot),
+                ActorEventID::None,
+            );
         }
         *expected = updated;
         result != DamageResult::Broken && !expected.is_empty()
@@ -4467,7 +4353,6 @@ impl LivingEntity {
         self.held_item_from_equipment()
     }
 
-<<<<<<< HEAD
     /// Vanilla `LivingEntity.getItemBySlot`. The main hand of a player is the selected slot of its
     /// inventory, as `PlayerEquipment` has it; any other slot is the equipment map.
     pub fn get_item_by_slot(&self, caller: &dyn EntityBase, slot: &EquipmentSlot) -> ItemStack {
@@ -4504,7 +4389,8 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .equipment
             .clear();
-=======
+    }
+
     pub fn weapon_item(&self, caller: &dyn EntityBase) -> ItemStack {
         if caller.get_player().is_some()
             && self.is_auto_spin_attack()
@@ -4517,7 +4403,6 @@ impl LivingEntity {
             return stack.clone();
         }
         self.held_item(caller)
->>>>>>> upstream/master
     }
 
     pub fn held_item_from_equipment(&self) -> ItemStack {
@@ -5052,6 +4937,9 @@ impl LivingEntity {
         damage
     }
 
+    /// The damage events of a hit: `EntityDamageEvent`, which is `NeoForge`
+    /// `LivingIncomingDamageEvent`, then the by-entity or the by-block event. Returns the damage,
+    /// or `None` when a handler cancelled the hit or killed the entity.
     pub(crate) fn fire_damage_events(
         &self,
         amount: f32,
@@ -5059,93 +4947,28 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-<<<<<<< HEAD
-    ) -> bool {
-        let mut amount = amount;
-        // `NeoForge` `DamageContainer`: the hit carries it through the events and the reductions.
+    ) -> Option<f32> {
         let mut container = DamageContainer::new(amount);
         container.position = position;
+        self.fire_damage_events_with(&mut container, amount, damage_type, position, source, cause)
+    }
 
-        // Check invulnerability before applying damage
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
-            return false;
-        }
-
-        if self.health.load() <= 0.0 || self.dead.load(Relaxed) {
-            return false; // Dying or dead
-        }
-
-        let world = self.entity.world.load();
-        let is_fire_damage = damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE);
-
-        // `NeoForge` fires `LivingIncomingDamageEvent` after these two returns of `hurtServer`:
-        // a hit that the fire game rule or the fire resistance ignores raises no event.
-        if is_fire_damage {
-            // Check game rule for fire damage (only for players)
-            if self.entity.entity_type == &EntityType::PLAYER
-                && !world.level_info.load().game_rules.fire_damage
-            {
-                return false;
-=======
+    /// [`Self::fire_damage_events`] with the `DamageContainer` of the hit, which the incoming
+    /// event hands to its handlers and takes back.
+    fn fire_damage_events_with(
+        &self,
+        container: &mut DamageContainer,
+        mut amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> Option<f32> {
-        // Like vanilla, negative damage is still a hit, just of zero.
-        let mut amount = amount.max(0.0);
-
-        let event_world = self.entity.world.load_full();
-        let mut damage_event =
-            crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
-                event_world.clone(),
-                self.entity.entity_id,
-                damage_type,
-                amount,
-            );
-        if let Some(server) = event_world.server.upgrade() {
-            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
-        }
-        if damage_event.cancelled {
-            return None;
-        }
-        amount = damage_event.damage;
-
-        if let Some(damager) = source.or(cause) {
-            let shooter_uuid = cause
-                .filter(|c| {
-                    source.is_some_and(|s| s.get_entity().entity_id != c.get_entity().entity_id)
-                })
-                .map(|c| c.get_entity().entity_uuid);
-            let mut by_entity_event =
-                crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
-                    world: event_world.clone(),
-                    entity_id: self.entity.entity_id,
-                    damager_id: damager.get_entity().entity_id,
-                    shooter_uuid,
-                    damage: amount,
-                    cause: format!("{damage_type:?}"),
-                    cancelled: false,
-                };
-            if let Some(server) = event_world.server.upgrade() {
-                by_entity_event = server
-                    .plugin_manager
-                    .fire_blocking(&server, by_entity_event);
-            }
-            if by_entity_event.cancelled {
-                return None;
->>>>>>> upstream/master
-            }
-
-            // Check for fire resistance effect
-            if self.has_effect(&StatusEffect::FIRE_RESISTANCE)
-                && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_EFFECTS)
-            {
-                return false;
-            }
-        }
-
         // `NeoForge` (`LivingEntity.java.patch`, "Avoid negative base damage") ends the hit here, so
         // no event fires for it. Vanilla clamps it to 0 and goes on. A damage that is not a number
-        // stays so until the vanilla check below.
+        // stays so until the vanilla check of `damage_with_context`.
         if amount < 0.0 {
-            return false;
+            return None;
         }
 
         let event_world = self.entity.world.load_full();
@@ -5169,16 +4992,16 @@ impl LivingEntity {
                     event_world.clone(),
                     self.entity.entity_id,
                     damage_type,
-                    std::mem::take(&mut container),
+                    std::mem::take(container),
                 )
             })
         {
             // `NeoForge` `CommonHooks.onEntityIncomingDamage`: a handler that killed the entity
             // stops the hit.
             if damage_event.cancelled || self.is_dead_or_dying() {
-                return false;
+                return None;
             }
-            container = damage_event.container;
+            *container = damage_event.container;
             if container.new_damage().to_bits() != damage_at_start.to_bits() {
                 amount = container.new_damage();
             }
@@ -5207,7 +5030,7 @@ impl LivingEntity {
             {
                 // As after the incoming event: a handler that killed the entity stops the hit.
                 if by_entity_event.cancelled || self.is_dead_or_dying() {
-                    return false;
+                    return None;
                 }
                 amount = by_entity_event.damage;
             }
@@ -5242,25 +5065,18 @@ impl LivingEntity {
             {
                 // As after the incoming event: a handler that killed the entity stops the hit.
                 if by_block_event.cancelled || self.is_dead_or_dying() {
-                    return false;
+                    return None;
                 }
                 amount = by_block_event.damage;
             }
-<<<<<<< HEAD
         }
 
         // Vanilla `hurtServer` clamps a negative damage after the incoming event. The two events
         // above take the damage from their handlers as it is. A damage that is not a number stays
-        // so until the vanilla check below.
+        // so until the vanilla check of `damage_with_context`.
         if amount < 0.0 {
             amount = 0.0;
-=======
-            if by_block_event.cancelled {
-                return None;
-            }
-            amount = by_block_event.damage;
         }
-
         Some(amount)
     }
 
@@ -5274,17 +5090,18 @@ impl LivingEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+        // `NeoForge` `DamageContainer`: the hit carries it through the events and the reductions.
+        let mut container = DamageContainer::new(amount);
+        container.position = position;
+
         if caller.is_invulnerable_to(&damage_type, source, cause)
             || self.health.load() <= 0.0
             || self.dead.load(Relaxed)
         {
             return false;
         }
-        let Some(mut amount) =
-            self.fire_damage_events(amount, damage_type, position, source, cause)
-        else {
-            return false;
-        };
+        // The overrides of `hurtServer` (`WitherBoss`, `Guardian`) act before
+        // `LivingEntity.hurtServer`, so before its events.
         if let Some(mob) = caller.get_mob() {
             mob.on_damage_attempt_with_context(damage_type, source, cause);
         }
@@ -5292,7 +5109,8 @@ impl LivingEntity {
         let world = self.entity.world.load();
         let is_fire_damage = damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_FIRE);
 
-        // Fire damage can be prevented by either game rules or fire resistance
+        // `NeoForge` fires `LivingIncomingDamageEvent` after these two returns of `hurtServer`:
+        // a hit that the fire game rule or the fire resistance ignores raises no event.
         if is_fire_damage {
             // Check game rule for fire damage (only for players)
             if self.entity.entity_type == &EntityType::PLAYER
@@ -5307,8 +5125,18 @@ impl LivingEntity {
             {
                 return false;
             }
->>>>>>> upstream/master
         }
+
+        let Some(mut amount) = self.fire_damage_events_with(
+            &mut container,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        ) else {
+            return false;
+        };
 
         // Vanilla parity: entities in FREEZE_HURTS_EXTRA_TYPES take 5x freezing damage.
         if damage_type == DamageType::FREEZE
@@ -5322,8 +5150,7 @@ impl LivingEntity {
 
         // Check for item blocking (`LivingEntity.applyItemBlocking`) before armor/magic/cooldown
         let pre_block_amount = amount;
-<<<<<<< HEAD
-        let (damage_blocked, shield_damage) = self.apply_item_blocking(
+        let damage_blocked = self.apply_item_blocking(
             caller,
             &world,
             &damage_type,
@@ -5332,19 +5159,12 @@ impl LivingEntity {
             source,
             cause,
         );
-        let was_blocked = damage_blocked > 0.0;
-        if was_blocked {
+        let was_blocked = damage_blocked.is_some();
+        if let Some((damage_blocked, shield_damage)) = damage_blocked {
             container.set_blocked_damage(damage_blocked, shield_damage as f32);
             // An infinite damage that the shield blocks whole leaves NaN, which becomes the
             // largest float below, as in vanilla.
             amount -= damage_blocked;
-=======
-        let damage_blocked =
-            self.apply_item_blocking(caller, &world, &damage_type, amount, position, source);
-        let was_blocked = damage_blocked.is_some();
-        if let Some(damage_blocked) = damage_blocked {
-            amount = (amount - damage_blocked).max(0.0);
->>>>>>> upstream/master
             if amount <= 0.0 {
                 if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
                     attacker_player.trigger_advancement(
@@ -6384,17 +6204,7 @@ impl LivingEntity {
                             EntityStatus::Teleport,
                             ActorEventID::None,
                         );
-<<<<<<< HEAD
                         world.emit_game_event_by("teleport", center, &self.entity);
-                        let (sound, category) =
-                            if caller.get_entity().entity_type == &EntityType::FOX {
-                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
-                            } else {
-                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
-                            };
-                        world.play_sound(sound, category, &destination);
-=======
-                        world.emit_game_event("teleport", center);
                         // Since 26.4 (MC-313358) a silent entity makes no teleport sound.
                         if !self.entity.is_silent() {
                             let (sound, category) =
@@ -6405,7 +6215,6 @@ impl LivingEntity {
                                 };
                             world.play_sound(sound, category, &destination);
                         }
->>>>>>> upstream/master
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {
@@ -7001,11 +6810,7 @@ mod tests {
         metadata
             .write(
                 &mut bytes,
-<<<<<<< HEAD
-                &pumpkin_util::version::JavaMinecraftVersion::V_26_3.into(),
-=======
-                &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
->>>>>>> upstream/master
+                &pumpkin_util::version::JavaMinecraftVersion::V_26_4.into(),
             )
             .unwrap();
 

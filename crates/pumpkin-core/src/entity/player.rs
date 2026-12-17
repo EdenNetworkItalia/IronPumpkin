@@ -474,11 +474,7 @@ fn read_last_death_location(nbt: &NbtCompound) -> Option<(ResourceLocation, Bloc
     Some((dimension, pos))
 }
 
-<<<<<<< HEAD
 pub const DATA_VERSION: i32 = pumpkin_world::chunk::format::anvil::WORLD_DATA_VERSION;
-=======
-pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
->>>>>>> upstream/master
 
 /// Food exhaustion applied for every block a player mines.
 ///
@@ -859,15 +855,12 @@ pub struct Player {
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
-<<<<<<< HEAD
     /// Whether `advancements` holds criterion changes that wait for
     /// `AdvancementEventAdvancementProgressEvent`. It lets `PlayerAdvancement::finish_progress`
     /// skip the advancement lock when there is nothing to take.
     pub(crate) advancement_progress_pending: AtomicBool,
-=======
     pending_kills: tokio::sync::RwLock<PendingKills>,
     disconnecting_simulated: AtomicBool,
->>>>>>> upstream/master
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1644,12 +1637,6 @@ impl Player {
         )
     }
 
-<<<<<<< HEAD
-    /// Removes the [`Player`] out of the current [`World`]. `fire_event` announces the leave with
-    /// [`PlayerLeaveEvent`](crate::plugin::player::player_leave::PlayerLeaveEvent).
-    pub async fn remove(self: &Arc<Self>, fire_event: bool) {
-        self.drop_synced_tasks();
-=======
     async fn disconnect_simulated(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -1669,7 +1656,7 @@ impl Player {
             return Ok(());
         }
         // Inventory-close callbacks can still credit kills until removal finishes.
-        self.remove().await;
+        self.remove(true).await;
         let result = if persist {
             let kills = std::mem::take(&mut *self.pending_kills.write().await);
             self.save_with_kills(server, kills).await
@@ -1718,9 +1705,10 @@ impl Player {
         data.and(advancements)
     }
 
-    /// Removes the [`Player`] out of the current [`World`].
-    pub async fn remove(self: &Arc<Self>) {
->>>>>>> upstream/master
+    /// Removes the [`Player`] out of the current [`World`]. `fire_event` announces the leave with
+    /// [`PlayerLeaveEvent`](crate::plugin::player::player_leave::PlayerLeaveEvent).
+    pub async fn remove(self: &Arc<Self>, fire_event: bool) {
+        self.drop_synced_tasks();
         if !self
             .current_screen_handler
             .lock()
@@ -1792,12 +1780,9 @@ impl Player {
         }
         crate::plugin::level_events::chunk_unwatch(self, &world, cylindrical.all_chunks_within());
         // Remove left over entries from all possiblily loaded chunks
-<<<<<<< HEAD
-        let cleaned_chunks = level.clean_memory();
-=======
-        let mut cleaned_chunks = world.entity_chunks_to_clean();
-        world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
->>>>>>> upstream/master
+        // The full chunk watcher keeps the entities of raid and captured chunks (fork c46361110),
+        // so no raid retention here.
+        let cleaned_chunks = world.entity_chunks_to_clean();
         if !cleaned_chunks.is_empty() {
             world.remove_entities_in_chunks(&cleaned_chunks).await;
             level.clean_entity_chunks(&cleaned_chunks);
@@ -2157,48 +2142,11 @@ impl Player {
             if hit.sweep {
                 combat::spawn_sweep_particle(attacker_entity, &world);
 
-<<<<<<< HEAD
                 let mut sweep_damage = 1.0;
                 if let Some(enchantments) = item_stack.get_all_enchantments() {
                     for (enchantment, level) in enchantments.enchantment.iter() {
                         if **enchantment == Enchantment::SWEEPING_EDGE {
                             sweep_damage += damage as f32 * (*level as f32 / (*level as f32 + 1.0));
-=======
-                    let mut sweep_damage = 1.0;
-                    if let Some(enchantments) = item_stack.get_data_component::<EnchantmentsImpl>()
-                    {
-                        for (enchantment, level) in enchantments.enchantment.iter() {
-                            if **enchantment == Enchantment::SWEEPING_EDGE {
-                                sweep_damage +=
-                                    damage as f32 * (*level as f32 / (*level as f32 + 1.0));
-                            }
-                        }
-                    }
-
-                    let search_box = BoundingBox::new(
-                        Vector3::new(pos.x - 1.0, pos.y - 0.5, pos.z - 1.0),
-                        Vector3::new(pos.x + 1.0, pos.y + 0.5, pos.z + 1.0),
-                    );
-                    let victims = world.get_all_at_box(&search_box);
-                    for other_victim in victims {
-                        if other_victim.get_entity().entity_id != victim_entity.entity_id
-                            && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                            && other_victim.damage_with_context(
-                                other_victim.as_ref(),
-                                sweep_damage,
-                                DamageType::PLAYER_ATTACK,
-                                None,
-                                Some(self),
-                                Some(self),
-                            )
-                        {
-                            crate::enchantment::EnchantmentHelper::on_post_attack(
-                                self,
-                                other_victim.as_ref(),
-                                &item_stack,
-                                DamageType::PLAYER_ATTACK,
-                            );
->>>>>>> upstream/master
                         }
                     }
                 }
@@ -2211,14 +2159,20 @@ impl Player {
                 for other_victim in victims {
                     if other_victim.get_entity().entity_id != victim_entity.entity_id
                         && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                    {
-                        other_victim.damage_with_context(
+                        && other_victim.damage_with_context(
                             other_victim.as_ref(),
                             sweep_damage,
                             DamageType::PLAYER_ATTACK,
                             None,
                             Some(self),
                             Some(self),
+                        )
+                    {
+                        crate::enchantment::EnchantmentHelper::on_post_attack(
+                            self,
+                            other_victim.as_ref(),
+                            &item_stack,
+                            DamageType::PLAYER_ATTACK,
                         );
                     }
                 }
@@ -2532,14 +2486,6 @@ impl Player {
             ));
             self.sync_inventory_to_client();
 
-<<<<<<< HEAD
-=======
-            if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
-                self.living_entity
-                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
-            }
-
->>>>>>> upstream/master
             return true;
         }
 
@@ -4022,10 +3968,7 @@ impl Player {
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
-<<<<<<< HEAD
-                    crate::plugin::attachments::sync_chunks(&world, self, &sent);
-                    self.pair_entities_in_chunks(&world, &sent);
-=======
+                    crate::plugin::attachments::sync_chunks(&world, self, &commit.sent);
                     self.pair_entities_in_chunks(&world, &commit.sent);
                     if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
@@ -4070,7 +4013,6 @@ impl Player {
                             }
                         });
                     }
->>>>>>> upstream/master
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -4953,46 +4895,11 @@ impl Player {
     }
 
     pub fn increment_stat(&self, category: statistics::StatisticCategory, stat: i32, amount: i32) {
-<<<<<<< HEAD
         crate::plugin::stat_events::increment_stat(self, category, stat, amount);
     }
 
     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
         crate::plugin::stat_events::set_stat(self, category, stat, value);
-=======
-        let final_amount = if let Some(server) = self.world().server.upgrade()
-            && server
-                .plugin_manager
-                .has_handlers::<crate::plugin::api::events::player::player_statistic_increment::PlayerStatisticIncrementEvent>()
-            && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            let mut event = crate::plugin::api::events::player::player_statistic_increment::PlayerStatisticIncrementEvent {
-                player: player_arc,
-                statistic_id: format!("{category:?}:{stat}"),
-                amount,
-                cancelled: false,
-            };
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-            event.amount
-        } else {
-            amount
-        };
-        // A one-time increment can arrive during this player's tick in another world.
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment(category, stat, final_amount);
-    }
-
-    pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set(category, stat, value);
->>>>>>> upstream/master
     }
 
     pub fn get_stat(&self, category: statistics::StatisticCategory, stat: i32) -> i32 {
@@ -6177,14 +6084,10 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
-<<<<<<< HEAD
                 crate::plugin::attachments::sync_player(&player);
-                new_world.send_center_chunk(&player).await;
-=======
                 if !new_world.send_center_chunk(&player).await {
                     return false;
                 }
->>>>>>> upstream/master
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
@@ -6720,9 +6623,8 @@ impl Player {
             self.living_entity.clear_active_hand();
         }
 
+        // The equipment diff of the tick sends the new main hand.
         self.inventory.set_selected_slot(slot);
-        self.living_entity
-            .send_equipment_changes(&[(EquipmentSlot::MAIN_HAND, self.inventory.held_item())]);
         true
     }
 
@@ -7346,7 +7248,6 @@ impl Player {
         let holds_drops = crate::plugin::living_events::listens_to_drops(&self.living_entity);
         let mut held_drops = Vec::new();
         if !keep_inventory {
-<<<<<<< HEAD
             // Vanilla `Player.dropEquipment`: `destroyVanishingCursedItems`, then `Inventory.dropAll`
             // for the main slots and every equipment slot.
             let mut stacks: Vec<ItemStack> = self
@@ -7396,41 +7297,6 @@ impl Player {
                 held_drops,
                 recently_hit,
             );
-=======
-            let (main_inv, equipment) = {
-                let inventory = self.inventory();
-                let mut main_inv = inventory
-                    .main_inventory
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut equipment = inventory
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (
-                    std::mem::replace(
-                        &mut *main_inv,
-                        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
-                    ),
-                    std::mem::take(&mut equipment.equipment),
-                )
-            };
-            for stack in main_inv.into_iter().chain(equipment.into_values()) {
-                if stack.is_empty() || prevents_equipment_drop(&stack) {
-                    continue;
-                }
-                self.increment_stat(
-                    statistics::StatisticCategory::Dropped,
-                    stack.item.id as i32,
-                    stack.item_count as i32,
-                );
-                self.increment_custom_stat(
-                    statistics::CustomStatistic::Drop,
-                    stack.item_count as i32,
-                );
-                self.world().drop_stack(&block_pos, stack);
-            }
->>>>>>> upstream/master
         }
 
         // Reset air supply & drowning ticks on death
@@ -7585,37 +7451,8 @@ impl Player {
             return false;
         }
 
-<<<<<<< HEAD
-        let held = self.inventory().held_item();
-        let gamemode = self.gamemode.load();
-        let server = world.server.upgrade();
-        if self.cannot_mine_block(server.as_deref(), block, gamemode) {
-            return false;
-        }
-
-        if gamemode == GameMode::Creative {
-            let new_state = world.break_block(
-                position,
-                Some(self),
-                pumpkin_world::world::BlockFlags::NOTIFY_ALL
-                    | pumpkin_world::world::BlockFlags::SKIP_DROPS,
-            );
-            if new_state.is_some() {
-                if let Some(server) = &server {
-                    server
-                        .block_registry
-                        .broken(&world, block, self, position, server, state);
-                }
-                return true;
-            }
-            return false;
-        }
-
-        let block_drop = self.can_harvest(state, block, position);
-=======
         let creative = self.gamemode.load() == GameMode::Creative;
-        let block_drop = !creative && self.can_harvest(state, block);
->>>>>>> upstream/master
+        let block_drop = !creative && self.can_harvest(state, block, position);
         let flags = if block_drop {
             BlockFlags::NOTIFY_ALL
         } else {
@@ -7653,8 +7490,7 @@ impl Player {
                 self.add_exhaustion(MINE_BLOCK_EXHAUSTION);
             }
         }
-<<<<<<< HEAD
-        false
+        true
     }
 
     /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
@@ -7679,9 +7515,6 @@ impl Player {
                 && !held
                     .get_data_component::<pumpkin_data::data_component_impl::CanBreakImpl>()
                     .is_some_and(|c| c.matches_block(block)))
-=======
-        true
->>>>>>> upstream/master
     }
 
     /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
@@ -11179,25 +11012,18 @@ impl InventoryPlayer for Player {
             .unwrap_or_else(|| stack.has_prevent_armor_change())
     }
 
-<<<<<<< HEAD
     fn enqueue_equipment_change(&self, _slot: &EquipmentSlot, stack: &ItemStack) {
-        if let Some(equippable) = stack.get_data_component::<EquippableImpl>() {
+        if let Some(equip_sound) = stack
+            .get_data_component::<EquippableImpl>()
+            .and_then(|equippable| equippable.equip_sound.clone())
+        {
             // A caller that holds the screen handler lock has a `Deferral` active: the sound
             // event runs mod handlers, so it plays after the lock.
             let world = self.world();
-            let sound = equippable.equip_sound.clone();
             let position = self.position();
             crate::plugin::player_events::defer(move || {
-                world.play_sound_event(&sound, SoundCategory::Players, &position);
+                world.play_sound_event(&equip_sound, SoundCategory::Players, &position);
             });
-=======
-        if let Some(equip_sound) = stack
-            .get_data_component::<EquippableImpl>()
-            .and_then(|equippable| equippable.equip_sound.as_ref())
-        {
-            self.world()
-                .play_sound_event(equip_sound, SoundCategory::Players, &self.position());
->>>>>>> upstream/master
         }
     }
 

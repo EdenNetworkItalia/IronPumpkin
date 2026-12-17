@@ -477,7 +477,13 @@ pub fn check_spawn_rules(
     is_thundering: bool,
     reason: EntitySpawnReason,
 ) -> bool {
-<<<<<<< HEAD
+    // `SpawnPlacements.checkSpawnRules` returns before the placement and its event.
+    if !entity_type.allowed_in_peaceful
+        && world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful
+    {
+        return false;
+    }
+
     let rules = || server_spawn_rules(entity_type, world, pos, is_thundering, reason);
     let result = crate::content::spawn_placements::placement(entity_type)
         .map_or_else(rules, |placement| {
@@ -530,14 +536,6 @@ fn server_spawn_rules(
     is_thundering: bool,
     reason: EntitySpawnReason,
 ) -> bool {
-=======
-    if !entity_type.allowed_in_peaceful
-        && world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful
-    {
-        return false;
-    }
-
->>>>>>> upstream/master
     let id = entity_type.id;
 
     // Monsters (Standard Darkness + Peaceful check)

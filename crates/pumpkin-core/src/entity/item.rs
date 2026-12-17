@@ -1,10 +1,7 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
-<<<<<<< HEAD
 use crate::plugin::api::events::living::DamageContainer;
-=======
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
->>>>>>> upstream/master
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
