@@ -562,7 +562,9 @@ fn a_section_change_of_an_entity_outside_the_world_does_not_search_the_world() {
 }
 
 /// The confirm of a teleport sets the position of the player without the lock of the awaited
-/// teleport: an `EnteringSection` handler of that move can teleport the player again.
+/// teleport: an `EnteringSection` handler of that move can teleport the player again. The
+/// confirm carries the id of the last teleport, as vanilla 26.4
+/// `ServerGamePacketListenerImpl.handleAcceptTeleportPacket` accepts only `awaitingTeleport`.
 #[test]
 fn an_entering_section_handler_teleports_the_player_of_a_teleport_confirm() {
     let _serial = support::serial();
@@ -573,7 +575,7 @@ fn an_entering_section_handler_teleports_the_player_of_a_teleport_confirm() {
     player.get_entity().set_pos(start);
     let confirmed = start.add_raw(0.0, 32.0, 0.0);
     let again = start.add_raw(0.0, 64.0, 0.0);
-    *player.awaiting_teleport.lock().unwrap() = Some((VarInt(7), confirmed));
+    let teleport_id = VarInt(player.start_teleport(confirmed));
 
     let player_id = player.get_entity().entity_id;
     let teleported = Arc::new(AtomicBool::new(false));
@@ -597,7 +599,7 @@ fn an_entering_section_handler_teleports_the_player_of_a_teleport_confirm() {
         client.handle_confirm_teleport(
             &confirming,
             &SConfirmTeleport {
-                teleport_id: VarInt(7),
+                teleport_id,
                 position: confirmed,
                 yaw: 0.0,
                 pitch: 0.0,
