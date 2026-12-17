@@ -418,12 +418,8 @@ impl DataComponentCodec<Self> for LoreImpl {
         for line in &self.lines {
             // The hash of a clicked stack reads the same encoding.
             seq.write_slice(
-<<<<<<< HEAD
                 &line
                     .encode_for_version(&pumpkin_data::data_component_impl::hash_ops::TEXT_VERSION),
-=======
-                &line.encode_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4),
->>>>>>> upstream/master
             )?;
         }
         Ok(())
@@ -1023,7 +1019,6 @@ pub fn deserialize(
     seq: &mut impl NetworkReadExt,
 ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
     match id {
-<<<<<<< HEAD
         DataComponent::CustomData => boxed::<CustomDataImpl>(seq),
         DataComponent::MaxStackSize => boxed::<MaxStackSizeImpl>(seq),
         DataComponent::MaxDamage => boxed::<MaxDamageImpl>(seq),
@@ -1136,6 +1131,7 @@ pub fn deserialize(
         DataComponent::ShulkerColor => boxed::<ShulkerColorImpl>(seq),
         DataComponent::InteractAnimation => boxed::<InteractAnimationImpl>(seq),
         DataComponent::BlockTransformer => boxed::<BlockTransformerImpl>(seq),
+        DataComponent::DispenseBehavior => boxed::<DispenseBehaviorImpl>(seq),
         DataComponent::VillagerFood => boxed::<VillagerFoodImpl>(seq),
         DataComponent::MobVisibility => boxed::<MobVisibilityImpl>(seq),
         DataComponent::ProvidesPotteryPattern => boxed::<ProvidesPotteryPatternImpl>(seq),
@@ -1146,163 +1142,6 @@ pub fn deserialize(
         DataComponent::CookingFuel => boxed::<CookingFuelImpl>(seq),
         DataComponent::BrewingFuel => boxed::<BrewingFuelImpl>(seq),
         DataComponent::Waxed => boxed::<WaxedImpl>(seq),
-=======
-        DataComponent::CustomData => Ok(CustomDataImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MaxStackSize => Ok(MaxStackSizeImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MaxDamage => Ok(MaxDamageImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Damage => Ok(DamageImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Unbreakable => Ok(UnbreakableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::UseEffects => Ok(UseEffectsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CustomName => Ok(CustomNameImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MinimumAttackCharge => {
-            Ok(MinimumAttackChargeImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::DamageType => Ok(DamageTypeImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ItemName => Ok(ItemNameImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ItemModel => Ok(ItemModelImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Lore => Ok(LoreImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Rarity => Ok(RarityImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Enchantments => Ok(EnchantmentsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CanPlaceOn => Ok(CanPlaceOnImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CanBreak => Ok(CanBreakImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::AttributeModifiers => Ok(AttributeModifiersImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CustomModelData => Ok(CustomModelDataImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::TooltipDisplay => Ok(TooltipDisplayImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::RepairCost => Ok(RepairCostImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CreativeSlotLock => Ok(CreativeSlotLockImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::EnchantmentGlintOverride => {
-            Ok(EnchantmentGlintOverrideImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::IntangibleProjectile => {
-            Ok(IntangibleProjectileImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::Food => Ok(FoodImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Consumable => Ok(ConsumableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::UseRemainder => Ok(UseRemainderImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::UseCooldown => Ok(UseCooldownImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::DamageResistant => Ok(DamageResistantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Tool => Ok(ToolImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Weapon => Ok(WeaponImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::AttackRange => Ok(AttackRangeImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Enchantable => Ok(EnchantableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Equippable => Ok(EquippableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Repairable => Ok(RepairableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Glider => Ok(GliderImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::TooltipStyle => Ok(TooltipStyleImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::DeathProtection => Ok(DeathProtectionImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BlocksAttacks => Ok(BlocksAttacksImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PiercingWeapon => Ok(PiercingWeaponImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::KineticWeapon => Ok(KineticWeaponImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::AttackAnimation => Ok(SwingAnimationImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::AdditionalTradeCost => {
-            Ok(AdditionalTradeCostImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::StoredEnchantments => Ok(StoredEnchantmentsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Dye => Ok(DyeImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::DyedColor => Ok(DyedColorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MapId => Ok(MapIdImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MapDecorations => Ok(MapDecorationsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MapPostProcessing => Ok(MapPostProcessingImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ChargedProjectiles => Ok(ChargedProjectilesImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BundleContents => Ok(BundleContentsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PotionContents => Ok(PotionContentsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PotionDurationScale => {
-            Ok(PotionDurationScaleImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::SuspiciousStewEffects => {
-            Ok(SuspiciousStewEffectsImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::WritableBookContent => {
-            Ok(WritableBookContentImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::WrittenBookContent => Ok(WrittenBookContentImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Trim => Ok(TrimImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::DebugStickState => Ok(DebugStickStateImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::EntityData => Ok(EntityDataImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BucketEntityData => Ok(BucketEntityDataImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BlockEntityData => Ok(BlockEntityDataImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Instrument => Ok(InstrumentImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ProvidesTrimMaterial => {
-            Ok(ProvidesTrimMaterialImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::OminousBottleAmplifier => {
-            Ok(OminousBottleAmplifierImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::JukeboxPlayable => Ok(JukeboxPlayableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ProvidesBannerPatterns => {
-            Ok(ProvidesBannerPatternsImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::Recipes => Ok(RecipesImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::LodestoneTracker => Ok(LodestoneTrackerImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::FireworkExplosion => Ok(FireworkExplosionImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Fireworks => Ok(FireworksImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Profile => Ok(ProfileImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::NoteBlockSound => Ok(NoteBlockSoundImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BannerPatterns => Ok(BannerPatternsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BaseColor => Ok(BaseColorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PotDecorations => Ok(PotDecorationsImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Container => Ok(ContainerImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BlockState => Ok(BlockStateImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Bees => Ok(BeesImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::SulfurCubeContent => Ok(SulfurCubeContentImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Lock => Ok(LockImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ContainerLoot => Ok(ContainerLootImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BreakSound => Ok(BreakSoundImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::VillagerVariant => Ok(VillagerVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::WolfVariant => Ok(WolfVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::WolfSoundVariant => Ok(WolfSoundVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::WolfCollar => Ok(WolfCollarImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::FoxVariant => Ok(FoxVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::SalmonSize => Ok(SalmonSizeImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ParrotVariant => Ok(ParrotVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::TropicalFishPattern => {
-            Ok(TropicalFishPatternImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::TropicalFishBaseColor => {
-            Ok(TropicalFishBaseColorImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::TropicalFishPatternColor => {
-            Ok(TropicalFishPatternColorImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::MooshroomVariant => Ok(MooshroomVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::RabbitVariant => Ok(RabbitVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PigVariant => Ok(PigVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PigSoundVariant => Ok(PigSoundVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CowVariant => Ok(CowVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CowSoundVariant => Ok(CowSoundVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ChickenVariant => Ok(ChickenVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ChickenSoundVariant => {
-            Ok(ChickenSoundVariantImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::ZombieNautilusVariant => {
-            Ok(ZombieNautilusVariantImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::FrogVariant => Ok(FrogVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::HorseVariant => Ok(HorseVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::PaintingVariant => Ok(PaintingVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::LlamaVariant => Ok(LlamaVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::AxolotlVariant => Ok(AxolotlVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CatVariant => Ok(CatVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CatSoundVariant => Ok(CatSoundVariantImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CatCollar => Ok(CatCollarImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::SheepColor => Ok(SheepColorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ShulkerColor => Ok(ShulkerColorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::InteractAnimation => Ok(InteractAnimationImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BlockTransformer => Ok(BlockTransformerImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::DispenseBehavior => Ok(DispenseBehaviorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::VillagerFood => Ok(VillagerFoodImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::MobVisibility => Ok(MobVisibilityImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::ProvidesPotteryPattern => {
-            Ok(ProvidesPotteryPatternImpl::deserialize(seq)?.to_dyn())
-        }
-        DataComponent::SignTextFront => Ok(SignTextFrontImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::SignTextBack => Ok(SignTextBackImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CushionColor => Ok(CushionColorImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Compostable => Ok(CompostableImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::CookingFuel => Ok(CookingFuelImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::BrewingFuel => Ok(BrewingFuelImpl::deserialize(seq)?.to_dyn()),
-        DataComponent::Waxed => Ok(WaxedImpl::deserialize(seq)?.to_dyn()),
->>>>>>> upstream/master
     }
 }
 /// Decodes one component into a box, in a frame of its own. A nested stack decodes through
@@ -2079,13 +1918,9 @@ impl DataComponentCodec<Self> for AttributeModifiersImpl {
                 }
                 pumpkin_data::data_component_impl::ModifierDisplay::Override(text) => {
                     seq.write_var_int(&VarInt(2))?;
-<<<<<<< HEAD
                     seq.write_slice(&text.encode_for_version(
                         &pumpkin_data::data_component_impl::hash_ops::TEXT_VERSION,
                     ))?;
-=======
-                    seq.write_slice(&text.encode_for_version(&JavaMinecraftVersion::V_26_4))?;
->>>>>>> upstream/master
                 }
             }
         }
@@ -2255,7 +2090,7 @@ impl DataComponentCodec<Self> for IntangibleProjectileImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+        seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
         Ok(Self)
     }
 }
@@ -2896,14 +2731,10 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
         seq.write_var_int(&VarInt(self.generation))?;
         seq.write_var_int(&VarInt::from(self.pages.len() as i32))?;
         for page in &self.pages {
-<<<<<<< HEAD
             seq.write_slice(
                 &page
                     .encode_for_version(&pumpkin_data::data_component_impl::hash_ops::TEXT_VERSION),
             )?;
-=======
-            seq.write_slice(&page.encode_for_version(&JavaMinecraftVersion::V_26_4))?;
->>>>>>> upstream/master
             seq.write_bool(false)?;
         }
         seq.write_bool(self.resolved)
@@ -3423,15 +3254,6 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
         let len = read_count(seq, MAX_LAYERS)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
-<<<<<<< HEAD
-            let _pattern = seq.get_var_int()?.0;
-            let color_id: u8 = read_id(seq)?;
-            let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
-            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer {
-                pattern: String::new(),
-                color,
-            });
-=======
             let holder_id = seq.get_var_int()?.0;
             let pattern = if holder_id == 0 {
                 let asset_id = seq.get_str()?.to_string();
@@ -3460,7 +3282,6 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                 .and_then(pumpkin_data::dye_color::DyeColor::by_id)
                 .ok_or_else(|| ReadingError::Message("Invalid DyeColor id".to_string()))?;
             layers.push(pumpkin_data::data_component_impl::BannerPatternLayer { pattern, color });
->>>>>>> upstream/master
         }
         Ok(Self { layers })
     }

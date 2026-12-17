@@ -5,12 +5,9 @@ use crate::plugin::interact_events;
 use crate::plugin::player::use_item_on_block::UsePhase;
 use crate::plugin::results::{InteractionResult, TriState};
 use pumpkin_data::block_properties::BlockProperties;
-<<<<<<< HEAD
+use pumpkin_inventory::Inventory;
 #[path = "use_item_on_ironpumpkin.rs"]
 mod ironpumpkin;
-=======
-use pumpkin_inventory::Inventory;
->>>>>>> upstream/master
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -49,7 +46,6 @@ impl JavaClient {
             let world = entity.world.load_full();
             let block = world.get_block(&position);
 
-<<<<<<< HEAD
             if let Some(event) =
                 interact_events::right_click_block(player, hand, block, position, face, cursor_pos)
                 && event.cancelled
@@ -57,25 +53,6 @@ impl JavaClient {
                 Self::cancel_right_click_block(player, hand, &world, position, &event);
                 return Ok(());
             }
-=======
-            let event = PlayerInteractEvent::new(
-                player,
-                InteractAction::RightClickBlock,
-                block,
-                Some(position),
-                Some(face),
-                hand,
-            );
-
-            send_cancellable_blocking! {{
-                server;
-                event;
-                'cancelled: {
-                    player.sync_block_state(&world, position);
-                    return Ok(());
-                }
-            }}
->>>>>>> upstream/master
 
             // event may move the player or change it
             if !Arc::ptr_eq(&player.world(), &world) {
@@ -91,19 +68,6 @@ impl JavaClient {
             return Ok(());
         }
 
-<<<<<<< HEAD
-        let inventory = player.inventory();
-        let held_item = inventory.held_item();
-        let off_hand_item = inventory.off_hand_item();
-        let held_item_empty = held_item.is_empty();
-        let off_hand_item_empty = off_hand_item.is_empty();
-
-        let mut item = inventory.get_stack_in_hand(hand);
-        let before = item.clone();
-        let item_id = item.item.id;
-
-=======
->>>>>>> upstream/master
         let entity = &player.get_entity();
         let world = entity.world.load_full();
         let block = world.get_block(&position);
@@ -120,7 +84,18 @@ impl JavaClient {
             (event.use_block, event.use_item)
         });
 
-<<<<<<< HEAD
+        // event may move the player or change the block and hand
+        if !Arc::ptr_eq(&player.world(), &world) {
+            return Ok(());
+        }
+        let block = world.get_block(&position);
+        let inventory = player.inventory();
+        let mut item = inventory.get_stack_in_hand(hand);
+        let before = item.clone();
+        let item_id = item.item.id;
+        let held_item_empty = inventory.held_item().is_empty();
+        let off_hand_item_empty = inventory.off_hand_item().is_empty();
+
         // `ServerPlayerGameMode.useItemOn` of NeoForge: the item use before the block use
         // (`onItemUseFirst`) ends the use with any result but `PASS`. Pumpkin items have none.
         if use_item != TriState::False
@@ -138,37 +113,6 @@ impl JavaClient {
             interact_events::swing_for(player, hand, result);
             return Ok(());
         }
-=======
-        send_cancellable_blocking! {{
-            server;
-            event;
-            'cancelled: {
-                player.sync_block_state(&world, position);
-                return Ok(());
-            }
-        }}
->>>>>>> upstream/master
-
-        // event may move the player or change the block and hand
-        if !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(());
-        }
-
-        let inventory = player.inventory();
-        let mut item = inventory.get_stack_in_hand(hand);
-        // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty() {
-            player.increment_stat(StatisticCategory::Used, item.item.id as i32, 1);
-        }
-        if !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(());
-        }
-        // statistic event may change the block and hand stack
-        let block = world.get_block(&position);
-        item = inventory.get_stack_in_hand(hand);
-        let before = item.clone();
-        let held_item_empty = inventory.held_item().is_empty();
-        let off_hand_item_empty = inventory.off_hand_item().is_empty();
 
         let equipment_slot = if matches!(hand, Hand::Right) {
             EquipmentSlot::MAIN_HAND
@@ -245,18 +189,12 @@ impl JavaClient {
             return Ok(());
         }
 
-<<<<<<< HEAD
-        let item_result = Self::use_on_block_with_place_events(
-            server, player, hand, &before, &mut item, position, face, cursor_pos, block,
-        );
-=======
         // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
         // fresh block: event and block handlers may change it
         let block = world.get_block(&position);
-        let item_result = server
-            .item_registry
-            .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
->>>>>>> upstream/master
+        let item_result = Self::use_on_block_with_place_events(
+            server, player, hand, &before, &mut item, position, face, cursor_pos, block,
+        );
 
         // use_on_block may have moved the player, skip placement and old-world reads
         let still_in_world = Arc::ptr_eq(&player.world(), &world);
@@ -285,22 +223,18 @@ impl JavaClient {
             }
         }
 
-<<<<<<< HEAD
         // `onPlaceItemIntoWorld` awards `Stats.ITEM_USED` when the use consumed the action and no
         // handler cancelled the placement, and `ItemStack.useOn` only for a consumed action.
         if item_result.consumes_action() || should_try_decrement {
             player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
         }
 
-        if item_result.consumes_action() || !item.are_equal(&before) {
-=======
-        // placement events may also have moved the player
+        // placement and statistic events may also have moved the player
         if Arc::ptr_eq(&player.world(), &world)
             && (item_result.consumes_action() || !item.are_equal(&before))
         {
             // fresh block: advancement reads the result
             let block = world.get_block(&position);
->>>>>>> upstream/master
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
         }
 

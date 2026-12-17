@@ -165,11 +165,7 @@ mod tests {
         };
 
         let mut buf = Vec::new();
-<<<<<<< HEAD
-        raw.write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_3.into())
-=======
-        raw.write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+        raw.write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
 
         let mut slice = buf.as_slice();

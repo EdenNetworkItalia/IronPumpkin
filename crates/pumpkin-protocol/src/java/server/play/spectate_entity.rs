@@ -80,11 +80,7 @@ mod tests {
             assert!(payload.is_empty());
 
             let mut encoded = Vec::new();
-<<<<<<< HEAD
-            packet.write_packet_data(&mut encoded, &JavaMinecraftVersion::V_26_3.into())?;
-=======
-            packet.write_packet_data(&mut encoded, &JavaMinecraftVersion::V_26_4)?;
->>>>>>> upstream/master
+            packet.write_packet_data(&mut encoded, &JavaMinecraftVersion::V_26_4.into())?;
             assert_eq!(encoded, bytes);
         }
         Ok(())

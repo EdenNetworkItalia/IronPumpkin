@@ -15,11 +15,7 @@ use crate::block::{self};
 use crate::entity::EntityBase;
 use crate::entity::equipment_break_status;
 use crate::entity::player::statistics::StatisticCategory;
-<<<<<<< HEAD
-use crate::entity::player::{ChatMode, ChatSession, MINE_BLOCK_EXHAUSTION, ParticleStatus, Player};
-=======
-use crate::entity::player::{ChatMode, ChatSession, Player};
->>>>>>> upstream/master
+use crate::entity::player::{ChatMode, ChatSession, ParticleStatus, Player};
 use crate::error::PumpkinError;
 use crate::log_at_level;
 use crate::net::PlayerConfig;

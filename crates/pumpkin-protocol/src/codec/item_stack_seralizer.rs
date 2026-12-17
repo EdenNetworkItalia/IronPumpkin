@@ -170,7 +170,7 @@ pub(crate) fn read_custom_component(
     if let Some(raw) = &entry.raw {
         return (raw.decode)(&mut NetworkReader(read)).map_err(ReadingError::Message);
     }
-    read.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?
+    read.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
         .ok_or_else(|| ReadingError::Message("Missing mod component value".into()))
 }
 
@@ -658,11 +658,7 @@ impl ItemStackSerializer<'_> {
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-<<<<<<< HEAD
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_3.into())
-=======
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+        self.write_with_version(write, &JavaMinecraftVersion::V_26_4.into())
     }
 
     pub fn read_length_prefixed_optional(
@@ -1009,11 +1005,7 @@ impl ItemStackTemplateSerializer<'_> {
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-<<<<<<< HEAD
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_3.into())
-=======
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+        self.write_with_version(write, &JavaMinecraftVersion::V_26_4.into())
     }
 }
 
@@ -1036,11 +1028,7 @@ impl ItemStackOptionalTemplateSerializer<'_> {
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-<<<<<<< HEAD
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_3.into())
-=======
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+        self.write_with_version(write, &JavaMinecraftVersion::V_26_4.into())
     }
 }
 
@@ -1239,7 +1227,7 @@ mod tests {
     fn write_creative_stack(stack: &ItemStack) -> Vec<u8> {
         let mut bytes = Vec::new();
         ItemStackSerializer(Cow::Borrowed(stack))
-            .write_untrusted_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
+            .write_untrusted_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         bytes
     }
@@ -1383,7 +1371,7 @@ mod tests {
 
         let mut written = Vec::new();
         ItemStackSerializer::from(stack)
-            .write_length_prefixed_with_version(&mut written, &JavaMinecraftVersion::V_26_3.into())
+            .write_length_prefixed_with_version(&mut written, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         assert_eq!(
             written,
@@ -2213,11 +2201,7 @@ mod tests {
 
         let mut bytes = Vec::new();
         serializer
-<<<<<<< HEAD
-            .write_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
-=======
-            .write_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4)
->>>>>>> upstream/master
+            .write_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
 
         let stack = ItemStackSerializer::read(&mut bytes.as_slice())

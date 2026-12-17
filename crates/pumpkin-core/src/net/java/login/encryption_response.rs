@@ -195,17 +195,14 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
 
-<<<<<<< HEAD
-        // Vanilla `verifyLoginAndFinishConnectionSetup`: a login that may join kicks the online
-        // session of the profile and finishes only once that session is gone.
+        // Vanilla `verifyLoginAndFinishConnectionSetup`: a login that may join sets up
+        // compression, kicks the online session of the profile and finishes only once that
+        // session is gone.
         if let Some(reason) = can_not_join(profile, &self.address, server).await {
             self.kick(reason).await;
             return Some(PacketHandlerResult::Stop);
         }
-        if let Some(reason) = server.disconnect_all_players_with_profile(profile.id).await {
-            self.kick(reason).await;
-            return Some(PacketHandlerResult::Stop);
-=======
+
         let version = self.version.load();
         let mut options = 0;
         if let Some(compression) = self.requested_compression.take()
@@ -221,7 +218,11 @@ impl PendingConnection {
             } else {
                 self.set_compression(&compression);
             }
->>>>>>> upstream/master
+        }
+
+        if let Some(reason) = server.disconnect_all_players_with_profile(profile.id).await {
+            self.kick(reason).await;
+            return Some(PacketHandlerResult::Stop);
         }
 
         let props = profile.properties.load();

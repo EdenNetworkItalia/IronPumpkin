@@ -112,24 +112,18 @@ impl PlayerSpawnData {
             write.write_i8(self.dimension.id as i8)?;
         }
         write.write_string(self.dimension.minecraft_name)?;
-<<<<<<< HEAD
-        write.write_i64_be(self.hashed_seed)?;
+        if version < &JavaMinecraftVersion::V_26_4 {
+            write.write_i64_be(self.hashed_seed)?;
+        }
         write_game_modes(
             &mut write,
             self.game_mode,
             self.previous_gamemode,
             version.version(),
         )?;
-        write.write_bool(self.debug)?;
-=======
-        if version < &JavaMinecraftVersion::V_26_4 {
-            write.write_i64_be(self.hashed_seed)?;
-        }
-        write_game_modes(&mut write, self.game_mode, self.previous_gamemode, *version)?;
         if version < &JavaMinecraftVersion::V_26_4 {
             write.write_bool(self.debug)?;
         }
->>>>>>> upstream/master
         write.write_bool(self.is_flat)?;
         if version >= &JavaMinecraftVersion::V_1_19 {
             write.write_option(&self.death_dimension_name, |write, (dim, pos)| {

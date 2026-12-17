@@ -46,19 +46,14 @@ use crate::{
         EncryptionError, GameProfile, PacketHandlerResult, PacketRateLimiter, PlayerConfig,
         can_not_join,
     },
-<<<<<<< HEAD
     plugin::server::{
         config_custom_payload::ConfigCustomPayloadEvent,
         packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     },
-    server::Server,
-=======
-    plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     server::{
         Server,
         session_key_exchange::{SessionKeyExchange, StreamKeys},
     },
->>>>>>> upstream/master
 };
 
 use super::{

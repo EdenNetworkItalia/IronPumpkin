@@ -26,49 +26,37 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
-        let result = {
+        let accepted = {
             let mut pending = player
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-<<<<<<< HEAD
-            match *awaiting_teleport {
-                Some((id, position)) if id == confirm_id => {
-                    *awaiting_teleport = None;
-                    drop(awaiting_teleport);
-                    // The lock is free here: an `EnteringSection` handler of this move may teleport.
-                    player.get_entity().set_pos(position);
-                    // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`.
-                    // Without it the view only follows the next client move, which never comes
-                    // while the client stands in chunks it does not have.
-                    if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
-                        chunker::update_position(&player);
-=======
-            match accept_teleport(
+            accept_teleport(
                 &mut pending,
                 confirm.teleport_id,
                 player.teleport_id_count.load(Ordering::Relaxed),
-            ) {
-                Ok(None) => return,
-                Ok(Some(position))
-                    if !confirm.position.x.is_nan()
-                        && !confirm.position.y.is_nan()
-                        && !confirm.position.z.is_nan()
-                        && confirm.yaw.is_finite()
-                        && confirm.pitch.is_finite() =>
-                {
-                    let entity = player.get_entity();
-                    entity.set_pos(position);
-                    // Older clients only acknowledge the id and supply no rotation.
-                    if self.version.load() >= JavaMinecraftVersion::V_26_3 {
-                        entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
->>>>>>> upstream/master
-                    }
-                    player.is_changing_dimension.store(false, Ordering::Relaxed);
-                    true
+            )
+        };
+        // The lock is free here: an `EnteringSection` handler of this move may teleport.
+        let result = match accepted {
+            Ok(None) => return,
+            Ok(Some(position))
+                if !confirm.position.x.is_nan()
+                    && !confirm.position.y.is_nan()
+                    && !confirm.position.z.is_nan()
+                    && confirm.yaw.is_finite()
+                    && confirm.pitch.is_finite() =>
+            {
+                let entity = player.get_entity();
+                entity.set_pos(position);
+                // Older clients only acknowledge the id and supply no rotation.
+                if self.version.load() >= JavaMinecraftVersion::V_26_3 {
+                    entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
                 }
-                _ => false,
+                player.is_changing_dimension.store(false, Ordering::Relaxed);
+                true
             }
+            _ => false,
         };
         if !result {
             self.try_kick(&TextComponent::translate_cross(

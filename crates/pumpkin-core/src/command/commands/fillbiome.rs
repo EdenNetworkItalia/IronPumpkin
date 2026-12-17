@@ -121,13 +121,9 @@ impl CommandExecutor for FillBiomeExecutor {
 
             if let Some((count, Some(chunk))) = result {
                 changed_count += count;
-<<<<<<< HEAD
-                world.broadcast_to_chunk_except(chunk_pos, &[], &CChunkData::new(&world, &chunk));
-=======
                 let biomes = section_biomes(&chunk, &world.level);
-                let packet = CChunkData::new(&chunk, &biomes, world.dimension.has_skylight);
+                let packet = CChunkData::new(&world, &chunk, &biomes, world.dimension.has_skylight);
                 world.broadcast_to_chunk_except(chunk_pos, &[], &packet);
->>>>>>> upstream/master
             }
         }
 

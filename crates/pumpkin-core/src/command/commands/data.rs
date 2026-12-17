@@ -937,11 +937,6 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
     dispatcher.register(data_cmd);
 }
 
-<<<<<<< HEAD
-#[cfg(test)]
-#[path = "data_ironpumpkin_tests.rs"]
-mod ironpumpkin_tests;
-=======
 /// Adds the `<source>` half of a `data modify` mode to `node`: `value <value>`
 /// and the `from`/`string` sources, each ending in a `ModifyExecutor`. The
 /// node is the mode's literal, or — for `insert` — the index argument that
@@ -1050,4 +1045,7 @@ fn add_modify_sources<B: ArgumentBuilder>(
     }
     node
 }
->>>>>>> upstream/master
+
+#[cfg(test)]
+#[path = "data_ironpumpkin_tests.rs"]
+mod ironpumpkin_tests;
