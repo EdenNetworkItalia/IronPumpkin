@@ -84,7 +84,7 @@ async fn structure_starts_at_fetches_unloaded_chunks() {
         temp_dir.path().to_path_buf(),
         0,
         Dimension::OVERWORLD,
-    );
+    ).unwrap();
     level.write_chunks(saved).await;
     assert_eq!(level.loaded_chunk_count(), 0);
     let world_gen = level.world_gen.load_full();
@@ -136,7 +136,7 @@ async fn save_chunks(saved: Vec<(Vector2<i32>, SyncChunk)>) -> (TempDir, Arc<Lev
         temp_dir.path().to_path_buf(),
         0,
         Dimension::OVERWORLD,
-    );
+    ).unwrap();
     level.write_chunks(saved).await;
     (temp_dir, level)
 }
@@ -235,7 +235,8 @@ async fn fetch_finds_chunk_published_before_its_listener() {
 
     let fetched = timeout(Duration::from_secs(5), level.fetch_chunk(pos))
         .await
-        .expect("the fetch never woke up");
+        .expect("the fetch never woke up")
+        .expect("the chunk loads");
     assert!(
         level
             .read_chunk_sync(&pos, |chunk| Arc::ptr_eq(chunk, &fetched))
@@ -277,7 +278,7 @@ async fn a_chunk_loaded_from_disk_steps_its_saved_ticks() {
                         delay: 3,
                         priority: TickPriority::Normal,
                         position: at.up(),
-                        value: &Fluid::FLOWING_WATER,
+                        value: &Fluid::WATER,
                     },
                     1,
                 );
@@ -395,7 +396,7 @@ async fn a_generated_chunk_steps_its_fluid_ticks() {
         temp_dir.path().to_path_buf(),
         0,
         Dimension::OVERWORLD,
-    );
+    ).unwrap();
     level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(TickingGenerator))));
     level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
 
@@ -438,7 +439,7 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
         temp_dir.path().to_path_buf(),
         0,
         Dimension::OVERWORLD,
-    );
+    ).unwrap();
     let pos = Vector2::new(0, 0);
     let (_, chunk) = saved_chunk(pos, None);
     let schedule = |chunk: &SyncChunk| {

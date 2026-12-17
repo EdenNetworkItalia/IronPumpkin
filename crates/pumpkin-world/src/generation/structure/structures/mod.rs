@@ -991,7 +991,7 @@ mod structure_random_tests {
             BlockBox::new(0, 60, 0, 15, 70, 15),
             0,
         );
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             pumpkin_util::world_seed::Seed(42),
             pumpkin_data::dimension::Dimension::OVERWORLD,
         )));
@@ -1026,7 +1026,7 @@ mod structure_random_tests {
             BlockBox::new(0, 60, 0, 15, 70, 15),
             0,
         );
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             pumpkin_util::world_seed::Seed(42),
             pumpkin_data::dimension::Dimension::OVERWORLD,
         )));

@@ -782,7 +782,7 @@ mod saved_before_the_lighting_engine {
         assert_eq!(chunk.status, ChunkStatus::Features);
         assert_same_content(&chunk, &expected, true);
 
-        let world_gen = crate::generation::generator::WorldGenerator::Noise(Box::new(
+        let world_gen = crate::generation::generator::WorldGenerator::Noise(std::sync::Arc::new(
             crate::generation::generator::VanillaGenerator::new(
                 pumpkin_util::world_seed::Seed(42),
                 Dimension::OVERWORLD,

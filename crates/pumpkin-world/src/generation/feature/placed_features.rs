@@ -784,7 +784,7 @@ pub(crate) mod tests {
     }
 
     pub(in crate::generation::feature) fn empty_chunk() -> ProtoChunk {
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(42),
             Dimension::OVERWORLD,
         )));

@@ -591,7 +591,7 @@ mod tests {
                 delay: 3,
                 priority: TickPriority::Normal,
                 position: BlockPos::new(1, 71, 4),
-                value: &Fluid::FLOWING_WATER,
+                value: &Fluid::WATER,
             },
             3,
         );

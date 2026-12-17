@@ -427,7 +427,7 @@ mod tests {
     fn generation_ticks_move_into_the_full_chunk() {
         // Vanilla `LevelChunk(ServerLevel, ProtoChunk, ...)` takes the block and fluid ticks of
         // the proto chunk.
-        let world_gen = crate::generation::generator::WorldGenerator::Noise(Box::new(
+        let world_gen = crate::generation::generator::WorldGenerator::Noise(std::sync::Arc::new(
             crate::generation::generator::VanillaGenerator::new(
                 pumpkin_util::world_seed::Seed(42),
                 Dimension::OVERWORLD,

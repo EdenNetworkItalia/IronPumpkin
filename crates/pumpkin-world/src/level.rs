@@ -1198,6 +1198,8 @@ impl Level {
                     z: pos.y,
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
+                    evicted: AtomicBool::new(false),
+                    activation: std::sync::atomic::AtomicU64::new(0),
                     dirty: AtomicBool::new(false),
                 })
             }
@@ -1711,7 +1713,7 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        ).unwrap();
         // Hold the only ChunkIO thread, so the region open of the first fetch waits.
         let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -1762,7 +1764,7 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        );
+        ).unwrap();
         let chunks: Vec<_> = (0..100).map(|x| Vector2::new(x, 0)).collect();
         for &pos in &chunks {
             level.spawn_entity_generation(pos);
