@@ -3435,17 +3435,20 @@ dependencies = [
  "clap",
  "flate2",
  "hex",
+ "hkdf",
+ "hmac 0.13.0",
  "pumpkin-data",
  "pumpkin-protocol",
  "pumpkin-util",
  "rand 0.10.5",
- "rsa",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
+ "x25519-dalek",
 ]
 
 [[package]]
