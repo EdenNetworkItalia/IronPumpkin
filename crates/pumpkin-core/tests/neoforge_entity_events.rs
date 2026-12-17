@@ -1406,9 +1406,13 @@ fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
     };
     let before = health(&dragon);
 
-    part(true).damage(dragon.as_ref(), 1.0, DamageType::GENERIC);
+    // Vanilla 26.4 `EnderDragon.hurt(level, part, source, damage)` takes health only from a
+    // player or a damage of `#always_hurts_ender_dragons`, such as an explosion.
+    let neck = part(true);
+    neck.damage(neck.as_ref(), 1.0, DamageType::EXPLOSION);
     assert_eq!(health(&dragon), before);
 
-    part(false).damage(dragon.as_ref(), 1.0, DamageType::GENERIC);
+    let neck = part(false);
+    neck.damage(neck.as_ref(), 1.0, DamageType::EXPLOSION);
     assert!(health(&dragon) < before);
 }
