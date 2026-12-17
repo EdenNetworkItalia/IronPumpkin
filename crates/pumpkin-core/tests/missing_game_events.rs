@@ -318,11 +318,12 @@ fn a_container_block_emits_container_close_with_the_viewer() {
 }
 
 /// A shulker that closes emits `container_close` with itself as the cause (`Shulker.setRawPeekAmount`).
+/// The shulker stands at the center of its block, as vanilla 26.4 `Shulker.setPos` snaps it.
 #[test]
 fn a_shulker_that_closes_emits_container_close() {
     let _serial = support::serial();
     let world = support::world();
-    let x = 32_600.0;
+    let x = 32_600.5;
     let shulker = spawn(&world, &EntityType::SHULKER, Vector3::new(x, 100.0, 0.5));
     let id = shulker.get_entity().entity_id;
     let shulker_entity = shulker
@@ -1098,7 +1099,8 @@ fn a_painting_drop_follows_the_entity_drops_rule_and_keeps_the_custom_name() {
 
 /// `ShelfMushroomBlock.bounceOn` plays the bounce sound, and `Entity.restituteMovementAfterCollisions`
 /// calls it only when the entity bounced, before `gameEvent(BOUNCE)`: a fall slower than gravity
-/// is silent, and a bounce plays the sound first.
+/// is silent, and a bounce plays the sound first. Vanilla 26.4 `ShelfMushroomBlock.bounceOn`
+/// plays the sound at the center of the block, the game event is at the entity.
 #[test]
 fn a_shelf_mushroom_plays_its_bounce_sound_only_on_a_bounce_and_before_the_event() {
     let _serial = support::serial();
@@ -1125,7 +1127,7 @@ fn a_shelf_mushroom_plays_its_bounce_sound_only_on_a_bounce_and_before_the_event
     manager.register_with::<PlayLevelSoundEventAtPosition, _>(
         Arc::new(Blocking(
             move |event: &mut PlayLevelSoundEventAtPosition| {
-                if event.position.x == x {
+                if event.position.x == x + 0.5 {
                     record
                         .lock()
                         .unwrap()

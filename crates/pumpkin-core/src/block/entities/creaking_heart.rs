@@ -1002,6 +1002,10 @@ mod tests {
             .level
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
+        // Scheduled ticks run only in a block ticking chunk, as vanilla
+        // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
+        world.set_chunk_forced_for_test(pos.chunk_position(), true);
+        world.update_active_chunks();
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1076,6 +1080,10 @@ mod tests {
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        // Scheduled ticks run only in a block ticking chunk, as vanilla
+        // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
+        world.set_chunk_forced_for_test(chunk, true);
+        world.update_active_chunks();
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;
@@ -1180,6 +1188,20 @@ mod tests {
         }
     }
 
+    /// Sums the experience of the orbs at `position` and removes them.
+    fn take_experience_at(
+        world: &World,
+        position: BlockPos,
+    ) -> Result<u32, Box<dyn std::error::Error>> {
+        let experience = experience_at(world, position)?;
+        for orb in world.get_entities_of_type_at_box(&BoundingBox::from_block(&position), |kind| {
+            kind == &EntityType::EXPERIENCE_ORB
+        }) {
+            world.remove_entity(orb.as_ref());
+        }
+        Ok(experience)
+    }
+
     fn experience_at(world: &World, position: BlockPos) -> Result<u32, Box<dyn std::error::Error>> {
         let orbs = world.get_entities_of_type_at_box(&BoundingBox::from_block(&position), |kind| {
             kind == &EntityType::EXPERIENCE_ORB
@@ -1263,8 +1285,12 @@ mod tests {
         Ok(())
     }
 
+    /// The experience of `BlockBreakEvent` is the drop experience of the block (`NeoForge` 26.4
+    /// `BlockDropsEvent`, from `BlockState.getExpDrop`), which a creaking heart does not have.
+    /// The heart pops its own 20 to 24 in `CreakingHeartBlock.playerWillDestroy`, outside the
+    /// event, so a handler adds experience to it but cannot take the heart's away.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn heart_break_event_can_suppress_experience_without_preserving_the_protector()
+    async fn heart_break_event_sets_the_drop_experience_without_preserving_the_protector()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_util::GameMode;
 
@@ -1318,14 +1344,12 @@ mod tests {
                 .break_block(&position, Some(player.player()), BlockFlags::NOTIFY_ALL)
                 .is_some()
         );
-        assert!((20..=24).contains(&listener.original.load(Relaxed)));
+        assert_eq!(listener.original.load(Relaxed), 0);
         assert!(protector.is_tearing_down());
+        let heart_experience = take_experience_at(&world, position)?;
         assert!(
-            world
-                .get_entities_of_type_at_box(&BoundingBox::from_block(&position), |entity_type| {
-                    entity_type == &EntityType::EXPERIENCE_ORB
-                })
-                .is_empty()
+            (20..=24).contains(&heart_experience),
+            "awarded {heart_experience} XP"
         );
         world.set_block_state(&position, state, BlockFlags::NOTIFY_ALL);
         listener.award.store(37, Relaxed);
@@ -1334,7 +1358,8 @@ mod tests {
                 .break_block(&position, Some(player.player()), BlockFlags::NOTIFY_ALL)
                 .is_some()
         );
-        assert_eq!(experience_at(&world, position)?, 37);
+        let total = take_experience_at(&world, position)?;
+        assert!((57..=61).contains(&total), "awarded {total} XP");
 
         // A listener can install another heart with the exact same state.
         world.set_block_state(&position, state, BlockFlags::NOTIFY_ALL);
