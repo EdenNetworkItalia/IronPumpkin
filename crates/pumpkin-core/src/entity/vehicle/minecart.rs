@@ -501,7 +501,7 @@ impl EntityBase for AbstractMinecart {
 
     fn on_remove(&self, reason: crate::entity::RemovalReason) {
         if let Some(container) = self.container() {
-            container.drop_on_removal(&self.vehicle.entity, reason);
+            container.drop_on_removal(&self.vehicle.entity, reason, Some(self));
         }
     }
 

@@ -423,7 +423,7 @@ impl BoatEntity {
 impl EntityBase for BoatEntity {
     fn on_remove(&self, reason: crate::entity::RemovalReason) {
         if let Some(container) = &self.inventory {
-            container.drop_on_removal(&self.vehicle.entity, reason);
+            container.drop_on_removal(&self.vehicle.entity, reason, None);
         }
     }
 

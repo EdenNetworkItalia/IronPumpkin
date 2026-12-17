@@ -60,10 +60,14 @@ impl MinecartInventory {
         !self.drops_claimed.swap(true, Ordering::AcqRel)
     }
 
+    /// Drops the contents when the vehicle is destroyed. `killer_entity` is the loot table's
+    /// `ATTACKING_ENTITY`: `NeoForge` `ContainerEntity.unpackChestVehicleLootTable` sets it to the
+    /// minecart, and to nothing for a boat.
     pub fn drop_on_removal(
         self: &Arc<Self>,
         entity: &crate::entity::Entity,
         reason: crate::entity::RemovalReason,
+        killer_entity: Option<&dyn crate::entity::EntityBase>,
     ) {
         let world = entity.world.load();
         if !reason.should_destroy()
@@ -75,6 +79,7 @@ impl MinecartInventory {
         self.unpack_loot(&crate::world::loot::LootContextParameters {
             world: Some(&world),
             position: Some(entity.pos.load()),
+            killer_entity,
             ..Default::default()
         });
         let inventory: Arc<dyn pumpkin_inventory::Inventory> = self.clone();
