@@ -9,6 +9,7 @@ use bytes::{BufMut, Bytes};
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::bedrock::client::CSetActorMotion;
 use pumpkin_protocol::bedrock::client::level_event::CVibrationSignal;
 use pumpkin_protocol::bedrock::client::move_actor_delta::{
@@ -537,9 +538,10 @@ impl TrackedEntity {
             return;
         }
         let power = CProjectilePower::new(VarInt(self.entity_id), power, 0.0, 0.0);
+        // Neither packet holds a content id: one encoding serves every client mode.
         let (Ok(motion), Ok(power)) = (
-            JavaClient::serialize_packet_for_version(motion, CURRENT_MC_VERSION),
-            JavaClient::serialize_packet_for_version(&power, CURRENT_MC_VERSION),
+            JavaClient::serialize_packet_for_version(motion, CURRENT_MC_VERSION.into()),
+            JavaClient::serialize_packet_for_version(&power, CURRENT_MC_VERSION.into()),
         ) else {
             return;
         };
@@ -777,13 +779,7 @@ impl TrackedEntity {
                 {
                     return;
                 }
-<<<<<<< HEAD
-                if self.mark_seen_by(player) {
-                    self.add_pairing(player);
-                }
-=======
                 self.add_pairing(player);
->>>>>>> upstream/master
                 return;
             }
         }
@@ -1052,13 +1048,8 @@ impl TrackedEntity {
             }
         }
 
-<<<<<<< HEAD
-        if let ClientPlatform::Java(client) = player.client.as_ref() {
+        if let Some(client) = player.client.java() {
             let version = client.encoding_key();
-=======
-        if player.client.java().is_some() {
-            let version = CURRENT_MC_VERSION;
->>>>>>> upstream/master
             if let Some(non_default) = self
                 .entity
                 .get_entity()
@@ -1074,107 +1065,36 @@ impl TrackedEntity {
         }
 
         if let Some(living) = self.entity.get_living_entity() {
-<<<<<<< HEAD
-            // Vanilla `sendPairingData` always sends the equipment: wait for the lock of a tick
-            // instead of skipping the packet, and send with no lock held.
-            let equipment_guard = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            {
-                let mut equipment_list = Vec::new();
-                for (slot, item_stack) in &equipment_guard.equipment {
-                    if !item_stack.is_empty() {
-                        equipment_list.push((slot.discriminant(), item_stack.clone()));
-                    }
-                }
-                if !equipment_list.is_empty() {
-                    match player.client.as_ref() {
-                        ClientPlatform::Java(client) => {
-                            let equipment: Vec<(i8, ItemStackSerializer)> = equipment_list
-                                .iter()
-                                .map(|(slot, stack)| {
-                                    (*slot, ItemStackSerializer::from(stack.clone()))
-                                })
-                                .collect();
-                            let packet = CSetEquipment::new(self.entity_id.into(), equipment);
-                            if let Ok(data) = client.serialize_packet(&packet) {
-                                client.try_enqueue_packet(data);
-                            }
-                        }
-                        ClientPlatform::Bedrock(client) => {
-                            use pumpkin_data::data_component_impl::EquipmentSlot;
-                            use pumpkin_protocol::bedrock::{
-                                client::{
-                                    mob_armor_equipment::CMobArmorEquipment,
-                                    mob_equipment::CMobEquipment,
-                                },
-                                network_item::NetworkItemStackDescriptor,
-                            };
-
-                            if let Some(main_hand) =
-                                equipment_guard.equipment.get(&EquipmentSlot::MAIN_HAND)
-                                && !main_hand.is_empty()
-                            {
-                                let pkt = CMobEquipment {
-                                    target_runtime_id: (self.entity_id as u64).into(),
-                                    item: main_hand.into(),
-                                    slot: 0,
-                                    selected_slot: 0,
-                                    container_id: 0,
-                                };
-                                if let Ok(data) = client.serialize_packet(&pkt) {
-                                    client.try_enqueue_packet(data);
-                                }
-                            }
-                            if let Some(off_hand) =
-                                equipment_guard.equipment.get(&EquipmentSlot::OFF_HAND)
-                                && !off_hand.is_empty()
-                            {
-                                let pkt = CMobEquipment {
-                                    target_runtime_id: (self.entity_id as u64).into(),
-                                    item: off_hand.into(),
-                                    slot: 0,
-                                    selected_slot: 0,
-                                    container_id: 119,
-                                };
-                                if let Ok(data) = client.serialize_packet(&pkt) {
-                                    client.try_enqueue_packet(data);
-                                }
-                            }
-                            let get_desc = |slot: &EquipmentSlot| {
-                                equipment_guard.equipment.get(slot).map_or_else(
-                                    NetworkItemStackDescriptor::default,
-                                    NetworkItemStackDescriptor::from,
-=======
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {
+                    // Vanilla `sendPairingData` always sends the equipment: wait for the lock of a
+                    // tick instead of skipping the packet. No other lock is held while waiting:
+                    // the viewer guard below would block writers of `seen_by`.
+                    let gear = living
+                        .entity_equipment
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
                     // Acquire the viewer before equipment or effects on both platforms.
                     let Some(_viewer) = lock_if_current() else {
                         return;
                     };
-                    if let Ok(gear) = living.entity_equipment.try_lock() {
-                        let equipment: Vec<_> = gear
-                            .equipment
-                            .iter()
-                            .filter(|(_, stack)| !stack.is_empty())
-                            .map(|(slot, stack)| {
-                                (
-                                    slot.discriminant(),
-                                    ItemStackSerializer::from(stack.clone()),
->>>>>>> upstream/master
-                                )
-                            })
-                            .collect();
-                        if !equipment.is_empty()
-                            && let Ok(data) = client.serialize_packet(&CSetEquipment::new(
-                                self.entity_id.into(),
-                                equipment,
-                            ))
-                        {
-                            self.enqueue_java_pairing(client, viewer, data, None);
-                        }
+                    let equipment: Vec<_> = gear
+                        .equipment
+                        .iter()
+                        .filter(|(_, stack)| !stack.is_empty())
+                        .map(|(slot, stack)| {
+                            (
+                                slot.discriminant(),
+                                ItemStackSerializer::from(stack.clone()),
+                            )
+                        })
+                        .collect();
+                    if !equipment.is_empty()
+                        && let Ok(data) = client
+                            .serialize_packet(&CSetEquipment::new(self.entity_id.into(), equipment))
+                    {
+                        self.enqueue_java_pairing(client, viewer, data, None);
                     }
                     if let Ok(effects) = living.active_effects.try_lock() {
                         for effect in effects.values() {
@@ -1207,6 +1127,9 @@ impl TrackedEntity {
             .and_then(|v| v.as_ref()?.upgrade());
         if let Some(vehicle) = vehicle {
             self.send_pairing_passengers(viewer, vehicle.get_entity());
+        }
+        if lock_if_current().is_none() {
+            return;
         }
         crate::plugin::attachments::sync_entity(self.entity.get_entity(), player);
         crate::plugin::player_events::start_tracking(player, &self.entity);
@@ -1425,11 +1348,12 @@ impl TrackedEntity {
     ) {
         use pumpkin_data::data_component_impl::EquipmentSlot;
         use pumpkin_data::item_stack::ItemStack;
-        let Ok(guard) = living.entity_equipment.try_lock() else {
-            return;
-        };
-        let gear = guard.clone();
-        drop(guard);
+        // Vanilla `sendPairingData` always sends the equipment: wait for the lock of a tick.
+        let gear = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let send = |data, update, slots: &[EquipmentSlot]| {
             self.enqueue_bedrock_update(
                 viewer,
@@ -1728,51 +1652,41 @@ impl TrackedEntity {
             self.bedrock_watchers.store(0, Relaxed);
             std::mem::take(&mut *viewers)
         };
+        let stopped: Vec<_> = viewers
+            .values()
+            .map(|viewer| viewer.player.clone())
+            .collect();
         let java_data = OnceCell::new();
         viewers.retain(|_, viewer| self.begin_removal(&viewer.player, &java_data));
         drop(transition);
+        // Before the Bedrock removals: their observers can pair the players again.
+        crate::plugin::player_events::stop_tracking_all(&stopped, &self.entity);
         for viewer in viewers.values() {
             self.finish_bedrock_removal(&viewer.player, world);
         }
-        crate::plugin::player_events::stop_tracking_all(seen_by.values(), &self.entity);
     }
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-<<<<<<< HEAD
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
-        {
-            return;
-        }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
-        if removed {
-            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                self.bedrock_watchers.fetch_sub(1, Relaxed);
-            }
-            self.remove_pairing(player);
-            crate::plugin::player_events::stop_tracking(player, &self.entity);
-=======
         let transition = self.lock_pairing_transitions();
-        if self.remove_viewer(player, false) && self.begin_removal(player, &OnceCell::new()) {
-            drop(transition);
+        let removed = self.remove_viewer(player, false);
+        let bedrock = removed && self.begin_removal(player, &OnceCell::new());
+        drop(transition);
+        if removed {
+            // Before the Bedrock removal: its observers can pair the player again.
+            crate::plugin::player_events::stop_tracking(player, &self.entity);
+        }
+        if bedrock {
             self.finish_bedrock_removal(player, &self.entity.get_entity().world.load());
->>>>>>> upstream/master
         }
     }
 
     /// Only a client-side reset invalidates queued spawns. An ordered removal must
     /// preserve the spawn for any intervening entity events.
     pub fn forget_player(&self, player: &Player) {
-        self.remove_viewer(player, true);
+        if self.remove_viewer(player, true) {
+            crate::plugin::player_events::stop_tracking(player, &self.entity);
+        }
     }
 
     fn remove_viewer(&self, player: &Player, forget: bool) -> bool {
@@ -1793,19 +1707,6 @@ impl TrackedEntity {
         } else {
             false
         }
-<<<<<<< HEAD
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
-        if removed {
-            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                self.bedrock_watchers.fetch_sub(1, Relaxed);
-            }
-            crate::plugin::player_events::stop_tracking(player, &self.entity);
-=======
     }
 
     fn insert_viewer(&self, player: &Arc<Player>) -> Option<Arc<TrackingViewer>> {
@@ -1815,7 +1716,6 @@ impl TrackedEntity {
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
         if self.retired.load(Relaxed) || self.entity.get_entity().is_removed() {
             return None;
->>>>>>> upstream/master
         }
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
             return None;
@@ -2151,74 +2051,15 @@ impl EntityTracker {
         self.entity_map.insert(entity_id, tracked.clone());
 
         let players = world.players.load();
-        self.pair_while_tracked(&tracked, players.as_ref(), |tracked| {
-            tracked.update_players(players.as_ref(), world);
-        });
-    }
-
-    /// The tracked entities that `keep` accepts, copied out of the map. Pairing sends the spawn
-    /// data of a mod entity, which runs mod code: no `entity_map` guard may be held then.
-    fn collect_tracked(&self, keep: impl Fn(&TrackedEntity) -> bool) -> Vec<Arc<TrackedEntity>> {
-        self.entity_map
-            .iter()
-            .filter(|entry| keep(entry.value()))
-            .map(|entry| entry.value().clone())
-            .collect()
-    }
-
-    /// Runs `pair` for `tracked` without an `entity_map` guard, then checks that the map still
-    /// holds this same entity (`Arc::ptr_eq`: a respawn reuses the id). An entity that left the
-    /// map meanwhile gets no ghost on the client of `players`: `remove_entity` can run before,
-    /// during or after the pairing, and only a removal sent after the spawn is safe. When a
-    /// respawn replaced the entity, the players pair again with the new one.
-    fn pair_while_tracked(
-        &self,
-        tracked: &Arc<TrackedEntity>,
-        players: &[Arc<Player>],
-        pair: impl Fn(&TrackedEntity),
-    ) {
-        let mut current = tracked.clone();
-        loop {
-            pair(&current);
-            let held = self
-                .entity_map
-                .get(&current.entity_id)
-                .map(|entry| entry.value().clone());
-            if held
-                .as_ref()
-                .is_some_and(|held| Arc::ptr_eq(held, &current))
-            {
-                return;
-            }
-            for player in players {
-                if player.get_entity().entity_id != current.entity_id {
-                    current.unpair_player(player);
-                }
-            }
-            let Some(held) = held else {
-                return;
-            };
-            for player in players {
-                held.forget_player(player);
-            }
-            current = held;
-        }
+        tracked.update_players(players.as_ref(), world);
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         let entity_id = player_arc.get_entity().entity_id;
-<<<<<<< HEAD
-        let players = std::slice::from_ref(player_arc);
-        for tracked in self.collect_tracked(|tracked| tracked.entity_id != entity_id) {
-            self.pair_while_tracked(&tracked, players, |tracked| {
-                tracked.update_player(player_arc, world);
-            });
-=======
         for tracked in self.tracking_snapshot(|tracked| tracked.entity_id != entity_id) {
             tracked.update_player(player_arc, world);
->>>>>>> upstream/master
         }
     }
 
@@ -2234,18 +2075,9 @@ impl EntityTracker {
     pub fn repair_respawned_player(&self, player: &Arc<Player>, world: &World) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         let entity_id = player.get_entity().entity_id;
-<<<<<<< HEAD
-        let players = std::slice::from_ref(player);
-        for tracked in self.collect_tracked(|tracked| tracked.entity_id != entity_id) {
-            self.pair_while_tracked(&tracked, players, |tracked| {
-                tracked.forget_player(player);
-                tracked.update_player(player, world);
-            });
-=======
         for tracked in self.tracking_snapshot(|tracked| tracked.entity_id != entity_id) {
             tracked.forget_player(player);
             tracked.update_player(player, world);
->>>>>>> upstream/master
         }
     }
 
@@ -2262,23 +2094,11 @@ impl EntityTracker {
         let _deferral = crate::plugin::player_events::Deferral::start();
         let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-<<<<<<< HEAD
-        let in_chunks = self.collect_tracked(|tracked| {
-            tracked.entity_id != entity_id
-                && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
-        });
-        let players = std::slice::from_ref(player);
-        for tracked in in_chunks {
-            self.pair_while_tracked(&tracked, players, |tracked| {
-                tracked.update_player(player, world);
-            });
-=======
         for tracked in self.tracking_snapshot(|tracked| {
             tracked.entity_id != entity_id
                 && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
         }) {
             tracked.update_player(player, world);
->>>>>>> upstream/master
         }
     }
 
@@ -2306,17 +2126,12 @@ impl EntityTracker {
     }
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
-<<<<<<< HEAD
         let _deferral = crate::plugin::player_events::Deferral::start();
-=======
->>>>>>> upstream/master
         if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
             tracked.last_section_pos.store(new_pos);
             let players = world.players.load();
-            self.pair_while_tracked(&tracked, players.as_ref(), |tracked| {
-                tracked.update_players(players.as_ref(), world);
-            });
+            tracked.update_players(players.as_ref(), world);
         }
     }
 

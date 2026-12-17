@@ -1,11 +1,5 @@
-<<<<<<< HEAD
-use std::sync::Arc;
-
-use pumpkin_data::{BlockStateId, game_event::GameEvent};
-=======
-use pumpkin_data::{BlockState, game_event::GameEvent};
+use pumpkin_data::{BlockState, BlockStateId, game_event::GameEvent};
 use pumpkin_util::math::vector2::Vector2;
->>>>>>> upstream/master
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
     position::{BlockPos, chunk_section_from_pos},
@@ -25,13 +19,14 @@ use crate::entity::EntityBase;
 pub struct GameEventContext<'a> {
     /// The entity that causes the event (`sourceEntity`).
     pub source_entity: Option<&'a dyn EntityBase>,
-<<<<<<< HEAD
     /// The block state that the event affects (`affectedState`). A vibration listener ignores a
     /// state in the `dampens_vibrations` tag.
     pub affected_state: Option<BlockStateId>,
-    /// The owner of `source_entity`, when the caller holds it. The cause of the event is then this
-    /// entity, also after the world has removed it.
-    owner: Option<&'a Arc<dyn EntityBase>>,
+    /// The source entity as the world holds it, when the caller holds it or the world listed it
+    /// at the build of the context. The cause of the event is then this entity, also after the
+    /// world has removed it: a synchronous game event callback can remove the source before the
+    /// listeners run.
+    pub(crate) captured_source: Option<Arc<dyn EntityBase>>,
     /// The facts of the source entity that a listener reads, when the caller captured them. A
     /// queued fire captures them, because it cannot keep the borrowed source entity.
     facts: Option<SourceFacts>,
@@ -51,9 +46,44 @@ impl<'a> GameEventContext<'a> {
     pub const NONE: Self = Self {
         source_entity: None,
         affected_state: None,
-        owner: None,
+        captured_source: None,
         facts: None,
     };
+
+    /// `Context.of(entity, state)`. The context captures `source_entity` when the world lists it.
+    #[must_use]
+    pub fn new(
+        source_entity: Option<&'a dyn EntityBase>,
+        affected_state: Option<&'a BlockState>,
+    ) -> Self {
+        let captured_source = source_entity.and_then(|source| {
+            let entity = source.get_entity();
+            entity
+                .world
+                .load()
+                .get_entity_by_uuid(entity.entity_uuid)
+                .filter(|found| std::ptr::eq(found.get_entity(), entity))
+        });
+        Self {
+            source_entity,
+            affected_state: affected_state.map(|state| state.id),
+            captured_source,
+            facts: None,
+        }
+    }
+
+    /// `Context.of(entity, state)` for an entity that the caller holds, see [`Self::of_owner`].
+    pub(crate) fn from_source(
+        source: Option<&'a Arc<dyn EntityBase>>,
+        affected_state: Option<&'a BlockState>,
+    ) -> Self {
+        Self {
+            source_entity: source.map(AsRef::as_ref),
+            affected_state: affected_state.map(|state| state.id),
+            captured_source: source.cloned(),
+            facts: None,
+        }
+    }
 
     /// `Context.of(entity)`.
     #[must_use]
@@ -61,7 +91,7 @@ impl<'a> GameEventContext<'a> {
         Self {
             source_entity: entity,
             affected_state: None,
-            owner: None,
+            captured_source: None,
             facts: None,
         }
     }
@@ -72,7 +102,7 @@ impl<'a> GameEventContext<'a> {
         Self {
             source_entity: None,
             affected_state: Some(state),
-            owner: None,
+            captured_source: None,
             facts: None,
         }
     }
@@ -83,7 +113,7 @@ impl<'a> GameEventContext<'a> {
         Self {
             source_entity: entity,
             affected_state: Some(state),
-            owner: None,
+            captured_source: None,
             facts: None,
         }
     }
@@ -95,12 +125,7 @@ impl<'a> GameEventContext<'a> {
     /// removal, and `Entity::kill_and_emit_die` does so with this constructor.
     #[must_use]
     pub fn of_owner(owner: &'a Arc<dyn EntityBase>) -> Self {
-        Self {
-            source_entity: Some(owner.as_ref()),
-            affected_state: None,
-            owner: Some(owner),
-            facts: None,
-        }
+        Self::from_source(Some(owner), None)
     }
 
     /// `Context.of(entity, state)` for an entity that the caller owns, see [`Self::of_owner`].
@@ -114,7 +139,7 @@ impl<'a> GameEventContext<'a> {
 
     /// The same context with `state` as the affected state, `None` for no state.
     #[must_use]
-    pub const fn with_state(mut self, state: Option<BlockStateId>) -> Self {
+    pub fn with_state(mut self, state: Option<BlockStateId>) -> Self {
         self.affected_state = state;
         self
     }
@@ -133,54 +158,16 @@ impl<'a> GameEventContext<'a> {
 
     /// The same context with captured source facts.
     #[must_use]
-    pub const fn with_facts(mut self, facts: Option<SourceFacts>) -> Self {
+    pub fn with_facts(mut self, facts: Option<SourceFacts>) -> Self {
         self.facts = facts;
         self
     }
 
-    /// The owner of the source entity, when the caller gave one.
+    /// The source entity as the world holds it, when the context captured it.
     #[must_use]
-    pub const fn owner(&self) -> Option<&'a Arc<dyn EntityBase>> {
-        self.owner
+    pub const fn owner(&self) -> Option<&Arc<dyn EntityBase>> {
+        self.captured_source.as_ref()
     }
-=======
-    pub affected_state: Option<&'a BlockState>,
-    pub(crate) captured_source: Option<Arc<dyn EntityBase>>,
-}
-
-impl<'a> GameEventContext<'a> {
-    #[must_use]
-    pub fn new(
-        source_entity: Option<&'a dyn EntityBase>,
-        affected_state: Option<&'a BlockState>,
-    ) -> Self {
-        // A synchronous game-event callback can remove the source before listeners run.
-        let captured_source = source_entity.and_then(|source| {
-            let entity = source.get_entity();
-            entity
-                .world
-                .load()
-                .get_entity_by_uuid(entity.entity_uuid)
-                .filter(|found| std::ptr::eq(found.get_entity(), entity))
-        });
-        Self {
-            source_entity,
-            affected_state,
-            captured_source,
-        }
-    }
-
-    pub(crate) fn from_source(
-        source: Option<&'a Arc<dyn EntityBase>>,
-        affected_state: Option<&'a BlockState>,
-    ) -> Self {
-        Self {
-            source_entity: source.map(AsRef::as_ref),
-            affected_state,
-            captured_source: source.cloned(),
-        }
-    }
->>>>>>> upstream/master
 }
 
 pub trait GameEventListener {

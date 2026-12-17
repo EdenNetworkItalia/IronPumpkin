@@ -385,39 +385,12 @@ impl DragonFight {
             fight = Self::check_arena(fight_mutex, fight, world);
         }
 
-<<<<<<< HEAD
-        // 2. One-time state scan on the first populated tick
-        if fight.needs_state_scanning {
-            fight.scan_state(world);
-            fight.needs_state_scanning = false;
-        }
-
-        // 3. Respawn sequence
-        if let Some(stage) = fight.respawn_stage {
-            let summoned_with = fight.tick_respawn_stage(world, stage);
-            fight.respawn_time += 1;
-            drop(fight);
-            // The explosions and removals run outside the lock: a crystal that an explosion
-            // damages locks the fight again, and a removal fires `EntityLeaveLevelEvent`.
-            for crystal in summoned_with {
-                let pos = crystal.get_entity().pos.load();
-                world.explode_from(
-                    crystal.as_ref(),
-                    pos,
-                    6.0,
-                    crate::world::ExplosionInteraction::None,
-                );
-                crystal.get_entity().remove();
-            }
-            return;
-=======
         if fight.is_respawning() {
             drop(fight);
             Self::tick_respawn(fight_mutex, world);
             fight = fight_mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
->>>>>>> upstream/master
         }
 
         // 4. Normal fight ticking
@@ -983,19 +956,6 @@ impl DragonFight {
         }
     }
 
-<<<<<<< HEAD
-    #[expect(clippy::too_many_lines)]
-    /// Ticks the respawn sequence. Returns the crystals that summoned the dragon, which the
-    /// caller explodes and removes after it released the lock of the fight.
-    fn tick_respawn_stage(
-        &mut self,
-        world: &Arc<World>,
-        stage: DragonRespawnStage,
-    ) -> Vec<Arc<dyn EntityBase>> {
-        let time = self.respawn_time;
-        let origin_y = self.origin.0.y + DRAGON_SPAWN_Y;
-        let origin_target = BlockPos::new(self.origin.0.x, origin_y, self.origin.0.z);
-=======
     fn finish_respawn(fight_mutex: &Mutex<Self>, world: &Arc<World>, crystals: &[Uuid]) -> bool {
         let lock = || {
             fight_mutex
@@ -1041,7 +1001,6 @@ impl DragonFight {
         }
         true
     }
->>>>>>> upstream/master
 
     fn tick_respawn(mutex: &Mutex<Self>, world: &Arc<World>) {
         let mut fight = mutex
@@ -1105,18 +1064,6 @@ impl DragonFight {
         let reopened = active && fight.portal_was_closed;
         fight.portal_was_closed = !active;
         let entities = world.entities.load();
-<<<<<<< HEAD
-        let mut live_crystals = Vec::new();
-        let mut live_entities = Vec::new();
-        for uuid in &self.respawn_crystals {
-            if let Some(e) = entities
-                .iter()
-                .find(|e| e.get_entity().entity_uuid == *uuid)
-                && let Some(crystal) = e.cast_any().downcast_ref::<EndCrystalEntity>()
-            {
-                live_crystals.push(crystal);
-                live_entities.push(e.clone());
-=======
         let mut arena_dragons = entities.iter().filter(|entity| {
             let base = entity.get_entity();
             base.entity_type == &EntityType::ENDER_DRAGON
@@ -1195,7 +1142,6 @@ impl DragonFight {
                     Self::recover_closed_podium(mutex, world);
                 }
                 _ => {}
->>>>>>> upstream/master
             }
         }
     }
@@ -1269,13 +1215,8 @@ impl DragonFight {
             .collect();
 
         if live_crystals.is_empty() {
-<<<<<<< HEAD
-            self.abort_respawn_sequence(world);
-            return Vec::new();
-=======
             Self::abort_respawn_sequence(lock(), world);
             return;
->>>>>>> upstream/master
         }
 
         match stage {
@@ -1340,12 +1281,6 @@ impl DragonFight {
                     Self::clear_spike_beams(world, &spikes);
                     for crystal in &live_crystals {
                         crystal.set_beam_target(None);
-<<<<<<< HEAD
-                    }
-                    return live_entities;
-                } else if time >= 80 {
-                    world.sync_world_event(WorldEvent::AnimationDragonSummonRoar, origin_target, 0);
-=======
                         world.explode_from(
                             *crystal,
                             crystal.get_entity().pos.load(),
@@ -1354,7 +1289,6 @@ impl DragonFight {
                         );
                         crystal.get_entity().remove();
                     }
->>>>>>> upstream/master
                 } else if time == 0 {
                     for crystal in &live_crystals {
                         crystal.set_beam_target(Some(origin_target));
@@ -1365,7 +1299,6 @@ impl DragonFight {
             }
             DragonRespawnStage::End => {}
         }
-        Vec::new()
     }
 
     fn new_spike_crystal(world: &Arc<World>, spike: &EndSpike) -> Arc<EndCrystalEntity> {

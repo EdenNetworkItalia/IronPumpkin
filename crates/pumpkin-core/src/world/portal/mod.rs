@@ -142,23 +142,6 @@ impl PortalType {
                         if let Some(player) = player
                             && let Some(server) = current_level.server.upgrade()
                         {
-<<<<<<< HEAD
-                            // `PlayerList.respawn(player, true)` after the credits: the
-                            // `PlayerEvent.Clone` of the End exit.
-                            crate::plugin::player_events::cloned(
-                                &player,
-                                false,
-                                crate::plugin::player_events::clone_snapshot(&player),
-                            );
-                            match player.client.as_ref() {
-                                crate::net::ClientPlatform::Java(client) => {
-                                    if let Ok(data) = client.serialize_packet(&pumpkin_protocol::java::client::play::CGameEvent::new(
-                                        pumpkin_protocol::java::client::play::GameEvent::WinGame,
-                                        1.0,
-                                    )) {
-                                        client.try_enqueue_packet(data);
-                                    }
-=======
                             let respawn_dimension = player
                                 .respawn_point
                                 .lock()
@@ -180,7 +163,6 @@ impl PortalType {
                                         relative_rotation: false,
                                         missing_respawn_block: false,
                                     });
->>>>>>> upstream/master
                                 }
                                 missing_respawn_block = true;
                             }
