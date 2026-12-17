@@ -254,10 +254,8 @@ impl WolfEntity {
         };
         stack.decrement_unless_creative(player.gamemode.load(), 1);
         armor.repair_item((max_damage as f32 * ARMOR_REPAIR_UNIT) as i32);
-        let repaired = armor.clone();
         drop(equipment);
         self.play_entity_sound(Sound::ItemWolfArmorRepair, 1.0, 1.0);
-        living.send_equipment_changes(&[(EquipmentSlot::BODY, repaired)]);
         true
     }
 
@@ -487,15 +485,16 @@ impl Mob for WolfEntity {
         damage_type: DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-        damage: f32,
+        container: &mut crate::plugin::api::events::living::DamageContainer,
     ) {
         let living = &self.mob_entity.living_entity;
         let mut armor = self.body_armor();
         if !Self::can_armor_absorb(&armor, damage_type) {
             self.mob_entity.reset_love_ticks();
-            living.actually_hurt(caller, damage_type, source, cause, damage);
+            living.actually_hurt(caller, damage_type, source, cause, container);
             return;
         }
+        let damage = container.new_damage();
         let entity = self.get_entity();
         let world = entity.world.load();
         let before = Crackiness::WOLF_ARMOR.by_damage(&armor);
