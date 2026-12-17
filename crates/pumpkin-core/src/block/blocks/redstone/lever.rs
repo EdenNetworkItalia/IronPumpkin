@@ -48,7 +48,7 @@ impl BlockBehaviour for LeverBlock {
 
     fn explode(&self, args: ExplodeArgs<'_>) {
         if args.explosion.can_trigger_blocks(args.world) {
-            Self::pull(args.world, args.position);
+            Self::pull(args.world, args.position, None);
         }
     }
 

@@ -1533,7 +1533,7 @@ impl TrackedEntity {
         } else {
             JavaClient::serialize_packet_for_version(
                 &CRemoveEntities::new(&ids),
-                CURRENT_MC_VERSION,
+                CURRENT_MC_VERSION.into(),
             )
             .ok()
         }
@@ -2245,7 +2245,7 @@ mod tests {
         let movement = |id| {
             JavaClient::serialize_packet_for_version(
                 &CUpdateEntityPos::new(VarInt(id), Vector3::new(1, 0, 0), false),
-                CURRENT_MC_VERSION,
+                CURRENT_MC_VERSION.into(),
             )
         };
         let other = movement(301)?;

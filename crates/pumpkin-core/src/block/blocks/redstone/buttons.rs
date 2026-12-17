@@ -63,7 +63,7 @@ impl BlockBehaviour for ButtonBlock {
 
     fn explode(&self, args: ExplodeArgs<'_>) {
         if args.explosion.can_trigger_blocks(args.world) {
-            Self::press(args.world, args.position);
+            Self::press(args.world, args.position, None);
         }
     }
 

@@ -167,7 +167,7 @@ fn perform_ram_impact(
         let speed_factor =
             (mob_living.get_speed() * RAM_SPEED_FORCE_FACTOR).clamp(0.2, 3.0) + speed_boost_power;
 
-        let (blocked_damage, _) = target_living.apply_item_blocking(
+        let blocked_damage = target_living.apply_item_blocking(
             target,
             world,
             &DamageType::MOB_ATTACK,

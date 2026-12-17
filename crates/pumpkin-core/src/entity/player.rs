@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::attributes::{Modifier, ModifierOperation};
-use crate::entity::living::prevents_equipment_drop;
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
 use advancement::PlayerAdvancement;

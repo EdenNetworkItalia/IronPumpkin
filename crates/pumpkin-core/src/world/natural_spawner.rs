@@ -1138,10 +1138,10 @@ fn get_random_spawn_mob_at_with_rng<R: rand::Rng + ?Sized>(
         None
     } else {
         let spawners = mobs_at(world, category, block_pos);
-        level_events::potential_spawns(world, category, block_pos, spawners).map_or_else(
-            || choose_spawner(spawners, rng),
-            |spawns| spawns.choose_weighted(rng, |s| s.weight).ok().copied(),
-        )
+        match level_events::potential_spawns(world, category, block_pos, spawners) {
+            Some(spawns) => spawns.choose_weighted(rng, |s| s.weight).ok().copied(),
+            None => choose_spawner(spawners, rng),
+        }
     }
 }
 
@@ -1515,7 +1515,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)[8]
             .set(3, 0, 0, Biome::WARPED_FOREST.id);
         world.level.loaded_chunks.insert(Vector2::new(-1, 0), chunk);
-        let state = SpawnState::new(289, &entities, &world);
+        let state = SpawnState::new(289, &entities, &world, |_| true);
         assert!(!state.can_spawn(&EntityType::ENDERMAN, &pos, &world));
         world.level.shutdown().await;
         Ok(())

@@ -100,7 +100,7 @@ impl PistonBlockEntity {
         dir.to_offset().to_f64() * scale
     }
 
-    const fn pushed_block(&self) -> &'static Block {
+    fn pushed_block(&self) -> &'static Block {
         Block::from_state_id(self.pushed_block_state.id)
     }
 
