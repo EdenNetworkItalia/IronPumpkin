@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 use super::BlockEntity;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
@@ -49,3 +50,6 @@ impl CalibratedSculkSensorBlockEntity {
         }
     }
 }
+=======
+pub type CalibratedSculkSensorBlockEntity = super::sculk_sensor::Sensor<true>;
+>>>>>>> upstream/master

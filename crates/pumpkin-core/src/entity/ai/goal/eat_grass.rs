@@ -115,7 +115,15 @@ impl Goal for EatGrassGoal {
                 if block_below.id == Block::GRASS_BLOCK.id {
                     if crate::plugin::entity_events::can_entity_grief(&world, entity) {
                         world.sync_world_event(
+<<<<<<< HEAD
                             WorldEvent::ParticlesAndSoundDestroyBlock,
+=======
+                            if entity.is_silent() {
+                                WorldEvent::ParticlesDestroyBlock
+                            } else {
+                                WorldEvent::ParticlesAndSoundDestroyBlock
+                            },
+>>>>>>> upstream/master
                             below_pos,
                             i32::from(Block::GRASS_BLOCK.default_state.id.as_u16()),
                         );

@@ -32,6 +32,11 @@ const HEADER_SIZE: usize = SECTOR_SIZE * 2; // Location table + timestamp table
 /// Compression type for MCA format
 const COMPRESSION_ZLIB: u8 = 2;
 
+<<<<<<< HEAD
+=======
+const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
+
+>>>>>>> upstream/master
 /// A single Point of Interest entry (serializable)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PoiEntry {

@@ -86,7 +86,11 @@ impl CaveVinesBlock {
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             pos.to_centered_f64(),
+<<<<<<< HEAD
             &GameEventContext::of_entity(picker),
+=======
+            &GameEventContext::new(picker, None),
+>>>>>>> upstream/master
         );
         true
     }

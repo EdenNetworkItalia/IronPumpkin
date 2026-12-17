@@ -1,6 +1,10 @@
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::player::statistics::StatisticCategory;
+<<<<<<< HEAD
 use crate::plugin::api::events::living::DamageContainer;
+=======
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+>>>>>>> upstream/master
 use crate::server::Server;
 use crate::world::World;
 use core::f32;
@@ -32,7 +36,7 @@ use std::sync::{
     },
 };
 
-use super::{Entity, EntityBase, living::LivingEntity, player::Player};
+use super::{Entity, EntityBase, Teleported, living::LivingEntity, player::Player};
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::world::entity_islands::{self, AuditedReach};
 
@@ -184,6 +188,10 @@ impl ItemEntity {
         self.pickup_delay
             .load(Ordering::Relaxed)
             .clamp(0, i32::from(u8::MAX)) as u8
+    }
+
+    pub(super) fn set_extended_lifetime(&self) {
+        self.item_age.store(-LIFETIME, Ordering::Relaxed);
     }
 
     pub fn set_pickup_delay(&self, pickup_delay: u8) {
@@ -542,7 +550,7 @@ impl ItemEntity {
         let entity = &self.entity;
 
         entity.move_entity(caller, move_velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         // air drag
         let air_drag = 0.98;
@@ -615,6 +623,14 @@ impl ItemEntity {
 }
 
 impl EntityBase for ItemEntity {
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        !explosion.should_affect_blocklike_entities(world)
+    }
+
     fn dampens_vibrations(&self) -> bool {
         self.item_stack
             .lock()
@@ -702,23 +718,29 @@ impl EntityBase for ItemEntity {
         }
     }
 
-    fn teleport(
+    fn teleport_with_cause(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-    ) {
-        if let Some(transferred) = self
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let position = self.entity.fire_teleport_event(position)?;
+        // Vanilla `ItemEntity.teleport`: merge at the destination, as itself or as the
+        // copy made when the item changed world.
+        match self
             .entity
-            .teleport_and_return(position, yaw, pitch, &world)
+            .teleport_and_return(position, yaw, pitch, &world, cause)?
         {
-            if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
-                new_item.merge_with_neighbours();
+            Teleported::WithinWorld => self.merge_with_neighbours(),
+            Teleported::ToWorld(transferred) => {
+                if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
+                    new_item.merge_with_neighbours();
+                }
             }
-        } else if Arc::ptr_eq(&self.entity.world.load(), &world) {
-            self.merge_with_neighbours();
         }
+        Some(position)
     }
 
     fn init_data_tracker(&self) {
@@ -999,7 +1021,11 @@ impl EntityBase for ItemEntity {
         self
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &crate::net::bedrock::BedrockClient) {
+    fn send_bedrock_spawn_packets(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let entity = &self.entity;
         let runtime_id = entity.entity_id as u64;
         let data = {
@@ -1019,14 +1045,18 @@ impl EntityBase for ItemEntity {
             client.serialize_packet(&packet).ok()
         };
         if let Some(data) = data {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 
-    fn send_java_spawn_packet(&self, client: &crate::net::java::JavaClient) {
+    fn send_java_spawn_packets(
+        &self,
+        client: &crate::net::java::JavaClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let spawn_packet = self.entity.create_spawn_packet();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
 
         let metadata = Metadata::new(
@@ -1043,7 +1073,7 @@ impl EntityBase for ItemEntity {
             data.push(255);
             let meta_packet = CSetEntityMetadata::new(self.entity.entity_id.into(), data.into());
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
     }

@@ -886,13 +886,14 @@ mod tests {
             count: 1,
             components: &[],
         };
-        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_3] {
+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
             let mut bytes = Vec::new();
             write_result_slot_display(&mut bytes, &result, version.into()).unwrap();
             assert_eq!(bytes, [SLOT_DISPLAY_EMPTY as u8]);
         }
     }
 
+<<<<<<< HEAD
     use crate::codec::recipe::{OwnedRecipeIngredient, OwnedRecipeResult};
 
     fn diamond() -> OwnedRecipeResult {
@@ -900,6 +901,13 @@ mod tests {
             item_id: "minecraft:diamond".to_string(),
             count: 1,
             components: None,
+=======
+    #[test]
+    fn vanilla_recipes_serialize_for_every_recipe_book_version() {
+        let packet = CRecipeBookAdd::new(true, &[]);
+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
+            packet.write_packet_data(Vec::new(), &version).unwrap();
+>>>>>>> upstream/master
         }
     }
 

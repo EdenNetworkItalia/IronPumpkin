@@ -26,7 +26,7 @@ use super::structures::StructurePosition;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
-type CachedStructureStart = Arc<OnceLock<Option<StructurePosition>>>;
+type CachedStructureStart = Arc<once_cell::sync::OnceCell<Option<StructurePosition>>>;
 
 #[path = "placement_ironpumpkin.rs"]
 mod ironpumpkin;
@@ -52,6 +52,7 @@ pub struct GlobalStructureCache {
     stronghold_job: Option<StrongholdJob>,
     stronghold_job_started: Once,
     stronghold_bounds: OnceLock<StrongholdRingBounds>,
+<<<<<<< HEAD
     /// Memoized structure starts, keyed by (structure, start chunk x, start chunk z).
     ///
     /// A jigsaw structure's placement is fully determined by its start chunk and the
@@ -62,6 +63,79 @@ pub struct GlobalStructureCache {
     /// `structure_starts`. They carry no pieces to place, so generation never reads them.
     /// Never evicted: bounded by the structures whose chunks this run loaded.
     saved_starts: OnceLock<DashMap<(StructureKeys, i32, i32), StructureStart>>,
+=======
+    structure_starts: StructureStartCache,
+}
+
+/// Memoized structure starts, keyed by (structure, start chunk x, start chunk z). Only valid
+/// for the terrain and biome source they were computed against.
+#[derive(Default)]
+pub struct StructureStartCache(OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct StructureStartLookup<'a> {
+    cache: &'a StructureStartCache,
+    failed: &'a std::cell::Cell<bool>,
+}
+
+impl StructureStartCache {
+    pub(crate) const fn lookup<'a>(
+        &'a self,
+        failed: &'a std::cell::Cell<bool>,
+    ) -> StructureStartLookup<'a> {
+        StructureStartLookup {
+            cache: self,
+            failed,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn get_or_compute(
+        &self,
+        key: StructureKeys,
+        x: i32,
+        z: i32,
+        compute: impl FnOnce() -> Option<StructurePosition>,
+    ) -> Option<StructurePosition> {
+        self.lookup(&std::cell::Cell::new(false))
+            .get_or_compute(key, x, z, compute)
+    }
+}
+
+impl StructureStartLookup<'_> {
+    pub(crate) const fn failed(self) -> bool {
+        self.failed.get()
+    }
+
+    /// Returns the cached start, running `compute` on the first request.
+    pub fn get_or_compute(
+        &self,
+        key: StructureKeys,
+        chunk_x: i32,
+        chunk_z: i32,
+        compute: impl FnOnce() -> Option<StructurePosition>,
+    ) -> Option<StructurePosition> {
+        let cache = self.cache.0.get_or_init(DashMap::new);
+        let cache_key = (key, chunk_x, chunk_z);
+        let start = cache.get(&cache_key).map_or_else(
+            || cache.entry(cache_key).or_default().value().clone(),
+            |cached| cached.value().clone(),
+        );
+        // A failed worker query used a substitute sample. Only cache definitive answers,
+        // including a genuine absence. Other starts may reuse samples within this context.
+        start
+            .get_or_try_init(|| {
+                let result = compute();
+                if self.failed.get() {
+                    Err(result)
+                } else {
+                    Ok(result)
+                }
+            })
+            .cloned()
+            .unwrap_or_else(std::convert::identity)
+    }
+>>>>>>> upstream/master
 }
 
 struct StrongholdJob {
@@ -95,8 +169,12 @@ impl GlobalStructureCache {
             stronghold_job: None,
             stronghold_job_started: Once::new(),
             stronghold_bounds: OnceLock::new(),
+<<<<<<< HEAD
             structure_starts: OnceLock::new(),
             saved_starts: OnceLock::new(),
+=======
+            structure_starts: StructureStartCache::default(),
+>>>>>>> upstream/master
         }
     }
 
@@ -202,26 +280,9 @@ impl GlobalStructureCache {
         chunks
     }
 
-    /// Returns the memoized structure start for the given structure and start chunk,
-    /// computing it via `compute` on the first request and caching the result.
-    ///
-    /// Because a structure's placement depends only on its start chunk and the world
-    /// seed, every chunk whose references overlap that structure can reuse the cached
-    /// result instead of re-running the expensive jigsaw expansion.
-    pub fn get_or_compute_structure_start(
-        &self,
-        key: StructureKeys,
-        chunk_x: i32,
-        chunk_z: i32,
-        compute: impl FnOnce() -> Option<StructurePosition>,
-    ) -> Option<StructurePosition> {
-        let cache = self.structure_starts.get_or_init(DashMap::new);
-        let cache_key = (key, chunk_x, chunk_z);
-        let start = cache.get(&cache_key).map_or_else(
-            || cache.entry(cache_key).or_default().value().clone(),
-            |cached| cached.value().clone(),
-        );
-        start.get_or_init(compute).clone()
+    #[must_use]
+    pub const fn structure_starts(&self) -> &StructureStartCache {
+        &self.structure_starts
     }
 
     /// Calculates the 128 ring positions matching vanilla Minecraft's
@@ -736,7 +797,7 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     requests.wait();
-                    cache.get_or_compute_structure_start(
+                    cache.structure_starts().get_or_compute(
                         pumpkin_data::structures::StructureKeys::AncientCity,
                         0,
                         0,
@@ -750,7 +811,7 @@ mod tests {
             }
         });
         assert_eq!(computations.load(Ordering::Relaxed), 1);
-        cache.get_or_compute_structure_start(
+        cache.structure_starts().get_or_compute(
             pumpkin_data::structures::StructureKeys::AncientCity,
             0,
             0,

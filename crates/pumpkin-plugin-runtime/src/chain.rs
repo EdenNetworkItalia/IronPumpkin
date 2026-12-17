@@ -50,6 +50,7 @@ impl RootAdmission {
             admission_id: self.state.id,
             chain_id: self.state.next_chain_id.fetch_add(1, Ordering::Relaxed),
             depth: 0,
+            packet_writer: None,
         }
     }
 
@@ -113,6 +114,7 @@ pub struct ReentryContext {
     pub admission_id: u64,
     pub chain_id: u64,
     pub depth: usize,
+    pub packet_writer: Option<u64>,
 }
 
 impl ReentryContext {
@@ -128,11 +130,16 @@ impl ReentryContext {
         }
 
         Ok(Self {
-            admission_id: self.admission_id,
-            chain_id: self.chain_id,
             depth: self.depth + 1,
+            ..self
         })
     }
+}
+
+/// Returns the writer awaiting the active guest call, if it was invoked by a packet callback.
+#[must_use]
+pub fn current_packet_writer() -> Option<u64> {
+    ReentryContext::current().and_then(|context| context.packet_writer)
 }
 
 tokio::task_local! {

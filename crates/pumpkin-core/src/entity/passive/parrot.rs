@@ -64,12 +64,23 @@ impl ParrotEntity {
             .load()
             .get_entities_at_box(&e.bounding_box.load().expand(20.0, 20.0, 20.0))
             .into_iter()
+<<<<<<< HEAD
             .filter(|m| m.get_mob().is_some() && can_imitate(m.get_entity().entity_type))
+=======
+            .filter(|m| {
+                m.get_mob().is_some()
+                    && !m.get_entity().is_silent()
+                    && IMITATIONS
+                        .iter()
+                        .any(|(kind, _)| *kind == m.get_entity().entity_type)
+            })
+>>>>>>> upstream/master
             .collect();
         if candidates.is_empty() {
             return false;
         }
         let target = &candidates[rand::rng().random_range(0..candidates.len())];
+<<<<<<< HEAD
         if target.get_entity().is_silent() {
             return false;
         }
@@ -81,6 +92,22 @@ impl ParrotEntity {
             Self::pitch(),
         );
         true
+=======
+        if let Some((_, sound)) = IMITATIONS
+            .iter()
+            .find(|(kind, _)| *kind == target.get_entity().entity_type)
+        {
+            e.world.load().play_sound_fine(
+                *sound,
+                entity.sound_source(),
+                &e.pos.load(),
+                IMITATION_VOLUME,
+                Self::pitch(),
+            );
+            return true;
+        }
+        false
+>>>>>>> upstream/master
     }
 
     pub(crate) fn pitch() -> f32 {
@@ -427,9 +454,14 @@ impl Mob for ParrotEntity {
     }
 }
 
+<<<<<<< HEAD
 /// Vanilla 26.3 `Parrot.MOB_SOUND_MAP`, including the deliberately empty happy ghast sound. A
 /// parrot also imitates the types of the `parrot_imitations` data map.
 pub(crate) const IMITATIONS: &[(&EntityType, Sound)] = &[
+=======
+// Vanilla Parrot.MOB_SOUND_MAP
+const IMITATIONS: &[(&EntityType, Sound)] = &[
+>>>>>>> upstream/master
     (&EntityType::BLAZE, Sound::EntityParrotImitateBlaze),
     (&EntityType::BOGGED, Sound::EntityParrotImitateBogged),
     (&EntityType::BREEZE, Sound::EntityParrotImitateBreeze),
@@ -448,8 +480,8 @@ pub(crate) const IMITATIONS: &[(&EntityType, Sound)] = &[
     ),
     (&EntityType::ENDERMITE, Sound::EntityParrotImitateEndermite),
     (&EntityType::EVOKER, Sound::EntityParrotImitateEvoker),
+    (&EntityType::FROSTBITE, Sound::EntityParrotImitateFrostbite),
     (&EntityType::GHAST, Sound::EntityParrotImitateGhast),
-    (&EntityType::HAPPY_GHAST, Sound::IntentionallyEmpty),
     (&EntityType::GUARDIAN, Sound::EntityParrotImitateGuardian),
     (&EntityType::HOGLIN, Sound::EntityParrotImitateHoglin),
     (&EntityType::HUSK, Sound::EntityParrotImitateHusk),

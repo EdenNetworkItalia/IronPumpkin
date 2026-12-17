@@ -749,7 +749,11 @@ impl RaidGardenGoal {
                 world.emit_game_event_with_context(
                     GameEvent::BlockChange.name(),
                     crops_pos.to_centered_f64(),
+<<<<<<< HEAD
                     &GameEventContext::of_entity(Some(rabbit)),
+=======
+                    &GameEventContext::new(Some(rabbit), None),
+>>>>>>> upstream/master
                 );
                 world.sync_world_event(
                     WorldEvent::ParticlesAndSoundDestroyBlock,

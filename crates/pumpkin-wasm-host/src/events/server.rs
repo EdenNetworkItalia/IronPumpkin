@@ -924,6 +924,7 @@ mod tests {
             J::V_26_1,
             J::V_26_2,
             J::V_26_3,
+            J::V_26_4,
             J::Unknown,
         ];
         for v in versions {

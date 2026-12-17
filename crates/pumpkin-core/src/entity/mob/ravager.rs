@@ -131,7 +131,7 @@ impl RavagerEntity {
         let dx = target_pos.x - self_pos.x;
         let dz = target_pos.z - self_pos.z;
         let dist_sq = (dx * dx + dz * dz).max(0.001);
-        target_entity.push_by(Vector3::new(dx / dist_sq * 4.0, 0.2, dz / dist_sq * 4.0));
+        target.push_by(Vector3::new(dx / dist_sq * 4.0, 0.2, dz / dist_sq * 4.0));
     }
 
     fn roar(&self) {
@@ -174,7 +174,11 @@ impl RavagerEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityAction.name(),
             entity.pos.load(),
+<<<<<<< HEAD
             &GameEventContext::of_entity(Some(self)),
+=======
+            &GameEventContext::new(Some(self), None),
+>>>>>>> upstream/master
         );
         world.send_entity_status(entity, EntityStatus::RavagerRoared, ActorEventID::None);
     }

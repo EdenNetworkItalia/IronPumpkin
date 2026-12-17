@@ -1523,7 +1523,11 @@ impl Mob for VillagerEntity {
         Some(self)
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         let profession = self
             .villager_data
             .lock()
@@ -1548,7 +1552,7 @@ impl Mob for VillagerEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !self.wants_to_pick_up(&stack) {
+        if !self.wants_to_pick_up(&stack, None) {
             return;
         }
         let mut remainder = stack.clone();
@@ -2049,7 +2053,11 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
+<<<<<<< HEAD
             .write(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
+=======
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
+>>>>>>> upstream/master
             .unwrap();
 
         assert_eq!(bytes, [19, 18, 2, 9, 1]);
@@ -2090,7 +2098,11 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
+<<<<<<< HEAD
             .write(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
+=======
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
+>>>>>>> upstream/master
             .unwrap();
 
         assert_eq!(bytes, [18, 1, 40]);

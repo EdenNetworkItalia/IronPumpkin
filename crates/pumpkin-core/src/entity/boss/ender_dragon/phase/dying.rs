@@ -1,84 +1,27 @@
+<<<<<<< HEAD
 use super::EnderDragonPhase;
 use crate::entity::boss::ender_dragon::{DEATH_TIMER_MAX, EnderDragonEntity, Vector3Ext};
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+=======
+use super::{EnderDragonEntity, Phase};
+use pumpkin_world::chunk::ChunkHeightmapType;
+>>>>>>> upstream/master
 
-pub struct DyingPhase;
-
-impl super::Phase for DyingPhase {
-    fn get_type(&self) -> EnderDragonPhase {
-        EnderDragonPhase::Dying
-    }
-
-    fn begin(&self, dragon: &EnderDragonEntity) {
-        *dragon
-            .target_location
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *dragon
-            .dragon_death_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
-    }
-
-    fn get_fly_speed(&self) -> f32 {
-        3.0
-    }
-
-    fn get_fly_target_location(&self) -> Option<Vector3<f64>> {
-        None
-    }
-
-    fn tick(&self, dragon: &EnderDragonEntity) {
-        let death_time = {
-            let mut t = dragon
-                .dragon_death_time
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *t += 1;
-            *t
-        };
-
-        let entity = &dragon.mob_entity.living_entity.entity;
-        let world = entity.world.load();
-        let pos = entity.pos.load();
-
-        // 1. Resolve target location (center of the exit podium) if unset
-        let target = {
-            let mut target_loc_lock = dragon
-                .target_location
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-            if target_loc_lock.is_none() {
-                let fight_origin = *dragon
-                    .fight_origin
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let top_y = world.get_top_block(Vector2::new(fight_origin.0.x, fight_origin.0.z));
-                let egg_y = if top_y > world.min_y {
-                    top_y as f64
-                } else {
-                    65.0
-                };
-                *target_loc_lock = Some(Vector3::new(
-                    fight_origin.0.x as f64 + 0.5,
-                    egg_y,
-                    fight_origin.0.z as f64 + 0.5,
-                ));
-            }
-            *target_loc_lock
-        };
-
-        // 2. Steer towards target podium and update health matching vanilla doServerTick
-        if let Some(target_pos) = target {
-            let dist_sq = pos.distance_squared(target_pos);
-            if (100.0..=22500.0).contains(&dist_sq) {
-                dragon.steer_toward(pos, target_pos, 3.0, 0.1);
-                dragon.mob_entity.living_entity.health.store(1.0);
+impl Phase {
+    pub(super) fn die(&self, dragon: &EnderDragonEntity) {
+        self.flight()
+            .target
+            .get_or_insert_with(|| dragon.podium(ChunkHeightmapType::MotionBlocking).to_f64());
+        dragon
+            .mob_entity
+            .living_entity
+            .set_health(if self.needs_new_target(dragon) {
+                0.0
             } else {
+<<<<<<< HEAD
                 dragon.mob_entity.living_entity.health.store(0.0);
             }
         }
@@ -145,5 +88,9 @@ impl super::Phase for DyingPhase {
             // `EnderDragon.tickDeath`: removes the dragon, then emits `entity_die`.
             entity.kill_and_emit_die(None);
         }
+=======
+                1.0
+            });
+>>>>>>> upstream/master
     }
 }

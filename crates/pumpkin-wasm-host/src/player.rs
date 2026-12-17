@@ -163,6 +163,7 @@ pub(crate) const fn to_wasm_java_version(
         JavaMinecraftVersion::V_26_1 => pumpkin::plugin::player::JavaMinecraftVersion::V261,
         JavaMinecraftVersion::V_26_2 => pumpkin::plugin::player::JavaMinecraftVersion::V262,
         JavaMinecraftVersion::V_26_3 => pumpkin::plugin::player::JavaMinecraftVersion::V263,
+        JavaMinecraftVersion::V_26_4 => pumpkin::plugin::player::JavaMinecraftVersion::V264,
         JavaMinecraftVersion::Unknown => pumpkin::plugin::player::JavaMinecraftVersion::Unknown,
     }
 }
@@ -223,6 +224,7 @@ pub(crate) const fn from_wasm_java_version(
         pumpkin::plugin::player::JavaMinecraftVersion::V261 => JavaMinecraftVersion::V_26_1,
         pumpkin::plugin::player::JavaMinecraftVersion::V262 => JavaMinecraftVersion::V_26_2,
         pumpkin::plugin::player::JavaMinecraftVersion::V263 => JavaMinecraftVersion::V_26_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::V264 => JavaMinecraftVersion::V_26_4,
         pumpkin::plugin::player::JavaMinecraftVersion::Unknown => JavaMinecraftVersion::Unknown,
     }
 }
@@ -3417,7 +3419,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
         let internal_pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
-        run_blocking(accessor, move || player.break_block(&internal_pos)).await
+        run_blocking(accessor, move || {
+            player.break_block(&player.world(), &internal_pos)
+        })
+        .await
     }
 
     async fn swing_hand(
@@ -3716,8 +3721,15 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
 
+        // TODO: relative teleport flags and taking passengers along.
         run_blocking(accessor, move || {
-            player.teleport(position, yaw, pitch, world);
+            player.teleport_with_cause(
+                position,
+                yaw,
+                pitch,
+                world,
+                pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+            );
         })
         .await
     }
@@ -3736,9 +3748,19 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         })?;
         let position = from_wasm_position(position);
         let runtime = tokio::runtime::Handle::current();
+        let level_info = world.level_info.load();
+        let yaw = yaw.unwrap_or(level_info.spawn_yaw);
+        let pitch = pitch.unwrap_or(level_info.spawn_pitch);
+        drop(level_info);
 
         run_blocking(accessor, move || {
-            runtime.block_on(player.teleport_world(world, position, yaw, pitch));
+            runtime.block_on(player.teleport_world_with_cause(
+                world,
+                position,
+                Some(yaw),
+                Some(pitch),
+                pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+            ));
         })
         .await
     }
@@ -4763,7 +4785,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
         };
 
         if let pumpkin_core::net::ClientPlatform::Bedrock(client) = player.client.as_ref() {
-            client.send_packet(&packet).await;
+            in_active_context(accessor, client.send_packet(&packet)).await?;
         }
 
         Ok(())
@@ -4777,7 +4799,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
         let player = accessor.get_res(&player)?.clone();
 
         if let Some(bytes) = crate::generated_packets::serialize_bedrock_packet(&packet) {
-            player.client.send_packet_now_data(bytes).await;
+            in_active_context(accessor, player.client.send_packet_now_data(bytes)).await?;
         }
         Ok(())
     }
@@ -4807,12 +4829,11 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                 }
             };
 
-            client
-                .send_packet(&CModalFormRequest {
-                    form_id: pumpkin_protocol::codec::var_uint::VarUInt(form_id),
-                    form_ui_json: form_json.to_string(),
-                })
-                .await;
+            let packet = CModalFormRequest {
+                form_id: pumpkin_protocol::codec::var_uint::VarUInt(form_id),
+                form_ui_json: form_json.to_string(),
+            };
+            in_active_context(accessor, client.send_packet(&packet)).await?;
 
             Ok(form_id)
         } else {
@@ -4863,7 +4884,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                     resource_packs: entries,
                 };
 
-            client.send_packet(&packs_info).await;
+            in_active_context(accessor, client.send_packet(&packs_info)).await?;
         }
         Ok(())
     }

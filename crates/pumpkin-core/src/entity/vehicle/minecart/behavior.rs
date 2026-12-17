@@ -275,6 +275,14 @@ impl AbstractMinecart {
             return false;
         }
         rider.set_pose(EntityPose::Standing);
+<<<<<<< HEAD
+=======
+        world.emit_game_event_with_context(
+            GameEvent::EntityMount.name(),
+            entity.pos.load(),
+            &GameEventContext::new(Some(passenger.as_ref()), None),
+        );
+>>>>>>> upstream/master
         if passenger.get_mob().is_some() {
             rider.drop_leash();
         }

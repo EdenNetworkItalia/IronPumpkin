@@ -7,7 +7,7 @@ use tokio::sync::oneshot;
 
 #[expect(clippy::type_complexity)]
 pub struct ChunkListener {
-    single: Mutex<Vec<(ChunkPos, oneshot::Sender<SyncChunk>)>>,
+    single: Mutex<Vec<(ChunkPos, oneshot::Sender<Result<SyncChunk, String>>)>>,
     global: Mutex<Vec<Sender<(ChunkPos, Weak<crate::chunk::ChunkData>)>>>,
 }
 
@@ -26,11 +26,18 @@ impl ChunkListener {
         }
     }
 
+<<<<<<< HEAD
     /// Registers a listener that receives the chunk at `pos` the next time it is published.
     ///
     /// Listeners whose receiver was dropped (a fetch that was cancelled or found the chunk
     /// already loaded) are pruned here, so they live only until the next registration.
     pub fn add_single_chunk_listener(&self, pos: ChunkPos) -> oneshot::Receiver<SyncChunk> {
+=======
+    pub fn add_single_chunk_listener(
+        &self,
+        pos: ChunkPos,
+    ) -> oneshot::Receiver<Result<SyncChunk, String>> {
+>>>>>>> upstream/master
         let (tx, rx) = oneshot::channel();
         let mut single = self
             .single
@@ -41,6 +48,24 @@ impl ChunkListener {
         rx
     }
 
+    pub fn fail_single_chunk_listeners(&self, pos: ChunkPos, error: &str) {
+        let mut single = self
+            .single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut i = 0;
+        let mut len = single.len();
+        while i < len {
+            if single[i].0 == pos {
+                let (_, send) = single.remove(i);
+                let _ = send.send(Err(error.to_owned()));
+                len -= 1;
+                continue;
+            }
+            i += 1;
+        }
+    }
+
     pub fn add_global_chunk_listener(&self) -> Receiver<(ChunkPos, Weak<crate::chunk::ChunkData>)> {
         let (tx, rx) = crossbeam::channel::unbounded();
         self.global
@@ -48,6 +73,21 @@ impl ChunkListener {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(tx);
         rx
+    }
+
+    pub(super) fn has_pending_requests(&self) -> bool {
+        !self
+            .single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+
+    pub(super) fn cancel_blocked(&self, blocked: &super::HashSetType<ChunkPos>) {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(pos, _)| !blocked.contains(pos));
     }
 
     pub fn process_new_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) {
@@ -61,7 +101,7 @@ impl ChunkListener {
             while i < len {
                 if single[i].0 == pos {
                     let (_, send) = single.remove(i);
-                    let _ = send.send(chunk.clone());
+                    let _ = send.send(Ok(chunk.clone()));
                     // log::debug!("single listener {i} send {pos:?}");
                     len -= 1;
                     continue;

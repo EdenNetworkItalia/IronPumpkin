@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 //! Driver for the sculk-patch configured feature.
 //!
 //! This module keeps the public struct / field layout required by the
@@ -5,14 +6,18 @@
 //! points (`generate` / `generate_in_proto_chunk`). The actual spreading
 //! algorithm lives in the [`sculk`] sub-module.
 
+=======
+>>>>>>> upstream/master
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::RandomGenerator;
 
 use crate::generation::feature::features::sculk;
+<<<<<<< HEAD
 use crate::generation::feature::features::sculk::ProtoChunkSculkView;
+=======
+>>>>>>> upstream/master
 use crate::generation::feature::features::sculk::spreader::SculkSpreader;
 use crate::generation::proto_chunk::GenerationCache;
-use crate::world::WorldPortalExt;
 
 pub struct SculkPatchFeature {
     pub charge_count: i32,
@@ -23,11 +28,8 @@ pub struct SculkPatchFeature {
 }
 
 impl SculkPatchFeature {
-    /// Post-terrain generation entry point. `T: GenerationCache` also
-    /// implements `SculkLevel` via the blanket impl.
     pub fn generate<T: GenerationCache>(
         &self,
-        _block_registry: &dyn WorldPortalExt,
         chunk: &mut T,
         random: &mut RandomGenerator,
         pos: BlockPos,
@@ -53,6 +55,7 @@ impl SculkPatchFeature {
 
         true
     }
+<<<<<<< HEAD
 
     /// In-chunk (proto-chunk) generation entry point used during terrain.
     pub fn generate_in_proto_chunk(
@@ -80,4 +83,6 @@ impl SculkPatchFeature {
 
         true
     }
+=======
+>>>>>>> upstream/master
 }

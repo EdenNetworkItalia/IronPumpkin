@@ -145,6 +145,8 @@ pub struct PluginHostState {
     pub deferred: crate::deferred::DeferredQueue,
     /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
     pub native_data_folder: Option<String>,
+    /// Where the runtime caches compiled Wasm, for modules the plugin hands to the server.
+    pub cache_dir: Option<std::path::PathBuf>,
 }
 
 /// Counts one running handler of an event that the item stack reads fire, until it drops, also
@@ -192,6 +194,7 @@ impl PluginHostState {
             item_hook_handlers: Arc::default(),
             deferred: crate::deferred::DeferredQueue::default(),
             native_data_folder: None,
+            cache_dir: None,
         }
     }
 

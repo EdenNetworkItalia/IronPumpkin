@@ -183,6 +183,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
                 .filter_and_suggest_iter(enchantments)
                 .build()
         } else if self.0 == MOB_EFFECT_REGISTRY {
+<<<<<<< HEAD
             let effects = [
                 &pumpkin_data::effect::StatusEffect::ABSORPTION,
                 &pumpkin_data::effect::StatusEffect::BAD_OMEN,
@@ -228,6 +229,11 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
             .into_iter()
             .chain(pumpkin_data::dynamic_registries::mob_effects())
             .map(|e| e.minecraft_name.to_string());
+=======
+            let effects = pumpkin_data::effect::StatusEffect::ALL
+                .iter()
+                .map(|e| e.minecraft_name.to_string());
+>>>>>>> upstream/master
             suggestions_builder.filter_and_suggest_iter(effects).build()
         } else if self.0 == DAMAGE_TYPE_REGISTRY {
             let types = DAMAGE_TYPES

@@ -95,8 +95,13 @@ impl Goal for PlaceBlockGoal {
         let source: &dyn EntityBase = enderman.as_ref();
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
+<<<<<<< HEAD
             target_pos.to_centered_f64(),
             &GameEventContext::of_entity_state(Some(source), carried),
+=======
+            target_pos.to_f64(),
+            &GameEventContext::new(Some(source), None),
+>>>>>>> upstream/master
         );
         enderman.set_carried_block(None);
     }

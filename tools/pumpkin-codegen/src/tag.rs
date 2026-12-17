@@ -323,9 +323,9 @@ fn raw_item_tag_definitions(
 /// Generates the `TokenStream` for the `Tag` type, `RegistryKey` enum, tag
 /// modules, and the `Taggable` trait with its lookup helpers.
 pub(crate) fn build() -> TokenStream {
-    let versions = [("26_3", "V_26_3")];
+    let versions = [("26_4", "V_26_4")];
 
-    let version_mapping = [("V_26_3", "V_26_3")];
+    let version_mapping = [("V_26_4", "V_26_4")];
 
     // --- Load Global Assets ---
     let blocks_assets: BlockAssets =
@@ -406,11 +406,16 @@ pub(crate) fn build() -> TokenStream {
         let datapack_data_dir = std::path::Path::new("../../assets/datapack/data");
         let datapack_base = datapack_data_dir.join("minecraft");
 
+<<<<<<< HEAD
         let (tags, raw_tags) = load_datapack_tags(&datapack_data_dir);
         let is_latest = ver_folder == "26_3";
         if is_latest {
             item_tag_definitions = raw_item_tag_definitions(raw_tags.get("item"), &item_id_map);
         }
+=======
+        let tags = load_datapack_tags(&datapack_data_dir);
+        let is_latest = ver_folder == "26_4";
+>>>>>>> upstream/master
 
         let mut ver_cat_match_arms = Vec::new();
         let fn_name = format_ident!("get_tags_{}", ver_ident_str);
@@ -505,7 +510,7 @@ pub(crate) fn build() -> TokenStream {
 
     for (ver_variant, ver_ident_str) in version_mapping {
         let ver_ident = format_ident!("{ver_variant}");
-        if ver_ident_str == "V_26_3" {
+        if ver_ident_str == "V_26_4" {
             version_fn_match_arms.push(quote! {
                 JavaMinecraftVersion::#ver_ident => get_latest_map(tag_category)
             });

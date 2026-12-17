@@ -14,14 +14,18 @@ use super::features::{
     blue_ice::BlueIceFeature,
     bonus_chest::BonusChestFeature,
     chorus_plant::ChorusPlantFeature,
+<<<<<<< HEAD
     coral::{coral_claw::CoralClawFeature, coral_tree::CoralTreeFeature},
+=======
+    coral::{
+        coral_claw::CoralClawFeature, coral_mushroom::CoralMushroomFeature,
+        coral_tree::CoralTreeFeature,
+    },
+    crevasse::CrevasseFeature,
+>>>>>>> upstream/master
     delta_feature::DeltaFeatureFeature,
     desert_well::DesertWellFeature,
     disk::DiskFeature,
-    drip_stone::{
-        cluster::DripstoneClusterFeature, large::LargeDripstoneFeature,
-        small::SmallDripstoneFeature,
-    },
     end_gateway::EndGatewayFeature,
     end_island::EndIslandFeature,
     end_platform::EndPlatformFeature,
@@ -62,6 +66,9 @@ use super::features::{
     simple_block::SimpleBlockFeature,
     simple_random_selector::SimpleRandomFeature,
     single_block_pillar::SingleBlockPillarFeature,
+    speleothem::{
+        cluster::SpeleothemClusterFeature, large::LargeSpeleothemFeature, single::SpeleothemFeature,
+    },
     spring_feature::SpringFeatureFeature,
     stepped_column_cluster::SteppedColumnClusterFeature,
     template::TemplateFeature,
@@ -138,6 +145,11 @@ pub enum ConfiguredFeature {
     Seagrass(SeagrassFeature),
     Kelp(KelpFeature),
     CoralTree(CoralTreeFeature),
+<<<<<<< HEAD
+=======
+    CoralMushroom(CoralMushroomFeature),
+    Crevasse(Box<CrevasseFeature>),
+>>>>>>> upstream/master
     CoralClaw(CoralClawFeature),
     SeaPickle(SeaPickleFeature),
     SimpleBlock(SimpleBlockFeature),
@@ -158,11 +170,12 @@ pub enum ConfiguredFeature {
     WeightedRandomSelector(WeightedRandomFeature),
     RandomBooleanSelector(RandomBooleanFeature),
     Geode(Box<GeodeFeature>),
-    DripstoneCluster(DripstoneClusterFeature),
-    LargeDripstone(LargeDripstoneFeature),
-    PointedDripstone(SmallDripstoneFeature),
+    SpeleothemCluster(Box<SpeleothemClusterFeature>),
+    LargeSpeleothem(Box<LargeSpeleothemFeature>),
+    Speleothem(SpeleothemFeature),
     SculkPatch(SculkPatchFeature),
     Overlay(OverlayFeature),
+    Sequence(OverlayFeature),
     ProjectedRandomPatchySquare(ProjectedRandomPatchySquareFeature),
     RandomNeighborSpread(RandomNeighborSpreadFeature),
     SingleBlockPillar(SingleBlockPillarFeature),
@@ -223,8 +236,14 @@ impl ConfiguredFeature {
                 random,
                 pos,
             ),
+<<<<<<< HEAD
             Self::PointedDripstone(feature) => feature.generate(chunk, random, pos),
             Self::CoralTree(feature) => feature.generate(
+=======
+            Self::Speleothem(feature) => feature.generate(chunk, random, pos),
+            Self::Crevasse(feature) => feature.generate(chunk, block_registry, random, pos),
+            Self::CoralMushroom(_feature) => CoralMushroomFeature::generate(
+>>>>>>> upstream/master
                 chunk,
                 block_registry,
                 min_y,
@@ -427,7 +446,7 @@ impl ConfiguredFeature {
             Self::EndIsland(_feature) => {
                 EndIslandFeature::generate(chunk, min_y, height, feature_name, random, pos)
             }
-            Self::SculkPatch(feature) => feature.generate(block_registry, chunk, random, pos),
+            Self::SculkPatch(feature) => feature.generate(chunk, random, pos),
             Self::RootSystem(feature) => feature.generate(
                 chunk,
                 block_registry,
@@ -452,8 +471,8 @@ impl ConfiguredFeature {
                 random,
                 pos,
             ),
-            Self::DripstoneCluster(feature) => feature.generate(chunk, pos),
-            Self::LargeDripstone(feature) => feature.generate(chunk, random, pos),
+            Self::SpeleothemCluster(feature) => feature.generate(chunk, random, pos),
+            Self::LargeSpeleothem(feature) => feature.generate(chunk, random, pos),
             Self::EndGateway(feature) => feature.generate(chunk, pos),
             Self::FillLayer(feature) => {
                 feature.generate(chunk, min_y, height, feature_name, random, pos)
@@ -494,7 +513,8 @@ impl ConfiguredFeature {
             Self::WeepingVines(feature) => {
                 feature.generate(chunk, min_y, height, feature_name, random, pos)
             }
-            Self::Overlay(feature) => feature.generate(
+            Self::Overlay(feature) | Self::Sequence(feature) => feature.generate(
+                matches!(self, Self::Sequence(_)),
                 chunk,
                 block_registry,
                 min_y,

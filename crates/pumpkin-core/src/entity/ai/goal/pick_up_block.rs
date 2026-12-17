@@ -105,8 +105,13 @@ impl Goal for PickUpBlockGoal {
         let source: &dyn EntityBase = enderman.as_ref();
         world.emit_game_event_with_context(
             GameEvent::BlockDestroy.name(),
+<<<<<<< HEAD
             target_pos.to_centered_f64(),
             &GameEventContext::of_entity_state(Some(source), old_state),
+=======
+            target_pos.to_f64(),
+            &GameEventContext::new(Some(source), None),
+>>>>>>> upstream/master
         );
         enderman.set_carried_block(Some(block.default_state.id));
     }

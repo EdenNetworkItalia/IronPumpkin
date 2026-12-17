@@ -46,10 +46,15 @@ impl<T: MetadataSerializer + Clone + Send + Sync + 'static> ErasedSerializer
         // their display state, so two custom states with one display state would compare equal.
         // `Real` ids keep two custom items with one display item apart too.
         let mut buf = Vec::new();
+<<<<<<< HEAD
         let _ = self.value.write_metadata(
             &mut buf,
             &EncodingKey::new(JavaMinecraftVersion::V_26_3, ContentIds::Real),
         );
+=======
+        let meta = Metadata::new_raw(index, r#type, &self.value);
+        let _ = meta.write(&mut buf, &JavaMinecraftVersion::V_26_4);
+>>>>>>> upstream/master
         buf
     }
 }
@@ -267,9 +272,14 @@ mod test {
         data.define(PLAYER_MODE_CUSTOMISATION, 0u8);
         assert!(data.set(PLAYER_MODE_CUSTOMISATION, 0x7Fu8));
 
+<<<<<<< HEAD
         let current = data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into());
         let legacy =
             data.get_non_default_values_for_version(&JavaMinecraftVersion::V_1_20_5.into());
+=======
+        let current = data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4);
+        let legacy = data.get_non_default_values_for_version(&JavaMinecraftVersion::V_1_20_5);
+>>>>>>> upstream/master
         assert!(current.is_some());
         assert_eq!(current, legacy);
         assert_eq!(
@@ -285,7 +295,11 @@ mod test {
         data.define(PLAYER_MODE_CUSTOMISATION, 0u8);
 
         assert!(
+<<<<<<< HEAD
             data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into())
+=======
+            data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4)
+>>>>>>> upstream/master
                 .is_none()
         );
     }

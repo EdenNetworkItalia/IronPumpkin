@@ -80,6 +80,7 @@ pub struct EntityType {
     pub has_spawn_placement: bool,
     pub passenger_attachments: Vec<[f64; 3]>,
     pub vehicle_attachment: [f64; 3],
+    pub warden_chest_attachment: Option<[f64; 3]>,
     pub baby: Option<Baby>,
     #[serde(default)]
     pub poses: BTreeMap<String, PoseDimensions>,
@@ -451,6 +452,9 @@ pub fn build() -> TokenStream {
         serde_json::from_str(&fs::read_to_string("../../assets/entities.json").unwrap())
             .expect("Failed to parse entities.json");
 
+    let [x, y, z] = json["warden"]
+        .warden_chest_attachment
+        .expect("Missing Warden chest attachment in entities.json");
     let mut consts = TokenStream::new();
     let mut type_from_raw_id_arms = TokenStream::new();
     let mut type_from_name = TokenStream::new();
@@ -739,6 +743,8 @@ pub fn build() -> TokenStream {
         }
 
         impl EntityType {
+            pub const WARDEN_CHEST_ATTACHMENT: [f64; 3] = [#x, #y, #z];
+
             #consts
 
             pub const ALL: &'static [&'static Self] = &[#all_variants];

@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::World;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::CustomNameImpl;
@@ -17,6 +19,11 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+<<<<<<< HEAD
+=======
+use pumpkin_util::version::JavaMinecraftVersion;
+use std::sync::Arc;
+>>>>>>> upstream/master
 
 /// The world stores a painting facing as a horizontal value: 0 south, 1 west,
 /// 2 north, 3 east (`Direction.get2DDataValue`). The entity data, and the spawn
@@ -48,6 +55,7 @@ const fn facing_to_horizontal(direction: BlockDirection) -> u8 {
 }
 
 pub struct PaintingEntity {
+    pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
     pub entity: Entity,
     variant_id: AtomicU32,
 }
@@ -61,6 +69,7 @@ impl PaintingEntity {
     #[must_use]
     pub const fn new_with_variant(entity: Entity, variant: PaintingVariant) -> Self {
         Self {
+            last_damage: std::sync::OnceLock::new(),
             entity,
             variant_id: AtomicU32::new(variant.id()),
         }
@@ -101,25 +110,19 @@ impl PaintingEntity {
         width: u32,
         height: u32,
     ) -> Vector3<f64> {
-        let target_pos = location.offset(face.to_offset());
-        let face_ccw = face.rotate_counter_clockwise();
-        let step_x = f64::from(face.to_offset().x);
-        let step_z = f64::from(face.to_offset().z);
-        let ccw_step_x = f64::from(face_ccw.to_offset().x);
-        let ccw_step_z = f64::from(face_ccw.to_offset().z);
+        super::hanging_position(location.offset(face.to_offset()), face, width, height)
+    }
 
-        let mut x = f64::from(target_pos.0.x) + 0.5 - step_x * 0.46875;
-        let mut y = f64::from(target_pos.0.y) + 0.5;
-        let mut z = f64::from(target_pos.0.z) + 0.5 - step_z * 0.46875;
+    /// The direction the painting faces, from the spawn packet's data field.
+    fn facing(&self) -> BlockDirection {
+        BlockDirection::from_index(self.entity.data.load(Ordering::Relaxed) as u8)
+            .unwrap_or(BlockDirection::South)
+    }
 
-        let width_offset = if width.is_multiple_of(2) { 0.5 } else { 0.0 };
-        let height_offset = if height.is_multiple_of(2) { 0.5 } else { 0.0 };
-
-        x += width_offset * ccw_step_x;
-        z += width_offset * ccw_step_z;
-        y += height_offset;
-
-        Vector3::new(x, y, z)
+    /// The block the painting hangs in (vanilla `HangingEntity.pos`).
+    fn hanging_block(&self, position: Vector3<f64>) -> BlockPos {
+        let variant = self.variant();
+        super::hanging_block(position, self.facing(), variant.width(), variant.height())
     }
 
     /// Checks if a painting of the specified variant fits on the wall at `location` facing `face`.
@@ -194,9 +197,13 @@ impl PaintingEntity {
         fitting_variants.choose(&mut rng).copied()
     }
 
+<<<<<<< HEAD
     /// `cause` is `source.getEntity()`, which `BlockAttachedEntity.hurtServer` passes to both
     /// `kill` and `dropItem`.
     fn drop_and_remove(&self, cause: Option<&dyn EntityBase>) {
+=======
+    fn drop_painting(&self, caused_by: Option<&dyn EntityBase>) {
+>>>>>>> upstream/master
         let entity = &self.entity;
         let world = entity.world.load();
         // `BlockAttachedEntity.hurtServer` kills first, then drops.
@@ -231,6 +238,14 @@ impl PaintingEntity {
 }
 
 impl EntityBase for PaintingEntity {
+    fn ignore_explosion(
+        &self,
+        explosion: &crate::world::Explosion<'_>,
+        world: &crate::world::World,
+    ) -> bool {
+        super::attachment_ignores_explosion(explosion, world)
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         let index = self.entity.data.load(Ordering::Relaxed) as u8;
         let direction = BlockDirection::from_index(index).unwrap_or(BlockDirection::South);
@@ -265,6 +280,34 @@ impl EntityBase for PaintingEntity {
 
     fn get_entity(&self) -> &Entity {
         &self.entity
+    }
+
+    /// Vanilla `HangingEntity.trackingPosition`: the block it hangs in.
+    fn tracking_position(&self) -> Vector3<f64> {
+        self.hanging_block(self.entity.pos.load()).0.to_f64()
+    }
+
+    /// Vanilla `BlockAttachedEntity.setPos`: it hangs in the block containing the
+    /// target and takes its place there.
+    fn teleport_with_cause(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+        cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let position = self.entity.fire_teleport_event(position)?;
+        let variant = self.variant();
+        let position = super::hanging_position(
+            BlockPos::floored_v(position),
+            self.facing(),
+            variant.width(),
+            variant.height(),
+        );
+        self.entity
+            .teleport_and_return(position, yaw, pitch, &world, cause)?;
+        Some(position)
     }
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {
@@ -309,11 +352,22 @@ impl EntityBase for PaintingEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
+<<<<<<< HEAD
         // Vanilla `BlockAttachedEntity.hurtServer`.
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
         self.drop_and_remove(cause);
+=======
+        if self.entity.is_invulnerable_to(&damage_type, cause)
+            || super::mob_damage_blocked(&self.entity, cause)
+        {
+            return false;
+        }
+        if super::kill_with_damage(self, &self.last_damage, cause) {
+            self.drop_painting(cause);
+        }
+>>>>>>> upstream/master
         true
     }
 

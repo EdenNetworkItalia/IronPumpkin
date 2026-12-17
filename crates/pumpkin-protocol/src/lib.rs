@@ -254,10 +254,16 @@ pub struct StatusResponse {
     /// The vanilla client reads the key `enforcesSecureChat`, not `enforceSecureChat`.
     #[serde(rename = "enforcesSecureChat")]
     pub enforce_secure_chat: bool,
+<<<<<<< HEAD
     /// Marks the server as modded in the client server list (`NeoForge` `isModded`).
     /// Omitted from the JSON when false, so the output matches the vanilla status.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_modded: bool,
+=======
+    /// Contact details for the server operator. (Optional)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+>>>>>>> upstream/master
 }
 #[derive(Clone, serde::Serialize)]
 pub struct Version {

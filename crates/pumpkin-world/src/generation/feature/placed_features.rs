@@ -57,6 +57,7 @@ impl PlacedFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
+<<<<<<< HEAD
         let Some(feature) = (match &self.feature {
             Feature::Named(name) => CONFIGURED_FEATURES.get(name),
             Feature::Inlined(feature) => Some(feature.as_ref()),
@@ -111,6 +112,18 @@ impl PlacedFeature {
                 ),
                 _ => unreachable!(),
             },
+=======
+        let min_y = chunk.generation_bottom_y();
+        let height = chunk.generation_height();
+        self.generate(
+            chunk,
+            block_registry,
+            min_y,
+            height,
+            feature_name,
+            random,
+            pos,
+>>>>>>> upstream/master
         )
     }
 
@@ -202,7 +215,11 @@ where
 pub enum PlacementModifier {
     BlockPredicateFilter(BlockFilterPlacementModifier),
     RarityFilter(RarityFilterPlacementModifier),
+<<<<<<< HEAD
     RandomChance(RandomChancePlacementModifier),
+=======
+    RandomChance(f32),
+>>>>>>> upstream/master
     SurfaceRelativeThresholdFilter(SurfaceThresholdFilterPlacementModifier),
     SurfaceWaterDepthFilter(SurfaceWaterDepthFilterPlacementModifier),
     Biome(BiomePlacementModifier),
@@ -236,6 +253,9 @@ impl PlacementModifier {
         match self {
             Self::BlockPredicateFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)
+            }
+            Self::RandomChance(chance) => {
+                Box::new((random.next_f32() < *chance).then_some(pos).into_iter())
             }
             Self::RarityFilter(modifier) => {
                 modifier.get_positions(block_registry, chunk, feature, random, pos)

@@ -69,7 +69,9 @@ impl From<ChunkStatus> for StagedChunkEnum {
         match status {
             ChunkStatus::Empty => Self::Empty,
             ChunkStatus::StructureStarts => Self::StructureStart,
-            ChunkStatus::StructureReferences => Self::StructureReferences,
+            ChunkStatus::StructureReferences | ChunkStatus::NoiseBiomes => {
+                Self::StructureReferences
+            }
             ChunkStatus::Biomes => Self::Biomes,
             ChunkStatus::Terrain => Self::Noise,
             ChunkStatus::Features => Self::Features,
@@ -308,14 +310,15 @@ impl Chunk {
                 post_processing: Mutex::default(),
                 sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
                 preserved_tags: Mutex::new(NbtCompound::new()),
-                structure_spawn_bounds: std::sync::OnceLock::new(),
+                structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
             })),
         ) {
             Self::Proto(proto) => proto,
             Self::Level(_) => panic!("Cannot upgrade a Level chunk"),
         };
 
-        let proto_chunk = *proto_chunk_box;
+        let mut proto_chunk = *proto_chunk_box;
+        proto_chunk.store_generation_metadata();
 
         let structures = proto_chunk.structure_data();
         let sections = Self::build_level_sections(&proto_chunk, dimension);
@@ -367,9 +370,12 @@ impl Chunk {
                             .map(|(k, col)| (*k, col.as_ref())),
                     ),
             );
-            std::sync::OnceLock::from(bounds)
+            arc_swap::ArcSwapOption::from(Some(Arc::new(crate::chunk::StructureSpawnBounds {
+                source: None,
+                bounds,
+            })))
         } else {
-            std::sync::OnceLock::new()
+            arc_swap::ArcSwapOption::empty()
         };
 
         let chunk = ChunkData {

@@ -23,9 +23,13 @@ pub const MAX_CURSORS: usize = 32;
 pub const MAX_CHARGE: u16 = 1000;
 /// Maximum chessboard distance from origin before a cursor is discarded.
 const MAX_CURSOR_DISTANCE: i32 = 1024;
+<<<<<<< HEAD
 /// Vanilla `ChargeCursor.canMoveToPos`: during world generation a cursor moves only to a
 /// position with `dx² + dz² <= 144` from the origin.
 const WORLD_GEN_MOVE_RADIUS_SQ: i32 = 144;
+=======
+const MAX_WORLDGEN_SPREAD: i32 = 12;
+>>>>>>> upstream/master
 
 /// Configuration values extracted from [`SculkSpreader`] so that cursor
 /// updates do not require borrowing the spreader while iterating.
@@ -338,9 +342,18 @@ impl ChargeCursor {
         }
 
         // Attempt movement.
+<<<<<<< HEAD
         if let Some(new_pos) =
             Self::valid_movement_position(level, self.pos, random, origin_pos, &config)
         {
+=======
+        if let Some(new_pos) = Self::valid_movement_position(
+            level,
+            self.pos,
+            random,
+            config.is_world_generation.then_some(origin_pos),
+        ) {
+>>>>>>> upstream/master
             if current_id == BlockId::SCULK_VEIN {
                 VeinRules::on_discharged(level, self.pos);
             }
@@ -354,7 +367,10 @@ impl ChargeCursor {
                 }
             }
         } else if config.is_world_generation {
+<<<<<<< HEAD
             // Vanilla 26.3: a world-gen cursor with no target discharges.
+=======
+>>>>>>> upstream/master
             if current_id == BlockId::SCULK_VEIN {
                 VeinRules::on_discharged(level, self.pos);
             }
@@ -515,8 +531,12 @@ impl ChargeCursor {
         level: &dyn SculkLevel,
         pos: BlockPos,
         random: &mut RandomGenerator,
+<<<<<<< HEAD
         origin_pos: BlockPos,
         config: &SpreaderConfig,
+=======
+        worldgen_origin: Option<BlockPos>,
+>>>>>>> upstream/master
     ) -> Option<BlockPos> {
         let mut result = None;
 
@@ -530,10 +550,17 @@ impl ChargeCursor {
         for &idx in &order {
             let offset = NON_CORNER_NEIGHBOURS[idx as usize];
             let neighbour = pos.offset(offset);
+<<<<<<< HEAD
             if config.is_world_generation {
                 let dx = origin_pos.0.x - neighbour.0.x;
                 let dz = origin_pos.0.z - neighbour.0.z;
                 if dx * dx + dz * dz > WORLD_GEN_MOVE_RADIUS_SQ {
+=======
+            if let Some(origin) = worldgen_origin {
+                let dx = origin.0.x - neighbour.0.x;
+                let dz = origin.0.z - neighbour.0.z;
+                if dx * dx + dz * dz > MAX_WORLDGEN_SPREAD * MAX_WORLDGEN_SPREAD {
+>>>>>>> upstream/master
                     continue;
                 }
             }
@@ -745,6 +772,7 @@ mod tests {
         level.set_id(pos.up(), Block::SCULK_SENSOR.default_state.id);
         let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(1));
         assert_eq!(
+<<<<<<< HEAD
             ChargeCursor::valid_movement_position(
                 &level,
                 pos,
@@ -752,6 +780,9 @@ mod tests {
                 pos,
                 &SculkSpreader::new_level_spreader().config(),
             ),
+=======
+            ChargeCursor::valid_movement_position(&level, pos, &mut random, None),
+>>>>>>> upstream/master
             None,
         );
     }
@@ -761,14 +792,15 @@ mod tests {
         // The candidate is overwritten on every valid neighbour and the
         // scan only stops early on substrate access, so with no substrate
         // anywhere the LAST valid neighbour in shuffled order wins
-        // (seed 1 shuffles `up` after `east`).
+        // (seed 3 shuffles `east` after `up`).
         let mut level = MockSculkLevel::new();
         let pos = BlockPos::new(0, 60, 0);
         level.set_id(pos, Block::SCULK.default_state.id);
         level.set_id(pos.up(), Block::SCULK.default_state.id);
         level.set_id(pos.east(), Block::SCULK.default_state.id);
-        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(1));
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(3));
         assert_eq!(
+<<<<<<< HEAD
             ChargeCursor::valid_movement_position(
                 &level,
                 pos,
@@ -777,6 +809,10 @@ mod tests {
                 &SculkSpreader::new_level_spreader().config(),
             ),
             Some(pos.up()),
+=======
+            ChargeCursor::valid_movement_position(&level, pos, &mut random, None),
+            Some(pos.east()),
+>>>>>>> upstream/master
         );
     }
 
@@ -818,6 +854,7 @@ mod tests {
         level.set_id(pos.east(), Block::SCULK.default_state.id);
         let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(1));
         assert_eq!(
+<<<<<<< HEAD
             ChargeCursor::valid_movement_position(
                 &level,
                 pos,
@@ -825,7 +862,29 @@ mod tests {
                 pos,
                 &SculkSpreader::new_level_spreader().config(),
             ),
+=======
+            ChargeCursor::valid_movement_position(&level, pos, &mut random, None),
+>>>>>>> upstream/master
             Some(pos.east()),
         );
+    }
+
+    #[test]
+    fn worldgen_cursor_discharges_when_only_exit_exceeds_radius() {
+        let mut level = MockSculkLevel::new();
+        let origin = BlockPos::new(0, 60, 0);
+        let edge = BlockPos::new(12, 60, 0);
+        level.set_id(edge, Block::SCULK.default_state.id);
+        level.set_id(edge.east(), Block::SCULK.default_state.id);
+        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(1));
+        let mut cursor = ChargeCursor::new(edge, 32);
+        cursor.update(
+            &mut level,
+            origin,
+            &mut random,
+            SculkSpreader::new_world_gen_spreader().config(),
+            false,
+        );
+        assert_eq!((cursor.pos, cursor.charge), (edge, 0));
     }
 }

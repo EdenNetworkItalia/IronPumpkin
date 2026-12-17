@@ -398,12 +398,12 @@ impl DataComponentCodec<Self> for CustomNameImpl {
             &self
                 .name
                 .clone()
-                .encode_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3),
+                .encode_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4),
         )
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3)?;
+        let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
         let name = tag.as_ref().map_or_else(
             pumpkin_util::text::TextComponent::empty,
             pumpkin_util::text::TextComponent::from_nbt,
@@ -418,8 +418,12 @@ impl DataComponentCodec<Self> for LoreImpl {
         for line in &self.lines {
             // The hash of a clicked stack reads the same encoding.
             seq.write_slice(
+<<<<<<< HEAD
                 &line
                     .encode_for_version(&pumpkin_data::data_component_impl::hash_ops::TEXT_VERSION),
+=======
+                &line.encode_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4),
+>>>>>>> upstream/master
             )?;
         }
         Ok(())
@@ -437,7 +441,7 @@ impl DataComponentCodec<Self> for LoreImpl {
         let mut lines = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let tag =
-                seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3)?;
+                seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
             let text = tag.as_ref().map_or_else(
                 pumpkin_util::text::TextComponent::empty,
                 pumpkin_util::text::TextComponent::from_nbt,
@@ -460,7 +464,7 @@ impl DataComponentCodec<Self> for ItemNameImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3)?;
+        let tag = seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
         let name = match tag {
             Some(NbtTag::Compound(c)) => c
                 .get_string("translate")
@@ -559,7 +563,7 @@ impl DataComponentCodec<Self> for CustomDataImpl {
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let data = seq
-            .get_compound_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3)?
+            .get_compound_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?
             .unwrap_or_else(pumpkin_nbt::compound::NbtCompound::new);
         Ok(Self { data })
     }
@@ -576,14 +580,7 @@ impl DataComponentCodec<Self> for ConsumableImpl {
     ) -> Result<(), WritingError> {
         seq.write_f32(self.consume_seconds)?;
         seq.write_var_int(&VarInt(self.animation as i32))?;
-        crate::IdOr::<crate::SoundEvent>::write(
-            &data_to_proto_sound(&self.sound_event),
-            seq,
-            |w, e| {
-                w.write_string(&e.sound_name)?;
-                w.write_option(&e.range, |w2, r| w2.write_f32(*r))
-            },
-        )?;
+        write_optional_sound(self.sound_event.as_ref(), seq)?;
         seq.write_bool(self.consume_particles)?;
         seq.write_var_int(&VarInt(self.effects.len() as i32))?;
 
@@ -604,16 +601,8 @@ impl DataComponentCodec<Self> for ConsumableImpl {
             .0
             .try_into()
             .map_err(|()| ReadingError::Message("Invalid ConsumableImpl animation id!".into()))?;
-        let proto_sound_event = crate::IdOr::<crate::SoundEvent>::read(seq, |r| {
-            let sound_name = r.get_str()?.into();
-            let range = r.get_option(NetworkReadExt::get_f32)?;
-            Ok(crate::SoundEvent { sound_name, range })
-        })?;
+        let sound_event = read_optional_sound(seq, "Invalid sound in ConsumableImpl")?;
         let consume_particles = seq.get_bool()?;
-
-        let sound_event = proto_to_data_sound(&proto_sound_event).ok_or(ReadingError::Message(
-            "Invalid sound in ConsumableImpl".into(),
-        ))?;
         let effects_len = seq.get_var_int()?.0;
         if !(0..=MAX_CONSUME_EFFECTS).contains(&effects_len) {
             return Err(ReadingError::Message("Invalid consume effect count".into()));
@@ -637,6 +626,32 @@ impl DataComponentCodec<Self> for ConsumableImpl {
     }
 }
 
+fn write_optional_sound(
+    sound: Option<&IdOr<SoundEvent>>,
+    seq: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    seq.write_option(&sound, |seq, sound| {
+        crate::IdOr::<crate::SoundEvent>::write(&data_to_proto_sound(sound), seq, |w, e| {
+            w.write_string(&e.sound_name)?;
+            w.write_option(&e.range, |w2, r| w2.write_f32(*r))
+        })
+    })
+}
+
+fn read_optional_sound(
+    seq: &mut impl NetworkReadExt,
+    error: &str,
+) -> Result<Option<IdOr<SoundEvent>>, ReadingError> {
+    seq.get_option(|seq| {
+        let sound = crate::IdOr::<crate::SoundEvent>::read(seq, |r| {
+            let sound_name = r.get_str()?.into();
+            let range = r.get_option(NetworkReadExt::get_f32)?;
+            Ok(crate::SoundEvent { sound_name, range })
+        })?;
+        proto_to_data_sound(&sound).ok_or_else(|| ReadingError::Message(error.into()))
+    })
+}
+
 impl DataComponentCodec<Self> for EquippableImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         self.serialize_for(seq, ContentIds::Display)
@@ -647,14 +662,7 @@ impl DataComponentCodec<Self> for EquippableImpl {
         ids: ContentIds,
     ) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt(self.slot.get_slot_index()))?;
-        crate::IdOr::<crate::SoundEvent>::write(
-            &data_to_proto_sound(&self.equip_sound),
-            seq,
-            |w, e| {
-                w.write_string(&e.sound_name)?;
-                w.write_option(&e.range, |w2, r| w2.write_f32(*r))
-            },
-        )?;
+        write_optional_sound(self.equip_sound.as_ref(), seq)?;
 
         seq.write_bool(self.asset_id.is_some())?;
         if let Some(asset) = &self.asset_id {
@@ -676,14 +684,7 @@ impl DataComponentCodec<Self> for EquippableImpl {
         seq.write_bool(self.damage_on_hurt)?;
         seq.write_bool(self.equip_on_interact)?;
         seq.write_bool(self.can_be_sheared)?;
-        crate::IdOr::<crate::SoundEvent>::write(
-            &data_to_proto_sound(&self.shearing_sound),
-            seq,
-            |w, e| {
-                w.write_string(&e.sound_name)?;
-                w.write_option(&e.range, |w2, r| w2.write_f32(*r))
-            },
-        )
+        write_optional_sound(self.shearing_sound.as_ref(), seq)
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
@@ -691,14 +692,7 @@ impl DataComponentCodec<Self> for EquippableImpl {
         let slot = EquipmentSlot::from_slot_index(slot_index).ok_or(ReadingError::Message(
             format!("Invalid equipment slot index {slot_index}"),
         ))?;
-        let equip_sound = proto_to_data_sound(&crate::IdOr::<crate::SoundEvent>::read(seq, |r| {
-            let sound_name = r.get_str()?.into();
-            let range = r.get_option(NetworkReadExt::get_f32)?;
-            Ok(crate::SoundEvent { sound_name, range })
-        })?)
-        .ok_or(ReadingError::Message(
-            "Invalid sound in EquippableImpl".into(),
-        ))?;
+        let equip_sound = read_optional_sound(seq, "Invalid sound in EquippableImpl")?;
 
         let asset_id = if seq.get_bool()? {
             Some(Cow::Owned(seq.get_str()?.into()))
@@ -725,15 +719,7 @@ impl DataComponentCodec<Self> for EquippableImpl {
         let damage_on_hurt = seq.get_bool()?;
         let equip_on_interact = seq.get_bool()?;
         let can_be_sheared = seq.get_bool()?;
-        let shearing_sound =
-            proto_to_data_sound(&crate::IdOr::<crate::SoundEvent>::read(seq, |r| {
-                let sound_name = r.get_str()?.into();
-                let range = r.get_option(NetworkReadExt::get_f32)?;
-                Ok(crate::SoundEvent { sound_name, range })
-            })?)
-            .ok_or(ReadingError::Message(
-                "Invalid shearing sound in EquippableImpl".into(),
-            ))?;
+        let shearing_sound = read_optional_sound(seq, "Invalid shearing sound in EquippableImpl")?;
 
         Ok(Self {
             slot,
@@ -1037,6 +1023,7 @@ pub fn deserialize(
     seq: &mut impl NetworkReadExt,
 ) -> Result<Box<dyn DataComponentImpl>, ReadingError> {
     match id {
+<<<<<<< HEAD
         DataComponent::CustomData => boxed::<CustomDataImpl>(seq),
         DataComponent::MaxStackSize => boxed::<MaxStackSizeImpl>(seq),
         DataComponent::MaxDamage => boxed::<MaxDamageImpl>(seq),
@@ -1159,6 +1146,163 @@ pub fn deserialize(
         DataComponent::CookingFuel => boxed::<CookingFuelImpl>(seq),
         DataComponent::BrewingFuel => boxed::<BrewingFuelImpl>(seq),
         DataComponent::Waxed => boxed::<WaxedImpl>(seq),
+=======
+        DataComponent::CustomData => Ok(CustomDataImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MaxStackSize => Ok(MaxStackSizeImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MaxDamage => Ok(MaxDamageImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Damage => Ok(DamageImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Unbreakable => Ok(UnbreakableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::UseEffects => Ok(UseEffectsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CustomName => Ok(CustomNameImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MinimumAttackCharge => {
+            Ok(MinimumAttackChargeImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::DamageType => Ok(DamageTypeImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ItemName => Ok(ItemNameImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ItemModel => Ok(ItemModelImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Lore => Ok(LoreImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Rarity => Ok(RarityImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Enchantments => Ok(EnchantmentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CanPlaceOn => Ok(CanPlaceOnImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CanBreak => Ok(CanBreakImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::AttributeModifiers => Ok(AttributeModifiersImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CustomModelData => Ok(CustomModelDataImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::TooltipDisplay => Ok(TooltipDisplayImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::RepairCost => Ok(RepairCostImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CreativeSlotLock => Ok(CreativeSlotLockImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::EnchantmentGlintOverride => {
+            Ok(EnchantmentGlintOverrideImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::IntangibleProjectile => {
+            Ok(IntangibleProjectileImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::Food => Ok(FoodImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Consumable => Ok(ConsumableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::UseRemainder => Ok(UseRemainderImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::UseCooldown => Ok(UseCooldownImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::DamageResistant => Ok(DamageResistantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Tool => Ok(ToolImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Weapon => Ok(WeaponImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::AttackRange => Ok(AttackRangeImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Enchantable => Ok(EnchantableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Equippable => Ok(EquippableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Repairable => Ok(RepairableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Glider => Ok(GliderImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::TooltipStyle => Ok(TooltipStyleImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::DeathProtection => Ok(DeathProtectionImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BlocksAttacks => Ok(BlocksAttacksImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PiercingWeapon => Ok(PiercingWeaponImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::KineticWeapon => Ok(KineticWeaponImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::AttackAnimation => Ok(SwingAnimationImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::AdditionalTradeCost => {
+            Ok(AdditionalTradeCostImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::StoredEnchantments => Ok(StoredEnchantmentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Dye => Ok(DyeImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::DyedColor => Ok(DyedColorImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MapId => Ok(MapIdImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MapDecorations => Ok(MapDecorationsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MapPostProcessing => Ok(MapPostProcessingImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ChargedProjectiles => Ok(ChargedProjectilesImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BundleContents => Ok(BundleContentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PotionContents => Ok(PotionContentsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PotionDurationScale => {
+            Ok(PotionDurationScaleImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::SuspiciousStewEffects => {
+            Ok(SuspiciousStewEffectsImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::WritableBookContent => {
+            Ok(WritableBookContentImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::WrittenBookContent => Ok(WrittenBookContentImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Trim => Ok(TrimImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::DebugStickState => Ok(DebugStickStateImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::EntityData => Ok(EntityDataImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BucketEntityData => Ok(BucketEntityDataImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BlockEntityData => Ok(BlockEntityDataImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Instrument => Ok(InstrumentImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ProvidesTrimMaterial => {
+            Ok(ProvidesTrimMaterialImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::OminousBottleAmplifier => {
+            Ok(OminousBottleAmplifierImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::JukeboxPlayable => Ok(JukeboxPlayableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ProvidesBannerPatterns => {
+            Ok(ProvidesBannerPatternsImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::Recipes => Ok(RecipesImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::LodestoneTracker => Ok(LodestoneTrackerImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::FireworkExplosion => Ok(FireworkExplosionImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Fireworks => Ok(FireworksImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Profile => Ok(ProfileImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::NoteBlockSound => Ok(NoteBlockSoundImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BannerPatterns => Ok(BannerPatternsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BaseColor => Ok(BaseColorImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PotDecorations => Ok(PotDecorationsImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Container => Ok(ContainerImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BlockState => Ok(BlockStateImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Bees => Ok(BeesImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::SulfurCubeContent => Ok(SulfurCubeContentImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Lock => Ok(LockImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ContainerLoot => Ok(ContainerLootImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BreakSound => Ok(BreakSoundImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::VillagerVariant => Ok(VillagerVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::WolfVariant => Ok(WolfVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::WolfSoundVariant => Ok(WolfSoundVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::WolfCollar => Ok(WolfCollarImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::FoxVariant => Ok(FoxVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::SalmonSize => Ok(SalmonSizeImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ParrotVariant => Ok(ParrotVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::TropicalFishPattern => {
+            Ok(TropicalFishPatternImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::TropicalFishBaseColor => {
+            Ok(TropicalFishBaseColorImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::TropicalFishPatternColor => {
+            Ok(TropicalFishPatternColorImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::MooshroomVariant => Ok(MooshroomVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::RabbitVariant => Ok(RabbitVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PigVariant => Ok(PigVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PigSoundVariant => Ok(PigSoundVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CowVariant => Ok(CowVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CowSoundVariant => Ok(CowSoundVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ChickenVariant => Ok(ChickenVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ChickenSoundVariant => {
+            Ok(ChickenSoundVariantImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::ZombieNautilusVariant => {
+            Ok(ZombieNautilusVariantImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::FrogVariant => Ok(FrogVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::HorseVariant => Ok(HorseVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::PaintingVariant => Ok(PaintingVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::LlamaVariant => Ok(LlamaVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::AxolotlVariant => Ok(AxolotlVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CatVariant => Ok(CatVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CatSoundVariant => Ok(CatSoundVariantImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CatCollar => Ok(CatCollarImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::SheepColor => Ok(SheepColorImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ShulkerColor => Ok(ShulkerColorImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::InteractAnimation => Ok(InteractAnimationImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BlockTransformer => Ok(BlockTransformerImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::DispenseBehavior => Ok(DispenseBehaviorImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::VillagerFood => Ok(VillagerFoodImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::MobVisibility => Ok(MobVisibilityImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::ProvidesPotteryPattern => {
+            Ok(ProvidesPotteryPatternImpl::deserialize(seq)?.to_dyn())
+        }
+        DataComponent::SignTextFront => Ok(SignTextFrontImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::SignTextBack => Ok(SignTextBackImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CushionColor => Ok(CushionColorImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Compostable => Ok(CompostableImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::CookingFuel => Ok(CookingFuelImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::BrewingFuel => Ok(BrewingFuelImpl::deserialize(seq)?.to_dyn()),
+        DataComponent::Waxed => Ok(WaxedImpl::deserialize(seq)?.to_dyn()),
+>>>>>>> upstream/master
     }
 }
 /// Decodes one component into a box, in a frame of its own. A nested stack decodes through
@@ -1314,6 +1458,7 @@ pub fn serialize(
         DataComponent::ShulkerColor => get::<ShulkerColorImpl>(value).serialize(seq),
         DataComponent::InteractAnimation => get::<InteractAnimationImpl>(value).serialize(seq),
         DataComponent::BlockTransformer => get::<BlockTransformerImpl>(value).serialize(seq),
+        DataComponent::DispenseBehavior => get::<DispenseBehaviorImpl>(value).serialize(seq),
         DataComponent::VillagerFood => get::<VillagerFoodImpl>(value).serialize(seq),
         DataComponent::MobVisibility => get::<MobVisibilityImpl>(value).serialize_for(seq, ids),
         DataComponent::ProvidesPotteryPattern => {
@@ -1734,14 +1879,13 @@ fn serialize_adventure_predicate(
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
-    let list: Vec<&pumpkin_nbt::compound::NbtCompound> = match predicate {
-        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
-            || vec![c],
-            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        ),
-        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        _ => Vec::new(),
-    };
+    let list = adventure_predicates(predicate);
+    if list.len() > MAX_ADVENTURE_PREDICATES {
+        return Err(WritingError::Message(format!(
+            "Too many block predicates {}",
+            list.len()
+        )));
+    }
     seq.write_var_int(&VarInt::from(list.len() as i32))?;
     for c in list {
         if let Some(blocks_tag) = c.get("blocks")
@@ -1752,17 +1896,61 @@ fn serialize_adventure_predicate(
         } else {
             seq.write_bool(false)?;
         }
-        seq.write_bool(false)?;
-        seq.write_bool(false)?;
+        seq.write_option(&c.get_compound("state"), |seq, state| {
+            serialize_state_properties(state, seq)
+        })?;
+        // TODO: vanilla also accepts the nbt predicate as an SNBT string, which needs an SNBT parser
+        seq.write_option(
+            &c.get("nbt").and_then(NbtTag::extract_compound),
+            |seq, nbt| seq.write_nbt(NbtTag::Compound((*nbt).clone())),
+        )?;
         seq.write_var_int(&VarInt(0))?;
         seq.write_var_int(&VarInt(0))?;
     }
     Ok(())
 }
 
+/// Writes vanilla's `StatePropertiesPredicate` stream form: exact values or `{min,max}` ranges.
+fn serialize_state_properties(
+    state: &pumpkin_nbt::compound::NbtCompound,
+    seq: &mut impl NetworkWriteExt,
+) -> Result<(), WritingError> {
+    if state.child_tags.len() > MAX_STATE_PROPERTIES {
+        return Err(WritingError::Message(format!(
+            "Too many block state properties {}",
+            state.child_tags.len()
+        )));
+    }
+    seq.write_var_int(&VarInt::from(state.child_tags.len() as i32))?;
+    for (name, matcher) in &state.child_tags {
+        seq.write_string(name)?;
+        match matcher {
+            NbtTag::String(value) => {
+                seq.write_bool(true)?;
+                seq.write_string(value)?;
+            }
+            NbtTag::Compound(range) => {
+                seq.write_bool(false)?;
+                seq.write_option(&range.get_string("min"), |seq, v| seq.write_string(v))?;
+                seq.write_option(&range.get_string("max"), |seq, v| seq.write_string(v))?;
+            }
+            _ => {
+                return Err(WritingError::Message(format!(
+                    "Invalid block state property matcher for {name}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtTag, ReadingError> {
-    let count = seq.get_var_int()?.0.max(0) as usize;
-    let mut preds = Vec::with_capacity(count.min(64));
+    let count = seq.get_var_int()?.0;
+    let count = usize::try_from(count)
+        .ok()
+        .filter(|count| *count <= MAX_ADVENTURE_PREDICATES)
+        .ok_or_else(|| ReadingError::Message(format!("Invalid block predicate count {count}")))?;
+    let mut preds = Vec::with_capacity(count);
     for _ in 0..count {
         // The exact components of a predicate can hold another predicate, so each predicate is
         // one level of the item stack nesting limit.
@@ -1776,24 +1964,33 @@ fn deserialize_adventure_predicate(seq: &mut impl NetworkReadExt) -> Result<NbtT
         let has_props = seq.get_bool()?;
         if has_props {
             let props_len = seq.get_var_int()?.0;
+            if !usize::try_from(props_len).is_ok_and(|len| len <= MAX_STATE_PROPERTIES) {
+                return Err(ReadingError::Message(format!(
+                    "Invalid block state property count {props_len}"
+                )));
+            }
+            let mut state = pumpkin_nbt::compound::NbtCompound::new();
             for _ in 0..props_len {
-                let _ = seq.get_str()?;
+                let name = seq.get_str()?;
                 let is_exact = seq.get_bool()?;
                 if is_exact {
-                    let _ = seq.get_str()?;
+                    state.put_string(&name, seq.get_str()?.into_string());
                 } else {
+                    let mut range = pumpkin_nbt::compound::NbtCompound::new();
                     if seq.get_bool()? {
-                        let _ = seq.get_str()?;
+                        range.put_string("min", seq.get_str()?.into_string());
                     }
                     if seq.get_bool()? {
-                        let _ = seq.get_str()?;
+                        range.put_string("max", seq.get_str()?.into_string());
                     }
+                    state.put_compound(&name, range);
                 }
             }
+            comp.put_compound("state", state);
         }
         let has_nbt = seq.get_bool()?;
-        if has_nbt {
-            let _ = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+        if has_nbt && let Some(nbt) = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)? {
+            comp.put("nbt", nbt);
         }
         let exact_len = seq.get_var_int()?.0;
         for _ in 0..exact_len {
@@ -1882,9 +2079,13 @@ impl DataComponentCodec<Self> for AttributeModifiersImpl {
                 }
                 pumpkin_data::data_component_impl::ModifierDisplay::Override(text) => {
                     seq.write_var_int(&VarInt(2))?;
+<<<<<<< HEAD
                     seq.write_slice(&text.encode_for_version(
                         &pumpkin_data::data_component_impl::hash_ops::TEXT_VERSION,
                     ))?;
+=======
+                    seq.write_slice(&text.encode_for_version(&JavaMinecraftVersion::V_26_4))?;
+>>>>>>> upstream/master
                 }
             }
         }
@@ -1914,7 +2115,7 @@ impl DataComponentCodec<Self> for AttributeModifiersImpl {
                 0 => pumpkin_data::data_component_impl::ModifierDisplay::Default,
                 1 => pumpkin_data::data_component_impl::ModifierDisplay::Hidden,
                 2 => {
-                    let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+                    let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
                     let text = tag.as_ref().map_or_else(
                         pumpkin_util::text::TextComponent::empty,
                         pumpkin_util::text::TextComponent::from_nbt,
@@ -1995,6 +2196,7 @@ impl DataComponentCodec<Self> for CustomModelDataImpl {
 
 impl DataComponentCodec<Self> for TooltipDisplayImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_bool(self.split_lines)?;
         seq.write_bool(self.hide_tooltip)?;
         seq.write_var_int(&VarInt(self.hidden_components.len() as i32))?;
         for comp in self.hidden_components.iter() {
@@ -2005,6 +2207,7 @@ impl DataComponentCodec<Self> for TooltipDisplayImpl {
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         const MAX_HIDDEN: usize = 256;
+        let split_lines = seq.get_bool()?;
         let hide_tooltip = seq.get_bool()?;
         let len = read_count(seq, MAX_HIDDEN)?;
         let mut hidden_components = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
@@ -2018,6 +2221,7 @@ impl DataComponentCodec<Self> for TooltipDisplayImpl {
             }
         }
         Ok(Self {
+            split_lines,
             hide_tooltip,
             hidden_components: Cow::Owned(hidden_components),
         })
@@ -2692,10 +2896,14 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
         seq.write_var_int(&VarInt(self.generation))?;
         seq.write_var_int(&VarInt::from(self.pages.len() as i32))?;
         for page in &self.pages {
+<<<<<<< HEAD
             seq.write_slice(
                 &page
                     .encode_for_version(&pumpkin_data::data_component_impl::hash_ops::TEXT_VERSION),
             )?;
+=======
+            seq.write_slice(&page.encode_for_version(&JavaMinecraftVersion::V_26_4))?;
+>>>>>>> upstream/master
             seq.write_bool(false)?;
         }
         seq.write_bool(self.resolved)
@@ -2712,13 +2920,13 @@ impl DataComponentCodec<Self> for WrittenBookContentImpl {
         let pages_len = read_count(seq, MAX_BOOK_PAGES)?;
         let mut pages = Vec::with_capacity(pages_len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..pages_len {
-            let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+            let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             let comp = tag.as_ref().map_or_else(
                 pumpkin_util::text::TextComponent::empty,
                 pumpkin_util::text::TextComponent::from_nbt,
             );
             if seq.get_bool()? {
-                let _ = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+                let _ = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             }
             pages.push(comp);
         }
@@ -2804,7 +3012,7 @@ impl DataComponentCodec<Self> for EntityDataImpl {
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let type_id = seq.get_var_int()?.0;
-        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
         let entity_type = u16::try_from(type_id)
             .ok()
             .and_then(EntityType::from_raw)
@@ -2827,7 +3035,7 @@ impl DataComponentCodec<Self> for BucketEntityDataImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
         let nbt = match tag {
             Some(NbtTag::Compound(c)) => Some(c),
             _ => None,
@@ -2856,7 +3064,7 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let type_id = seq.get_var_int()?.0;
-        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
         let type_name = usize::try_from(type_id)
             .ok()
             .and_then(|idx| {
@@ -2895,7 +3103,7 @@ impl DataComponentCodec<Self> for InstrumentImpl {
             .map_err(|e| ReadingError::Message(format!("No sound: {e}")))?;
             let _use_duration = seq.get_f32()?;
             let _range = seq.get_f32()?;
-            let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+            let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             Cow::Borrowed("minecraft:ponder_goat_horn")
         } else {
             let idx = (raw_id - 1) as usize;
@@ -2925,7 +3133,7 @@ impl DataComponentCodec<Self> for ProvidesTrimMaterialImpl {
                 let _key = seq.get_str()?;
                 let _val = seq.get_str()?;
             }
-            let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+            let _description = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             Cow::Borrowed("minecraft:quartz")
         } else {
             let idx = (raw_id - 1) as usize;
@@ -2974,12 +3182,13 @@ impl DataComponentCodec<Self> for JukeboxPlayableImpl {
                 }
             }
             let _ =
-                seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_3)?;
+                seq.get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?;
             let _ = seq.get_f32()?;
             let _ = seq.get_var_int()?;
             return Ok(Self { song: "" });
         }
-        let song = Self::song_from_id((raw - 1) as u32).map_or("", Self::song_registry_key);
+        let song = pumpkin_data::jukebox_song::JukeboxSong::from_id((raw - 1) as u32)
+            .map_or("", |song| song.registry_key());
         Ok(Self { song })
     }
 }
@@ -3018,7 +3227,7 @@ impl DataComponentCodec<Self> for LodestoneTrackerImpl {
             seq.write_bool(true)?;
             seq.write_string(&target.dimension)?;
             let pos = pumpkin_util::math::position::BlockPos::new(target.x, target.y, target.z);
-            seq.write_block_pos(&pos, &JavaMinecraftVersion::V_26_3)?;
+            seq.write_block_pos(&pos, &JavaMinecraftVersion::V_26_4)?;
         } else {
             seq.write_bool(false)?;
         }
@@ -3028,7 +3237,7 @@ impl DataComponentCodec<Self> for LodestoneTrackerImpl {
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let target = if seq.get_bool()? {
             let dimension = seq.get_str()?.to_string();
-            let pos = seq.get_block_pos(&JavaMinecraftVersion::V_26_3)?;
+            let pos = seq.get_block_pos(&JavaMinecraftVersion::V_26_4)?;
             Some(pumpkin_data::data_component_impl::LodestoneTarget {
                 dimension,
                 x: pos.0.x,
@@ -3195,16 +3404,26 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
         for layer in &self.layers {
-            seq.write_var_int(&VarInt(0))?;
+            if let Some(pattern) =
+                pumpkin_data::banner_pattern::BannerPattern::from_name(&layer.pattern)
+            {
+                seq.write_var_int(&VarInt::from(pattern.id() as i32 + 1))?;
+            } else {
+                seq.write_var_int(&VarInt(0))?;
+                seq.write_string(&layer.pattern)?;
+                seq.write_string("")?;
+            }
             seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let len = read_count(seq, usize::MAX)?;
+        const MAX_LAYERS: usize = 64;
+        let len = read_count(seq, MAX_LAYERS)?;
         let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
         for _ in 0..len {
+<<<<<<< HEAD
             let _pattern = seq.get_var_int()?.0;
             let color_id: u8 = read_id(seq)?;
             let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
@@ -3212,6 +3431,36 @@ impl DataComponentCodec<Self> for BannerPatternsImpl {
                 pattern: String::new(),
                 color,
             });
+=======
+            let holder_id = seq.get_var_int()?.0;
+            let pattern = if holder_id == 0 {
+                let asset_id = seq.get_str()?.to_string();
+                let _translation_key = seq.get_str()?;
+                asset_id
+            } else {
+                let registry_id = holder_id
+                    .checked_sub(1)
+                    .and_then(|id| usize::try_from(id).ok())
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!(
+                            "Invalid BannerPattern holder id {holder_id}"
+                        ))
+                    })?;
+                pumpkin_data::banner_pattern::BannerPattern::all()
+                    .get(registry_id)
+                    .map(|p| p.asset_id().to_string())
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!(
+                            "Unknown BannerPattern registry id {registry_id}"
+                        ))
+                    })?
+            };
+            let color = u8::try_from(seq.get_var_int()?.0)
+                .ok()
+                .and_then(pumpkin_data::dye_color::DyeColor::by_id)
+                .ok_or_else(|| ReadingError::Message("Invalid DyeColor id".to_string()))?;
+            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer { pattern, color });
+>>>>>>> upstream/master
         }
         Ok(Self { layers })
     }
@@ -3364,7 +3613,7 @@ impl DataComponentCodec<Self> for BeesImpl {
         let mut bees = Vec::with_capacity(len.min(64));
         for _ in 0..len {
             let _entity_type = seq.get_var_int()?;
-            let nbt = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+            let nbt = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             let ticks = seq.get_var_int()?.0;
             let min_ticks = seq.get_var_int()?.0;
             let mut bee_comp = pumpkin_nbt::compound::NbtCompound::new();
@@ -3464,27 +3713,36 @@ impl DataComponentCodec<Self> for InteractAnimationImpl {
 
 impl DataComponentCodec<Self> for BlockTransformerImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let id = match self.transformer.as_ref() {
-            "minecraft:hoe" | "hoe" => 1,
-            "minecraft:shovel" | "shovel" => 2,
-            _ => 0,
-        };
+        let id = pumpkin_data::block_transformer::block_transformer_id(&self.transformer)
+            .ok_or_else(|| {
+                WritingError::Message(format!("Unknown block transformer {}", self.transformer))
+            })?;
         seq.write_var_int(&VarInt(id))
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let id = seq.get_var_int()?.0;
-        let transformer = match id {
-            0 => Cow::Borrowed("minecraft:axe"),
-            1 => Cow::Borrowed("minecraft:hoe"),
-            2 => Cow::Borrowed("minecraft:shovel"),
-            _ => {
-                return Err(ReadingError::Message(format!(
-                    "Invalid BlockTransformer id {id}"
-                )));
-            }
-        };
-        Ok(Self { transformer })
+        let transformer = usize::try_from(id)
+            .ok()
+            .and_then(|id| pumpkin_data::block_transformer::BLOCK_TRANSFORMER_KEYS.get(id))
+            .ok_or_else(|| ReadingError::Message(format!("Invalid BlockTransformer id {id}")))?;
+        Ok(Self {
+            transformer: Cow::Borrowed(transformer),
+        })
+    }
+}
+
+impl DataComponentCodec<Self> for DispenseBehaviorImpl {
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(NbtTag::String(self.behavior.to_string().into()))
+    }
+
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        let tag = seq
+            .get_nbt_with_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)?
+            .ok_or_else(|| ReadingError::Message("Missing dispense_behavior".into()))?;
+        Self::read_data(&tag)
+            .ok_or_else(|| ReadingError::Message("Invalid dispense_behavior".into()))
     }
 }
 
@@ -3589,7 +3847,7 @@ fn deserialize_sign_messages(
         Cow::Borrowed(""),
     ];
     for slot in &mut messages {
-        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+        let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
         if let Some(t) = tag {
             *slot = Cow::Owned(pumpkin_util::text::TextComponent::from_nbt(&t).get_text());
         }
@@ -3602,7 +3860,7 @@ fn deserialize_sign_messages(
             Cow::Borrowed(""),
         ];
         for slot in &mut filtered {
-            let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?;
+            let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
             if let Some(t) = tag {
                 *slot = Cow::Owned(pumpkin_util::text::TextComponent::from_nbt(&t).get_text());
             }
@@ -3849,6 +4107,97 @@ mod tests {
         bytes
     }
 
+    fn adventure_predicate_round_trip(predicate: pumpkin_nbt::compound::NbtCompound) {
+        let tag = NbtTag::List(vec![NbtTag::Compound(predicate)]);
+        let mut encoded = Vec::new();
+        serialize_adventure_predicate(&tag, &mut encoded).unwrap();
+        let decoded = deserialize_adventure_predicate(&mut encoded.as_slice()).unwrap();
+        assert_eq!(decoded, tag);
+    }
+
+    #[test]
+    fn adventure_predicate_keeps_exact_property() {
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        state.put_string("facing", "north".to_string());
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        adventure_predicate_round_trip(predicate);
+    }
+
+    #[test]
+    fn adventure_predicate_keeps_property_range() {
+        let mut range = pumpkin_nbt::compound::NbtCompound::new();
+        range.put_string("min", "2".to_string());
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        state.put_compound("age", range);
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        adventure_predicate_round_trip(predicate);
+    }
+
+    #[test]
+    fn adventure_predicate_keeps_nbt() {
+        let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+        nbt.put_string("CustomName", "x".to_string());
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("nbt", nbt);
+        adventure_predicate_round_trip(predicate);
+    }
+
+    #[test]
+    fn adventure_predicate_rejects_negative_property_count() {
+        // one predicate, no blocks, properties with count -1, then no nbt or components
+        let bytes = [1, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0, 0, 0];
+        assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn adventure_predicate_rejects_excessive_property_count() {
+        // one predicate, no blocks, properties with count 65, then no nbt or components
+        let bytes = [1, 0, 1, 65, 0, 0, 0];
+        assert!(deserialize_adventure_predicate(&mut bytes.as_slice()).is_err());
+    }
+
+    #[test]
+    fn adventure_component_rejects_unsendable_predicate() {
+        let mut state = pumpkin_nbt::compound::NbtCompound::new();
+        for i in 0..=MAX_STATE_PROPERTIES {
+            state.put_string(&format!("p{i}"), "1".to_string());
+        }
+        let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+        predicate.put_compound("state", state);
+        assert!(CanBreakImpl::read_data(&NbtTag::Compound(predicate.clone())).is_none());
+        let many = NbtTag::List(vec![
+            NbtTag::Compound(
+                pumpkin_nbt::compound::NbtCompound::new()
+            );
+            MAX_ADVENTURE_PREDICATES + 1
+        ]);
+        assert!(CanPlaceOnImpl::read_data(&many).is_none());
+    }
+
+    #[test]
+    fn adventure_component_checks_state_matcher_types() {
+        let with_state = |name: &str, matcher: NbtTag| {
+            let mut state = pumpkin_nbt::compound::NbtCompound::new();
+            state.put(name, matcher);
+            let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
+            predicate.put_compound("state", state);
+            NbtTag::Compound(predicate)
+        };
+        let mut range = pumpkin_nbt::compound::NbtCompound::new();
+        range.put_string("min", "1".to_string());
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::String("3".into()))).is_some());
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::Compound(range))).is_some());
+        // Vanilla's string codec rejects numeric tags, e.g. SNBT `{age:3}`.
+        assert!(CanBreakImpl::read_data(&with_state("age", NbtTag::Int(3))).is_none());
+        let mut bad_range = pumpkin_nbt::compound::NbtCompound::new();
+        bad_range.put_int("max", 3);
+        assert!(
+            CanPlaceOnImpl::read_data(&with_state("age", NbtTag::Compound(bad_range))).is_none()
+        );
+    }
+
     #[test]
     fn partial_profile_is_written_with_a_false_tag() {
         let mut encoded = Vec::new();
@@ -4052,6 +4401,37 @@ mod tests {
     }
 
     #[test]
+    fn equippable_sounds_are_optional_on_the_wire() {
+        let silent = EquippableImpl {
+            slot: &EquipmentSlot::MAIN_HAND,
+            equip_sound: None,
+            asset_id: None,
+            camera_overlay: None,
+            allowed_entities: None,
+            dispensable: true,
+            swappable: true,
+            damage_on_hurt: true,
+            equip_on_interact: false,
+            can_be_sheared: false,
+            shearing_sound: None,
+        };
+        let mut encoded = Vec::new();
+        silent.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, [0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0]);
+        assert!(EquippableImpl::deserialize(&mut encoded.as_slice()).unwrap() == silent);
+
+        let with_sounds = EquippableImpl {
+            equip_sound: Some(IdOr::Id(Sound::ItemArmorEquipGeneric)),
+            shearing_sound: Some(IdOr::Id(Sound::ItemShearsSnip)),
+            ..silent.clone()
+        };
+        let mut encoded = Vec::new();
+        with_sounds.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded[1], 1);
+        assert!(EquippableImpl::deserialize(&mut encoded.as_slice()).unwrap() == with_sounds);
+    }
+
+    #[test]
     fn item_components_26_3_wire_roundtrips() {
         fn roundtrip<T: DataComponentImpl + DataComponentCodec<T> + PartialEq + std::fmt::Debug>(
             val: &T,
@@ -4117,6 +4497,7 @@ mod tests {
         });
 
         roundtrip(&TooltipDisplayImpl {
+            split_lines: false,
             hide_tooltip: false,
             hidden_components: Cow::Owned(vec![DataComponent::Trim, DataComponent::Enchantments]),
         });
@@ -4139,6 +4520,28 @@ mod tests {
             pages: vec![pumpkin_util::text::TextComponent::text("Page 1")],
             resolved: true,
         });
+
+        let banner_patterns = BannerPatternsImpl {
+            layers: vec![
+                pumpkin_data::data_component_impl::BannerPatternLayer {
+                    pattern: pumpkin_data::banner_pattern::BannerPattern::Rhombus
+                        .asset_id()
+                        .to_string(),
+                    color: pumpkin_data::dye_color::DyeColor::Cyan,
+                },
+                pumpkin_data::data_component_impl::BannerPatternLayer {
+                    pattern: pumpkin_data::banner_pattern::BannerPattern::Border
+                        .asset_id()
+                        .to_string(),
+                    color: pumpkin_data::dye_color::DyeColor::Black,
+                },
+            ],
+        };
+        roundtrip(&banner_patterns);
+        let mut banner_bytes = Vec::new();
+        banner_patterns.serialize(&mut banner_bytes).unwrap();
+        // 2 layers: (rhombus id+1 = 24, cyan = 9), (border id+1 = 2, black = 15).
+        assert_eq!(banner_bytes, [2, 24, 9, 2, 15]);
     }
 }
 

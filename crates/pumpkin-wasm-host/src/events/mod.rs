@@ -9,11 +9,20 @@ use pumpkin_util::{
 };
 use wasmtime::component::Resource;
 
+<<<<<<< HEAD
 use crate::pumpkin::{self, plugin::event::Event as WasmEvent};
 use crate::{
     plugin::WasmPlugin,
     state::{FromResource, ItemHookScope, PluginHostState},
 };
+=======
+use crate::pumpkin::{
+    self,
+    plugin::event::{Event as WasmEvent, TeleportDetails},
+};
+use crate::{plugin::WasmPlugin, state::PluginHostState};
+use pumpkin_core::plugin::events::player::PlayerTeleportEvent;
+>>>>>>> upstream/master
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
@@ -318,6 +327,42 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         get_player_teleport,
         set_player_teleport
     );
+    fn teleport_details(
+        &mut self,
+        event: Resource<WasmEvent>,
+    ) -> wasmtime::Result<Result<TeleportDetails, ()>> {
+        let Some(value) = self
+            .get(&event)?
+            .as_ref()
+            .and_then(|handle| handle.read::<PlayerTeleportEvent>())
+        else {
+            return Ok(Err(()));
+        };
+        Ok(Ok(TeleportDetails {
+            yaw: value.yaw,
+            pitch: value.pitch,
+            cause: player::to_wasm_teleport_cause(value.cause),
+        }))
+    }
+
+    fn set_teleport_details(
+        &mut self,
+        event: Resource<WasmEvent>,
+        data: TeleportDetails,
+    ) -> wasmtime::Result<Result<(), ()>> {
+        let Some(value) = self
+            .get_mut(&event)?
+            .as_mut()
+            .and_then(|handle| handle.write::<PlayerTeleportEvent>())
+        else {
+            return Ok(Err(()));
+        };
+        value.yaw = data.yaw;
+        value.pitch = data.pitch;
+        value.cause = player::from_wasm_teleport_cause(data.cause);
+        Ok(Ok(()))
+    }
+
     impl_event_getter_setter!(
         pumpkin_core::plugin::events::player::PlayerChangeWorldEvent,
         get_player_change_world,
@@ -2380,10 +2425,11 @@ impl DynEventHandler for WasmPluginEventHandler {
             let handler_id = self.handler_id;
             let item_hook_event = self.item_hook_event;
             let plugin = Arc::clone(&self.plugin);
+            let packet_writer = pumpkin_core::net::bedrock::current_packet_writer();
             let result = self
                 .plugin
                 .store
-                .call_guest(move |mut guest| {
+                .call_guest_from_packet_writer(packet_writer, move |mut guest| {
                     Box::pin(async move {
                         let owned =
                             guest.with(|mut store| store.data_mut().add::<WasmEvent>(Some(event)))?;

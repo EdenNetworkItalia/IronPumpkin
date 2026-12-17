@@ -1,6 +1,9 @@
 [files]
 extend-exclude = ["assets/", "crates/pumpkin-data/src/generated"]
 
+[default]
+extend-ignore-re = ["TF46N7AVRJ5PNOUJONAKO5PN3BP7JGB3UTQMBK7S"]
+
 [default.extend-words]
 handled = "handled"
 received = "received"
@@ -18,6 +21,7 @@ shs = "shs"
 # Vanilla method names
 areMergable = "areMergable"
 isMergable = "isMergable"
+<<<<<<< HEAD
 noCollission = "noCollission"
 # Vanilla class name (`net.minecraft.world.entity.player.ChatVisiblity`)
 ChatVisiblity = "ChatVisiblity"
@@ -30,6 +34,11 @@ compatability = "compatability"
 projecte = "projecte"
 Registrate = "Registrate"
 d1308ded19 = "d1308ded19"
+=======
+matchesStickyCritera = "matchesStickyCritera"
+>>>>>>> upstream/master
 # Generated identifier for vanilla's `commands.test.error.non_existant_test` key.
 COMMANDS_TEST_ERROR_NON_EXISTANT_TEST = "COMMANDS_TEST_ERROR_NON_EXISTANT_TEST"
+# Generated advancement constant matching vanilla naming.
+ADVENTURE_WHOS_THE_PILLAGER_NOW = "ADVENTURE_WHOS_THE_PILLAGER_NOW"
 combineWithNeigbour = "combineWithNeigbour"

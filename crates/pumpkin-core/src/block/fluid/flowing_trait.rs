@@ -74,6 +74,9 @@ pub trait FlowingFluid: Send + Sync {
 
     fn can_convert_to_source(&self, world: &Arc<World>) -> bool;
 
+    /// Runs before a spreading fluid breaks a block.
+    fn before_destroying_block(&self, _world: &Arc<World>, _pos: &BlockPos) {}
+
     /// Returns true if `state_id` represents the given fluid — either as a direct fluid state
     /// or as a waterlogged block (when the fluid is water-type).
     fn has_fluid_at(&self, fluid: &'static Fluid, state_id: BlockStateId) -> bool {
@@ -181,9 +184,7 @@ pub trait FlowingFluid: Send + Sync {
         props: &FlowingFluidProperties,
     ) {
         let below_pos = block_pos.down();
-        let below_state = world.get_block_state(&below_pos);
-        let below_block = Block::from_state_id(below_state.id);
-        let is_hole = physics::can_be_replaced(below_state, below_block, fluid);
+        let is_hole = physics::can_be_replaced(world.get_block(&below_pos));
 
         // Try to flow down first
         if is_hole {
@@ -363,6 +364,8 @@ pub trait FlowingFluid: Send + Sync {
                 let should_convert = self.check_infinite_source_formation(world, fluid, pos);
 
                 if should_convert {
+                    // TODO: no `BlockFromToEvent` for this source conversion, unlike the
+                    // spread below.
                     let source_props = self.get_source(false);
                     let source_state_id = source_props.to_state_id(fluid);
                     world.set_block_state(pos, source_state_id, BlockFlags::NOTIFY_ALL);
@@ -381,13 +384,35 @@ pub trait FlowingFluid: Send + Sync {
                     return;
                 }
             }
+<<<<<<< HEAD
         } else {
             // Replace non-fluid blocks
             breaks_block = world.get_block(pos).id != Block::AIR.id;
         }
 
         if spread_is_cancelled(world, fluid, from, pos) {
+=======
+        }
+
+        // Before the replaced block breaks, so a cancel leaves it in place.
+        // TODO: pass the source position as `from`, not the target.
+        let replaced = Block::from_state_id(current_state_id);
+        let event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+            world.clone(),
+            *pos,
+            *pos,
+            Block::from_state_id(state_id),
+        );
+        if world.fire_block_event(pos, replaced, event).is_none() {
+>>>>>>> upstream/master
             return;
+        }
+        // Replace non-fluid blocks
+        if self.get_effective_props(fluid, current_state_id).is_none()
+            && replaced.id != Block::AIR.id
+        {
+            self.before_destroying_block(world, pos);
+            world.break_block(pos, None, BlockFlags::NOTIFY_ALL);
         }
 
         if breaks_block {

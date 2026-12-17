@@ -14,6 +14,7 @@ impl JavaClient {
         let Some(player_arc) = player.world().get_player_by_uuid(player.gameprofile.id) else {
             return;
         };
+<<<<<<< HEAD
         // `NeoForge` fires `PlayerSwitchHotbarSlotEvent.Pre` only when the slot changes.
         if previous_slot != slot {
             let mut event = PlayerItemHeldEvent::new(player_arc, previous_slot, slot);
@@ -27,5 +28,10 @@ impl JavaClient {
         let inv = player.inventory();
         inv.set_selected_slot(slot);
         crate::plugin::player_events::hotbar_post(player, previous_slot, slot);
+=======
+        if !player_arc.change_selected_slot(server, slot) {
+            player.try_send_client_packet(&CSetSelectedSlot::new(previous_slot as i8));
+        }
+>>>>>>> upstream/master
     }
 }
