@@ -24,7 +24,7 @@ impl ClientPacket for CApplyOptions {
     fn write_packet_data(
         &self,
         mut write: impl std::io::Write,
-        _version: &JavaMinecraftVersion,
+        _version: &crate::EncodingKey,
     ) -> Result<(), WritingError> {
         write.write_u8(self.options)
     }
@@ -46,7 +46,7 @@ mod tests {
     fn apply_encryption_is_a_single_flag_byte() {
         let mut buf = Vec::new();
         CApplyOptions::new(FLAG_ENCRYPTION)
-            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
+            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         assert_eq!(buf, [0x01]);
     }

@@ -3931,7 +3931,7 @@ mod tests {
     fn adventure_predicate_round_trip(predicate: pumpkin_nbt::compound::NbtCompound) {
         let tag = NbtTag::List(vec![NbtTag::Compound(predicate)]);
         let mut encoded = Vec::new();
-        serialize_adventure_predicate(&tag, &mut encoded).unwrap();
+        serialize_adventure_predicate(&tag, &mut encoded, ContentIds::Display).unwrap();
         let decoded = deserialize_adventure_predicate(&mut encoded.as_slice()).unwrap();
         assert_eq!(decoded, tag);
     }

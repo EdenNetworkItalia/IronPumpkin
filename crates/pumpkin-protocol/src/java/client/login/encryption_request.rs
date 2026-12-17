@@ -174,7 +174,7 @@ mod tests {
         let packet = CEncryptionRequest::new(1, "server", &[0xAA, 0xBB], &[], true);
         let mut buf = Vec::new();
         packet
-            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
+            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         assert_eq!(
             buf,

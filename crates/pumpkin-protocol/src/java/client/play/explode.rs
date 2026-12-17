@@ -205,7 +205,7 @@ mod tests {
         );
         let mut bytes = Vec::new();
         packet
-            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         assert_eq!(
             &bytes[32..],
