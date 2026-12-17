@@ -449,7 +449,7 @@ fn read_pump_light(
     }
 }
 
-fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
+const fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if is_readable_data_version(data_version) {
         Ok(())
     } else {
@@ -459,7 +459,7 @@ fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> 
 
 /// The pump format saves block states, fluids and biomes by numeric id, and the ids move between
 /// Minecraft versions (26.4 renumbers block states), so it reads only the version it writes.
-fn check_pump_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
+const fn check_pump_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
     if data_version == WORLD_DATA_VERSION {
         Ok(())
     } else {

@@ -446,6 +446,7 @@ impl WitherEntity {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn tick_wither(&self) {
         let entity = &self.mob_entity.living_entity.entity;
         let invul = self.get_invulnerable_ticks();

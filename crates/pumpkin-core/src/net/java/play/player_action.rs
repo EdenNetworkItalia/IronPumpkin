@@ -25,7 +25,7 @@ impl JavaClient {
         match Status::try_from(player_action.status.0) {
             Ok(status) => match status {
                 Status::StartedDigging => {
-                    let Some(use_block) = self.fire_left_click_block(
+                    let Some(use_block) = Self::fire_left_click_block(
                         player,
                         player_action,
                         LeftClickBlockAction::Start,
@@ -133,9 +133,12 @@ impl JavaClient {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::CancelledDigging => {
-                    if self
-                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Abort)
-                        .is_none()
+                    if Self::fire_left_click_block(
+                        player,
+                        player_action,
+                        LeftClickBlockAction::Abort,
+                    )
+                    .is_none()
                     {
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -171,9 +174,12 @@ impl JavaClient {
                     self.update_sequence(player_action.sequence.0);
                 }
                 Status::FinishedDigging => {
-                    if self
-                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Stop)
-                        .is_none()
+                    if Self::fire_left_click_block(
+                        player,
+                        player_action,
+                        LeftClickBlockAction::Stop,
+                    )
+                    .is_none()
                     {
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -270,9 +276,12 @@ impl JavaClient {
                 // as `START` for it, before it changes the face. The face is the data of the mining
                 // world events, so a cancel leaves the stored face as it was.
                 Status::ChangeDestroyDirection => {
-                    if self
-                        .fire_left_click_block(player, player_action, LeftClickBlockAction::Start)
-                        .is_some()
+                    if Self::fire_left_click_block(
+                        player,
+                        player_action,
+                        LeftClickBlockAction::Start,
+                    )
+                    .is_some()
                     {
                         player
                             .mining_face

@@ -8401,6 +8401,7 @@ impl World {
         Some(broken_block_state)
     }
 
+    #[expect(clippy::too_many_lines)]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -8637,6 +8638,9 @@ impl World {
     /// Fires `BlockBreakEvent` (`NeoForge` `BlockEvent.BreakEvent`). Returns `None` when a
     /// handler cancelled the break or changed the block, else the experience of the event: `None`
     /// without a handler, and the loot rolls it then.
+    /// Fires the break event. `None` when a handler cancelled the break, else the experience
+    /// that a handler set, `None` for the vanilla amount.
+    #[expect(clippy::option_option)]
     fn fire_block_break_event(
         self: &Arc<Self>,
         position: &BlockPos,

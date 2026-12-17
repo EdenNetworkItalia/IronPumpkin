@@ -139,7 +139,7 @@ impl<'a> GameEventContext<'a> {
 
     /// The same context with `state` as the affected state, `None` for no state.
     #[must_use]
-    pub fn with_state(mut self, state: Option<BlockStateId>) -> Self {
+    pub const fn with_state(mut self, state: Option<BlockStateId>) -> Self {
         self.affected_state = state;
         self
     }
@@ -158,7 +158,7 @@ impl<'a> GameEventContext<'a> {
 
     /// The same context with captured source facts.
     #[must_use]
-    pub fn with_facts(mut self, facts: Option<SourceFacts>) -> Self {
+    pub const fn with_facts(mut self, facts: Option<SourceFacts>) -> Self {
         self.facts = facts;
         self
     }

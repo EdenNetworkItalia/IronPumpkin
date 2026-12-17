@@ -472,7 +472,7 @@ fn an_activated_sculk_sensor_resonates_with_a_neighbouring_amethyst_block() {
         .as_any()
         .downcast_ref::<pumpkin_core::block::entities::sculk_sensor::Sensor<false>>()
         .unwrap();
-    let source: Arc<dyn EntityBase> = player.clone();
+    let source: Arc<dyn EntityBase> = player;
     SculkSensorBlock::activate(&world, sensor_entity, 9, 7, Some(&source));
 
     assert_eq!(

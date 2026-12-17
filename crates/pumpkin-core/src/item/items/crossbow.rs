@@ -404,7 +404,7 @@ impl CrossbowItem {
         {
             return true;
         }
-        let cleared = {
+        {
             let mut equipment = living
                 .entity_equipment
                 .lock()
@@ -417,8 +417,7 @@ impl CrossbowItem {
                 equipment.put(slot, weapon.clone());
                 true
             }
-        };
-        cleared
+        }
     }
 
     fn fire_mob_crossbow_shoot_event(world: &Arc<crate::world::World>, entity_id: i32) -> bool {

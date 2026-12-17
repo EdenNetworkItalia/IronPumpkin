@@ -20,14 +20,16 @@ pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version
 /// read.
 pub const MOVE_NOISE_BIOMES_FIX_VERSION: i32 = 5116;
 
-/// Whether the reader reads data saved at `data_version`: the shape vanilla wrote before
-/// `MoveNoiseBiomesFix` (26.3 and older, what IronPumpkin wrote before 26.4), and the version the
-/// writer declares. No fix between 26.3 and `WORLD_VERSION` changes `level.dat`.
+/// Whether the reader reads data saved at `data_version`.
+///
+/// It reads the shape vanilla wrote before `MoveNoiseBiomesFix` (26.3 and older, what
+/// `IronPumpkin` wrote before 26.4), and the version the writer declares. No fix between 26.3 and
+/// `WORLD_VERSION` changes `level.dat`.
 #[must_use]
-pub fn is_readable_data_version(data_version: i32) -> bool {
+pub const fn is_readable_data_version(data_version: i32) -> bool {
     data_version < MOVE_NOISE_BIOMES_FIX_VERSION
-        || (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
-            .contains(&data_version)
+        || (data_version >= MINIMUM_SUPPORTED_WORLD_DATA_VERSION
+            && data_version <= MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
 }
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9

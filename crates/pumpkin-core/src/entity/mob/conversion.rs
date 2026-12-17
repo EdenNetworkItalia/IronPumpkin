@@ -82,7 +82,7 @@ pub fn split_on_death(
 }
 
 /// Spawns a child that [`split_on_death`] built and puts it in `team`, the team of `from`.
-pub fn spawn_split_child(from: &dyn Mob, converted: Arc<dyn EntityBase>, team: Option<&str>) {
+pub fn spawn_split_child(from: &dyn Mob, converted: &Arc<dyn EntityBase>, team: Option<&str>) {
     let world = from.get_entity().world.load_full();
     if world.spawn_entity(converted.clone())
         && let Some(team) = team

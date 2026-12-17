@@ -337,6 +337,7 @@ struct SpreadPlayersExecutor {
 }
 
 impl CommandExecutor for SpreadPlayersExecutor {
+    #[expect(clippy::too_many_lines)]
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let center = Vec2ArgumentType::get_vector2(context, ARG_CENTER)?;
         let spread_distance = f64::from(FloatArgumentType::get(context, ARG_SPREAD_DISTANCE)?);

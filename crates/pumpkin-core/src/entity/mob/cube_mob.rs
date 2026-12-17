@@ -345,7 +345,7 @@ pub fn split_on_removal(cube: &dyn CubeMob) {
         ));
     }
     for child in crate::plugin::entity_events::mob_split(entity, children) {
-        conversion::spawn_split_child(cube, child, team.as_deref());
+        conversion::spawn_split_child(cube, &child, team.as_deref());
     }
 }
 

@@ -490,9 +490,7 @@ fn a_sleeping_block_entity_gets_its_initial_sync() {
     let chest = world.get_block_entity(&pos).unwrap();
     attachments::block_entity(&world, &chest).set_data(mana(), 11);
     world.attachments.take_block_entity_sync();
-    support::RUNTIME
-        .block_on(world.save())
-        .expect("the world saves");
+    support::RUNTIME.block_on(world.save()).unwrap();
     // As after a restart: the block entity sleeps in the chunk data.
     world
         .block_entities
