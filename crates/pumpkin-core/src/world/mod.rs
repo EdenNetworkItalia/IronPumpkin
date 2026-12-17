@@ -13083,7 +13083,8 @@ mod tests {
                 let outlet = if hole { pos.down() } else { pos.east() };
                 world.set_block_light_level(&outlet, 12);
                 assert_eq!(world.get_block_light_level(&outlet), Some(12));
-                world.forced_chunks.lock().unwrap().insert(neighbor);
+                // The fork ticks a chunk only at its loading level: the forced ticket gives it.
+                world.set_chunk_forced_for_test(neighbor, true);
                 world.update_active_chunks();
 
                 let water = WaterLikeProperties {
@@ -13125,7 +13126,7 @@ mod tests {
                 resumed.set_block_absolute_y(8, 64, 0, initial);
                 world.finish_sculk_veins(&FxHashSet::from_iter([owner]));
                 assert_eq!(world.get_block_state_id(&pos), initial);
-                world.forced_chunks.lock().unwrap().remove(&neighbor);
+                world.set_chunk_forced_for_test(neighbor, false);
                 world.update_active_chunks();
                 world.level.loaded_chunks.remove(&neighbor);
                 world.level.loaded_chunks.remove(&owner);
