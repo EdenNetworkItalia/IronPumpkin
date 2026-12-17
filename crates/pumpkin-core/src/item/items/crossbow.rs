@@ -269,56 +269,73 @@ impl CrossbowItem {
         Self::try_load_mob_projectiles(mob, slot, stack)
     }
 
+    /// Vanilla `CrossbowItem.tryLoadProjectiles` for a mob: the ammunition of
+    /// `Monster.getProjectile`, after `LivingGetProjectileEvent`, which fires with no equipment
+    /// lock held.
     fn try_load_mob_projectiles(
         mob: &dyn Mob,
         slot: &EquipmentSlot,
         out_stack: &mut ItemStack,
     ) -> bool {
         let living = &mob.get_mob_entity().living_entity;
-        let loaded = {
-            let mut equipment = living
+        let same = |a: &ItemStack, b: &ItemStack| {
+            a.item_count == b.item_count && a.are_items_and_components_equal(b)
+        };
+        let (weapon, ammo) = {
+            let equipment = living
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut current = equipment.get(slot);
+            let current = equipment.get(slot);
             if current.is_empty()
                 || current.item.id != Item::CROSSBOW.id
                 || Self::is_charged(&current)
             {
-                None
-            } else {
-                let ammo_slot = [EquipmentSlot::OFF_HAND, EquipmentSlot::MAIN_HAND]
-                    .into_iter()
-                    .find(|candidate| {
-                        let held = equipment.get(candidate);
-                        !held.is_empty() && ProjectileWeaponItem::is_arrow_or_firework(held.item)
-                    });
-                let projectile = ammo_slot.as_ref().map_or_else(
-                    || ItemStack::new(1, &Item::ARROW),
-                    |candidate| equipment.get(candidate),
-                );
-                Self::load_projectiles_into_stack(&mut current, &projectile, false).then(|| {
-                    equipment.put(slot, current.clone());
-                    let mut updates = vec![(slot.clone(), current.clone())];
-                    if let Some(ammo_slot) = ammo_slot {
-                        let mut remaining = equipment.get(&ammo_slot);
-                        if remaining.item_count > 1 {
-                            remaining.item_count -= 1;
-                        } else {
-                            remaining = ItemStack::EMPTY.clone();
-                        }
-                        equipment.put(&ammo_slot, remaining.clone());
-                        updates.push((ammo_slot, remaining));
-                    }
-                    (current, updates)
-                })
+                return false;
             }
+            let ammo = [EquipmentSlot::OFF_HAND, EquipmentSlot::MAIN_HAND]
+                .into_iter()
+                .find_map(|candidate| {
+                    let held = equipment.get(&candidate);
+                    (!held.is_empty() && ProjectileWeaponItem::is_arrow_or_firework(held.item))
+                        .then_some((candidate, held))
+                });
+            (current, ammo)
         };
-        let Some((stack, updates)) = loaded else {
+        let found = ammo
+            .as_ref()
+            .map_or_else(|| ItemStack::new(1, &Item::ARROW), |(_, held)| held.clone());
+        let (projectile, kept) =
+            crate::plugin::living_events::mob_projectile(&living.entity, &weapon, found);
+        // Vanilla `useAmmo` shrinks the stack that it draws: a projectile that a handler gave
+        // instead of the held one takes nothing from the hand.
+        let ammo = ammo.filter(|_| kept);
+
+        let mut equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current = equipment.get(slot);
+        if !same(&current, &weapon)
+            || ammo
+                .as_ref()
+                .is_some_and(|(ammo_slot, held)| !same(&equipment.get(ammo_slot), held))
+        {
             return false;
-        };
-        living.send_equipment_changes(&updates);
-        *out_stack = stack;
+        }
+        if !Self::load_projectiles_into_stack(&mut current, &projectile, false) {
+            return false;
+        }
+        equipment.put(slot, current.clone());
+        if let Some((ammo_slot, mut remaining)) = ammo {
+            if remaining.item_count > 1 {
+                remaining.item_count -= 1;
+            } else {
+                remaining = ItemStack::EMPTY.clone();
+            }
+            equipment.put(&ammo_slot, remaining);
+        }
+        *out_stack = current;
         true
     }
 
@@ -401,9 +418,6 @@ impl CrossbowItem {
                 true
             }
         };
-        if cleared {
-            living.send_equipment_changes(&[(slot.clone(), weapon.clone())]);
-        }
         cleared
     }
 
