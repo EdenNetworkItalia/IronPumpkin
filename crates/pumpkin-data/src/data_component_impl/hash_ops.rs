@@ -868,11 +868,14 @@ mod tests {
             );
         }
 
+        /// Vanilla 26.4 `Equippable.CODEC`: `equip_sound` and `shearing_sound` are optional
+        /// fields without a default, so a present sound is hashed, also the one that 26.3 omitted
+        /// as its default.
         #[test]
-        fn equippable_omits_default_sounds_and_flags() {
+        fn equippable_omits_absent_sounds_and_default_flags() {
             let mut equippable = EquippableImpl {
                 slot: &EquipmentSlot::HEAD,
-                equip_sound: IdOr::Id(Sound::ItemArmorEquipGeneric),
+                equip_sound: None,
                 asset_id: None,
                 camera_overlay: None,
                 allowed_entities: None,
@@ -881,13 +884,14 @@ mod tests {
                 damage_on_hurt: true,
                 equip_on_interact: false,
                 can_be_sheared: false,
-                shearing_sound: IdOr::Id(Sound::ItemShearsSnip),
+                shearing_sound: None,
             };
             assert_eq!(
                 hash(&equippable),
                 vanilla::map(&[("slot", vanilla::string("head"))])
             );
-            equippable.equip_sound = IdOr::Id(Sound::ItemArmorEquipDiamond);
+            equippable.equip_sound = Some(IdOr::Id(Sound::ItemArmorEquipDiamond));
+            equippable.shearing_sound = Some(IdOr::Id(Sound::ItemShearsSnip));
             equippable.asset_id = Some(Cow::Borrowed("diamond"));
             equippable.swappable = false;
             assert_eq!(
@@ -900,6 +904,10 @@ mod tests {
                     ),
                     ("asset_id", vanilla::string("minecraft:diamond")),
                     ("swappable", vanilla::boolean(false)),
+                    (
+                        "shearing_sound",
+                        vanilla::string("minecraft:item.shears.snip")
+                    ),
                 ])
             );
         }
@@ -963,7 +971,7 @@ mod tests {
             let consumable = ConsumableImpl {
                 consume_seconds: 1.6,
                 animation: ConsumeAnimation::Drink,
-                sound_event: IdOr::Id(Sound::EntityGenericDrink),
+                sound_event: Some(IdOr::Id(Sound::EntityGenericDrink)),
                 consume_particles: true,
                 effects: Cow::Owned(effects.clone()),
             };
@@ -985,7 +993,7 @@ mod tests {
             let default_consumable = ConsumableImpl {
                 consume_seconds: 1.6,
                 animation: ConsumeAnimation::Eat,
-                sound_event: IdOr::Id(Sound::EntityGenericEat),
+                sound_event: None,
                 consume_particles: true,
                 effects: Cow::Borrowed(&[]),
             };

@@ -1721,9 +1721,9 @@ mod tests {
         let consumable = ConsumableImpl {
             consume_seconds: 1.6,
             animation: ConsumeAnimation::Eat,
-            sound_event: pumpkin_data::data_component_impl::IdOr::Id(
+            sound_event: Some(pumpkin_data::data_component_impl::IdOr::Id(
                 pumpkin_data::sound::Sound::EntityGenericEat,
-            ),
+            )),
             consume_particles: true,
             effects: std::borrow::Cow::Owned(vec![ConsumeEffect::TeleportRandomly {
                 diameter: 8.0,
