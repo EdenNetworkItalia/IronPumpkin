@@ -392,25 +392,37 @@ fn extract_u16_array_loads_an_unknown_bare_name_as_air_and_warns_once() {
     ));
 }
 
+/// An unknown biome without a namespace or in `minecraft` loads as plains. One of another
+/// namespace may belong to a plugin that registers it later, so the chunk waits for it
+/// (`MissingCustomBiome`, upstream's rule, which the owner kept on 2026-12-17).
 #[test]
 fn chunk_with_an_unknown_biome_loads_plains() {
     use crate::chunk::ChunkData;
     use pumpkin_util::math::vector2::Vector2;
 
-    let mut section = test_section(-4, "minecraft:stone", false);
-    let mut biomes = NbtCompound::new();
-    biomes.put(
-        "palette",
-        NbtTag::List(vec![NbtTag::String("test:unknown_chunk_biome".into())]),
-    );
-    section.put("biomes", NbtTag::Compound(biomes));
-    let bytes = test_chunk(vec![section]).write();
+    let load = |biome: &str| {
+        let mut section = test_section(-4, "minecraft:stone", false);
+        let mut biomes = NbtCompound::new();
+        biomes.put(
+            "palette",
+            NbtTag::List(vec![NbtTag::String(biome.to_string().into())]),
+        );
+        section.put("biomes", NbtTag::Compound(biomes));
+        ChunkData::from_bytes(&test_chunk(vec![section]).write(), Vector2::new(0, 0))
+    };
 
-    let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk parses");
-    assert_eq!(
-        chunk.section.get_rough_biome_absolute_y(0, -64, 0),
-        Some(Biome::PLAINS.id)
-    );
+    for biome in ["unknown_chunk_biome", "minecraft:unknown_chunk_biome"] {
+        let chunk = load(biome).expect("chunk parses");
+        assert_eq!(
+            chunk.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(Biome::PLAINS.id)
+        );
+    }
+    assert!(matches!(
+        load("test:unknown_chunk_biome"),
+        Err(ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)))
+            if &*name == "test:unknown_chunk_biome"
+    ));
 }
 
 /// A small chunk with a `structures` tag in the layout of vanilla 26.3
