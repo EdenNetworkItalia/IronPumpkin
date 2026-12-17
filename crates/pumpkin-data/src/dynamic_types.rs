@@ -96,8 +96,7 @@ pub fn block_type(block: BlockId) -> Option<BlockId> {
 #[must_use]
 pub fn block_type_without_block_entity(block: &Block) -> Option<&'static Block> {
     let block_type = block_type(block.id)?.to_block();
-    (block_type.default_state.block_entity_type != u16::MAX
-        && block.default_state.block_entity_type == u16::MAX)
+    (block_type.block_entity_type != u16::MAX && block.block_entity_type == u16::MAX)
         .then_some(block_type)
 }
 

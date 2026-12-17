@@ -909,8 +909,6 @@ impl ContentBuilder {
             let display_states = block_type
                 .filter(|ty| dynamic_types::same_layout(ty, display_block))
                 .map(|_| display_block.states);
-            let block_entity_type =
-                dynamic_types::pending_block_entity_type(name).unwrap_or(u16::MAX);
             // A block without declared shapes is a full cube, unless its block type gives the
             // shapes.
             let declared = block.shapes.clone().or_else(|| {
@@ -968,16 +966,11 @@ impl ContentBuilder {
                             0
                         },
                     side_flags: flags.side_flags,
-                    instrument: source.instrument,
                     luminance: source.luminance,
-                    piston_behavior: source.piston_behavior.clone(),
-                    hardness: source.hardness,
                     collision_shapes,
                     outline_shapes,
                     opacity: flags.opacity,
                     sound_type: source.sound_type,
-                    // Only a block that a mod adds to a block entity type has one.
-                    block_entity_type,
                 });
                 state_blocks.push(block_id);
                 state_displays.push(display_id);
@@ -994,6 +987,9 @@ impl ContentBuilder {
             .map(|(((name, block), &id), &item_id)| {
                 let block_states = &states[first_state..first_state + block.state_count];
                 first_state += block.state_count;
+                let display = block.display.to_block();
+                // A typed block copies the physical data of its block type, like its states.
+                let source = dynamic_types::pending_block_type(name).map_or(display, BlockId::to_block);
                 Block {
                     id,
                     name,
@@ -1001,7 +997,13 @@ impl ContentBuilder {
                     default_state: &block_states[block.default_index],
                     states: block_states,
                     property_slots: typed_property_slots(&block.properties),
-                    ..block.display.to_block().clone()
+                    hardness: source.hardness,
+                    instrument: source.instrument,
+                    piston_behavior: source.piston_behavior.clone(),
+                    // Only a block that a mod adds to a block entity type has one.
+                    block_entity_type: dynamic_types::pending_block_entity_type(name)
+                        .unwrap_or(u16::MAX),
+                    ..display.clone()
                 }
             })
             .collect();
@@ -3358,8 +3360,8 @@ mod tests {
         );
         assert_eq!(BlockState::from_id(state_id).id, state_id);
         assert_eq!(
-            state_id.to_state().hardness,
-            Block::STONE.default_state.hardness
+            Block::from_state_id(state_id).hardness,
+            Block::STONE.hardness
         );
         assert_eq!(Block::from_state_id(state_id), alpha);
         assert_eq!(BlockId::from_state_id(state_id), block_id);
