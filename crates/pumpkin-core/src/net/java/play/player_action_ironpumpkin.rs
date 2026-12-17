@@ -17,7 +17,7 @@ impl JavaClient {
         let use_block =
             interact_events::left_click_block(player, position, player_action.face, action);
         if use_block.is_none() {
-            self.sync_block_state_to_client(&player.world(), position);
+            player.sync_block_state(&player.world(), position);
         }
         use_block
     }

@@ -1,6 +1,6 @@
 use super::{
-    Arc, Block, BlockActionResult, BlockDirection, BlockPos, CBlockUpdate, Hand, ItemStack,
-    JavaClient, Player, PlayerInteractEvent, Server, VarInt, Vector3, World, interact_events,
+    Arc, Block, BlockActionResult, BlockDirection, BlockPos, Hand, ItemStack, JavaClient, Player,
+    PlayerInteractEvent, Server, Vector3, World, interact_events,
 };
 use crate::plugin::api::events::block::{
     block_multi_place::BlockMultiPlaceEvent, block_place::BlockPlaceEvent,
@@ -9,20 +9,16 @@ use crate::world::BlockCapture;
 
 impl JavaClient {
     /// Ends a right click on a block that a handler of `RightClickBlock` cancelled, as
-    /// `handleUseItemOn` ends a use with the cancellation result: the client gets the block back,
-    /// and a successful result swings the arm.
+    /// `handleUseItemOn` ends a use with the cancellation result: the client gets the block and its
+    /// block entity back, and a successful result swings the arm.
     pub(super) fn cancel_right_click_block(
         player: &Player,
         hand: Hand,
-        world: &World,
+        world: &Arc<World>,
         position: BlockPos,
         event: &PlayerInteractEvent,
     ) {
-        let state_id = world.get_block_state_id(&position);
-        player.try_send_client_packet(&CBlockUpdate::new(
-            position,
-            VarInt(i32::from(state_id.as_u16())),
-        ));
+        player.sync_block_state(world, position);
         interact_events::swing_for(player, hand, event.cancellation_result);
     }
 }
