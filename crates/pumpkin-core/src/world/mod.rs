@@ -8468,7 +8468,8 @@ impl World {
             } else {
                 position.to_f64()
             }),
-            this_entity: breaker,
+            // `Block.getDrops` passes the breaker: the player that breaks the block, or the entity.
+            this_entity: breaker.or(cause.map(|player| player.as_ref() as &dyn EntityBase)),
             ..Default::default()
         };
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
