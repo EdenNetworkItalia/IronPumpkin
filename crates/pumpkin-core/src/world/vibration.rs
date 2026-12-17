@@ -282,17 +282,19 @@ pub fn last_damaging_entity(source: &Arc<dyn EntityBase>) -> Option<Arc<dyn Enti
     damage.map_or_else(|| Some(source.clone()), |damage| damage.cause.clone())
 }
 
+/// Vanilla `VibrationSystem.Ticker.areAdjacentChunksTicking`: `shouldTickBlocksAt` is the block
+/// ticking set, which is wider than the entity ticking one.
 fn adjacent_chunks_ticking(position: BlockPos, world: &World) -> bool {
     let chunk = position.chunk_position();
-    let active = world
-        .active_chunks
+    let ticking = world
+        .block_ticking_chunks
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
     (chunk.x - 1..=chunk.x + 1).all(|x| {
         (chunk.y - 1..=chunk.y + 1).all(|z| {
             let pos = Vector2::new(x, z);
-            active.contains(&pos) && world.level.is_chunk_loaded(&pos)
+            ticking.contains(&pos) && world.level.is_chunk_loaded(&pos)
         })
     })
 }

@@ -245,20 +245,18 @@ mod tests {
             let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
             for x in -1..=1 {
                 for z in -1..=1 {
+                    let pos = Vector2::new(x, z);
                     world
                         .level
                         .loaded_chunks
-                        .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                        .insert(pos, ChunkData::empty_sync(x, z));
+                    // The fork ticks a chunk at its vanilla loading level, which a forced
+                    // ticket gives: block entities and scheduled ticks need
+                    // `shouldTickBlocksAt`.
+                    world.set_chunk_forced_for_test(pos, true);
                 }
             }
-            *world
-                .active_chunks
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(
-                (-1..=1)
-                    .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
-                    .collect(),
-            );
+            world.update_active_chunks();
             let (player, peer) =
                 test_support::java_sound_recipient(&server, &world, "ShriekerTest")?;
             let pos = BlockPos::new(1, 64, 1);
@@ -533,14 +531,16 @@ mod tests {
         f.reload();
         f.tick(2);
         assert!(!f.shrieking());
-        let active = f
+        // Vanilla `VibrationSystem.Ticker.areAdjacentChunksTicking` reads
+        // `shouldTickBlocksAt`: the block ticking chunks, not the entity ticking ones.
+        let ticking = f
             .world
-            .active_chunks
+            .block_ticking_chunks
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         *f.world
-            .active_chunks
+            .block_ticking_chunks
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::default();
         f.tick(3);
@@ -549,9 +549,9 @@ mod tests {
             "Delivery must wait for the neighboring chunks"
         );
         *f.world
-            .active_chunks
+            .block_ticking_chunks
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = active;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ticking;
         f.tick(4);
         assert!(
             f.shrieking(),

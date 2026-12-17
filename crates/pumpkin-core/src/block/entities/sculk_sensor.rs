@@ -238,23 +238,20 @@ mod tests {
         chunk::ChunkData, chunk::io::Dirtiable, level::ChunkSaveHook, world::BlockFlags,
     };
 
-    fn load_chunks(world: &World) {
+    fn load_chunks(world: &Arc<World>) {
         for x in -1..=1 {
             for z in -1..=1 {
+                let pos = Vector2::new(x, z);
                 world
                     .level
                     .loaded_chunks
-                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                    .insert(pos, ChunkData::empty_sync(x, z));
+                // The fork ticks a chunk at its vanilla loading level, which a forced ticket
+                // gives: block entities and scheduled ticks need `shouldTickBlocksAt`.
+                world.set_chunk_forced_for_test(pos, true);
             }
         }
-        *world
-            .active_chunks
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(
-            (-1..=1)
-                .flat_map(|x| (-1..=1).map(move |z| Vector2::new(x, z)))
-                .collect(),
-        );
+        world.update_active_chunks();
     }
 
     fn selected_event(nbt: &NbtCompound) -> Option<&NbtCompound> {
