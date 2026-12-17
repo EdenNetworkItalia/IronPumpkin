@@ -807,13 +807,11 @@ fn split(slot: i32) -> (Arc<dyn EntityBase>, Log) {
     (slime, seen)
 }
 
+/// Vanilla 26.4 `Slime.remove` splits a slime that is dead or dying when it leaves the world,
+/// which `LivingEntity.tickDeath` does at the end of the death animation.
 fn kill_and_split(slime: &Arc<dyn EntityBase>) {
-    slime
-        .get_living_entity()
-        .unwrap()
-        .dead
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    slime.get_mob().unwrap().post_tick();
+    slime.get_living_entity().unwrap().set_health(0.0);
+    support::world().remove_entity(slime.as_ref());
 }
 
 /// `MobSplitEvent` fires before the children of a dead slime spawn, and the server spawns the
