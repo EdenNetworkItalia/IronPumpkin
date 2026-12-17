@@ -922,7 +922,8 @@ interface java-packets {
     heightmaps: chunk-heightmaps,
     data: list<u8>,
     block-entities: list<chunk-block-entity>,
-    light-data: light-data,
+    /// WARNING: Could not fully translate type `LightData` to WIT
+    light-data: inexpressible-host-type,
   }
   record chunk-biome-entry {
     chunk-x: s32,
@@ -1516,7 +1517,7 @@ interface java-packets {
     old-diameter: f64,
     /// The diameter the border is moving toward.
     new-diameter: f64,
-    /// The time (in milliseconds) it will take to reach `new_diameter`.
+    /// The time (in game ticks) it will take to reach `new_diameter`.
     speed: s64,
     /// The maximum distance a player can be teleported by a portal
     /// before the border prevents the teleport.
@@ -1568,16 +1569,8 @@ interface java-packets {
   record c-light-update {
     chunk-x: s32,
     chunk-z: s32,
-    light-data: light-data,
-  }
-  record light-data {
-    trust-edges: bool,
-    sky-light-mask: list<s64>,
-    block-light-mask: list<s64>,
-    empty-sky-light-mask: list<s64>,
-    empty-block-light-mask: list<s64>,
-    sky-light-arrays: list<list<u8>>,
-    block-light-arrays: list<list<u8>>,
+    /// WARNING: Could not fully translate type `LightData` to WIT
+    light-data: inexpressible-host-type,
   }
   /// The "Join Game" packet that transitions the client from the Configuration state
   /// to the Play state.
