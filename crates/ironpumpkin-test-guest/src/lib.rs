@@ -3,11 +3,11 @@
 //! `wit-bindgen`. The example `dispatch_peer` builds the same guest as the second plugin
 //! `dispatch-peer`.
 //!
-//! The test builds the release build of both targets itself. It needs the `wasm32-wasip1`
+//! The test builds the release build of both targets itself. It needs the `wasm32-wasip3`
 //! standard library:
 //!
 //! ```text
-//! rustup target add wasm32-wasip1
+//! rustup target add wasm32-wasip3
 //! cargo test -p ironpumpkin-mods --test wasm_dispatch
 //! ```
 

@@ -29,6 +29,45 @@ pub trait GuestCall: Send + Sync {
 thread_local! {
     static CURRENT: RefCell<Option<Arc<dyn GuestCall>>> = const { RefCell::new(None) };
     static NATIVE_ONLY: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED_DEPTH: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+tokio::task_local! {
+    static CAUSE_DEPTH: usize;
+}
+
+/// Runs `run`, the deferred work of a guest call at chain depth `depth`.
+///
+/// A Wasm handler that runs on this thread during `run` has the depth `depth + 1`, and so has
+/// one that a send made by `run` fires later: see [`cause_depth`].
+pub fn run_deferred_work<R>(depth: usize, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEFERRED_DEPTH.set(self.0);
+        }
+    }
+    let _restore = Restore(DEFERRED_DEPTH.replace(Some(depth)));
+    run()
+}
+
+/// The chain depth of the deferred work that causes the code that runs now.
+///
+/// That is the work that runs on this thread, or else the work that the task of a
+/// [`with_cause_depth`] scope carries.
+#[must_use]
+pub fn cause_depth() -> Option<usize> {
+    DEFERRED_DEPTH
+        .get()
+        .or_else(|| CAUSE_DEPTH.try_with(|depth| *depth).ok())
+}
+
+/// Awaits `future` with `depth` as its [`cause_depth`].
+///
+/// A packet that deferred work sends is written, and its event fires, later and on another task:
+/// the send keeps the depth of the work.
+pub async fn with_cause_depth<F: Future>(depth: usize, future: F) -> F::Output {
+    CAUSE_DEPTH.scope(depth, future).await
 }
 
 /// Restores the mark that the thread had before, also when the marked code panics.

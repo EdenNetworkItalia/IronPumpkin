@@ -730,6 +730,9 @@ impl JavaClient {
     /// Defers packet events to the writer so tick-time enqueues never wait on plugins.
     fn outgoing_transform(&self, observe: bool) -> Option<Transform> {
         let outgoing = self.outgoing_event(observe)?;
+        // The writer fires the event later, on its own task. The depth of the deferred work that
+        // sends the packet travels with it, so two plugins that answer each other still stop.
+        let cause = guest_call::cause_depth();
         Some(Box::new(move |data| {
             Box::pin(async move {
                 let Some(event) = packet_sent_event(outgoing.player, &data) else {
@@ -738,11 +741,11 @@ impl JavaClient {
                         extras: Vec::new(),
                     };
                 };
-                let event = outgoing
-                    .server
-                    .plugin_manager
-                    .fire(&outgoing.server, event)
-                    .await;
+                let fire = outgoing.server.plugin_manager.fire(&outgoing.server, event);
+                let event = match cause {
+                    Some(depth) => guest_call::with_cause_depth(depth, fire).await,
+                    None => fire.await,
+                };
                 finish_outgoing_event(data, event, outgoing.current_version)
             })
         }))
