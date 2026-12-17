@@ -426,6 +426,8 @@ mod tests {
         Ok(())
     }
 
+    /// The impaling trident adds its attack damage through vanilla 26.4
+    /// `LivingEntity.detectEquipmentUpdates`, which `LivingEntity.tick` runs before `aiStep`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn guardian_beam_locks_and_deals_damage_on_schedule()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -457,6 +459,10 @@ mod tests {
                 guardian
                     .mob_entity
                     .set_item_slot(&EquipmentSlot::MAIN_HAND, trident);
+                guardian
+                    .mob_entity
+                    .living_entity
+                    .detect_equipment_updates(guardian.as_ref());
             } else {
                 // Isolate the magic hit, normally masked by the stronger melee hit.
                 guardian
