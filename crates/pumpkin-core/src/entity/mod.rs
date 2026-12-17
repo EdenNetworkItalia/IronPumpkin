@@ -1214,8 +1214,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             send(data);
         }
         // `ServerEntity.sendPairingData`: the spawn data comes after the spawn packet and before
-        // the entity data.
-        crate::plugin::network_events::send_spawn_data(self, client);
+        // the entity data, in the same pairing queue.
+        if let Some(spawn_data) = crate::plugin::network_events::spawn_data_packet(self, client) {
+            send(spawn_data);
+        }
         if let Some(meta) = metadata {
             let meta_packet = CSetEntityMetadata::new(entity.entity_id.into(), meta);
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {

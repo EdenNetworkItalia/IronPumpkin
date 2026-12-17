@@ -654,7 +654,7 @@ How to read it:
 | `PayloadRegistrar#configurationBidirectional` | 0 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::configuration_bidirectional` | supported |
 | `IPayloadContext#handle` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
 | `IPayloadContext#channelHandlerContext` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
-| `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::send_spawn_data` | supported |
+| `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::spawn_data_packet` | supported |
 | `neoforge:advanced_container_set_data` | 0 | Payloads | gap: 32-bit data slots of a mod menu; M5 | planned |
 | `neoforge:advanced_open_screen` | 0 | Payloads | gap: extra data of `openMenu` and mod menu types; M5 | planned |
 | `neoforge:auxiliary_light_data` | 0 | Payloads | `network` doc, not supported | planned |
