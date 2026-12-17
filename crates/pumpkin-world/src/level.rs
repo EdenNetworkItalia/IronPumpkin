@@ -265,23 +265,6 @@ impl LevelFolder {
     }
 }
 
-struct FetchTicket<'a> {
-    level: &'a Level,
-    pos: Vector2<i32>,
-}
-
-impl Drop for FetchTicket<'_> {
-    fn drop(&mut self) {
-        let mut loading = self
-            .level
-            .chunk_loading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loading.remove_force_ticket(self.pos);
-        loading.send_change();
-    }
-}
-
 impl Level {
     pub fn from_root_folder(
         level_config: &LevelConfig,
@@ -858,21 +841,6 @@ impl Level {
                     .fluid_ticks
                     .append(&mut chunk.fluid_ticks.step_tick(ticking));
 
-<<<<<<< HEAD
-                // Remove from set if it no longer has ticks
-                if chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks() {
-                    continue;
-                }
-            }
-            // The chunk is unloaded or has no ticks left.
-            self.chunks_with_scheduled_ticks.remove(&pos);
-            // A publish or a schedule between the check and the remove found the entry still
-            // in the set and added nothing, so the remove would lose its registration.
-            if let Some(chunk) = self.loaded_chunks.get(&pos)
-                && (chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks())
-            {
-                self.chunks_with_scheduled_ticks.insert(pos);
-=======
                 // Enqueue releases the queue lock before registering the chunk.
                 self.chunks_with_scheduled_ticks.remove_if(&pos, |_| {
                     !chunk.block_ticks.has_ticks() && !chunk.fluid_ticks.has_ticks()
@@ -881,7 +849,6 @@ impl Level {
                 self.loaded_chunks.entry(pos)
             {
                 self.chunks_with_scheduled_ticks.remove(&pos);
->>>>>>> upstream/master
             }
         }
 
@@ -979,8 +946,7 @@ impl Level {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
             return Some(res);
         }
-<<<<<<< HEAD
-        f(&self.fetch_chunk(pos).await)
+        Some(f(&self.fetch_chunk(pos).await?))
     }
 
     /// The structure starts whose bounding box contains `pos`: vanilla
@@ -1012,14 +978,6 @@ impl Level {
             starts.extend(start.filter(|start| start.is_inside(pos)));
         }
         starts
-=======
-        let chunk = self.fetch_chunk(pos).await?;
-        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        }
-        Some(f(&chunk))
->>>>>>> upstream/master
     }
 
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
@@ -1052,27 +1010,12 @@ impl Level {
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
-<<<<<<< HEAD
         let _ticket = FetchTicket::add(self, pos);
         // The scheduler publishes before it notifies, so a chunk published after the caller's
         // cache miss but before the listener existed is visible here and nowhere else.
         if let Some(chunk) = self.loaded_chunks.get(&pos) {
-            return chunk.clone();
+            return Some(chunk.clone());
         }
-        recv.await
-            .unwrap_or_else(|_| ChunkData::empty_sync(pos.x, pos.y))
-=======
-
-        {
-            let mut lock = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.add_force_ticket(pos);
-            lock.send_change();
-        };
-
-        let _ticket = FetchTicket { level: self, pos };
         // The scheduler drops listeners for chunks waiting on a plugin.
         recv.await
             .ok()?
@@ -1080,7 +1023,6 @@ impl Level {
                 error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
             })
             .ok()
->>>>>>> upstream/master
     }
 
     async fn load_single_entity_chunk(
@@ -1522,31 +1464,6 @@ impl Level {
     ) -> Option<R> {
         let chunk_pos = position.chunk_position();
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
-<<<<<<< HEAD
-        let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
-            let world_gen = self.world_gen.load();
-            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
-            else {
-                return Box::new([]);
-            };
-            let (references, _) = crate::ProtoChunk::structure_references_in_chunk(
-                noise_gen,
-                chunk.x,
-                chunk.z,
-                chunk.section.min_y,
-                (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
-                |key| {
-                    !pumpkin_data::structures::Structure::get(&key)
-                        .spawn_overrides
-                        .is_empty()
-                },
-            );
-            crate::chunk::ChunkStructureBounds::from_collectors(
-                chunk.x,
-                chunk.z,
-                references.iter().map(|(k, col)| (*k, col.as_ref())),
-            )
-=======
         let world_gen = self.world_gen.load();
         if let Some(cached) = chunk.structure_spawn_bounds.load().as_ref()
             && cached
@@ -1560,7 +1477,7 @@ impl Level {
         let bounds = world_gen
             .with_structure_context(|ctx| {
                 let lookup = ctx.starts;
-                let references = crate::ProtoChunk::structure_references_in_chunk(
+                let (references, _) = crate::ProtoChunk::structure_references_in_chunk(
                     ctx,
                     chunk.x,
                     chunk.z,
@@ -1583,7 +1500,6 @@ impl Level {
         let cached = Arc::new(crate::chunk::StructureSpawnBounds {
             source: Some(Arc::downgrade(&world_gen)),
             bounds,
->>>>>>> upstream/master
         });
         if !failed {
             chunk.structure_spawn_bounds.store(Some(cached.clone()));

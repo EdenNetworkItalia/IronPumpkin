@@ -14,15 +14,8 @@ use super::features::{
     blue_ice::BlueIceFeature,
     bonus_chest::BonusChestFeature,
     chorus_plant::ChorusPlantFeature,
-<<<<<<< HEAD
     coral::{coral_claw::CoralClawFeature, coral_tree::CoralTreeFeature},
-=======
-    coral::{
-        coral_claw::CoralClawFeature, coral_mushroom::CoralMushroomFeature,
-        coral_tree::CoralTreeFeature,
-    },
     crevasse::CrevasseFeature,
->>>>>>> upstream/master
     delta_feature::DeltaFeatureFeature,
     desert_well::DesertWellFeature,
     disk::DiskFeature,
@@ -145,11 +138,7 @@ pub enum ConfiguredFeature {
     Seagrass(SeagrassFeature),
     Kelp(KelpFeature),
     CoralTree(CoralTreeFeature),
-<<<<<<< HEAD
-=======
-    CoralMushroom(CoralMushroomFeature),
     Crevasse(Box<CrevasseFeature>),
->>>>>>> upstream/master
     CoralClaw(CoralClawFeature),
     SeaPickle(SeaPickleFeature),
     SimpleBlock(SimpleBlockFeature),
@@ -175,7 +164,6 @@ pub enum ConfiguredFeature {
     Speleothem(SpeleothemFeature),
     SculkPatch(SculkPatchFeature),
     Overlay(OverlayFeature),
-    Sequence(OverlayFeature),
     ProjectedRandomPatchySquare(ProjectedRandomPatchySquareFeature),
     RandomNeighborSpread(RandomNeighborSpreadFeature),
     SingleBlockPillar(SingleBlockPillarFeature),
@@ -236,14 +224,9 @@ impl ConfiguredFeature {
                 random,
                 pos,
             ),
-<<<<<<< HEAD
-            Self::PointedDripstone(feature) => feature.generate(chunk, random, pos),
-            Self::CoralTree(feature) => feature.generate(
-=======
             Self::Speleothem(feature) => feature.generate(chunk, random, pos),
             Self::Crevasse(feature) => feature.generate(chunk, block_registry, random, pos),
-            Self::CoralMushroom(_feature) => CoralMushroomFeature::generate(
->>>>>>> upstream/master
+            Self::CoralTree(feature) => feature.generate(
                 chunk,
                 block_registry,
                 min_y,
@@ -513,8 +496,8 @@ impl ConfiguredFeature {
             Self::WeepingVines(feature) => {
                 feature.generate(chunk, min_y, height, feature_name, random, pos)
             }
-            Self::Overlay(feature) | Self::Sequence(feature) => feature.generate(
-                matches!(self, Self::Sequence(_)),
+            Self::Overlay(feature) => feature.generate(
+                false,
                 chunk,
                 block_registry,
                 min_y,

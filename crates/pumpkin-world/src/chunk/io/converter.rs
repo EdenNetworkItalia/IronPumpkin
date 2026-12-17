@@ -100,18 +100,12 @@ fn transcode_payload(
 ) -> Result<Bytes, ChunkConversionError> {
     match dst_format {
         RegionFormat::Pump => {
-<<<<<<< HEAD
-            if !payload.starts_with(&PUMP_CHUNK_MAGIC)
-                && let Ok(chunk) = ChunkData::internal_from_bytes(&payload, chunk_pos)
-            {
-                if crate::attachments::bytes_hold_attachments(&payload) {
-                    crate::attachments::warn_pump_drop((chunk_pos.x, chunk_pos.y));
-                }
-                return Ok(chunk.internal_to_pump_bytes());
-=======
             if !payload.starts_with(&PUMP_CHUNK_MAGIC) {
                 match ChunkData::internal_from_bytes(&payload, chunk_pos) {
                     Ok(chunk) => {
+                        if crate::attachments::bytes_hold_attachments(&payload) {
+                            crate::attachments::warn_pump_drop((chunk_pos.x, chunk_pos.y));
+                        }
                         return chunk.internal_to_pump_bytes().map_err(|err| {
                             ChunkWritingError::ChunkSerializingError(err.to_string()).into()
                         });
@@ -127,7 +121,6 @@ fn transcode_payload(
                         }
                     }
                 }
->>>>>>> upstream/master
             }
         }
         RegionFormat::Anvil | RegionFormat::Linear => {

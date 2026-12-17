@@ -114,17 +114,10 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let inner = inner_guard.get_or_insert_with(ChunkTickSchedulerInner::new);
 
-<<<<<<< HEAD
         if inner.queued_ticks.insert((position, value)) {
             // A queue holds a delay of up to `u8::MAX`.
             let wait = usize::try_from(delay.clamp(1, i32::from(u8::MAX))).unwrap_or(1);
             let index = (offset + wait - 1) % MAX_TICK_DELAY;
-=======
-        if inner.queued_ticks.insert((tick.position, tick.value)) {
-            // `offset` already points to the slot drained by the next `step_tick()`,
-            // so a tick with delay `d >= 1` fires on the `d`-th subsequent step.
-            let index = (offset + usize::from(tick.delay.saturating_sub(1))) % MAX_TICK_DELAY;
->>>>>>> upstream/master
 
             let ticks_overdue = u64::try_from(1 - i64::from(delay.min(1))).unwrap_or_default();
             inner.tick_queue[index].push(OrderedTick {
@@ -214,7 +207,6 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         };
         let age = |ticks: u64| i64::try_from(ticks).unwrap_or(i64::MAX);
 
-<<<<<<< HEAD
         let mut res: Vec<_> = inner
             .overdue
             .iter()
@@ -230,16 +222,6 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                     .iter()
                     .map(|tick| saved(tick, i64::from(wait) - age(tick.ticks_overdue))),
             );
-=======
-        for i in 0..MAX_TICK_DELAY {
-            let index = (offset + i) % MAX_TICK_DELAY;
-            res.extend(inner.tick_queue[index].iter().map(|x| ScheduledTick {
-                delay: (i + 1) as u8,
-                priority: x.priority,
-                position: x.position,
-                value: x.value,
-            }));
->>>>>>> upstream/master
         }
         res.sort_by_key(|(sub_tick_order, _)| *sub_tick_order);
         res.into_iter().map(|(_, tick)| tick).collect()

@@ -29,10 +29,6 @@ pub mod vein;
 /// `BlockPos.betweenClosed` order from (-1, -1, -1) to (1, 1, 1), x first, then y, then z. The
 /// cursor shuffles this list with the feature random, so the order sets where the sculk spreads.
 pub const NON_CORNER_NEIGHBOURS: [Vector3<i32>; 18] = [
-<<<<<<< HEAD
-=======
-    // BlockPos.betweenClosedStream advances X first, then Y, then Z.
->>>>>>> upstream/master
     Vector3::new(0, -1, -1),
     Vector3::new(-1, 0, -1),
     Vector3::new(0, 0, -1),
