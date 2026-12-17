@@ -1054,7 +1054,7 @@ fn cancel_living_destroy_block_event() {
 }
 
 /// `LivingConversionEvent.Post` (`LivingConversionEventPost`) fires when a hoglin in the
-/// overworld converts to a zoglin.
+/// overworld converts to a zoglin, in vanilla 26.4 `Hoglin.customServerAiStep`.
 #[test]
 fn one_event_per_fire_site_living_conversion_event_post() {
     let _serial = support::serial();
@@ -1075,7 +1075,7 @@ fn one_event_per_fire_site_living_conversion_event_post() {
         .time_in_overworld
         .store(300, Ordering::Relaxed);
 
-    hoglin_entity.mob_tick(hoglin.as_ref());
+    hoglin_entity.custom_server_ai_step(hoglin.as_ref());
 
     assert_eq!(entries(&seen), ["zoglin"]);
 }
@@ -1416,7 +1416,7 @@ fn one_event_per_fire_site_living_entity_use_item_event_start() {
 }
 
 /// `LivingConversionEventPost` fires when a piglin in the overworld converts to a zombified
-/// piglin.
+/// piglin, in vanilla 26.4 `AbstractPiglin.customServerAiStep`.
 #[test]
 fn one_event_per_fire_site_living_conversion_event_post_of_a_piglin() {
     let _serial = support::serial();
@@ -1435,7 +1435,7 @@ fn one_event_per_fire_site_living_conversion_event_post_of_a_piglin() {
     let piglin_entity = piglin.cast_any().downcast_ref::<PiglinEntity>().unwrap();
     piglin_entity.set_time_in_overworld(10_000);
 
-    piglin_entity.mob_tick(piglin.as_ref());
+    piglin_entity.custom_server_ai_step(piglin.as_ref());
 
     assert_eq!(entries(&seen), ["zombified_piglin"]);
 }
