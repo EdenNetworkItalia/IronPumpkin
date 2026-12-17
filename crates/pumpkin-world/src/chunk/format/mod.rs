@@ -30,7 +30,7 @@ use crate::{
     },
     level::LevelFolder,
     tick::{SavedTick, TickPriority, scheduler::ChunkTickScheduler},
-    world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION},
+    world_info::is_readable_data_version,
 };
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -449,18 +449,8 @@ fn read_pump_light(
     }
 }
 
-/// The schema version of `MoveNoiseBiomesFix` in `DataFixers`. From it on vanilla saves the
-/// section biomes as `noise_biomes` and the status as `status`, which this reader does not read.
-const MOVE_NOISE_BIOMES_FIX_VERSION: i32 = 5116;
-
-/// Accepts the data versions whose chunk shape this reader reads: the shape vanilla wrote before
-/// `MoveNoiseBiomesFix` (26.3 and older, what IronPumpkin wrote before 26.4), and the version the
-/// writer declares.
 fn check_chunk_data_version(data_version: i32) -> Result<(), ChunkParsingError> {
-    if data_version < MOVE_NOISE_BIOMES_FIX_VERSION
-        || (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
-            .contains(&data_version)
-    {
+    if is_readable_data_version(data_version) {
         Ok(())
     } else {
         Err(ChunkParsingError::UnsupportedDataVersion(data_version))

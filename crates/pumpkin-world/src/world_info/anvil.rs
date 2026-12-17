@@ -47,9 +47,7 @@ fn check_data_version(data: &NbtCompound) -> Result<(), WorldInfoError> {
         ));
     };
 
-    if (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
-        .contains(&data_version)
-    {
+    if is_readable_data_version(data_version) {
         Ok(())
     } else {
         Err(WorldInfoError::UnsupportedDataVersion(data_version))

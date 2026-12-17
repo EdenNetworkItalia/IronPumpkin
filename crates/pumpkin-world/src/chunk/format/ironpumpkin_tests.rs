@@ -149,7 +149,7 @@ fn signs_read_from_a_pump_chunk_older_than_5002_get_the_op_flag() {
             .unwrap()
             .insert(pos, sign);
 
-        let mut bytes = chunk.internal_to_pump_bytes().to_vec();
+        let mut bytes = chunk.internal_to_pump_bytes().expect("pump bytes").to_vec();
         bytes[DATA_VERSION_OFFSET..DATA_VERSION_OFFSET + 4]
             .copy_from_slice(&data_version.to_be_bytes());
         let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).unwrap();
@@ -294,12 +294,13 @@ fn palette_entries_equal_the_vanilla_26_3_compounds() {
     }
 }
 
+/// The chunk and entity writers declare `WORLD_DATA_VERSION`, the version of vanilla 26.4
+/// (`SharedConstants.getCurrentVersion().dataVersion()`, which `SerializableChunkData.write`
+/// writes). The chunk writer still writes the shape from before `MoveNoiseBiomesFix` (5116):
+/// issue #270 tracks the 26.4 shape.
 #[test]
-fn chunk_and_entity_writers_declare_the_26_3_data_version() {
+fn chunk_and_entity_writers_declare_the_world_data_version() {
     use std::sync::atomic::AtomicBool;
-
-    // Vanilla 26.3. The writers produce its shape, so vanilla runs no data fixer on it.
-    const DATA_VERSION_26_3: i32 = 5023;
 
     let data_version = |bytes: &[u8]| {
         let mut cursor = std::io::Cursor::new(bytes);
@@ -313,7 +314,7 @@ fn chunk_and_entity_writers_declare_the_26_3_data_version() {
     };
 
     let chunk = ChunkData::empty(0, 0).to_bytes().unwrap();
-    assert_eq!(data_version(&chunk), Some(DATA_VERSION_26_3));
+    assert_eq!(data_version(&chunk), Some(WORLD_DATA_VERSION));
 
     let mut enderman = NbtCompound::new();
     enderman.put_string("id", "minecraft:enderman".to_string());
@@ -332,12 +333,12 @@ fn chunk_and_entity_writers_declare_the_26_3_data_version() {
     }
     .to_bytes()
     .unwrap();
-    assert_eq!(data_version(&entities), Some(DATA_VERSION_26_3));
+    assert_eq!(data_version(&entities), Some(WORLD_DATA_VERSION));
 }
 
 #[test]
 fn extract_u8_array_maps_an_unknown_biome_to_plains_and_warns_once() {
-    let name = "test:missing_biome";
+    let name = "missing_bare_biome";
     let list_tag = NbtTag::List(vec![
         NbtTag::String(name.to_string().into()),
         NbtTag::String("minecraft:not_a_biome".to_string().into()),
@@ -347,7 +348,9 @@ fn extract_u8_array_maps_an_unknown_biome_to_plains_and_warns_once() {
     // Id 0 is badlands.
     assert_ne!(Biome::PLAINS.id, 0);
     for _ in 0..3 {
-        let result = extract_u8_array(&list_tag).expect("should extract biome palette");
+        let result = extract_u8_array(&list_tag)
+            .expect("should extract biome palette")
+            .expect("a list is a palette");
         assert_eq!(
             result.as_ref(),
             [
@@ -359,6 +362,14 @@ fn extract_u8_array_maps_an_unknown_biome_to_plains_and_warns_once() {
         );
     }
     assert!(!first_report(&UNKNOWN_PALETTE_BIOMES, name));
+    // A name of another namespace may be the biome of a plugin that registers it later.
+    let foreign = NbtTag::List(vec![NbtTag::String(
+        "test:missing_biome".to_string().into(),
+    )]);
+    assert!(matches!(
+        extract_u8_array(&foreign),
+        Err(ChunkParsingError::MissingCustomBiome(missing)) if &*missing == "test:missing_biome"
+    ));
 }
 
 #[test]
@@ -753,7 +764,7 @@ mod saved_before_the_lighting_engine {
         // The pump format stores no post-processing marks, before and after the merge.
         assert_same_content(&chunk, &expected, false);
 
-        let bytes = chunk.internal_to_pump_bytes();
+        let bytes = chunk.internal_to_pump_bytes().expect("pump bytes");
         assert_eq!(bytes[4], 2);
         let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
         assert_same_content(&resaved, &expected, false);
@@ -847,9 +858,11 @@ fn an_overdue_tick_survives_both_chunk_formats() {
     let anvil = ChunkData::from_bytes(&chunk.to_bytes().unwrap(), Vector2::new(0, 0)).unwrap();
     assert_eq!(delays(&anvil), [-3, 4]);
 
-    let pump =
-        ChunkData::internal_from_pump_bytes(&chunk.internal_to_pump_bytes(), Vector2::new(0, 0))
-            .unwrap();
+    let pump = ChunkData::internal_from_pump_bytes(
+        &chunk.internal_to_pump_bytes().expect("pump bytes"),
+        Vector2::new(0, 0),
+    )
+    .unwrap();
     assert_eq!(delays(&pump), [0, 4]);
     let due = pump.block_ticks.step_tick(true);
     assert_eq!(due.len(), 1);

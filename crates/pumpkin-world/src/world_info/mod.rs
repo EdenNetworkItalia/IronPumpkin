@@ -15,6 +15,21 @@ pub mod data_files;
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
+/// The schema version of `MoveNoiseBiomesFix` in `DataFixers`. From it on vanilla saves the
+/// section biomes as `noise_biomes` and the chunk status as `status`, which this reader does not
+/// read.
+pub const MOVE_NOISE_BIOMES_FIX_VERSION: i32 = 5116;
+
+/// Whether the reader reads data saved at `data_version`: the shape vanilla wrote before
+/// `MoveNoiseBiomesFix` (26.3 and older, what IronPumpkin wrote before 26.4), and the version the
+/// writer declares. No fix between 26.3 and `WORLD_VERSION` changes `level.dat`.
+#[must_use]
+pub fn is_readable_data_version(data_version: i32) -> bool {
+    data_version < MOVE_NOISE_BIOMES_FIX_VERSION
+        || (MINIMUM_SUPPORTED_WORLD_DATA_VERSION..=MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
+            .contains(&data_version)
+}
+
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
 pub const MAXIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19133; // 1.21.9
 
