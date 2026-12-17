@@ -282,7 +282,7 @@ mod tests {
             event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.event_key.ends_with("entity_action") {
+                if event.event_key().ends_with("entity_action") {
                     self.actions.fetch_add(1, Relaxed);
                     if let Some(viewer) = &self.turn_away {
                         viewer.get_entity().head_yaw.store(180.0);

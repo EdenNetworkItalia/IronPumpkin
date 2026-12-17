@@ -1219,7 +1219,7 @@ mod tests {
             event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.event_key == "entity_die" {
+                if event.event_key() == "entity_die" {
                     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
                     let mut props = CreakingHeartLikeProperties::from_state_id(
                         Block::CREAKING_HEART.default_state.id,

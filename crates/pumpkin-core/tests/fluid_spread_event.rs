@@ -140,7 +140,7 @@ fn water_spreads_with_the_source_the_destination_and_the_water_block() {
     source_on_floor(pos, Block::WATER.default_state.id);
     let log = record(pos);
 
-    tick(&Fluid::FLOWING_WATER, pos);
+    tick(&Fluid::WATER, pos);
 
     assert_spreads_to_the_sides(&log, pos, Block::WATER.name);
 }
@@ -152,7 +152,7 @@ fn lava_spreads_with_the_source_the_destination_and_the_lava_block() {
     source_on_floor(pos, Block::LAVA.default_state.id);
     let log = record(pos);
 
-    tick(&Fluid::FLOWING_LAVA, pos);
+    tick(&Fluid::LAVA, pos);
 
     assert_spreads_to_the_sides(&log, pos, Block::LAVA.name);
 }
@@ -171,7 +171,7 @@ fn a_cancelled_spread_leaves_the_target_block_in_place() {
         }
     });
 
-    tick(&Fluid::FLOWING_WATER, pos);
+    tick(&Fluid::WATER, pos);
 
     assert_eq!(state_at(target), grass);
     assert_ne!(state_at(pos.offset(SIDES[1])), Block::AIR.default_state.id);
@@ -191,7 +191,7 @@ fn lava_that_turns_water_to_stone_sends_the_spread_event() {
     lava_over_water(pos);
     let log = record(pos);
 
-    tick(&Fluid::FLOWING_LAVA, pos);
+    tick(&Fluid::LAVA, pos);
 
     let seen = log.lock().unwrap().clone();
     assert!(
@@ -212,7 +212,7 @@ fn a_cancelled_spread_leaves_the_water_under_the_lava() {
         }
     });
 
-    tick(&Fluid::FLOWING_LAVA, pos);
+    tick(&Fluid::LAVA, pos);
 
     assert_eq!(state_at(pos.down()), Block::WATER.default_state.id);
 }

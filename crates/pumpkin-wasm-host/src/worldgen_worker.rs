@@ -2287,7 +2287,7 @@ mod tests {
         let entities = chunk.take_pending_structure_entities();
         assert_eq!(entities.len(), 1);
         assert_eq!(
-            entities[0].get_list("Pos"),
+            entities[0].0.get_list("Pos"),
             Some(
                 [
                     NbtTag::Double(40.5),

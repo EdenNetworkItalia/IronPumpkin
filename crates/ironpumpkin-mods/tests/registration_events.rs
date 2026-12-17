@@ -440,12 +440,7 @@ fn a_block_entity_type_accepts_the_mod_block() {
         .position(|ty| *ty == "barrel")
         .unwrap();
     let crate_block = block(CRATE);
-    assert!(
-        crate_block
-            .states
-            .iter()
-            .all(|state| usize::from(state.block_entity_type) == barrel)
-    );
+    assert_eq!(usize::from(crate_block.block_entity_type), barrel);
     let pos = BlockPos::new(1605, 200, 10);
     load_chunk(pos);
     let world = support::world();
@@ -604,6 +599,7 @@ fn place_facing_north(placed: &'static Block, pos: BlockPos) -> BlockStateId {
             &use_item_on,
             below,
             ironpumpkin_mods::pumpkin_data::BlockDirection::Up,
+            &player.inventory().held_item(),
         )
         .unwrap()
         .unwrap();

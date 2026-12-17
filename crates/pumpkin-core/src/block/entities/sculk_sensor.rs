@@ -1067,9 +1067,9 @@ mod tests {
             event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.event_key == GameEvent::SculkSensorTendrilsClicking.name() {
+                if event.event_key() == GameEvent::SculkSensorTendrilsClicking.name() {
                     self.clicks.fetch_add(1, Ordering::Relaxed);
-                } else if event.event_key == GameEvent::Resonate1.name()
+                } else if event.event_key() == GameEvent::Resonate1.name()
                     && self.replace.swap(false, Ordering::Relaxed)
                 {
                     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -1261,7 +1261,7 @@ mod tests {
             event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.event_key == GameEvent::BlockPlace.name() {
+                if event.event_key() == GameEvent::BlockPlace.name() {
                     self.0.fetch_add(1, Ordering::Relaxed);
                 }
             })

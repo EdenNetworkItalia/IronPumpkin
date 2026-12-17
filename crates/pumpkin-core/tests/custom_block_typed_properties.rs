@@ -153,6 +153,7 @@ fn block_state_component_placement_keeps_the_custom_properties() {
             },
             floor,
             BlockDirection::Up,
+            &player.inventory().held_item(),
         )
         .unwrap();
 

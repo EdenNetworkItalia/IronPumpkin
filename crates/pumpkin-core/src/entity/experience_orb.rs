@@ -39,9 +39,10 @@ pub struct ExperienceOrbEntity {
 }
 
 impl ExperienceOrbEntity {
+    /// The experience of the orb and the orbs merged into it: `value` times `count`.
     #[cfg(test)]
-    pub(crate) const fn experience_amount(&self) -> u32 {
-        self.amount
+    pub(crate) fn experience_amount(&self) -> u32 {
+        u32::try_from(self.value().saturating_mul(self.count())).unwrap_or(0)
     }
 
     const AIR_DRAG: f32 = 0.98;

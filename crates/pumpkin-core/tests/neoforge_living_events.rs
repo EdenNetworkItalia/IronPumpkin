@@ -1433,9 +1433,7 @@ fn one_event_per_fire_site_living_conversion_event_post_of_a_piglin() {
         }
     });
     let piglin_entity = piglin.cast_any().downcast_ref::<PiglinEntity>().unwrap();
-    piglin_entity
-        .time_in_overworld
-        .store(10_000, Ordering::Relaxed);
+    piglin_entity.set_time_in_overworld(10_000);
 
     piglin_entity.mob_tick(piglin.as_ref());
 

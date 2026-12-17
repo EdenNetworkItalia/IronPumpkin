@@ -11233,8 +11233,8 @@ mod tests {
                 event: &'a mut GenericGameEvent,
             ) -> BoxFuture<'a, ()> {
                 Box::pin(async move {
-                    if event.event_key == GameEvent::BlockDestroy.name() {
-                        let pos = BlockPos::floored_v(event.position);
+                    if event.event_key() == GameEvent::BlockDestroy.name() {
+                        let pos = BlockPos::floored_v(event.position());
                         assert_eq!(self.0.world().get_block(&pos), &Block::STONE);
                         let previous = self.1.fetch_add(1, Ordering::Relaxed);
                         assert_eq!(self.0.inventory().held_item().get_damage(), previous);

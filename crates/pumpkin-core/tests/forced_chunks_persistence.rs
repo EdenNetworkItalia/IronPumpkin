@@ -18,7 +18,8 @@ fn reload(world: &World) -> World {
         world.level.level_folder.root_folder.clone(),
         0,
         Dimension::OVERWORLD,
-    );
+    )
+    .unwrap();
     World::load(
         level,
         world.level_info.clone(),
@@ -35,14 +36,18 @@ fn forced_chunks_survive_a_save_and_a_reload() {
     let forced = [Vector2::new(40, -12), Vector2::new(-7, 3)];
     world.forced_chunks.lock().unwrap().extend(forced);
 
-    support::RUNTIME.block_on(world.save());
+    support::RUNTIME
+        .block_on(world.save())
+        .expect("the world saves");
 
     assert!(chunk_tickets_path(&world.level.level_folder.dim_folder).exists());
     let reloaded = reload(&world).forced_chunks.lock().unwrap().clone();
     assert!(forced.iter().all(|pos| reloaded.contains(pos)));
 
     world.forced_chunks.lock().unwrap().remove(&forced[0]);
-    support::RUNTIME.block_on(world.save());
+    support::RUNTIME
+        .block_on(world.save())
+        .expect("the world saves");
     let reloaded = reload(&world).forced_chunks.lock().unwrap().clone();
     assert!(!reloaded.contains(&forced[0]));
     assert!(reloaded.contains(&forced[1]));

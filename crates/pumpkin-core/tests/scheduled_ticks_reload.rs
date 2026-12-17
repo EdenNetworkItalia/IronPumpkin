@@ -37,7 +37,7 @@ const LAMP_DELAY: u8 = 10;
 fn world_in(folder: PathBuf, level_info: Arc<ArcSwap<LevelData>>) -> Arc<World> {
     let dimension = Dimension::OVERWORLD.clone();
     let world = Arc::new(World::load(
-        Level::from_root_folder(&LevelConfig::default(), folder, 0, dimension.clone()),
+        Level::from_root_folder(&LevelConfig::default(), folder, 0, dimension.clone()).unwrap(),
         level_info,
         dimension,
         default_registry(),

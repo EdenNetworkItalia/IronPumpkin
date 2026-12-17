@@ -126,7 +126,12 @@ impl Client {
             profile_actions: None,
         };
         let mut client =
-            JavaClient::from_pending(pending, profile.clone(), PlayerConfig::default());
+            JavaClient::from_pending(
+                pending,
+                profile.clone(),
+                PlayerConfig::default(),
+                crate::net::java::neoforge::NegotiatedState::default(),
+            );
         client.connection_state.store(ConnectionState::Play);
         client.start_outgoing_packet_task();
         let player = Arc::new(Player::new(

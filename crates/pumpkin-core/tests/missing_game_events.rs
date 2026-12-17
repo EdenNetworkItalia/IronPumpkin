@@ -199,21 +199,11 @@ fn a_bouncing_entity_emits_bounce() {
     let id = pig.get_entity().entity_id;
     let seen = watch(x);
 
-    pig.get_entity()
-        .velocity
-        .store(Vector3::new(0.0, -1.0, 0.0));
-    world
-        .block_registry
-        .update_entity_movement_after_fall_on(&Block::SLIME_BLOCK, pig.as_ref());
+    land_on(pig.as_ref(), &Block::SLIME_BLOCK, -1.0);
     assert!(pig.get_entity().velocity.load().y > 0.0);
     assert_eq!(taken(&seen), [("bounce".to_owned(), Some(id), None)]);
 
-    pig.get_entity()
-        .velocity
-        .store(Vector3::new(0.0, -0.05, 0.0));
-    world
-        .block_registry
-        .update_entity_movement_after_fall_on(&Block::SLIME_BLOCK, pig.as_ref());
+    land_on(pig.as_ref(), &Block::SLIME_BLOCK, -0.05);
     assert!(
         taken(&seen).is_empty(),
         "a fall slower than gravity does not bounce"
@@ -477,14 +467,13 @@ fn an_activated_sculk_sensor_resonates_with_a_neighbouring_amethyst_block() {
             false,
         );
 
-    SculkSensorBlock::trigger(
-        &world,
-        &sensor,
-        &Block::SCULK_SENSOR,
-        9,
-        7,
-        Some(&player.living_entity.entity),
-    );
+    let block_entity = world.get_block_entity(&sensor).unwrap();
+    let sensor_entity = block_entity
+        .as_any()
+        .downcast_ref::<pumpkin_core::block::entities::sculk_sensor::Sensor<false>>()
+        .unwrap();
+    let source: Arc<dyn EntityBase> = player.clone();
+    SculkSensorBlock::activate(&world, sensor_entity, 9, 7, Some(&source));
 
     assert_eq!(
         taken(&seen),
@@ -1150,23 +1139,13 @@ fn a_shelf_mushroom_plays_its_bounce_sound_only_on_a_bounce_and_before_the_event
         false,
     );
 
-    pig.get_entity()
-        .velocity
-        .store(Vector3::new(0.0, -0.05, 0.0));
-    world
-        .block_registry
-        .update_entity_movement_after_fall_on(&Block::SHELF_MUSHROOM, pig.as_ref());
+    land_on(pig.as_ref(), &Block::SHELF_MUSHROOM, -0.05);
     assert!(
         log.lock().unwrap().is_empty(),
         "a fall slower than gravity makes no sound"
     );
 
-    pig.get_entity()
-        .velocity
-        .store(Vector3::new(0.0, -1.0, 0.0));
-    world
-        .block_registry
-        .update_entity_movement_after_fall_on(&Block::SHELF_MUSHROOM, pig.as_ref());
+    land_on(pig.as_ref(), &Block::SHELF_MUSHROOM, -1.0);
     assert_eq!(
         *log.lock().unwrap(),
         ["block.shelf_mushroom.bounce", "bounce"]
@@ -1737,11 +1716,6 @@ fn a_lectern_screen_closes_on_the_next_player_tick_when_the_book_is_gone() {
 /// `dragonDeathTime` reaches 200. The event has the dragon as its cause and no earlier tick emits it.
 #[test]
 fn the_end_of_the_dragon_death_sequence_emits_entity_die() {
-    use pumpkin_core::entity::boss::ender_dragon::{
-        DEATH_TIMER_MAX, EnderDragonEntity,
-        phase::{DyingPhase, Phase},
-    };
-
     let _serial = support::serial();
     let world = support::world();
     let x = 36_400.0;
@@ -1751,19 +1725,40 @@ fn the_end_of_the_dragon_death_sequence_emits_entity_die() {
         Vector3::new(x, 100.0, 0.5),
     );
     let id = dragon.get_entity().entity_id;
-    let dragon_entity = dragon
-        .cast_any()
-        .downcast_ref::<EnderDragonEntity>()
-        .unwrap();
     let seen = watch(x);
-    DyingPhase.begin(dragon_entity);
-    *dragon_entity.dragon_death_time.lock().unwrap() = DEATH_TIMER_MAX - 2;
+    // A dragon saved two ticks before the end of its death sequence.
+    let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
+    nbt.put_int("DragonDeathTime", 198);
+    dragon.read_custom_nbt(&nbt);
+    dragon.get_living_entity().unwrap().set_health(0.0);
 
-    DyingPhase.tick(dragon_entity);
+    dragon.tick(dragon.as_ref(), support::server());
     assert!(!dragon.get_entity().is_removed());
     assert!(deaths(&seen).is_empty(), "the sequence is not over");
 
-    DyingPhase.tick(dragon_entity);
+    dragon.tick(dragon.as_ref(), support::server());
     assert!(dragon.get_entity().is_removed());
     assert_eq!(deaths(&seen), [Some(id)]);
+}
+
+/// The landing of vanilla 26.4 `Entity.move` on `block` at the vertical speed `speed`: a vertical
+/// collision below the entity, then `Entity.restituteMovementAfterCollisions`.
+fn land_on(entity: &dyn EntityBase, block: &'static Block, speed: f64) {
+    entity
+        .get_entity()
+        .velocity
+        .store(Vector3::new(0.0, speed, 0.0));
+    entity
+        .get_entity()
+        .vertical_collision
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    pumpkin_core::entity::bouncy::restitute_movement_after_collisions(
+        entity,
+        block,
+        block.default_state,
+        false,
+        false,
+        true,
+        Vector3::new(0.0, speed / 2.0, 0.0),
+    );
 }

@@ -869,7 +869,7 @@ mod tests {
             event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.event_key == self.event_key {
+                if event.event_key() == self.event_key {
                     self.calls.fetch_add(1, Relaxed);
                     if let Some(protector) = self.world.get_entity_by_id(self.entity_id) {
                         self.world.remove_entity(protector.as_ref());

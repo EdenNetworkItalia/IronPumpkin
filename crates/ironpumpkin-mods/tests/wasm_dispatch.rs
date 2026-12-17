@@ -2434,7 +2434,7 @@ fn a_plugin_takes_a_record_while_a_wasm_handler_listens_to_the_game_event() {
     set(pos, &Block::JUKEBOX);
     let jukebox = Arc::new(pumpkin_core::block::entities::jukebox::JukeboxBlockEntity::new(pos));
     support::world().add_block_entity(jukebox.clone());
-    jukebox.set_record(ItemStack::new(1, &Item::MUSIC_DISC_CAT));
+    jukebox.set_the_item(&support::world(), ItemStack::new(1, &Item::MUSIC_DISC_CAT));
     jukebox.start_playing(1000);
     let native_fires = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fires = Arc::clone(&native_fires);
@@ -2717,7 +2717,7 @@ fn a_plugin_clears_a_playing_jukebox_while_a_wasm_handler_listens_to_the_game_ev
     set(pos, &Block::JUKEBOX);
     let jukebox = Arc::new(pumpkin_core::block::entities::jukebox::JukeboxBlockEntity::new(pos));
     support::world().add_block_entity(jukebox.clone());
-    jukebox.set_record(ItemStack::new(1, &Item::MUSIC_DISC_CAT));
+    jukebox.set_the_item(&support::world(), ItemStack::new(1, &Item::MUSIC_DISC_CAT));
     jukebox.start_playing(1000);
 
     let seen = import_fires(
@@ -3009,7 +3009,7 @@ fn assert_jukebox_keeps_its_record(
     jukebox: &pumpkin_core::block::entities::jukebox::JukeboxBlockEntity,
 ) {
     let start = std::time::Instant::now();
-    while jukebox.get_record().is_empty() {
+    while jukebox.get_the_item().is_empty() {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(60),
             "the jukebox holds no record"
@@ -3017,7 +3017,7 @@ fn assert_jukebox_keeps_its_record(
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert_eq!(jukebox.get_record().item.registry_key, "music_disc_cat");
+    assert_eq!(jukebox.get_the_item().item.registry_key, "music_disc_cat");
 }
 
 /// A `clear`, then a `set-stack`, of a jukebox in one guest call: the calls keep their order, so

@@ -303,6 +303,7 @@ fn place_on_top(player: &Arc<Player>, block: &'static Block, clicked: BlockPos) 
             &use_on_top(clicked),
             clicked,
             BlockDirection::Up,
+            &player.inventory().held_item(),
         )
         .unwrap()
         .is_some()
@@ -2198,9 +2199,9 @@ fn tick_water(pos: BlockPos) {
     let world = support::world();
     support::server()
         .block_registry
-        .get_pumpkin_fluid(Fluid::FLOWING_WATER.id)
+        .get_pumpkin_fluid(Fluid::WATER.id)
         .unwrap()
-        .on_scheduled_tick(&world, &Fluid::FLOWING_WATER, &pos);
+        .on_scheduled_tick(&world, &Fluid::WATER, &pos);
 }
 
 /// `CreateFluidSourceEvent` fires for each source next to a flowing water, with the vanilla

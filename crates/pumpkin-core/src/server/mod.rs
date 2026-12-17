@@ -2600,7 +2600,7 @@ mod tests {
         let client = player.client.java().ok_or("expected Java client")?;
         client.close();
         client.await_tasks().await;
-        player.remove().await;
+        player.remove(true).await;
         server.remove_player(&player);
         drop(player);
         assert!(weak.upgrade().is_none());

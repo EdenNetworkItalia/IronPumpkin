@@ -13354,7 +13354,11 @@ mod tests {
             assert!(chunk.is_dirty());
             let due = world
                 .level
-                .get_tick_data(&rustc_hash::FxHashSet::default(), 0);
+                .get_tick_data(
+                    &rustc_hash::FxHashSet::default(),
+                    &std::iter::once(chunk_pos).collect(),
+                    0,
+                );
             let [check] = due.block_ticks.as_slice() else {
                 return Err("expected exactly one heart check".into());
             };

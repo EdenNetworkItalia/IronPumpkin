@@ -1610,7 +1610,6 @@ fn one_event_per_fire_site_tracking_events() {
     let tracked = TrackedEntity::new(target_entity, 10, 3, true);
     let id = target.living_entity.entity.entity_id;
 
-    tracked.mark_seen_by(&viewer);
     tracked.add_pairing(&viewer);
     tracked.remove_player(&viewer);
     tracked.mark_seen_by(&viewer);

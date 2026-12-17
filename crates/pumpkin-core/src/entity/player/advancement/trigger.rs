@@ -1150,7 +1150,7 @@ async fn busy_advancements_preserve_blowback_on_tick_or_disconnect()
         if disconnect {
             // A plugin can remove the player from inside an award callback.
             let permit = player.pending_kills.try_read()?;
-            tokio::time::timeout(std::time::Duration::from_secs(3), player.remove()).await?;
+            tokio::time::timeout(std::time::Duration::from_secs(3), player.remove(true)).await?;
             drop(permit);
             player.save_on_disconnect(&server).await;
             let mut saved = server

@@ -1897,10 +1897,7 @@ mod tests {
         let mut trial = TrialSpawner::new(config, PlayerDetector::default());
         trial.data.registered_players.insert(Uuid::new_v4());
         trial.set_state(&world, pos, TrialSpawnerState::Active);
-        let spawner = Arc::new(TrialSpawnerBlockEntity {
-            position: pos,
-            trial_spawner: Mutex::new(trial),
-        });
+        let spawner = Arc::new(TrialSpawnerBlockEntity::with_spawner_state(pos, trial));
         world.add_block_entity(spawner.clone());
         let events = Arc::new(SpawnEvents {
             listener: MobEntity::new(Entity::new(

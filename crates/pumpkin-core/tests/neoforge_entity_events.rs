@@ -27,7 +27,7 @@ use pumpkin_core::{
     command::CommandSender,
     entity::{
         Entity, EntityBase,
-        boss::ender_dragon::EnderDragonPart,
+        boss::ender_dragon::EnderDragonEntity,
         experience_orb::ExperienceOrbEntity,
         mob::{enderman::EndermanEntity, slime::SlimeEntity, warden::WardenEntity},
         projectile::ProjectileHit,
@@ -1385,7 +1385,6 @@ fn a_falling_block_fires_the_invulnerability_check() {
 }
 
 /// Vanilla `EnderDragonPart.hurtServer` reads `isInvulnerableToBase` before it hurts the parent.
-/// A part is not in the world, so the damage goes through the dragon as the target.
 #[test]
 fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
     let _serial = support::serial();
@@ -1393,11 +1392,13 @@ fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
     load(pos);
     let dragon = spawn(&EntityType::ENDER_DRAGON, center(pos));
     let health = |dragon: &Arc<dyn EntityBase>| dragon.get_living_entity().unwrap().health.load();
+    let dragon_entity = dragon
+        .cast_any()
+        .downcast_ref::<EnderDragonEntity>()
+        .unwrap();
+    // The neck: a part takes damage for its dragon, as `EnderDragon.hurt(part, ...)`.
     let part = |invulnerable: bool| {
-        let part = EnderDragonPart::new(
-            Entity::new(support::world(), center(pos), &EntityType::ENDER_DRAGON),
-            dragon.get_entity().entity_uuid,
-        );
+        let part = dragon_entity.parts[1].clone();
         part.entity
             .invulnerable
             .store(invulnerable, Ordering::Relaxed);

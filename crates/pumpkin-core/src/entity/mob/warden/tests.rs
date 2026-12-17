@@ -2680,7 +2680,7 @@ async fn projectile_removed_by_game_event_handler_keeps_its_shooter() -> TestRes
             event: &'a mut GenericGameEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.event_key == GameEvent::ProjectileLand.name() {
+                if event.event_key() == GameEvent::ProjectileLand.name() {
                     self.0
                         .get_entity()
                         .world

@@ -87,6 +87,7 @@ fn place_on_top(player: &Arc<Player>, block: &'static Block, floor: BlockPos) ->
             },
             floor,
             BlockDirection::Up,
+            &player.inventory().held_item(),
         )
         .unwrap()
         .is_some()
@@ -278,7 +279,7 @@ fn only_a_game_master_breaks_a_game_master_block() {
     let break_with = |permission| {
         player.permission_lvl.store(permission);
         set(pos, &Block::COMMAND_BLOCK);
-        let broken = player.break_block(&pos);
+        let broken = player.break_block(&world, &pos);
         let left = world.get_block(&pos);
         world.remove_block_entity(&pos);
         set(pos, &Block::AIR);

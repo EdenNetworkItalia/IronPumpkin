@@ -191,8 +191,8 @@ fn a_jukebox_game_event_handler_can_change_the_record() {
         if event.position().x == f64::from(x) + 0.5 {
             record.lock().unwrap().push(event.event_key().to_owned());
             if event.event_key() == "jukebox_stop_play" {
-                // `clear_record` takes the record transition lock.
-                assert!(reader.clear_record().is_empty());
+                // `get_the_item` takes the item lock.
+                assert!(reader.get_the_item().is_empty());
             }
         }
     });
@@ -256,14 +256,14 @@ fn a_door_that_closes_when_the_jukebox_stops_can_change_the_record() {
     let (count, reader) = (handled.clone(), jukebox.clone());
     on::<GenericGameEvent, _>(move |event| {
         if event.event_key() == "block_close" && event.position().x == f64::from(x) + 1.5 {
-            // `clear_record` takes the record transition lock.
-            reader.clear_record();
+            // `get_the_item` takes the item lock.
+            let _ = reader.get_the_item();
             *count.lock().unwrap() += 1;
         }
     });
 
     let taking = jukebox;
-    within_timeout(move || taking.clear_record());
+    within_timeout(move || taking.set_the_item(&support::world(), ItemStack::EMPTY.clone()));
 
     assert_eq!(*handled.lock().unwrap(), 1);
 }

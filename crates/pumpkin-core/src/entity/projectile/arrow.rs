@@ -1212,6 +1212,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1231,6 +1232,7 @@ mod tests {
                 ambient: false,
                 show_particles: false,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });
@@ -1316,7 +1318,7 @@ mod tests {
         spawned.on_player_collision(&player);
         assert!(!spawned.entity.is_removed());
 
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
     }
@@ -1555,6 +1557,7 @@ mod tests {
                 ambient: false,
                 show_particles: true,
                 show_icon: true,
+                hidden_effect: None,
             }],
             custom_name: None,
         });

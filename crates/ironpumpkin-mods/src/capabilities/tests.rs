@@ -98,7 +98,8 @@ impl TestWorld {
                     folder.path().to_path_buf(),
                     0,
                     dimension.clone(),
-                ),
+                )
+                .unwrap(),
                 Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
                 dimension,
                 default_registry(),
