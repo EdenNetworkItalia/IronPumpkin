@@ -449,6 +449,7 @@ impl CreakingHeartBlockEntity {
         let Some(creaking) = try_spawn_mob(
             &EntityType::CREAKING,
             Self::create_protector,
+            EntitySpawnReason::Spawner,
             world,
             &self.position,
             ATTEMPTS_PER_SPAWN,
