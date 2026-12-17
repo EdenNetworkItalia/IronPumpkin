@@ -94,7 +94,8 @@ impl SyncHandler {
             .player
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .as_ref()
+            .and_then(Weak::upgrade);
         player.map_or(ContentIds::Real, |player| player.content_ids())
     }
 
