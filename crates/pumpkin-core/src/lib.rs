@@ -290,20 +290,10 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
-<<<<<<< HEAD
                 player.remove(joined).await;
                 if joined {
-                    if let Err(e) = server.player_data_storage.handle_player_leave(&player) {
-                        error!("Failed to save player data on disconnect: {e}");
-                    }
-                    if let Err(e) = server.advancement_manager.save_player(&player).await {
-                        error!("Failed to save player advancement on disconnect: {e}");
-                    }
+                    player.save_on_disconnect(&server).await;
                 }
-=======
-                player.remove().await;
-                player.save_on_disconnect(&server).await;
->>>>>>> upstream/master
                 // Unregister last: a login that waits for this player to disappear (see
                 // `receive_velocity_plugin_response`) must then read the final saved data.
                 server.remove_player(&player);
@@ -427,14 +417,10 @@ impl PumpkinServer {
             }
         }
 
-<<<<<<< HEAD
         server
             .plugin_manager
             .fire_with(&server, || ServerStartingEvent)
             .await;
-=======
-        Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
->>>>>>> upstream/master
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 
@@ -581,12 +567,7 @@ impl PumpkinServer {
         // The ticker starts after `ServerLoadEvent`, as `NeoForge` fires `ServerStartedEvent`
         // before the first tick.
         let ticker = {
-            let ticker_server = self.server.clone();
-            match std::thread::Builder::new()
-                .name("Server-Ticker".into())
-                .spawn(move || {
-                    Ticker::run(&ticker_server);
-                }) {
+            match Ticker::spawn(self.server.clone()) {
                 Ok(ticker) => Some(ticker),
                 Err(err) => {
                     error!("Failed to spawn Server-Ticker thread: {err}");
@@ -824,16 +805,8 @@ impl PumpkinServer {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
-<<<<<<< HEAD
                         player.remove(true).await;
-                        if let Err(error) = server.player_data_storage.handle_player_leave(&player)
-                        {
-                            error!("Failed to save player data on disconnect: {error}");
-                        }
-=======
-                        player.remove().await;
                         player.save_on_disconnect(&server).await;
->>>>>>> upstream/master
                         server.remove_player(&player);
                         drop(online_profile);
                     }

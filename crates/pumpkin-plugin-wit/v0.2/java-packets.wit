@@ -1093,8 +1093,6 @@ interface java-packets {
   record argument-type-resource-selector {
     identifier: string,
   }
-<<<<<<< HEAD
-=======
   /// Generated; extracted from variant arm. See `argument-type.loot-table` for details.
   record argument-type-loot-table {
     context: s32,
@@ -1119,7 +1117,6 @@ interface java-packets {
   record argument-type-slot-source {
     context: s32,
   }
->>>>>>> upstream/master
   variant argument-type {
     %bool,
     float(argument-type-float),

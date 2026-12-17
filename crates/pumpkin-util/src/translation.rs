@@ -121,17 +121,25 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
     get_translation_or(key, None, locale)
 }
 
-/// The translation of `key` in `locale`, then in `en_us`. `None` when neither table has the key.
+/// The translation of `key` in `locale`, then in `en_us`, then the Bedrock entry of `en_us` under
+/// the key without its `minecraft:` or `pumpkin:` namespace. `None` when no table has the key.
 #[must_use]
 pub fn find_translation(key: &str, locale: Locale) -> Option<String> {
     let translations = TRANSLATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = key.to_lowercase();
-<<<<<<< HEAD
+    let english = &translations[Locale::EnUs as usize];
     translations[locale as usize]
         .get(&key)
-        .or_else(|| translations[Locale::EnUs as usize].get(&key))
+        .or_else(|| english.get(&key))
+        .or_else(|| {
+            // Bedrock keys also work under both namespaces. Exact translations win.
+            let bare = key
+                .strip_prefix("minecraft:")
+                .or_else(|| key.strip_prefix("pumpkin:"))?;
+            english.get(bare)
+        })
         .cloned()
 }
 
@@ -149,21 +157,6 @@ pub fn get_translation_or(key: &str, fallback: Option<&str>, locale: Locale) -> 
             str::to_owned,
         )
     })
-=======
-    let english = &translations[Locale::EnUs as usize];
-    translations[locale as usize]
-        .get(&key)
-        .or_else(|| english.get(&key))
-        .or_else(|| {
-            // Bedrock keys also work under both namespaces. Exact translations win.
-            let bare = key
-                .strip_prefix("minecraft:")
-                .or_else(|| key.strip_prefix("pumpkin:"))?;
-            english.get(bare)
-        })
-        .cloned()
-        .unwrap_or(key)
->>>>>>> upstream/master
 }
 
 /// What a `%` in a translation string introduces.

@@ -1737,10 +1737,6 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     }
 }
 
-<<<<<<< HEAD
-/// Builds the entity with `build` and spawns it, both in `run_blocking`: the constructor fires
-/// `EntityEventEntityConstructing`, and the spawn fires the spawn events.
-=======
 /// Cubes only get their size and matching stats when their spawn is finalized.
 fn size_cube_mob(
     entity: &Arc<dyn pumpkin_core::entity::EntityBase>,
@@ -1754,7 +1750,8 @@ fn size_cube_mob(
     }
 }
 
->>>>>>> upstream/master
+/// Builds the entity with `build` and spawns it, both in `run_blocking`: the constructor fires
+/// `EntityEventEntityConstructing`, and the spawn fires the spawn events.
 async fn spawn_entity_with_rotation(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     world: Arc<pumpkin_core::world::World>,
@@ -1982,7 +1979,6 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
 
         let internal_type = super::entity::from_wit_entity_type(entity_type)?;
         let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
-<<<<<<< HEAD
         // The constructor of the entity fires `EntityEventEntityConstructing`.
         let entity = run_blocking(accessor, move || {
             let entity = pumpkin_core::entity::r#type::from_type(
@@ -1991,21 +1987,11 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 &world,
                 uuid::Uuid::new_v4(),
             );
+            size_cube_mob(&entity, &world);
             world.spawn_entity(Arc::clone(&entity));
             entity
         })
         .await?;
-=======
-        let entity = pumpkin_core::entity::r#type::from_type(
-            internal_type,
-            pos,
-            &world,
-            uuid::Uuid::new_v4(),
-        );
-        size_cube_mob(&entity, &world);
-        let spawned_entity = Arc::clone(&entity);
-        run_blocking(accessor, move || world.spawn_entity(spawned_entity)).await?;
->>>>>>> upstream/master
         accessor.add_res(entity)
     }
 
@@ -2361,20 +2347,19 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         let internal_type = super::entity::from_wit_entity_type(entity_type)?;
         let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
         let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
-<<<<<<< HEAD
         spawn_entity_with_rotation(
             accessor,
             world,
-            move |world| pumpkin_core::entity::r#type::from_type(internal_type, pos, world, uuid),
+            move |world| {
+                let entity =
+                    pumpkin_core::entity::r#type::from_type(internal_type, pos, world, uuid);
+                size_cube_mob(&entity, world);
+                entity
+            },
             yaw,
             pitch,
         )
         .await
-=======
-        let entity = pumpkin_core::entity::r#type::from_type(internal_type, pos, &world, uuid);
-        size_cube_mob(&entity, &world);
-        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
->>>>>>> upstream/master
     }
 
     async fn spawn_item_with_uuid(

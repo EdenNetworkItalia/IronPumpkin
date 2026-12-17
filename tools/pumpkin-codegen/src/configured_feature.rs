@@ -1089,28 +1089,15 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:sequence" => {
-<<<<<<< HEAD
+            // Vanilla `SequenceFeature` places every feature in order and stops at the first one
+            // that places nothing: `OverlayFeature` with `sequence` set.
             let features: Vec<TokenStream> = config["features"]
                 .as_array()
                 .unwrap_or_else(|| panic!("sequence feature without a features list: {config}"))
                 .iter()
                 .map(value_to_placed_feature_wrapper)
                 .collect();
-            quote! {
-                ConfiguredFeature::Sequence(crate::generation::feature::features::sequence::SequenceFeature {
-                    features: vec![#(#features),*],
-                })
-            }
-=======
-            let features = config["features"].as_array().unwrap();
-            // Both 26.4 sculk sequences begin with a patch followed by a simple
-            // block or overlay. Other sequences still depend on unsupported features.
-            if config["features"][0]["feature"]["type"] != "minecraft:sculk_patch" {
-                return quote! { ConfiguredFeature::NoOp };
-            }
-            let children = features.iter().map(value_to_placed_feature_wrapper);
-            quote! { ConfiguredFeature::Sequence(OverlayFeature { features: vec![#(#children),*] }) }
->>>>>>> upstream/master
+            quote! { ConfiguredFeature::Sequence(OverlayFeature { features: vec![#(#features),*] }) }
         }
         "minecraft:stepped_column_cluster" => {
             let block = value_to_block_state_provider(&config["block"]);
@@ -1859,10 +1846,6 @@ fn value_to_root_placer(v: &Value) -> TokenStream {
     }
 }
 
-<<<<<<< HEAD
-/// Converts a block holder set (a `#tag`, one block id or a list of ids) into a `&[u16]` of block
-/// ids.
-=======
 fn value_to_block_ref(v: &Value) -> TokenStream {
     let name = v
         .as_str()
@@ -1881,7 +1864,8 @@ fn value_to_block_ref(v: &Value) -> TokenStream {
     quote! { &pumpkin_data::Block::#ident }
 }
 
->>>>>>> upstream/master
+/// Converts a block holder set (a `#tag`, one block id or a list of ids) into a `&[u16]` of block
+/// ids.
 fn value_to_block_list(v: &Value) -> TokenStream {
     if let Some(tag) = v.as_str().and_then(|s| s.strip_prefix('#')) {
         let name = format!(
@@ -2245,25 +2229,7 @@ fn value_to_inline_placed_feature(v: &Value) -> TokenStream {
         .unwrap_or(&[]);
     let placement: Vec<TokenStream> = placement_arr
         .iter()
-<<<<<<< HEAD
         .map(value_to_placement_modifier)
-=======
-        .map(|modifier| {
-            // Limit this modifier to sculk growths. Coral uses it in a
-            // separate feature composition that is not generated here.
-            if modifier["type"] == "minecraft:random_chance"
-                && matches!(
-                    v["feature"]["to_place"]["id"].as_str(),
-                    Some("minecraft:sculk_catalyst" | "minecraft:sculk_shrieker")
-                )
-            {
-                let chance = modifier["chance"].as_f64().unwrap() as f32;
-                quote! { PlacementModifier::RandomChance(#chance) }
-            } else {
-                value_to_placement_modifier_cf(modifier)
-            }
-        })
->>>>>>> upstream/master
         .collect();
     quote! {
         PlacedFeature {

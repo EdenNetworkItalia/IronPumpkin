@@ -21,7 +21,6 @@ shs = "shs"
 # Vanilla method names
 areMergable = "areMergable"
 isMergable = "isMergable"
-<<<<<<< HEAD
 noCollission = "noCollission"
 # Vanilla class name (`net.minecraft.world.entity.player.ChatVisiblity`)
 ChatVisiblity = "ChatVisiblity"
@@ -34,9 +33,7 @@ compatability = "compatability"
 projecte = "projecte"
 Registrate = "Registrate"
 d1308ded19 = "d1308ded19"
-=======
 matchesStickyCritera = "matchesStickyCritera"
->>>>>>> upstream/master
 # Generated identifier for vanilla's `commands.test.error.non_existant_test` key.
 COMMANDS_TEST_ERROR_NON_EXISTANT_TEST = "COMMANDS_TEST_ERROR_NON_EXISTANT_TEST"
 # Generated advancement constant matching vanilla naming.

@@ -98,15 +98,12 @@ pub fn build() -> TokenStream {
     let mut name_to_type = TokenStream::new();
     let mut minecraft_name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
-<<<<<<< HEAD
     let count = effects
         .values()
         .map(|effect| effect.id)
         .max()
         .map_or(0, |id| id + 1);
-=======
     let mut all_effects = TokenStream::new();
->>>>>>> upstream/master
 
     for (name, effect) in effects {
         let format_name = format_ident!("{}", name.to_shouty_snake_case());
@@ -215,12 +212,10 @@ pub fn build() -> TokenStream {
         impl StatusEffect {
             #variants
 
-<<<<<<< HEAD
             /// The number of generated mob effects. Mod effects take the ids after it.
             pub const COUNT: u8 = #count;
-=======
+
             pub const ALL: &'static [&'static Self] = &[#all_effects];
->>>>>>> upstream/master
 
             #[must_use]
             pub const fn to_bedrock_id(&self) -> i32 {

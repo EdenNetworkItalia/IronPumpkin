@@ -4,11 +4,7 @@ mod lifecycle;
 mod policy;
 mod spawn;
 
-<<<<<<< HEAD
-pub use chain::ON_ROOT_ADMITTED;
-=======
-pub use chain::current_packet_writer;
->>>>>>> upstream/master
+pub use chain::{ON_ROOT_ADMITTED, current_packet_writer};
 pub use executor::{
     LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
 };

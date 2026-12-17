@@ -455,16 +455,6 @@ impl DatapackManager {
                 .or_default()
                 .insert(id.clone(), entry.to_registry_entry());
         }
-<<<<<<< HEAD
-        self.dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries);
-
-        *self
-            .damage_types
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
-        loot_tables(&mut all_loot_tables);
-=======
         if let Err(err) = self.dynamic_registry_manager.apply_custom_registries(
             all_dynamic_registries,
             |registries| {
@@ -481,24 +471,17 @@ impl DatapackManager {
         ) {
             tracing::error!("Failed to load dynamic registries (biome limit is 256): {err:?}");
         }
->>>>>>> upstream/master
+        loot_tables(&mut all_loot_tables);
         *self
             .loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_loot_tables;
-<<<<<<< HEAD
         let loot_modifiers =
             loot_modifier_loader::decode_loot_modifiers(all_loot_modifiers, &all_predicates);
         *self
             .loot_modifiers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(loot_modifiers);
-        *self
-            .dynamic_registries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
-=======
->>>>>>> upstream/master
 
         *self
             .trade_registry
@@ -3712,13 +3695,8 @@ mod tests {
             tags: &mut tags,
         };
 
-<<<<<<< HEAD
         let counts = super::load_pack_contents(&datapack_path, "file/test", &mut acc);
-        assert_eq!(counts.recipes, 2042, "all vanilla recipes must load");
-=======
-        let counts = super::load_pack_contents(&datapack_path, &mut acc);
         assert_eq!(counts.recipes, 2107, "all vanilla recipes must load");
->>>>>>> upstream/master
         assert_eq!(
             counts.loot_tables, 1473,
             "all vanilla loot tables must load"
