@@ -398,13 +398,13 @@ impl Mob for CreakingEntity {
 
     fn mob_hurt_server(
         &self,
-        amount: f32,
+        _amount: f32,
         damage_type: DamageType,
-        position: Option<Vector3<f64>>,
+        _position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
-        self.hurt_transient(amount, damage_type, position, source, cause)
+        self.hurt_transient(damage_type, source, cause)
     }
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {

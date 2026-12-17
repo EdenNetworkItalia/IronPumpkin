@@ -93,9 +93,7 @@ impl CreakingEntity {
 
     pub(super) fn hurt_transient(
         &self,
-        amount: f32,
         damage_type: DamageType,
-        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
@@ -128,18 +126,8 @@ impl CreakingEntity {
             return Some(false);
         }
 
-        if living
-            .fire_damage_events(amount, damage_type, position, source, cause)
-            .is_none()
-            || !self.is_live_in_world(&world)
-            || entity.is_invulnerable_to(&damage_type, cause)
-            || self.get_home_pos() != Some(home_pos)
-        {
-            self.invulnerability_animation_remaining_ticks
-                .store(0, Relaxed);
-            return Some(false);
-        }
-
+        // Vanilla 26.4 `Creaking.hurtServer` does not call `LivingEntity.hurtServer` for a
+        // creaking bound to its heart, so `NeoForge` fires no `LivingIncomingDamageEvent` here.
         self.blame_source_for_damage(damage_type, attacker, credit);
         self.invulnerability_animation_remaining_ticks
             .store(INVULNERABILITY_ANIMATION_DURATION, Relaxed);

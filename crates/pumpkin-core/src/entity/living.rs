@@ -4939,22 +4939,8 @@ impl LivingEntity {
 
     /// The damage events of a hit: `EntityDamageEvent`, which is `NeoForge`
     /// `LivingIncomingDamageEvent`, then the by-entity or the by-block event. Returns the damage,
-    /// or `None` when a handler cancelled the hit or killed the entity.
-    pub(crate) fn fire_damage_events(
-        &self,
-        amount: f32,
-        damage_type: DamageType,
-        position: Option<Vector3<f64>>,
-        source: Option<&dyn EntityBase>,
-        cause: Option<&dyn EntityBase>,
-    ) -> Option<f32> {
-        let mut container = DamageContainer::new(amount);
-        container.position = position;
-        self.fire_damage_events_with(&mut container, amount, damage_type, position, source, cause)
-    }
-
-    /// [`Self::fire_damage_events`] with the `DamageContainer` of the hit, which the incoming
-    /// event hands to its handlers and takes back.
+    /// or `None` when a handler cancelled the hit or killed the entity. The incoming event hands
+    /// `container` to its handlers and takes it back.
     fn fire_damage_events_with(
         &self,
         container: &mut DamageContainer,
