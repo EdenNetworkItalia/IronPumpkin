@@ -55,7 +55,6 @@ use super::features::{
     sculk_patch::SculkPatchFeature,
     sea_pickle::SeaPickleFeature,
     seagrass::SeagrassFeature,
-    sequence::SequenceFeature,
     simple_block::SimpleBlockFeature,
     simple_random_selector::SimpleRandomFeature,
     single_block_pillar::SingleBlockPillarFeature,
@@ -164,11 +163,11 @@ pub enum ConfiguredFeature {
     Speleothem(SpeleothemFeature),
     SculkPatch(SculkPatchFeature),
     Overlay(OverlayFeature),
+    Sequence(OverlayFeature),
     ProjectedRandomPatchySquare(ProjectedRandomPatchySquareFeature),
     RandomNeighborSpread(RandomNeighborSpreadFeature),
     SingleBlockPillar(SingleBlockPillarFeature),
     SteppedColumnCluster(SteppedColumnClusterFeature),
-    Sequence(SequenceFeature),
     Template(TemplateFeature),
 }
 
@@ -496,8 +495,8 @@ impl ConfiguredFeature {
             Self::WeepingVines(feature) => {
                 feature.generate(chunk, min_y, height, feature_name, random, pos)
             }
-            Self::Overlay(feature) => feature.generate(
-                false,
+            Self::Overlay(feature) | Self::Sequence(feature) => feature.generate(
+                matches!(self, Self::Sequence(_)),
                 chunk,
                 block_registry,
                 min_y,
@@ -536,15 +535,6 @@ impl ConfiguredFeature {
             Self::SteppedColumnCluster(feature) => {
                 feature.generate(chunk, block_registry, random, pos)
             }
-            Self::Sequence(feature) => feature.generate(
-                chunk,
-                block_registry,
-                min_y,
-                height,
-                feature_name,
-                random,
-                pos,
-            ),
             Self::Template(feature) => feature.generate(chunk, random, pos),
             Self::NoOp => false,
         }

@@ -759,11 +759,11 @@ pub(crate) mod tests {
     fn proto_chunk_sequence_applies_its_placement() {
         // Vanilla `FeaturePlacer` runs the placement modifiers of a placed feature of a jigsaw
         // pool element. An empty sequence places, so the count decides the result.
-        use crate::generation::feature::features::sequence::SequenceFeature;
+        use crate::generation::feature::features::overlay::OverlayFeature;
         use pumpkin_util::math::int_provider::IntProvider;
         for (count, expected) in [(0, false), (1, true)] {
             let feature = PlacedFeature {
-                feature: Feature::Inlined(Box::new(ConfiguredFeature::Sequence(SequenceFeature {
+                feature: Feature::Inlined(Box::new(ConfiguredFeature::Sequence(OverlayFeature {
                     features: Vec::new(),
                 }))),
                 placement: vec![PlacementModifier::Count(CountPlacementModifier {
