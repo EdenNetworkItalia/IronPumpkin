@@ -317,122 +317,9 @@ impl PiglinEntity {
     pub fn spawn_inventory_drops(&self) {
         let items = self.remove_all_inventory_items();
         let entity = &self.mob_entity.living_entity.entity;
-<<<<<<< HEAD
-        let world = entity.world.load();
-        let pos = entity.pos.load();
-        let eye_pos = entity.get_eye_pos();
-        let search_box = entity.bounding_box.load().expand(
-            PiglinAi::ITEM_SCAN_RANGE,
-            PiglinAi::ITEM_SCAN_RANGE_Y,
-            PiglinAi::ITEM_SCAN_RANGE,
-        );
-        let max_distance_sq = PiglinAi::ITEM_SCAN_RANGE * PiglinAi::ITEM_SCAN_RANGE;
-
-        let nearest = if self.mob_entity.can_pick_up_loot()
-            && crate::plugin::entity_events::can_entity_grief(&world, entity)
-        {
-            let mut candidates: Vec<(f64, Arc<dyn EntityBase>)> = world
-                .entities
-                .load()
-                .iter()
-                .filter_map(|candidate| {
-                    let item = candidate.get_item_entity()?;
-                    let item_entity = item.get_entity();
-                    let distance_sq = item_entity.pos.load().squared_distance_to_vec(&pos);
-                    (item_entity.is_alive()
-                        && item_entity.bounding_box.load().intersects(&search_box)
-                        && distance_sq < max_distance_sq
-                        && self.wants_item_entity(item))
-                    .then(|| (distance_sq, candidate.clone()))
-                })
-                .collect();
-            candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-            candidates
-                .into_iter()
-                .map(|(_, candidate)| candidate)
-                .find(|candidate| {
-                    world
-                        .clip(&pumpkin_world::clip::ClipContext::new(
-                            eye_pos,
-                            candidate.get_entity().get_eye_pos(),
-                            pumpkin_world::clip::ClipBlock::Visual,
-                            pumpkin_world::clip::ClipFluid::None,
-                        ))
-                        .is_miss
-                })
-        } else {
-            None
-        };
-
-        *self
-            .nearest_wanted_item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nearest.as_ref().map(Arc::downgrade);
-    }
-
-    fn refresh_nearest_visible_player(&self) {
-        let living = &self.mob_entity.living_entity;
-        let pos = living.entity.pos.load();
-        let follow_range = living.get_attribute_value(&Attributes::FOLLOW_RANGE);
-
-        let mut players = living
-            .entity
-            .world
-            .load()
-            .get_nearby_players(pos, follow_range);
-        players.retain(|player| {
-            !player.is_spectator()
-                && player.get_entity().pos.load().squared_distance_to_vec(&pos)
-                    < follow_range * follow_range
-        });
-        players.sort_by(|a, b| {
-            a.get_entity()
-                .pos
-                .load()
-                .squared_distance_to_vec(&pos)
-                .total_cmp(&b.get_entity().pos.load().squared_distance_to_vec(&pos))
-        });
-        let nearest = players
-            .into_iter()
-            .find(|player| PiglinAi::is_entity_targetable(self, player));
-
-        *self
-            .nearest_visible_player
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            nearest.as_ref().map(Arc::downgrade);
-    }
-
-    fn refresh_nearest_repellent(&self) {
-        let entity = &self.mob_entity.living_entity.entity;
-        let world = entity.world.load();
-        let center = entity.block_pos.load();
-        let horizontal = PiglinAi::REPELLENT_DETECTION_RANGE_HORIZONTAL;
-        let vertical = PiglinAi::REPELLENT_DETECTION_RANGE_VERTICAL;
-
-        let mut found = false;
-        'scan: for dy in -vertical..=vertical {
-            for dx in -horizontal..=horizontal {
-                for dz in -horizontal..=horizontal {
-                    let pos = BlockPos::new(center.0.x + dx, center.0.y + dy, center.0.z + dz);
-                    let (block, state) = world.get_block_and_state(&pos);
-                    if !block.has_tag(&tag::Block::MINECRAFT_PIGLIN_REPELLENTS) {
-                        continue;
-                    }
-                    if block.id == Block::SOUL_CAMPFIRE.id
-                        && !CampfireLikeProperties::from_state_id(state.id).lit
-                    {
-                        continue;
-                    }
-                    found = true;
-                    break 'scan;
-                }
-=======
         for item in items {
             if !item.is_empty() {
                 entity.spawn_at_location(item);
->>>>>>> upstream/master
             }
         }
     }
@@ -473,132 +360,10 @@ impl PiglinEntity {
         })
     }
 
-<<<<<<< HEAD
-    pub fn stop_admiring_if_item_too_far_away(&self) {
-        if !self.is_admiring() || self.is_holding_item_in_off_hand() {
-            return;
-        }
-        if self.is_nearest_wanted_item_within(PiglinAi::MAX_DISTANCE_TO_WALK_TO_ITEM) {
-            return;
-        }
-        self.admire_timer.store(0, Ordering::Relaxed);
-    }
-
-    pub fn stop_admiring_if_tired_of_trying_to_reach_item(&self) {
-        if !self.is_admiring()
-            || self.nearest_wanted_item().is_none()
-            || self.is_holding_item_in_off_hand()
-        {
-            return;
-        }
-        // -1 stands in for the brain memory being absent.
-        let time = self.time_trying_to_reach_item.load(Ordering::Relaxed);
-        if time < 0 {
-            self.time_trying_to_reach_item.store(0, Ordering::Relaxed);
-        } else if time > PiglinAi::MAX_TIME_TRYING_TO_REACH_ITEM {
-            self.admire_timer.store(0, Ordering::Relaxed);
-            self.time_trying_to_reach_item.store(-1, Ordering::Relaxed);
-            self.disable_walk_to_admire_timer
-                .store(PiglinAi::DISABLE_WALK_TO_ADMIRE_DURATION, Ordering::Relaxed);
-        } else {
-            self.time_trying_to_reach_item
-                .store(time + 1, Ordering::Relaxed);
-        }
-    }
-
-    pub fn stop_holding_off_hand_item(&self, bartering_enabled: bool) {
-        let item = self
-            .mob_entity
-            .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
-        self.admiring_item
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-
-        if self.is_adult() {
-            let is_barter = PiglinAi::is_barter_currency(&item);
-            if bartering_enabled && is_barter {
-                let outcomes = PiglinAi::get_barter_response_items(self);
-                let entity = &self.mob_entity.living_entity.entity;
-
-                let mut event =
-                    crate::plugin::api::events::entity::piglin_barter::PiglinBarterEvent::new(
-                        entity.entity_id,
-                        item,
-                        outcomes,
-                    );
-                if let Some(server) = entity.world.load().server.upgrade() {
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                }
-
-                if !event.cancelled {
-                    PiglinAi::throw_items(self, event.outcome);
-                }
-            } else if !is_barter
-                && mob_equipment::equip_item_if_possible(self, item.clone()).is_empty()
-            {
-                self.put_in_inventory(item);
-            }
-        } else if mob_equipment::equip_item_if_possible(self, item.clone()).is_empty() {
-            let main_hand = self.main_hand_item();
-            if PiglinAi::is_loved_item(&main_hand) {
-                self.put_in_inventory(main_hand);
-            } else {
-                PiglinAi::throw_items(self, vec![main_hand]);
-            }
-            self.hold_in_main_hand(item);
-        }
-    }
-
-    pub fn was_hurt_by(&self, attacker: &dyn EntityBase) {
-        let attacker_entity = attacker.get_entity();
-        if attacker.get_living_entity().is_none()
-            || attacker_entity.entity_type.id == EntityType::PIGLIN.id
-        {
-            return;
-        }
-        if self.is_holding_item_in_off_hand() {
-            self.stop_holding_off_hand_item(false);
-        }
-        self.set_dancing(false);
-        self.celebration_timer.store(0, Ordering::Relaxed);
-        self.admire_timer.store(0, Ordering::Relaxed);
-        if attacker_entity.entity_type.id == EntityType::PLAYER.id {
-            self.admiring_disabled_timer
-                .store(PiglinAi::ADMIRING_DISABLED_DURATION, Ordering::Relaxed);
-        }
-    }
-
-    pub fn cancel_admiring(&self) {
-        if self.is_admiring() && self.is_holding_item_in_off_hand() {
-            self.mob_entity
-                .living_entity
-                .entity
-                .spawn_at_location(self.off_hand_item());
-            self.mob_entity
-                .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
-            self.admiring_item
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-        }
-    }
-
-    pub fn drop_inventory(&self) {
-        let items = self
-            .inventory
-            .try_lock()
-            .map_or_else(|_| Vec::new(), |mut inv| std::mem::take(&mut *inv));
-        let entity = &self.mob_entity.living_entity.entity;
-        for item in items {
-            entity.spawn_at_location(item);
-        }
-=======
     fn finish_conversion(&self) {
         PiglinAi::cancel_admiring(self);
         self.spawn_inventory_drops();
         abstract_piglin::finish_zombification(self);
->>>>>>> upstream/master
     }
 
     #[must_use]
@@ -607,76 +372,9 @@ impl PiglinEntity {
         let state = world.get_block_state(&below);
         state.id != Block::NETHER_WART_BLOCK.default_state.id
     }
-<<<<<<< HEAD
-
-    fn convert_to_zombified(&self) {
-        let entity = &self.mob_entity.living_entity.entity;
-        let world = entity.world.load();
-        let pos = entity.pos.load();
-
-        if world.level_info.load().difficulty != pumpkin_util::Difficulty::Peaceful {
-            world.play_sound(
-                Sound::EntityPiglinConvertedToZombified,
-                SoundCategory::Hostile,
-                &pos,
-            );
-        }
-
-        self.drop_inventory();
-
-        let zombified = crate::entity::r#type::from_type(
-            &EntityType::ZOMBIFIED_PIGLIN,
-            pos,
-            &world,
-            uuid::Uuid::new_v4(),
-        );
-
-        let zombified_base = zombified.get_entity();
-        zombified_base.set_rotation(entity.yaw.load(), entity.pitch.load());
-        zombified_base.head_yaw.store(entity.head_yaw.load());
-        zombified_base.velocity.store(entity.velocity.load());
-
-        if let Some(living) = zombified.get_living_entity() {
-            living.set_health(self.mob_entity.living_entity.health.load());
-        }
-
-        if let Some(custom_name) = &**entity.custom_name.load() {
-            zombified_base.set_custom_name(custom_name.clone());
-        }
-
-        {
-            let src_equip = self
-                .mob_entity
-                .living_entity
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(living) = zombified.get_living_entity() {
-                let mut dst_equip = living
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for (slot, item) in &src_equip.equipment {
-                    dst_equip.put(slot, item.clone());
-                }
-            }
-        }
-
-        crate::plugin::attachments::copy_on_conversion(entity, zombified.get_entity());
-        crate::plugin::living_events::conversion_post(entity, &zombified);
-        world.spawn_entity(zombified);
-        entity.remove();
-    }
-=======
->>>>>>> upstream/master
 }
 
 impl Mob for PiglinEntity {
-    // The death drops the inventory inside `dropAllDeathLoot`, where `LivingDropsEvent` holds it.
-    fn drop_inventory(&self) {
-        Self::drop_inventory(self);
-    }
-
     fn get_ambient_sound(&self) -> Option<Sound> {
         PiglinAi::get_sound_for_current_activity(self)
     }
@@ -865,24 +563,20 @@ impl Mob for PiglinEntity {
         );
     }
 
-<<<<<<< HEAD
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
-        let entity = self.get_entity();
-        crate::plugin::entity_events::can_entity_grief(&entity.world.load(), entity)
-=======
     fn wants_to_pick_up(
         &self,
         stack: &ItemStack,
         brain: Option<&crate::entity::ai::brain::BrainState>,
     ) -> bool {
-        self.get_entity()
-            .world
-            .load()
-            .level_info
-            .load()
-            .game_rules
-            .mob_griefing
->>>>>>> upstream/master
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        // The item sensor asks with the brain lock held, where no event may fire.
+        let can_grief = if brain.is_some() {
+            world.level_info.load().game_rules.mob_griefing
+        } else {
+            crate::plugin::entity_events::can_entity_grief(&world, entity)
+        };
+        can_grief
             && self.mob_entity.can_pick_up_loot()
             && PiglinAi::wants_to_pickup_with_brain(self, stack, brain)
     }

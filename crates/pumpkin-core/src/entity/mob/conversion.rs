@@ -48,6 +48,9 @@ pub fn convert_to(
     convert_single(from, to, params);
     after_conversion(to);
     crate::plugin::attachments::copy_on_conversion(from_entity, converted.get_entity());
+    // NeoForge fires `LivingConversionEvent.Post` in the `afterConversion` of every caller of
+    // vanilla `Mob.convertTo` with `ConversionParams.single`, while the source is still in the world.
+    crate::plugin::living_events::conversion_post(from_entity, &converted);
     let leash_holder = from_entity.get_leash_holder();
     world.spawn_entity(converted.clone());
     if let Some(holder) = leash_holder {
@@ -57,13 +60,13 @@ pub fn convert_to(
     Some(converted)
 }
 
-/// Spawns one split-off child of a dying mob, run while the parent is removed.
+/// Builds one split-off child of a dying mob, run while the parent is removed. The caller spawns
+/// it with [`spawn_split_child`] after `MobSplitEvent`, as the `NeoForge` `AbstractCubeMob.remove`.
 pub fn split_on_death(
     from: &dyn Mob,
     entity_type: &'static EntityType,
-    team: Option<&str>,
     after_conversion: impl FnOnce(&dyn Mob),
-) {
+) -> Option<Arc<dyn EntityBase>> {
     let from_entity = from.get_entity();
     let world = from_entity.world.load_full();
     let converted = from_type(
@@ -72,11 +75,15 @@ pub fn split_on_death(
         &world,
         uuid::Uuid::new_v4(),
     );
-    let Some(to) = converted.get_mob() else {
-        return;
-    };
+    let to = converted.get_mob()?;
     convert_common(from, to, ConversionParams::single(false, false));
     after_conversion(to);
+    Some(converted)
+}
+
+/// Spawns a child that [`split_on_death`] built and puts it in `team`, the team of `from`.
+pub fn spawn_split_child(from: &dyn Mob, converted: Arc<dyn EntityBase>, team: Option<&str>) {
+    let world = from.get_entity().world.load_full();
     if world.spawn_entity(converted.clone())
         && let Some(team) = team
     {

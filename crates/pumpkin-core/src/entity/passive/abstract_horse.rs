@@ -512,28 +512,6 @@ pub trait AbstractHorse: Animal + AgeableMob {
         self.create_inventory();
     }
 
-<<<<<<< HEAD
-    fn equip_body_armor(&self, player: &Arc<Player>, stack: &mut ItemStack) {
-        let mut equipped = stack.clone();
-        equipped.item_count = 1;
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        let equip_sound = equipped
-            .get_data_component::<EquippableImpl>()
-            .map(|equippable| equippable.equip_sound.clone());
-        self.get_mob_entity()
-            .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, equipped);
-        let entity = self.get_entity();
-        let world = entity.world.load();
-        if let Some(sound) = equip_sound
-            && !entity.is_silent()
-        {
-            world.play_sound_event(&sound, self.sound_source(), &entity.pos.load());
-        }
-        world.emit_game_event_by(GameEvent::Equip.name(), entity.pos.load(), entity);
-    }
-
-=======
->>>>>>> upstream/master
     fn do_player_ride(&self, player: &Arc<Player>) {
         start_riding(self, player);
     }

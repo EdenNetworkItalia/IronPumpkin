@@ -470,11 +470,7 @@ impl EvokerAttackSpellGoal {
                 world.emit_game_event_with_context(
                     GameEvent::EntityPlace.name(),
                     spawn_pos,
-<<<<<<< HEAD
-                    &GameEventContext::of_entity(Some(source)),
-=======
                     &GameEventContext::new(Some(source), None),
->>>>>>> upstream/master
                 );
             }
         }
@@ -707,11 +703,7 @@ impl Goal for EvokerSummonSpellGoal {
                 world.emit_game_event_with_context(
                     GameEvent::EntityPlace.name(),
                     spawn_pos,
-<<<<<<< HEAD
-                    &GameEventContext::of_entity(Some(source)),
-=======
                     &GameEventContext::new(Some(source), None),
->>>>>>> upstream/master
                 );
             }
         }

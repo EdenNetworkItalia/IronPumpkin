@@ -104,48 +104,6 @@ impl GameEventListener for VibrationListener<'_> {
     }
 }
 
-<<<<<<< HEAD
-fn is_valid_vibration(event: GameEvent, context: &GameEventContext<'_>) -> bool {
-    if !tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN
-        .0
-        .contains(&event.name())
-    {
-        return false;
-    }
-    if let Some(source) = context.source_facts() {
-        let ignored_while_sneaking = tag::GameEvent::MINECRAFT_IGNORE_VIBRATIONS_SNEAKING
-            .0
-            .contains(&event.name());
-        if source.spectator
-            || (source.stepping_carefully && ignored_while_sneaking)
-            || source.dampens_vibrations
-        {
-            return false;
-        }
-    }
-    context.affected_state.is_none_or(|state| {
-        !pumpkin_data::Block::from_state_id(state)
-            .has_tag(&tag::Block::MINECRAFT_DAMPENS_VIBRATIONS)
-    })
-}
-
-fn is_occluded(world: &World, origin: Vector3<f64>, destination: Vector3<f64>) -> bool {
-    let from = BlockPos::floored_v(origin).to_centered_f64();
-    let to = BlockPos::floored_v(destination).to_centered_f64();
-    BlockDirection::all().iter().all(|direction| {
-        let nudged_source = from + direction.to_offset().to_f64() * f64::from(1.0e-5f32);
-        pumpkin_world::clip::traverse_blocks(nudged_source, to, |pos| {
-            world
-                .get_block(pos)
-                .has_tag(&tag::Block::MINECRAFT_OCCLUDES_VIBRATION_SIGNALS)
-                .then_some(())
-        })
-        .is_some()
-    })
-}
-
-=======
->>>>>>> upstream/master
 impl AllayEntity {
     fn can_receive_vibration(&self, world: &World, pos: BlockPos) -> bool {
         if self.mob_entity.is_no_ai() {
@@ -257,13 +215,18 @@ mod tests {
         };
         let captured =
             |dampens_vibrations| GameEventContext::NONE.with_facts(Some(facts(dampens_vibrations)));
+        let allay_can_listen = &tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN;
         assert!(is_valid_vibration(
             GameEvent::NoteBlockPlay,
-            &captured(false)
+            &captured(false),
+            allay_can_listen,
+            false
         ));
         assert!(!is_valid_vibration(
             GameEvent::NoteBlockPlay,
-            &captured(true)
+            &captured(true),
+            allay_can_listen,
+            false
         ));
         assert_eq!(captured(true).source_facts(), Some(facts(true)));
         assert_eq!(GameEventContext::NONE.source_facts(), None);
@@ -274,14 +237,24 @@ mod tests {
     #[test]
     fn a_dampening_affected_state_makes_no_vibration() {
         let event = GameEvent::NoteBlockPlay;
-        assert!(is_valid_vibration(event, &GameEventContext::NONE));
+        let allay_can_listen = &tag::GameEvent::MINECRAFT_ALLAY_CAN_LISTEN;
         assert!(is_valid_vibration(
             event,
-            &GameEventContext::of_state(pumpkin_data::Block::STONE.default_state.id)
+            &GameEventContext::new(None, None),
+            allay_can_listen,
+            false
+        ));
+        assert!(is_valid_vibration(
+            event,
+            &GameEventContext::new(None, Some(pumpkin_data::Block::STONE.default_state)),
+            allay_can_listen,
+            false
         ));
         assert!(!is_valid_vibration(
             event,
-            &GameEventContext::of_state(pumpkin_data::Block::WHITE_WOOL.default_state.id)
+            &GameEventContext::new(None, Some(pumpkin_data::Block::WHITE_WOOL.default_state)),
+            allay_can_listen,
+            false
         ));
     }
 
@@ -309,11 +282,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-<<<<<<< HEAD
-            &GameEventContext::NONE,
-=======
             &GameEventContext::new(None, None),
->>>>>>> upstream/master
             origin,
         );
         assert!(
@@ -333,11 +302,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-<<<<<<< HEAD
-            &GameEventContext::NONE,
-=======
             &GameEventContext::new(None, None),
->>>>>>> upstream/master
             origin,
         );
         assert!(
@@ -366,11 +331,7 @@ mod tests {
         VibrationListener(&allay).handle_game_event(
             &world,
             GameEvent::NoteBlockPlay,
-<<<<<<< HEAD
-            &GameEventContext::NONE,
-=======
             &GameEventContext::new(None, None),
->>>>>>> upstream/master
             origin.to_centered_f64(),
         );
         allay.tick_vibration();

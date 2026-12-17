@@ -1185,11 +1185,7 @@ impl FoxEatBerriesGoal {
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             pos.to_centered_f64(),
-<<<<<<< HEAD
-            &GameEventContext::of_entity_state(Some(mob.get_entity()), new_state),
-=======
-            &GameEventContext::new(Some(mob.get_entity()), None),
->>>>>>> upstream/master
+            &GameEventContext::new(Some(mob.get_entity()), Some(new_state.to_state())),
         );
     }
 

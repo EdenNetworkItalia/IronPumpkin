@@ -174,11 +174,7 @@ impl RavagerEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityAction.name(),
             entity.pos.load(),
-<<<<<<< HEAD
-            &GameEventContext::of_entity(Some(self)),
-=======
             &GameEventContext::new(Some(self), None),
->>>>>>> upstream/master
         );
         world.send_entity_status(entity, EntityStatus::RavagerRoared, ActorEventID::None);
     }

@@ -467,11 +467,7 @@ impl Mob for SnifferEntity {
                 world.emit_game_event_with_context(
                     GameEvent::EntityAction.name(),
                     head_block.to_centered_f64(),
-<<<<<<< HEAD
-                    &GameEventContext::of_entity(Some(source)),
-=======
                     &GameEventContext::new(Some(source), None),
->>>>>>> upstream/master
                 );
             }
             self.drop_seed();
