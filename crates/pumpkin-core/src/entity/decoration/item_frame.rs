@@ -464,49 +464,6 @@ impl EntityBase for ItemFrameEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-<<<<<<< HEAD
-        source: Option<&dyn EntityBase>,
-        cause: Option<&dyn EntityBase>,
-    ) -> bool {
-        let fixed = self.is_fixed();
-        let is_creative_player = source.is_some_and(|s| {
-            s.cast_any()
-                .downcast_ref::<Player>()
-                .is_some_and(Player::is_creative)
-        });
-        let bypasses_invuln =
-            damage_type == DamageType::OUT_OF_WORLD || damage_type == DamageType::GENERIC_KILL;
-
-        if fixed {
-            // Vanilla `canHurtWhenFixed(source) && super.hurtServer(..)`, which reads
-            // `isInvulnerableToBase` too.
-            if (!bypasses_invuln && !is_creative_player)
-                || self.entity.is_invulnerable_to(&damage_type, cause)
-            {
-                return false;
-            }
-            // `BlockAttachedEntity.hurtServer` kills first, then drops.
-            self.entity.kill_and_emit_die(cause);
-            self.drop_item(source, true);
-            return true;
-        }
-
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
-            return false;
-        }
-
-        let has_item = !self.get_item().is_empty();
-        let is_explosion =
-            damage_type == DamageType::EXPLOSION || damage_type == DamageType::PLAYER_EXPLOSION;
-
-        if !is_explosion && has_item {
-            self.drop_item(source, false);
-            self.entity.play_sound(self.get_remove_item_sound());
-        } else {
-            self.entity.kill_and_emit_die(cause);
-            self.drop_item(source, true);
-            self.entity.play_sound(self.get_break_sound());
-=======
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
@@ -541,7 +498,6 @@ impl EntityBase for ItemFrameEntity {
         );
         if remove_item {
             self.entity.play_sound(self.get_remove_item_sound());
->>>>>>> upstream/master
         }
         true
     }

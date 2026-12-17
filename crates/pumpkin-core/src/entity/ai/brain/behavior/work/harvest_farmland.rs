@@ -194,11 +194,7 @@ fn emit_crop_event(
     world.emit_game_event_with_context(
         event.name(),
         pos.to_centered_f64(),
-<<<<<<< HEAD
         &GameEventContext::of_entity_state(Some(source), state),
-=======
-        &GameEventContext::new(Some(source), None),
->>>>>>> upstream/master
     );
 }
 

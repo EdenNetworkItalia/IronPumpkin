@@ -164,11 +164,7 @@ impl BoatEntity {
             world.emit_game_event_with_context(
                 GameEvent::ContainerOpen.name(),
                 self.vehicle.entity.pos.load(),
-<<<<<<< HEAD
                 &GameEventContext::of_entity(Some(player.as_ref())),
-=======
-                &GameEventContext::new(Some(player.as_ref()), None),
->>>>>>> upstream/master
             );
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }

@@ -79,7 +79,6 @@ impl ItemBehaviour for MinecartItem {
             return BlockActionResult::Fail;
         }
         world.spawn_entity(minecart);
-<<<<<<< HEAD
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             location.to_centered_f64(),
@@ -87,13 +86,6 @@ impl ItemBehaviour for MinecartItem {
                 Some(player),
                 world.get_block_state_id(&location.down()),
             ),
-=======
-        let support = world.get_block_state(&location.down());
-        world.emit_game_event_with_context(
-            GameEvent::EntityPlace.name(),
-            location.to_centered_f64(),
-            &GameEventContext::new(Some(player), Some(support)),
->>>>>>> upstream/master
         );
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success

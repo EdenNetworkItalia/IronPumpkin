@@ -345,9 +345,6 @@ impl EntityBase for ArmorStandEntity {
     }
 
     fn kill(&self, _caller: &dyn EntityBase) {
-<<<<<<< HEAD
-        self.get_entity().kill_and_emit_die(None);
-=======
         let entity = self.get_entity();
         let world = entity.world.load_full();
         let context = crate::world::game_event::GameEventContext::new(Some(self), None);
@@ -358,7 +355,6 @@ impl EntityBase for ArmorStandEntity {
                 &context,
             );
         }
->>>>>>> upstream/master
     }
 
     fn damage_with_context(
@@ -387,15 +383,8 @@ impl EntityBase for ArmorStandEntity {
             return false;
         }
 
-        // `ArmorStand.kill(level, source.getEntity())`: the causing entity only. A direct entity
-        // without an owner leaves the stand as the cause of `entity_die`.
-        let attacker = cause.or(source);
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY) {
-<<<<<<< HEAD
-            entity.kill_and_emit_die(cause);
-=======
             super::kill_with_damage(self, &self.last_damage, cause);
->>>>>>> upstream/master
             return false;
         }
 
@@ -406,11 +395,7 @@ impl EntityBase for ArmorStandEntity {
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
             Self::on_break(entity);
-<<<<<<< HEAD
-            entity.kill_and_emit_die(cause);
-=======
             super::kill_with_damage(self, &self.last_damage, cause);
->>>>>>> upstream/master
             return false;
         }
 
@@ -425,6 +410,7 @@ impl EntityBase for ArmorStandEntity {
             return false;
         }
 
+        let attacker = cause.or(source);
         if let Some(attacker) = attacker
             && let Some(player) = attacker.get_player()
         {
@@ -436,11 +422,7 @@ impl EntityBase for ArmorStandEntity {
                 return false;
             } else if player.is_creative() {
                 Self::spawn_break_particles(entity);
-<<<<<<< HEAD
-                entity.kill_and_emit_die(cause);
-=======
                 super::kill_with_damage(self, &self.last_damage, cause);
->>>>>>> upstream/master
                 return true;
             }
         }
@@ -472,11 +454,7 @@ impl EntityBase for ArmorStandEntity {
                 &entity.block_pos.load().to_f64(),
             );
             self.break_and_drop_items();
-<<<<<<< HEAD
-            entity.kill_and_emit_die(cause);
-=======
             super::kill_with_damage(self, &self.last_damage, cause);
->>>>>>> upstream/master
         }
 
         true

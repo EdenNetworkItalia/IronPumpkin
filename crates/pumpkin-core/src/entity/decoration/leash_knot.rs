@@ -185,13 +185,7 @@ impl EntityBase for LeashKnotEntity {
         if super::mob_damage_blocked(&self.entity, cause) {
             return false;
         }
-<<<<<<< HEAD
-        if !self.entity.is_removed() {
-            // `BlockAttachedEntity.kill(level, source.getEntity())`.
-            self.entity.kill_and_emit_die(cause);
-=======
         if super::kill_with_damage(self, &self.last_damage, cause) {
->>>>>>> upstream/master
             self.drop_item();
         }
         true

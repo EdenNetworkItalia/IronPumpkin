@@ -441,30 +441,6 @@ impl AbstractMinecart {
         );
     }
 
-<<<<<<< HEAD
-    /// Vanilla `AbstractMinecartContainer.remove` with a destroying reason: a container cart
-    /// spills its items, whatever `doEntityDrops` says (MC-312690).
-    fn spill_contents(&self) {
-        let Some(container) = self.container() else {
-            return;
-        };
-        if !container.claim_drops() {
-            return;
-        }
-        let entity = &self.vehicle.entity;
-        let world = entity.world.load();
-        container.unpack_loot(&crate::world::loot::LootContextParameters {
-            world: Some(&world),
-            position: Some(entity.pos.load()),
-            killer_entity: Some(self),
-            ..Default::default()
-        });
-        let inventory: Arc<dyn Inventory> = container.clone();
-        world.scatter_inventory(&entity.block_pos.load(), &inventory);
-    }
-
-=======
->>>>>>> upstream/master
     /// Vanilla `discard`.
     fn discard(&self) {
         self.vehicle.entity.remove();

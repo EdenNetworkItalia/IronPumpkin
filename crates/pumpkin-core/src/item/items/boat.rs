@@ -180,19 +180,14 @@ impl ItemBehaviour for BoatItem {
             boat_entity.as_ref(),
             Some(player),
         );
-<<<<<<< HEAD
-        world.spawn_entity(boat_entity);
+        if !world.spawn_entity(boat_entity) {
+            return;
+        }
         world.emit_game_event_by(
             GameEvent::EntityPlace.name(),
             hit_vec,
             &player.living_entity.entity,
         );
-=======
-        if !world.spawn_entity(boat_entity) {
-            return;
-        }
-        world.emit_game_event(GameEvent::EntityPlace.name(), hit_vec);
->>>>>>> upstream/master
 
         if !stack.is_empty() && stack.item.id == item.id {
             stack.decrement_unless_creative(player.gamemode.load(), 1);

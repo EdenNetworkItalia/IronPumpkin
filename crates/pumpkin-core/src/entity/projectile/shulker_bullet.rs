@@ -247,14 +247,10 @@ impl ShulkerBulletEntity {
         world.emit_game_event_with_context(
             GameEvent::EntityDamage.name(),
             entity.pos.load(),
-<<<<<<< HEAD
             &owner.as_ref().map_or_else(
                 || GameEventContext::of_entity(Some(self)),
                 GameEventContext::of_owner,
             ),
-=======
-            &GameEventContext::new(Some(self), None),
->>>>>>> upstream/master
         );
     }
 

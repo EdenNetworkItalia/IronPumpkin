@@ -91,15 +91,7 @@ pub(crate) fn create_with(
                             {
                                 return;
                             }
-<<<<<<< HEAD
                             let queued = tick.state.effects.len();
-                            if approved.is_none() {
-                                on_target_erased(tick, &target);
-                            }
-                            after_callback_effects(tick, queued, move |tick| {
-                                tick.state.set_optional(types::ATTACK_TARGET, approved);
-                            });
-=======
                             if let Some(next) = &approved {
                                 if !Arc::ptr_eq(next, &target) {
                                     tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
@@ -107,9 +99,10 @@ pub(crate) fn create_with(
                             } else {
                                 on_target_erased(tick, &target);
                             }
-                            tick.state.attack_target_is_plugin_override = approved.is_some();
-                            tick.state.set_optional(types::ATTACK_TARGET, approved);
->>>>>>> upstream/master
+                            after_callback_effects(tick, queued, move |tick| {
+                                tick.state.attack_target_is_plugin_override = approved.is_some();
+                                tick.state.set_optional(types::ATTACK_TARGET, approved);
+                            });
                         },
                     );
                 } else {

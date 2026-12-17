@@ -26,10 +26,7 @@ pub struct EndCrystalEntity {
     entity: Entity,
     beam_target: Mutex<Option<BlockPos>>,
     show_bottom: AtomicBool,
-<<<<<<< HEAD
-=======
     pub(crate) summoning_crystal: AtomicCell<Option<Uuid>>,
->>>>>>> upstream/master
 }
 
 impl EndCrystalEntity {
@@ -39,12 +36,8 @@ impl EndCrystalEntity {
         Self {
             entity,
             beam_target: Mutex::new(None),
-<<<<<<< HEAD
-            show_bottom: AtomicBool::new(false),
-=======
             show_bottom: AtomicBool::new(true),
             summoning_crystal: AtomicCell::new(None),
->>>>>>> upstream/master
         }
     }
 
@@ -78,17 +71,6 @@ impl EndCrystalEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-<<<<<<< HEAD
-    /// Vanilla `Entity.setInvulnerable`: the base flag that `is_invulnerable_to` reads.
-    pub fn set_invulnerable(&self, invulnerable: bool) {
-        self.entity
-            .invulnerable
-            .store(invulnerable, Ordering::Relaxed);
-    }
-
-    pub fn is_invulnerable(&self) -> bool {
-        self.entity.invulnerable.load(Ordering::Relaxed)
-=======
     fn on_destroyed(&self, cause: Option<&dyn EntityBase>) {
         let world = self.entity.world.load();
         let Some(fight) = &world.dragon_fight else {
@@ -100,7 +82,6 @@ impl EndCrystalEntity {
         {
             dragon.on_crystal_destroyed(self, cause);
         }
->>>>>>> upstream/master
     }
 }
 impl EntityBase for EndCrystalEntity {
@@ -161,13 +142,9 @@ impl EntityBase for EndCrystalEntity {
         _source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-<<<<<<< HEAD
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
-=======
         if self.entity.is_invulnerable_to(&damage_type, cause)
             || cause.is_some_and(|e| e.get_entity().entity_type == &EntityType::ENDER_DRAGON)
         {
->>>>>>> upstream/master
             return false;
         }
 
