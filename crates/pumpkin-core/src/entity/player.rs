@@ -7502,30 +7502,6 @@ impl Player {
         true
     }
 
-    /// Checks shared by both dig actions: Pumpkin's item behaviour hook and the vanilla
-    /// spectator, creative tool, game master block and adventure `can_break` restrictions.
-    pub(crate) fn cannot_mine_block(
-        &self,
-        server: Option<&Server>,
-        block: &Block,
-        gamemode: GameMode,
-    ) -> bool {
-        let held = self.inventory().held_item();
-        let can_mine_item = server.is_none_or(|s| s.item_registry.can_mine(held.item, self));
-        !can_mine_item
-            || gamemode == GameMode::Spectator
-            // Vanilla `ServerPlayerGameMode.destroyBlock`.
-            || (crate::block::is_game_master_block(block) && !self.can_use_game_master_blocks())
-            || (gamemode == GameMode::Creative
-                && held
-                    .get_data_component::<pumpkin_data::data_component_impl::ToolImpl>()
-                    .is_some_and(|t| !t.can_destroy_blocks_in_creative))
-            || (gamemode == GameMode::Adventure
-                && !held
-                    .get_data_component::<pumpkin_data::data_component_impl::CanBreakImpl>()
-                    .is_some_and(|c| c.matches_block(block)))
-    }
-
     /// The id under which Pumpkin will store it's `mining_efficiency` modifier value
     const EFFICIENCY_ATTRIBUTE_MODIFIER_ID: &'static str = "minecraft:enchantment.efficiency";
 
