@@ -1,5 +1,5 @@
-use pumpkin_data::dynamic_registries;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use pumpkin_data::dynamic_registries;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -2138,8 +2138,17 @@ impl LivingEntity {
                     .iter()
                     .filter_map(|effect| {
                         let particle = EffectParticle::from_effect(effect);
-                        crate::plugin::living_events::effect_particle(self, effect, particle.color)
-                            .map(|color| EffectParticle { color, ..particle })
+                        // A particle of its own (freezing, infested, ...) has no tint: the event
+                        // decides only whether it shows.
+                        crate::plugin::living_events::effect_particle(
+                            self,
+                            effect,
+                            particle.color.unwrap_or(0),
+                        )
+                        .map(|color| EffectParticle {
+                            color: particle.color.map(|_| color),
+                            ..particle
+                        })
                     })
                     .collect(),
             )
