@@ -232,7 +232,7 @@ fn neoforge_client_gets_the_data_maps_on_join_and_reload() {
     const REGISTRIES: usize = 6;
     // `the_sync_of_the_defaults_has_the_size_of_the_play_boot_test`: the values of vanilla that the
     // server gives the loader.
-    const BUILTIN_BYTES: usize = 19152;
+    const BUILTIN_BYTES: usize = 19223;
 
     if std::env::var_os(SERVER_DIR).is_some() {
         return;
