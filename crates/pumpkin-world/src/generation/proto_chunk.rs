@@ -599,6 +599,7 @@ impl ProtoChunk {
     pub(crate) fn store_generation_metadata(&mut self) {
         // Vanilla groups these stages under Terrain. Both disk formats retain extra root tags.
         let stage = match self.stage {
+            StagedChunkEnum::Noise => Some("noise"),
             StagedChunkEnum::Surface => Some("surface"),
             StagedChunkEnum::Carvers => Some("carvers"),
             _ => None,
@@ -675,9 +676,11 @@ impl ProtoChunk {
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
             saved_stage = match proto_chunk.preserved_tags.get_string("PumpkinTerrainStage") {
+                Some("noise") => StagedChunkEnum::Noise,
                 Some("surface") => StagedChunkEnum::Surface,
-                Some("carvers") => StagedChunkEnum::Carvers,
-                _ => saved_stage,
+                // Without a marker the chunk comes from vanilla or an older server, whose
+                // Terrain status covers noise, surface and carvers (`ChunkPyramid`).
+                _ => StagedChunkEnum::Carvers,
             };
             proto_chunk
                 .preserved_tags

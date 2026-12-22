@@ -179,6 +179,7 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
         String::new(),
     );
     for stage in [
+        StagedChunkEnum::Noise,
         StagedChunkEnum::Surface,
         StagedChunkEnum::Carvers,
         StagedChunkEnum::Features,
@@ -213,6 +214,44 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
                 .contains_key("PumpkinEntityFinalize")
         );
     }
+}
+
+/// Vanilla `ChunkStatus.TERRAIN` runs noise, surface and carvers in one step
+/// (`ChunkPyramid`, `ChunkStatusTasks.buildTerrain`). A `terrain` chunk of vanilla or of an older
+/// server has no stage marker, and resumes after the carvers: a second surface pass overwrites
+/// the ores and stone blobs that its neighbours placed in it.
+#[test]
+fn a_terrain_chunk_without_a_stage_marker_resumes_after_the_carvers() {
+    use crate::chunk::ChunkData;
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let generator = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let mut proto = ProtoChunk::new(2, -1, &generator);
+    proto.stage = StagedChunkEnum::Carvers;
+    let mut chunk = Chunk::Proto(Box::new(proto));
+    chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(data) = chunk else {
+        unreachable!()
+    };
+    data.preserved_tags
+        .lock()
+        .unwrap()
+        .child_tags
+        .remove("PumpkinTerrainStage");
+
+    let bytes = data.internal_to_bytes();
+    let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(2, -1)).unwrap();
+    let resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
+
+    assert_eq!(resumed.stage, StagedChunkEnum::Carvers);
 }
 
 #[test]
