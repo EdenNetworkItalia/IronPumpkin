@@ -5,11 +5,7 @@ use std::{
     mem,
     pin::pin,
     sync::{
-<<<<<<< HEAD
-        Arc, OnceLock,
-=======
         Arc, Mutex, OnceLock, PoisonError, Weak,
->>>>>>> upstream/master
         atomic::{AtomicU64, Ordering},
         mpsc,
     },

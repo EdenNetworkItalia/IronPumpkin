@@ -352,32 +352,14 @@ impl ItemBehaviour for SpawnEggItem {
                 {
                     spawner.set_entity_data(entity_type, tag);
                     world.update_block_entity(&block_entity);
-<<<<<<< HEAD
-                    world.emit_game_event_by(
-                        GameEvent::BlockChange.name(),
-                        location.to_f64(),
-                        &player.living_entity.entity,
-                    );
-                    item.decrement_unless_creative(player.gamemode.load(), 1);
-                    return BlockActionResult::Success;
-                }
-                if let Some(trial_spawner) = block_entity
-=======
                 } else if let Some(trial_spawner) = block_entity
->>>>>>> upstream/master
                     .as_any()
                     .downcast_ref::<crate::block::entities::trial_spawner::TrialSpawnerBlockEntity>()
                 {
                     trial_spawner.set_entity_type(entity_type, &world);
                     world.update_block_entity(&block_entity);
-<<<<<<< HEAD
-                    world.emit_game_event_by(GameEvent::BlockChange.name(), location.to_f64(), &player.living_entity.entity);
-                    item.decrement_unless_creative(player.gamemode.load(), 1);
-                    return BlockActionResult::Success;
-=======
                 } else {
                     return BlockActionResult::Fail;
->>>>>>> upstream/master
                 }
                 world.emit_game_event_with_context(
                     GameEvent::BlockChange.name(),

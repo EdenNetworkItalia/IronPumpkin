@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI8, Ordering},
@@ -17,7 +18,7 @@ use crate::command::{
 };
 use crate::entity::player::Player;
 use crate::world::World;
-use pumpkin_data::data_component_impl::write_sign_line;
+use pumpkin_data::data_component_impl::{read_sign_line, write_sign_line};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
@@ -92,33 +93,50 @@ fn component_to_json(component: &TextComponent) -> Box<str> {
     Box::from(component.to_json_for_version(&CURRENT_MC_VERSION))
 }
 
-<<<<<<< HEAD
-/// Converts a stored NBT message to JSON, and keeps the tag of a message that JSON cannot hold.
-///
-/// String tags are literal text unless the sign allows op features, where they may be
-/// component JSON written by an older Pumpkin version.
-fn nbt_message_to_json(tag: &NbtTag, allow_op_features: bool) -> (Box<str>, Option<KeptMessage>) {
-    if let NbtTag::String(value) = tag {
-        if allow_op_features && let Ok(component) = serde_json::from_str::<TextComponent>(value) {
-            return (component_to_json(&component), None);
-        }
-        return (
-            component_to_json(&TextComponent::text(value.to_string())),
-            None,
-        );
-    }
-    if let Some(component) = TextComponent::try_from_nbt(tag) {
-        let json = component_to_json(&component);
-        if serde_json::from_str::<TextComponent>(&json).is_ok() {
-            return (json, None);
-        }
-    }
-    let json = component_to_json(&TextComponent::empty());
-    let kept = KeptMessage {
-        tag: tag.clone(),
-        json: json.clone(),
+/// Whether the server can hold the saved line as JSON and write it back.
+fn is_readable_line(tag: &NbtTag) -> bool {
+    read_sign_line(tag).is_some_and(|line| {
+        // `write_sign_line` returns the line itself when it cannot parse it.
+        line.is_empty() || !matches!(write_sign_line(&line), NbtTag::String(raw) if *raw == *line)
+    })
+}
+
+/// Takes the lines of `key` that the server cannot hold as JSON out of `text`. An empty line
+/// replaces each, so `SignTextFrontImpl::read_data` still reads the other lines.
+fn take_unreadable_lines(
+    text: &mut Cow<'_, NbtTag>,
+    key: &str,
+) -> [Option<KeptMessage>; SignText::LINES] {
+    let mut kept = <[Option<KeptMessage>; SignText::LINES]>::default();
+    let Some(lines) = text
+        .extract_compound()
+        .and_then(|text| text.get_list(key))
+        .filter(|lines| lines.len() == SignText::LINES && !lines.iter().all(is_readable_line))
+    else {
+        return kept;
     };
-    (json, Some(kept))
+    let mut lines = lines.to_vec();
+    for (line, kept) in lines.iter_mut().zip(&mut kept) {
+        if !is_readable_line(line) {
+            *kept = Some(KeptMessage {
+                tag: std::mem::replace(line, NbtTag::String("".into())),
+                json: component_to_json(&TextComponent::empty()),
+            });
+        }
+    }
+    if let NbtTag::Compound(text) = text.to_mut() {
+        text.put_list(key, lines);
+    }
+    kept
+}
+
+/// Gives each kept line the text that `saved_lines` compares.
+fn show_kept_lines(lines: &mut [Box<str>; 4], kept: &[Option<KeptMessage>; 4]) {
+    for (line, kept) in lines.iter_mut().zip(kept) {
+        if let Some(kept) = kept {
+            line.clone_from(&kept.json);
+        }
+    }
 }
 
 /// The saved tag of each line: the kept tag while the line holds the text its load gave it.
@@ -133,8 +151,6 @@ fn saved_lines(lines: &[Box<str>; 4], kept: &[Option<KeptMessage>; 4]) -> Vec<Nb
         .collect()
 }
 
-=======
->>>>>>> upstream/master
 /// Converts a stored JSON message to NBT, writing parsed components as compounds.
 ///
 /// Writing a simple literal back as a string tag would let an enabled sign promote
@@ -207,42 +223,13 @@ impl SignText {
     #[must_use]
     pub fn from_nbt_tag(tag: &NbtTag, allow_op_features: bool) -> Self {
         use pumpkin_data::data_component_impl::SignTextFrontImpl;
-        let Some(data) = SignTextFrontImpl::read_data(tag) else {
+        let mut text = Cow::Borrowed(tag);
+        let kept_messages = take_unreadable_lines(&mut text, "messages");
+        let kept_filtered = take_unreadable_lines(&mut text, "filtered_messages");
+        let Some(data) = SignTextFrontImpl::read_data(&text) else {
             return Self::default();
         };
-<<<<<<< HEAD
-        let has_glowing_text = nbt.get_bool("has_glowing_text").unwrap_or(false);
-        let color = nbt.get_string("color").unwrap_or("black");
-        let read_lines = |key: &str, kept: &mut [Option<KeptMessage>; 4]| {
-            let list = nbt.get_list(key)?;
-            Some(std::array::from_fn(|i| {
-                list.get(i).map_or_else(
-                    || Box::from(""),
-                    |tag| {
-                        let (json, kept_line) = nbt_message_to_json(tag, allow_op_features);
-                        kept[i] = kept_line;
-                        json
-                    },
-                )
-            }))
-        };
-        let [mut kept_messages, mut kept_filtered] = KeptMessages::default();
-        let parsed_messages =
-            read_lines("messages", &mut kept_messages).unwrap_or_else(Self::empty_messages);
-        let parsed_filtered =
-            read_lines("filtered_messages", &mut kept_filtered).unwrap_or_else(|| {
-                kept_filtered.clone_from(&kept_messages);
-                parsed_messages.clone()
-            });
-
-        Self {
-            has_glowing_text: AtomicBool::new(has_glowing_text),
-            color: AtomicI8::new(DyeColor::by_name(color).unwrap_or(DyeColor::Black).id() as i8),
-            messages: Arc::new(Mutex::new(parsed_messages)),
-            filtered_messages: Arc::new(Mutex::new(parsed_filtered)),
-            kept: Arc::new(Mutex::new([kept_messages, kept_filtered])),
-=======
-        let owned = |line: std::borrow::Cow<'static, str>| line.into_owned().into_boxed_str();
+        let owned = |line: Cow<'static, str>| line.into_owned().into_boxed_str();
         let mut messages = data.messages.map(owned);
         // Only older Pumpkin signs with operator features stored raw JSON as string tags.
         if allow_op_features
@@ -257,14 +244,26 @@ impl SignText {
                     *message = component_to_json(&component);
                 }
             }
->>>>>>> upstream/master
         }
+        show_kept_lines(&mut messages, &kept_messages);
         // Resolving trusted signs uses SignText.Mutable, which starts both arrays from raw text.
         let filtered = data
             .filtered_messages
             .filter(|_| !allow_op_features)
-            .map(|lines| lines.map(owned));
-        Self::new(messages, filtered, data.color, data.has_glowing_text)
+            .map(|lines| {
+                let mut lines = lines.map(owned);
+                show_kept_lines(&mut lines, &kept_filtered);
+                lines
+            });
+        let kept_filtered = if filtered.is_some() {
+            kept_filtered
+        } else {
+            kept_messages.clone()
+        };
+        Self {
+            kept: Arc::new(Mutex::new([kept_messages, kept_filtered])),
+            ..Self::new(messages, filtered, data.color, data.has_glowing_text)
+        }
     }
 }
 
@@ -356,6 +355,14 @@ impl SignText {
         }
     }
 
+    /// Whether the line holds a saved tag that the server cannot read.
+    fn is_kept(&self, index: usize) -> bool {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)[0][index]
+            .is_some()
+    }
+
     /// Replaces the raw lines and drops the saved tags kept for them.
     pub fn replace_messages(&self, messages: [Box<str>; 4]) {
         *self
@@ -419,20 +426,17 @@ impl SignText {
             .filtered_messages
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-<<<<<<< HEAD
-        *filtered = new_messages;
+        let old = if filter { &*filtered } else { &*raw };
+        // The server currently uses a pass-through text filter.
+        *raw = std::array::from_fn(|i| literal_message(&messages[i], &old[i]));
+        filtered.clone_from(&raw);
         drop(filtered);
+        drop(raw);
 
         *self
             .kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = KeptMessages::default();
-=======
-        let old = if filter { &*filtered } else { &*raw };
-        // The server currently uses a pass-through text filter.
-        *raw = std::array::from_fn(|i| literal_message(&messages[i], &old[i]));
-        filtered.clone_from(&raw);
->>>>>>> upstream/master
     }
 }
 
@@ -583,7 +587,6 @@ pub(crate) fn collect_sign_item_components(
     stack: &mut pumpkin_data::item_stack::ItemStack,
 ) {
     use pumpkin_data::data_component_impl::{SignTextBackImpl, SignTextFrontImpl, WaxedImpl};
-    use std::borrow::Cow;
 
     let to_cow_lines = |lines: [Box<str>; 4]| -> [Cow<'static, str>; 4] {
         lines.map(|line| {
@@ -761,6 +764,9 @@ impl<'a> SignEntityRef<'a> {
         );
         for text in [self.front_text(), self.back_text()] {
             for (index, line) in text.get_messages(false).iter().enumerate() {
+                if text.is_kept(index) {
+                    continue;
+                }
                 if let Some(component) = resolve_line(line, &source) {
                     text.set_message(index, component_to_json(&component), None);
                 }

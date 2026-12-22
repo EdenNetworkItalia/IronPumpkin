@@ -68,11 +68,7 @@ impl crate::ClientPacket for SSetGameRule<'_> {
     fn write_packet_data(
         &self,
         mut write: impl std::io::Write,
-<<<<<<< HEAD
-        _version: &crate::EncodingKey,
-=======
-        version: &JavaMinecraftVersion,
->>>>>>> upstream/master
+        version: &crate::EncodingKey,
     ) -> Result<(), crate::ser::WritingError> {
         use crate::ser::NetworkWriteExt;
         write.write_var_int(&VarInt(self.entries.len() as i32))?;

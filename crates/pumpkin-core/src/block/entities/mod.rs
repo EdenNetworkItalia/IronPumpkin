@@ -116,18 +116,8 @@ pub trait BlockEntity: Any + Send + Sync {
         nbt.put_int("z", position.0.z);
         self.write_nbt(nbt);
     }
-<<<<<<< HEAD
     fn get_id(&self) -> Option<u16> {
         block_entity_type_id(self.resource_location())
-=======
-    fn get_id(&self) -> u32 {
-        let name = self
-            .resource_location()
-            .split(':')
-            .next_back()
-            .unwrap_or("");
-        block_entity_type_ids().get(name).copied().unwrap_or(0)
->>>>>>> upstream/master
     }
 
     /// The update tag: what the client gets in the chunk packet and in the block entity data
@@ -136,7 +126,6 @@ pub trait BlockEntity: Any + Send + Sync {
         None
     }
 
-<<<<<<< HEAD
     /// The update tag in the block state `state`. Vanilla `getUpdateTag` of some types reads
     /// `getBlockState()`; the other types return [`Self::chunk_data_nbt`].
     fn update_tag(&self, _state: BlockStateId) -> Option<NbtCompound> {
@@ -149,14 +138,14 @@ pub trait BlockEntity: Any + Send + Sync {
         true
     }
 
-=======
     /// NBT for the block entity update packet. `None` sends no packet, like a vanilla block
-    /// entity without `getUpdatePacket`.
+    /// entity without `getUpdatePacket`: such a type overrides [`Self::sends_update_packet`].
     fn update_packet_nbt(&self) -> Option<NbtCompound> {
-        self.chunk_data_nbt()
+        self.sends_update_packet()
+            .then(|| self.chunk_data_nbt())
+            .flatten()
     }
 
->>>>>>> upstream/master
     /// Obtain block actor NBT for fields Bedrock does not include in its block state.
     fn bedrock_block_actor_data(&self, _state_id: BlockStateId) -> Option<NbtCompound> {
         None
@@ -270,14 +259,14 @@ pub trait BlockEntity: Any + Send + Sync {
     fn set_removed(&self, _world: &World) {}
 }
 
-fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u32> {
-    static IDS: std::sync::OnceLock<rustc_hash::FxHashMap<&'static str, u32>> =
+fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u16> {
+    static IDS: std::sync::OnceLock<rustc_hash::FxHashMap<&'static str, u16>> =
         std::sync::OnceLock::new();
     IDS.get_or_init(|| {
         BLOCK_ENTITY_TYPES
             .iter()
             .enumerate()
-            .map(|(index, &name)| (name, index as u32))
+            .map(|(index, &name)| (name, index as u16))
             .collect()
     })
 }
@@ -747,148 +736,8 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
-<<<<<<< HEAD
-    let pos = BlockPos::new(x, y, z);
-    match id.as_ref() {
-        barrel::BarrelBlockEntity::ID => {
-            Some(Arc::new(barrel::BarrelBlockEntity::from_nbt(nbt, pos)))
-        }
-        chest::ChestBlockEntity::ID => Some(Arc::new(chest::ChestBlockEntity::from_nbt(nbt, pos))),
-        trapped_chest::TrappedChestBlockEntity::ID => Some(Arc::new(
-            trapped_chest::TrappedChestBlockEntity::from_nbt(nbt, pos),
-        )),
-        ender_chest::EnderChestBlockEntity::ID => Some(Arc::new(
-            ender_chest::EnderChestBlockEntity::from_nbt(nbt, pos),
-        )),
-        furnace::FurnaceBlockEntity::ID => {
-            Some(Arc::new(furnace::FurnaceBlockEntity::from_nbt(nbt, pos)))
-        }
-        blasting_furnace::BlastingFurnaceBlockEntity::ID => Some(Arc::new(
-            blasting_furnace::BlastingFurnaceBlockEntity::from_nbt(nbt, pos),
-        )),
-        smoker::SmokerBlockEntity::ID => {
-            Some(Arc::new(smoker::SmokerBlockEntity::from_nbt(nbt, pos)))
-        }
-        brewing_stand::BrewingStandBlockEntity::ID => Some(Arc::new(
-            brewing_stand::BrewingStandBlockEntity::from_nbt(nbt, pos),
-        )),
-        hopper::HopperBlockEntity::ID => {
-            Some(Arc::new(hopper::HopperBlockEntity::from_nbt(nbt, pos)))
-        }
-        jukebox::JukeboxBlockEntity::ID => {
-            Some(Arc::new(jukebox::JukeboxBlockEntity::from_nbt(nbt, pos)))
-        }
-        mob_spawner::MobSpawnerBlockEntity::ID => Some(Arc::new(
-            mob_spawner::MobSpawnerBlockEntity::from_nbt(nbt, pos),
-        )),
-        sign::SignBlockEntity::ID => Some(Arc::new(sign::SignBlockEntity::from_nbt(nbt, pos))),
-        piston::PistonBlockEntity::ID => {
-            Some(Arc::new(piston::PistonBlockEntity::from_nbt(nbt, pos)))
-        }
-        chiseled_bookshelf::ChiseledBookshelfBlockEntity::ID => Some(Arc::new(
-            chiseled_bookshelf::ChiseledBookshelfBlockEntity::from_nbt(nbt, pos),
-        )),
-        dropper::DropperBlockEntity::ID => {
-            Some(Arc::new(dropper::DropperBlockEntity::from_nbt(nbt, pos)))
-        }
-        command_block::CommandBlockEntity::ID => Some(Arc::new(
-            command_block::CommandBlockEntity::from_nbt(nbt, pos),
-        )),
-        jigsaw_block::JigsawBlockEntity::ID => Some(Arc::new(
-            jigsaw_block::JigsawBlockEntity::from_nbt(nbt, pos),
-        )),
-        comparator::ComparatorBlockEntity::ID => Some(Arc::new(
-            comparator::ComparatorBlockEntity::from_nbt(nbt, pos),
-        )),
-        daylight_detector::DaylightDetectorBlockEntity::ID => Some(Arc::new(
-            daylight_detector::DaylightDetectorBlockEntity::from_nbt(nbt, pos),
-        )),
-        end_portal::EndPortalBlockEntity::ID => Some(Arc::new(
-            end_portal::EndPortalBlockEntity::from_nbt(nbt, pos),
-        )),
-        beacon::BeaconBlockEntity::ID => {
-            Some(Arc::new(beacon::BeaconBlockEntity::from_nbt(nbt, pos)))
-        }
-        bed::BedBlockEntity::ID => Some(Arc::new(bed::BedBlockEntity::from_nbt(nbt, pos))),
-        bell::BellBlockEntity::ID => Some(Arc::new(bell::BellBlockEntity::from_nbt(nbt, pos))),
-        shulker_box::ShulkerBoxBlockEntity::ID => Some(Arc::new(
-            shulker_box::ShulkerBoxBlockEntity::from_nbt(nbt, pos),
-        )),
-        lectern::LecternBlockEntity::ID => {
-            Some(Arc::new(lectern::LecternBlockEntity::from_nbt(nbt, pos)))
-        }
-        dispenser::DispenserBlockEntity::ID => Some(Arc::new(
-            dispenser::DispenserBlockEntity::from_nbt(nbt, pos),
-        )),
-        hanging_sign::HangingSignBlockEntity::ID => Some(Arc::new(
-            hanging_sign::HangingSignBlockEntity::from_nbt(nbt, pos),
-        )),
-        creaking_heart::CreakingHeartBlockEntity::ID => Some(Arc::new(
-            creaking_heart::CreakingHeartBlockEntity::from_nbt(nbt, pos),
-        )),
-        enchanting_table::EnchantingTableBlockEntity::ID => Some(Arc::new(
-            enchanting_table::EnchantingTableBlockEntity::from_nbt(nbt, pos),
-        )),
-        skull::SkullBlockEntity::ID => Some(Arc::new(skull::SkullBlockEntity::from_nbt(nbt, pos))),
-        banner::BannerBlockEntity::ID => {
-            Some(Arc::new(banner::BannerBlockEntity::from_nbt(nbt, pos)))
-        }
-        structure_block::StructureBlockBlockEntity::ID => Some(Arc::new(
-            structure_block::StructureBlockBlockEntity::from_nbt(nbt, pos),
-        )),
-        end_gateway::EndGatewayBlockEntity::ID => Some(Arc::new(
-            end_gateway::EndGatewayBlockEntity::from_nbt(nbt, pos),
-        )),
-        conduit::ConduitBlockEntity::ID => {
-            Some(Arc::new(conduit::ConduitBlockEntity::from_nbt(nbt, pos)))
-        }
-        map::MAP_BLOCK_ENTITY_ID => Some(Arc::new(map::MapBlockEntity::from_nbt(nbt, pos))),
-        campfire::CampfireBlockEntity::ID => {
-            Some(Arc::new(campfire::CampfireBlockEntity::from_nbt(nbt, pos)))
-        }
-        beehive::BeehiveBlockEntity::ID => {
-            Some(Arc::new(beehive::BeehiveBlockEntity::from_nbt(nbt, pos)))
-        }
-        sculk_sensor::SculkSensorBlockEntity::ID => Some(Arc::new(
-            sculk_sensor::SculkSensorBlockEntity::from_nbt(nbt, pos),
-        )),
-        calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity::ID => Some(Arc::new(
-            calibrated_sculk_sensor::CalibratedSculkSensorBlockEntity::from_nbt(nbt, pos),
-        )),
-        sculk_catalyst::SculkCatalystBlockEntity::ID => Some(Arc::new(
-            sculk_catalyst::SculkCatalystBlockEntity::from_nbt(nbt, pos),
-        )),
-        sculk_shrieker::SculkShriekerBlockEntity::ID => Some(Arc::new(
-            sculk_shrieker::SculkShriekerBlockEntity::from_nbt(nbt, pos),
-        )),
-        shelf::ShelfBlockEntity::ID => Some(Arc::new(shelf::ShelfBlockEntity::from_nbt(nbt, pos))),
-        brushable_block::BrushableBlockBlockEntity::ID => Some(Arc::new(
-            brushable_block::BrushableBlockBlockEntity::from_nbt(nbt, pos),
-        )),
-        decorated_pot::DecoratedPotBlockEntity::ID => Some(Arc::new(
-            decorated_pot::DecoratedPotBlockEntity::from_nbt(nbt, pos),
-        )),
-        crafter::CrafterBlockEntity::ID => {
-            Some(Arc::new(crafter::CrafterBlockEntity::from_nbt(nbt, pos)))
-        }
-        trial_spawner::TrialSpawnerBlockEntity::ID => Some(Arc::new(
-            trial_spawner::TrialSpawnerBlockEntity::from_nbt(nbt, pos),
-        )),
-        vault::VaultBlockEntity::ID => Some(Arc::new(vault::VaultBlockEntity::from_nbt(nbt, pos))),
-        test_block::TestBlockBlockEntity::ID => Some(Arc::new(
-            test_block::TestBlockBlockEntity::from_nbt(nbt, pos),
-        )),
-        test_instance_block::TestInstanceBlockBlockEntity::ID => Some(Arc::new(
-            test_instance_block::TestInstanceBlockBlockEntity::from_nbt(nbt, pos),
-        )),
-        copper_golem_statue::CopperGolemStatueBlockEntity::ID => Some(Arc::new(
-            copper_golem_statue::CopperGolemStatueBlockEntity::from_nbt(nbt, pos),
-        )),
-        potent_sulfur::PotentSulfurBlockEntity::ID => Some(Arc::new(
-            potent_sulfur::PotentSulfurBlockEntity::from_nbt(nbt, pos),
-        )),
-        _ => None,
-    }
+    let factory = factories_by_id().get(id.as_ref())?;
+    Some((factory.from_nbt)(nbt, BlockPos::new(x, y, z)))
 }
 
 /// The network id of the block entity type `name`. The generated list answers only for the
@@ -900,10 +749,7 @@ pub fn block_entity_type_id(name: &str) -> Option<u16> {
         Some(_) => return None,
         None => name,
     };
-    BLOCK_ENTITY_TYPES
-        .iter()
-        .position(|ty| *ty == path)
-        .and_then(|id| u16::try_from(id).ok())
+    block_entity_type_ids().get(path).copied()
 }
 
 /// How vanilla `BlockEntity.getUpdateTag` builds the update tag of a block entity type.
@@ -952,15 +798,6 @@ pub fn only_op_can_set_nbt(name: &str) -> bool {
         name.strip_prefix("minecraft:").unwrap_or(name),
         "command_block" | "lectern" | "sign" | "hanging_sign" | "mob_spawner" | "trial_spawner"
     )
-}
-
-#[must_use]
-pub fn has_block_block_entity(block: &Block) -> bool {
-    BLOCK_ENTITY_TYPES.contains(&block.name)
-=======
-    let factory = factories_by_id().get(id)?;
-    Some((factory.from_nbt)(nbt, BlockPos::new(x, y, z)))
->>>>>>> upstream/master
 }
 
 #[must_use]
@@ -1041,7 +878,11 @@ mod test {
             let Some(entity) = entity else {
                 continue;
             };
-            assert_eq!(entity.get_id(), index as u32, "id mismatch for `{name}`");
+            assert_eq!(
+                entity.get_id(),
+                Some(index as u16),
+                "id mismatch for `{name}`"
+            );
 
             let mut nbt = NbtCompound::new();
             entity.write_internal(&mut nbt);
@@ -1068,7 +909,7 @@ mod test {
         for block in blocks_with_block_entities() {
             for state in block.states {
                 match create_block_entity_for_state(state.id, pos) {
-                    Some(entity) if entity.get_id() == u32::from(block.block_entity_type) => {}
+                    Some(entity) if entity.get_id() == Some(block.block_entity_type) => {}
                     Some(entity) => mismatches.push(format!(
                         "{}: created `{}`",
                         block.name,

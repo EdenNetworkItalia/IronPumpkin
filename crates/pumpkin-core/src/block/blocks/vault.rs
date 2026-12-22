@@ -27,15 +27,7 @@ impl BlockBehaviour for VaultBlock {
         props.to_state_id(args.block)
     }
 
-<<<<<<< HEAD
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = VaultBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     #[expect(clippy::too_many_lines)]
-=======
->>>>>>> upstream/master
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if args.item_stack.is_empty() {
             return BlockActionResult::PassToDefaultBlockAction;

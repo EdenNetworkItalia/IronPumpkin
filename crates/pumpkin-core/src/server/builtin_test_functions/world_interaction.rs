@@ -9,7 +9,7 @@ use pumpkin_util::{
 };
 
 use crate::entity::EntityBase;
-use crate::{server::server_test_manager::server_world, world::World};
+use crate::server::server_test_manager::server_world;
 
 pub(super) async fn test_world_block_use_and_break(test: GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(5, 5, 5).await?;
@@ -218,44 +218,17 @@ pub(super) async fn test_mining_infested_stone_releases_silverfish(
     Ok(())
 }
 
-/// Sets the rain and thunder levels to their maximum without waiting for the 0.01 per tick rise.
-fn fill_storm_levels(world: &World) {
-    let mut weather = world
-        .weather
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    weather.rain_level = 1.0;
-    weather.old_rain_level = 1.0;
-    weather.thunder_level = 1.0;
-    weather.old_thunder_level = 1.0;
-}
-
 pub(super) async fn test_sleep_skips_daytime_thunderstorm(
     test: GameTestContext,
 ) -> GameTestResult<()> {
     let (head, _) = place_test_bed(&test).await?;
 
     let world = server_world(&test)?;
-    // Vanilla wakes a sleeper whose bed is gone (`LivingEntity.tick`, `checkBedExists`) and one
-    // whose bed rule no longer allows sleep (`Player.tick`). The bed rule of the overworld needs
-    // a dark sky, and the weather environment starts a storm whose levels rise 0.01 per tick,
-    // so the storm is full before the player lies down.
-    fill_storm_levels(&world);
-    test.assert_true(
-        world.is_dark_outside(),
-        "A full thunderstorm did not darken the sky",
-    )?;
-    let bed_pos = BlockPos::new(1, 1, 1);
-    test.set_block_default(&bed_pos, &Block::WHITE_BED).await?;
     let simulated_player = test
         .spawn_simulated_player("Sleeper", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
         .await?;
     let player = world
         .get_player_by_id(simulated_player.entity_id())
-<<<<<<< HEAD
-        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?
-        .sleep(test.absolute_pos(&bed_pos));
-=======
         .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
 
     // Thunder darkens the sky gradually, even when the test starts with thunder enabled.
@@ -395,7 +368,6 @@ pub(super) async fn test_sleeping_spectator_wakes_up(test: GameTestContext) -> G
         .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
     player.sleep(head);
     player.set_gamemode(GameMode::Spectator);
->>>>>>> upstream/master
 
     test.succeed_when(move |test| {
         let player = player.clone();

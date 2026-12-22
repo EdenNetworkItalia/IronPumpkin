@@ -139,36 +139,6 @@ impl BeaconBlockEntity {
         }
     }
 
-<<<<<<< HEAD
-    fn write_effects_nbt(&self, nbt: &mut NbtCompound) {
-        let primary = self.primary_effect.load(Ordering::Relaxed);
-        if primary >= 0 {
-            if let Some(eff) = <StatusEffect as IDSetContent>::from_id(primary as u16) {
-                nbt.put_string("primary_effect", eff.minecraft_name.to_string());
-            } else {
-                nbt.put_int("primary_effect", primary);
-            }
-        }
-        let secondary = self.secondary_effect.load(Ordering::Relaxed);
-        if secondary >= 0 {
-            if let Some(eff) = <StatusEffect as IDSetContent>::from_id(secondary as u16) {
-                nbt.put_string("secondary_effect", eff.minecraft_name.to_string());
-            } else {
-                nbt.put_int("secondary_effect", secondary);
-            }
-        }
-        nbt.put_int("Levels", self.levels.load(Ordering::Relaxed));
-    }
-
-    /// Replicates the Java `ContainerData` used to sync values to the `BeaconMenu`
-    pub fn get_data(&self, id: usize) -> i32 {
-        match id {
-            Self::DATA_LEVELS => self.levels.load(Ordering::Relaxed),
-            Self::DATA_PRIMARY => self.primary_effect.load(Ordering::Relaxed),
-            Self::DATA_SECONDARY => self.secondary_effect.load(Ordering::Relaxed),
-            _ => 0,
-        }
-=======
     pub(crate) fn load_additional(&self, nbt: &NbtCompound) {
         let load = |name| {
             nbt.get_string(name)
@@ -185,7 +155,6 @@ impl BeaconBlockEntity {
         self.secondary_effect
             .store(load("secondary_effect"), Ordering::Relaxed);
         self.replace_metadata(&ContainerMetadata::from_nbt(nbt));
->>>>>>> upstream/master
     }
 
     fn replace_metadata(&self, metadata: &ContainerMetadata) {
@@ -404,24 +373,6 @@ impl BlockEntity for BeaconBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-<<<<<<< HEAD
-        self.write_effects_nbt(nbt);
-
-        if let Some(name) = &*self
-            .custom_name
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            nbt.put_string("CustomName", name.clone());
-        }
-        if let Some(lock) = &*self
-            .lock_key
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            nbt.put_string("Lock", lock.clone());
-        }
-=======
         for (key, value) in [
             ("primary_effect", &self.primary_effect),
             ("secondary_effect", &self.secondary_effect),
@@ -431,7 +382,6 @@ impl BlockEntity for BeaconBlockEntity {
             }
         }
         nbt.put_int("Levels", self.levels.load(Ordering::Relaxed));
->>>>>>> upstream/master
         self.metadata.write_nbt(nbt);
     }
 
@@ -512,18 +462,6 @@ impl BlockEntity for BeaconBlockEntity {
         self.dirty.store(false, Ordering::Relaxed);
     }
 
-<<<<<<< HEAD
-    /// Vanilla `saveCustomOnly`: the effects, the levels, the component `CustomName` and the
-    /// `lock` predicate, without the legacy string keys of the saved form.
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        self.write_effects_nbt(&mut nbt);
-        self.metadata.write_nbt(&mut nbt);
-        Some(nbt)
-    }
-
-=======
->>>>>>> upstream/master
     fn bedrock_block_actor_data(
         &self,
         _state_id: pumpkin_data::BlockStateId,
@@ -575,12 +513,11 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn update_tag_writes_the_vanilla_lock_predicate() {
         let mut nbt = NbtCompound::new();
         nbt.put_string("Lock", "secret".to_string());
-        nbt.put_int("Levels", 2);
         let beacon = BeaconBlockEntity::from_nbt(&nbt, BlockPos::new(0, 64, 0));
+        beacon.levels.store(2, Ordering::Relaxed);
         let tag = beacon.chunk_data_nbt().unwrap();
         assert!(tag.get("Lock").is_none());
         assert!(
@@ -589,7 +526,9 @@ mod tests {
                 .is_some()
         );
         assert_eq!(tag.get_int("Levels"), Some(2));
-=======
+    }
+
+    #[test]
     fn beacon_placement_replaces_embedded_lock_and_name() {
         use pumpkin_data::{data_component_impl::LockImpl, item::Item};
         use pumpkin_nbt::{nbt_compound_tag, tag::NbtTag};
@@ -912,6 +851,5 @@ mod tests {
         beacon.apply_effects(&world, 4);
         assert!(player.has_effect(&StatusEffect::REGENERATION));
         Ok(())
->>>>>>> upstream/master
     }
 }

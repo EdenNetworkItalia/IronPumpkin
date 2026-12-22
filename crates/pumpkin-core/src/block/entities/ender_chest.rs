@@ -40,17 +40,10 @@ impl BlockEntity for EnderChestBlockEntity {
 
     fn write_nbt(&self, _nbt: &mut NbtCompound) {}
 
-<<<<<<< HEAD
-=======
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        Some(NbtCompound::new())
-    }
-
     fn is_ticking(&self) -> bool {
         true
     }
 
->>>>>>> upstream/master
     fn tick(&self, world: &Arc<World>) {
         self.viewers
             .update_viewer_count::<Self>(self, world, &self.position);

@@ -1100,7 +1100,6 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
     );
 }
 
-<<<<<<< HEAD
 /// The slot that receives one stone in 27 empty slots, placed with `rng`.
 fn stone_slot(rng: &mut RandomGenerator) -> usize {
     let mut slots = vec![ItemStack::EMPTY.clone(); 27];
@@ -1533,7 +1532,9 @@ fn furnace_smelt_multiplies_by_the_input_count_up_to_a_stack() {
             r#"{"function":"minecraft:furnace_smelt","use_input_count":false}"#
         ),
         [(diamond, 3)]
-=======
+    );
+}
+
 #[test]
 fn shipwreck_map_discards_unfilled_buried_treasure_map_without_world() {
     let table = pumpkin_data::loot_table::get_loot_table("minecraft:chests/shipwreck_map").unwrap();
@@ -1673,6 +1674,5 @@ fn loot_modifiers_apply_potion_damage_name_bottle_instrument_and_enchantments() 
             .properties
             .iter()
             .any(|(k, v)| k.as_ref() == "honey_level" && v.as_ref() == "0")
->>>>>>> upstream/master
     );
 }

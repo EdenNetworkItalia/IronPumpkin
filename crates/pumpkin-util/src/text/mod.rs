@@ -1,13 +1,9 @@
 use crate::identifier::Identifier;
 use crate::text::color::{ARGBColor, hsv_to_rgb};
 use crate::translation::{
-<<<<<<< HEAD
-    Locale, get_translation, get_translation_or, get_translation_text, pretty_with,
-    reorder_substitutions, text_with, translation_to_pretty,
-=======
-    Locale, get_bedrock_translation, get_translation, get_translation_text,
-    has_bedrock_translation, reorder_substitutions, substitute_translation, translation_to_pretty,
->>>>>>> upstream/master
+    Locale, get_bedrock_translation_or, get_translation, get_translation_or, get_translation_text,
+    has_bedrock_translation, pretty_with, reorder_substitutions, substitute_translation, text_with,
+    translation_to_pretty,
 };
 use crate::version::JavaMinecraftVersion;
 use click::ClickEvent;
@@ -1123,19 +1119,17 @@ impl TextComponentBase {
             TextContent::Translate {
                 translate,
                 bedrock_translate,
-<<<<<<< HEAD
-                ..
-=======
+                fallback,
                 with,
->>>>>>> upstream/master
             } => {
                 let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
                 if with.is_empty() && has_bedrock_translation(key) {
                     let _ = write!(text, "%{key}");
                 } else {
-                    let translation = get_bedrock_translation(
+                    let translation = get_bedrock_translation_or(
                         translate,
                         bedrock_translate.as_deref(),
+                        fallback.as_deref(),
                         Locale::EnUs,
                     );
                     text.push_str(&substitute_translation(&translation, with.clone(), |sub| {
@@ -1228,13 +1222,12 @@ impl TextComponentBase {
                 fallback,
                 with,
             } => {
-<<<<<<< HEAD
-                let key = bedrock_translate.as_ref().unwrap_or(translate);
-                let translation = get_translation_or(key, fallback.as_deref(), locale);
-                text.push_str(&text_with(translation, locale, with.clone()));
-=======
-                let translation =
-                    get_bedrock_translation(translate, bedrock_translate.as_deref(), locale);
+                let translation = get_bedrock_translation_or(
+                    translate,
+                    bedrock_translate.as_deref(),
+                    fallback.as_deref(),
+                    locale,
+                );
                 let parent_codes = text.clone();
                 text.push_str(&substitute_translation(&translation, with.clone(), |sub| {
                     let rendered = sub.to_bedrock_legacy(locale);
@@ -1244,7 +1237,6 @@ impl TextComponentBase {
                         rendered
                     }
                 }));
->>>>>>> upstream/master
             }
             TextContent::EntityNames { selector, .. } => text.push_str(selector),
             TextContent::Keybind { keybind } => text.push_str(keybind),
@@ -1474,7 +1466,6 @@ impl TextComponent {
         Self::try_from_nbt(tag).unwrap_or_else(Self::empty)
     }
 
-<<<<<<< HEAD
     /// Parses a text component from its NBT representation, or `None` when the tag is malformed
     /// or nested deeper than the text bounds.
     #[must_use]
@@ -1494,12 +1485,6 @@ impl TextComponent {
     ) -> (Self, Option<pumpkin_nbt::tag::NbtTag>) {
         Self::try_from_nbt(tag)
             .map_or_else(|| (Self::empty(), Some(tag.clone())), |text| (text, None))
-=======
-    /// Returns None for malformed components when a codec must reject the enclosing value.
-    #[must_use]
-    pub fn try_from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
-        Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
->>>>>>> upstream/master
     }
 
     /// Creates a new text component with plain text content.
@@ -2223,6 +2208,9 @@ impl Serialize for ProfileNbt {
 impl ProfileNbt {
     #[must_use]
     pub fn from_nbt(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Self> {
+        if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
+            return None;
+        }
         Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 }

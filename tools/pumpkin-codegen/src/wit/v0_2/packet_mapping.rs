@@ -815,16 +815,11 @@ fn emit_struct_output(
             output.push_str(field_inits);
             output.push_str("            };\n");
             output.push_str("            let mut buf = Vec::new();\n");
-<<<<<<< HEAD
-            if attr_name == "java_packet" {
-                output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, key, &mut buf).unwrap();\n");
-=======
             if struct_name == "CParticle" {
                 // A plugin may supply malformed particle options.
-                output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf).ok()?;\n");
+                output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, key, &mut buf).ok()?;\n");
             } else if attr_name == "java_packet" {
-                output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, version, &mut buf).unwrap();\n");
->>>>>>> upstream/master
+                output.push_str("            pumpkin_core::net::java::JavaClient::write_packet_for_version(&p, key, &mut buf).unwrap();\n");
             } else {
                 output.push_str("            pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();\n");
             }

@@ -275,14 +275,9 @@ impl DataComponentImpl for WaxedImpl {
     fn write_data(&self) -> NbtTag {
         NbtTag::Compound(NbtCompound::new())
     }
-<<<<<<< HEAD
     /// `Unit.CODEC` encodes an empty map.
     fn get_hash(&self) -> i32 {
         hash_ops::map(Vec::new()) as i32
-=======
-    fn get_hash(&self) -> i32 {
-        super::get_map_hash([]) as i32
->>>>>>> upstream/master
     }
     default_impl!(Waxed);
 }
@@ -1220,7 +1215,6 @@ impl DataComponentImpl for ProfileImpl {
     /// `ResolvableProfile.CODEC` encodes with its full codec. The game profile and the partial
     /// profile have the same fields, so both hash the same way.
     fn get_hash(&self) -> i32 {
-<<<<<<< HEAD
         let mut fields = hash_ops::MapHasher::new();
         if let Some(name) = &self.name {
             fields.put("name", hash_ops::string(name));
@@ -1257,47 +1251,6 @@ impl DataComponentImpl for ProfileImpl {
             fields.put("model", hash_ops::string(model));
         }
         fields.finish() as i32
-=======
-        use super::{get_list_hash, get_map_hash};
-        // UUIDUtil.CODEC uses HashOps.createIntList, not a list of individual int hashes.
-        let id = self.id.map(|parts| {
-            let mut digest = Digest::new();
-            digest.update(&[16]);
-            for part in parts {
-                digest.update(&part.to_le_bytes());
-            }
-            digest.update(&[17]);
-            digest.finalize() as u32
-        });
-        let properties = (!self.properties.is_empty()).then(|| {
-            get_list_hash(self.properties.iter().map(|prop| {
-                let fields = [
-                    ("name", get_str_hash(&prop.name)),
-                    ("value", get_str_hash(&prop.value)),
-                ];
-                let signature = prop
-                    .signature
-                    .as_deref()
-                    .map(|s| ("signature", get_str_hash(s)));
-                get_map_hash(fields.into_iter().chain(signature))
-            }))
-        });
-        let fields = [
-            ("name", self.name.as_deref().map(get_str_hash)),
-            ("id", id),
-            ("properties", properties),
-            ("texture", self.texture.as_deref().map(get_str_hash)),
-            ("cape", self.cape.as_deref().map(get_str_hash)),
-            ("elytra", self.elytra.as_deref().map(get_str_hash)),
-            ("model", self.model.as_deref().map(get_str_hash)),
-        ];
-        get_map_hash(
-            fields
-                .into_iter()
-                .filter_map(|(key, hash)| Some((key, hash?))),
-        )
-        .cast_signed()
->>>>>>> upstream/master
     }
     default_impl!(Profile);
 }

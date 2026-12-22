@@ -489,20 +489,14 @@ impl BlockEntity for PistonBlockEntity {
         Some(nbt)
     }
 
-<<<<<<< HEAD
-    /// Vanilla `PistonMovingBlockEntity` has an update tag but no update packet.
+    /// Vanilla `PistonMovingBlockEntity` has an update tag but no update packet: the client
+    /// animates moving blocks from the piston block event, and a packet restarts the animation.
     fn sends_update_packet(&self) -> bool {
         false
-=======
-    /// The client animates moving blocks from the piston block event, and an update packet
-    /// would restart that animation.
-    fn update_packet_nbt(&self) -> Option<NbtCompound> {
-        None
     }
 
     fn has_unsaved_changes(&self, saved: &NbtCompound) -> bool {
         self.is_dirty() || self.progress_changed(saved)
->>>>>>> upstream/master
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

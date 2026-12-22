@@ -418,7 +418,11 @@ fn has_data_source(tag: &NbtTag) -> bool {
 /// Sign lines use component JSON internally, with an empty string for default lines.
 #[must_use]
 pub fn read_sign_line(tag: &NbtTag) -> Option<Cow<'static, str>> {
-    use pumpkin_util::text::TextComponent;
+    use pumpkin_util::text::{MAX_TEXT_NBT_DEPTH, TextComponent};
+    // As other text of an item: a line past the text bounds is empty, not a reason to lose the item.
+    if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
+        return Some(Cow::Borrowed(""));
+    }
     if has_data_source(tag) {
         return Some(Cow::Owned(
             pumpkin_util::text::nbt_tag_to_json(tag).to_string(),
@@ -432,9 +436,6 @@ pub fn read_sign_line(tag: &NbtTag) -> Option<Cow<'static, str>> {
     })
 }
 
-<<<<<<< HEAD
-/// The hash of `SignText.CODEC`, which writes each line as a plain text.
-=======
 #[must_use]
 pub fn write_sign_line(line: &str) -> NbtTag {
     use pumpkin_util::text::TextComponent;
@@ -450,19 +451,20 @@ pub fn write_sign_line(line: &str) -> NbtTag {
     }
 }
 
-// HashOps sees the component codec's string shorthand for plain literals and a
-// map for styled lines. NBT compounds alone cannot distinguish booleans from bytes.
->>>>>>> upstream/master
+/// The hash of `SignText.CODEC`, which writes each line with `ComponentSerialization.CODEC`.
 fn sign_text_hash(
     messages: &[Cow<'static, str>; 4],
     filtered_messages: Option<&[Cow<'static, str>; 4]>,
     color: crate::dye_color::DyeColor,
-<<<<<<< HEAD
     has_glowing_text: bool,
 ) -> u32 {
-    let lines = |lines: &[Cow<'static, str>; 4]| {
-        hash_ops::list(lines.iter().map(|line| hash_ops::string(line)))
+    let line = |line: &Cow<'static, str>| {
+        serde_json::from_str::<pumpkin_util::text::TextComponent>(line).map_or_else(
+            |_| hash_ops::codec_nbt(&write_sign_line(line)),
+            |component| hash_ops::text(&component),
+        )
     };
+    let lines = |lines: &[Cow<'static, str>; 4]| hash_ops::list(lines.iter().map(line));
     let mut fields = hash_ops::MapHasher::new();
     fields.put("messages", lines(messages));
     if let Some(filtered) = filtered_messages.filter(|filtered| *filtered != messages) {
@@ -472,53 +474,6 @@ fn sign_text_hash(
         .put("color", hash_ops::string(color.name()))
         .put("has_glowing_text", hash_ops::boolean(has_glowing_text))
         .finish()
-=======
-    glowing: bool,
-) -> i32 {
-    use super::{get_i32_hash, get_list_hash, get_map_hash, get_str_hash};
-    use serde_json::Value;
-    fn get_bool_hash(val: bool) -> u32 {
-        crc32c::crc32c(&[13, u8::from(val)])
-    }
-    fn component_hash(value: &Value) -> u32 {
-        match value {
-            Value::String(s) => get_str_hash(s),
-            Value::Bool(b) => get_bool_hash(*b),
-            Value::Array(values) => get_list_hash(values.iter().map(component_hash)),
-            Value::Object(map) => {
-                get_map_hash(map.iter().map(|(k, v)| (k.as_str(), component_hash(v))))
-            }
-            Value::Number(n) => get_i32_hash(n.as_i64().unwrap_or_default() as i32),
-            Value::Null => crc32c::crc32c(&[1]),
-        }
-    }
-    let lines = |lines: &[Cow<'static, str>; 4]| {
-        get_list_hash(lines.iter().map(|line| {
-            serde_json::from_str::<pumpkin_util::text::TextComponent>(line).map_or_else(
-                |_| {
-                    serde_json::from_str::<Value>(line)
-                        .map_or_else(|_| get_str_hash(line), |value| component_hash(&value))
-                },
-                |component| {
-                    component_hash(
-                        &component.to_json_value_for_version(&crate::packet::CURRENT_MC_VERSION),
-                    )
-                },
-            )
-        }))
-    };
-    let filtered = filtered_messages
-        .filter(|filtered| *filtered != messages)
-        .map(|filtered| ("filtered_messages", lines(filtered)));
-    get_map_hash(
-        [
-            ("messages", lines(messages)),
-            ("color", get_str_hash(color.name())),
-            ("has_glowing_text", get_bool_hash(glowing)),
-        ]
-        .into_iter()
-        .chain(filtered),
-    ) as i32
 }
 
 fn read_sign_messages(list: &[NbtTag]) -> Option<[Cow<'static, str>; 4]> {
@@ -531,7 +486,6 @@ fn read_sign_messages(list: &[NbtTag]) -> Option<[Cow<'static, str>; 4]> {
         read_sign_line(c)?,
         read_sign_line(d)?,
     ])
->>>>>>> upstream/master
 }
 
 fn write_sign_text(
@@ -545,10 +499,7 @@ fn write_sign_text(
         "messages",
         messages.iter().map(|m| write_sign_line(m)).collect(),
     );
-<<<<<<< HEAD
     // `SignText.CODEC` omits the filtered messages when they equal the messages.
-=======
->>>>>>> upstream/master
     if let Some(filtered) = filtered_messages.filter(|filtered| *filtered != messages) {
         compound.put_list(
             "filtered_messages",
@@ -617,21 +568,14 @@ impl DataComponentImpl for SignTextFrontImpl {
             self.has_glowing_text,
         )
     }
-<<<<<<< HEAD
     /// `SignText.CODEC` always writes the color and the glow flag.
-=======
->>>>>>> upstream/master
     fn get_hash(&self) -> i32 {
         sign_text_hash(
             &self.messages,
             self.filtered_messages.as_ref(),
             self.color,
             self.has_glowing_text,
-<<<<<<< HEAD
         ) as i32
-=======
-        )
->>>>>>> upstream/master
     }
     default_impl!(SignTextFront);
 }
@@ -680,21 +624,14 @@ impl DataComponentImpl for SignTextBackImpl {
             self.has_glowing_text,
         )
     }
-<<<<<<< HEAD
     /// `SignText.CODEC` always writes the color and the glow flag.
-=======
->>>>>>> upstream/master
     fn get_hash(&self) -> i32 {
         sign_text_hash(
             &self.messages,
             self.filtered_messages.as_ref(),
             self.color,
             self.has_glowing_text,
-<<<<<<< HEAD
         ) as i32
-=======
-        )
->>>>>>> upstream/master
     }
     default_impl!(SignTextBack);
 }

@@ -583,9 +583,9 @@ mod tests {
             value: &Block::REDSTONE_LAMP,
         };
         // Same delay, so the saved order decides which runs first.
-        chunk.block_ticks.schedule_tick(&lamp(7, 2), 0);
-        chunk.block_ticks.schedule_tick(&lamp(3, 2), 1);
-        chunk.block_ticks.schedule_tick(&lamp(5, 6), 2);
+        chunk.block_ticks.schedule_tick(&lamp(7, 2), 0, 0);
+        chunk.block_ticks.schedule_tick(&lamp(3, 2), 0, 1);
+        chunk.block_ticks.schedule_tick(&lamp(5, 6), 0, 2);
         chunk.fluid_ticks.schedule_tick(
             &ScheduledTick {
                 delay: 3,
@@ -593,6 +593,7 @@ mod tests {
                 position: BlockPos::new(1, 71, 4),
                 value: &Fluid::WATER,
             },
+            0,
             3,
         );
         chunk
@@ -630,15 +631,18 @@ mod tests {
         let mut block_runs = Vec::new();
         let mut fluid_runs = Vec::new();
         for step in 1..=6 {
-            let mut due = full.block_ticks.step_tick(true);
-            due.sort_unstable();
+            let mut due = Vec::new();
+            full.block_ticks.due_head(step);
+            full.block_ticks.drain_due(step, None, &mut due);
             if !due.is_empty() {
                 block_runs.push((
                     step,
                     due.iter().map(|tick| tick.position.0.x).collect::<Vec<_>>(),
                 ));
             }
-            let due = full.fluid_ticks.step_tick(true);
+            let mut due = Vec::new();
+            full.fluid_ticks.due_head(step);
+            full.fluid_ticks.drain_due(step, None, &mut due);
             if !due.is_empty() {
                 fluid_runs.push((
                     step,

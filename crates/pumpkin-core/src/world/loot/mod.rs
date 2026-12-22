@@ -55,7 +55,7 @@ pub struct LootContextParameters<'a> {
     pub is_on_fire: Option<bool>,
     pub direct_attacker_weapon: Option<ItemStack>,
     pub enchantment_level: Option<i32>,
-<<<<<<< HEAD:crates/pumpkin-core/src/world/loot.rs
+    pub enchantment_active: Option<bool>,
     /// `LAST_DAMAGE_PLAYER`: the player that last damaged the killed entity. The condition
     /// `killed_by_player` tests this field only.
     pub last_damage_player: Option<&'a dyn EntityBase>,
@@ -139,9 +139,6 @@ pub fn player_luck(player: &crate::entity::player::Player) -> f32 {
     player
         .living_entity
         .get_attribute_value(&pumpkin_data::attributes::Attributes::LUCK) as f32
-=======
-    pub enchantment_active: Option<bool>,
->>>>>>> upstream/master:crates/pumpkin-core/src/world/loot/mod.rs
 }
 
 fn enchantment_level_chance(

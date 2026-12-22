@@ -295,7 +295,7 @@ use pumpkin_data::HorizontalFacingExt;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageScaling;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::Operation;
+use pumpkin_data::data_component_impl::{EnchantmentsImpl, Operation};
 use pumpkin_data::data_component_impl::{
     EquipmentSlot, EquippableImpl, GliderImpl, ToolImpl, WeaponImpl,
 };
@@ -1731,14 +1731,10 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
-<<<<<<< HEAD
-        world.remove_player(self, fire_event).await;
-=======
-        if world.remove_player(self, true).await.is_none() {
+        if world.remove_player(self, fire_event).await.is_none() {
             // A dimension change can detach the player before disconnect.
             world.broadcast_player_list_removal(self);
         }
->>>>>>> upstream/master
 
         let entity = &self.living_entity.entity;
         if entity
@@ -1951,13 +1947,9 @@ impl Player {
                     }
                 }
             }
-<<<<<<< HEAD
-            if let Some(enchantments) = stack.get_all_enchantments() {
-=======
             knockback_level +=
                 crate::enchantment::EnchantmentHelper::modify_melee_knockback(stack, 0.0) as u32;
-            if let Some(enchantments) = stack.get_data_component::<EnchantmentsImpl>() {
->>>>>>> upstream/master
+            if let Some(enchantments) = stack.get_all_enchantments() {
                 for (enchantment, level) in enchantments.enchantment.iter() {
                     enchantment.modify_damage_against(
                         *level,
@@ -2137,64 +2129,6 @@ impl Player {
 
         self.living_entity.set_last_hurt_mob(victim.as_ref());
 
-<<<<<<< HEAD
-        if victim.get_living_entity().is_some() {
-            // Vanilla `Player.attack` adds `LivingEntity.getKnockback()` - ATTACK_KNOCKBACK
-            // plus the Knockback enchantment, halved - plus 0.5 for a sprint attack, on top
-            // of the base knockback the victim's damage handling applies. A plain hit adds
-            // nothing. `handle_knockback` halves `strength`, so these are twice the vanilla
-            // amount.
-            let mut knockback_strength = f64::from(knockback_level)
-                + self
-                    .living_entity
-                    .get_attribute_value(&Attributes::ATTACK_KNOCKBACK);
-            if matches!(attack_type, AttackType::Knockback) {
-                knockback_strength += 1.0;
-            }
-            // `SweepAttackEvent` can make a sprint hit sweep too, as in `NeoForge`.
-            if hit.sweep {
-                combat::spawn_sweep_particle(attacker_entity, &world);
-
-                let mut sweep_damage = 1.0;
-                if let Some(enchantments) = item_stack.get_all_enchantments() {
-                    for (enchantment, level) in enchantments.enchantment.iter() {
-                        if **enchantment == Enchantment::SWEEPING_EDGE {
-                            sweep_damage += damage as f32 * (*level as f32 / (*level as f32 + 1.0));
-                        }
-                    }
-                }
-
-                let search_box = BoundingBox::new(
-                    Vector3::new(pos.x - 1.0, pos.y - 0.5, pos.z - 1.0),
-                    Vector3::new(pos.x + 1.0, pos.y + 0.5, pos.z + 1.0),
-                );
-                let victims = world.get_all_at_box(&search_box);
-                for other_victim in victims {
-                    if other_victim.get_entity().entity_id != victim_entity.entity_id
-                        && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                        && other_victim.damage_with_context(
-                            other_victim.as_ref(),
-                            sweep_damage,
-                            DamageType::PLAYER_ATTACK,
-                            None,
-                            Some(self),
-                            Some(self),
-                        )
-                    {
-                        crate::enchantment::EnchantmentHelper::on_post_attack(
-                            self,
-                            other_victim.as_ref(),
-                            &item_stack,
-                            DamageType::PLAYER_ATTACK,
-                        );
-                    }
-                }
-            }
-            // Vanilla only pushes the victim when the extra knockback is non-zero;
-            // `Entity::knockback` halves the current velocity, so calling it with 0.0
-            // would still slow the victim down.
-            if config.knockback && knockback_strength > 0.0 {
-=======
         if magic_boost > 0.0 {
             let je_packet = CEntityAnimation::new(
                 victim_entity.entity_id.into(),
@@ -2218,7 +2152,6 @@ impl Player {
             + f64::from(u8::from(matches!(attack_type, AttackType::Knockback)));
         if config.knockback && knockback_strength > 0.0 {
             if victim.get_living_entity().is_some() {
->>>>>>> upstream/master
                 combat::handle_knockback(
                     attacker_entity,
                     victim.as_ref(),
@@ -2243,7 +2176,8 @@ impl Player {
             }
         }
 
-        if matches!(attack_type, AttackType::Sweeping) {
+        // `SweepAttackEvent` can make a sprint hit sweep too, as in `NeoForge`.
+        if hit.sweep {
             combat::sweep_attack(
                 self,
                 victim.as_ref(),
@@ -3085,51 +3019,25 @@ impl Player {
         })
     }
 
+    /// The bed check of vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override: a
+    /// player that cannot interact with the level or whose bed is gone wakes up, unless a handler
+    /// of `CanContinueSleepingEvent` lets it sleep on without the bed.
+    pub(crate) fn wake_when_the_bed_is_gone(&self) {
+        if self.is_sleeping()
+            && (!self.can_interact_with_level()
+                || !crate::plugin::living_events::can_continue_sleeping(
+                    &self.living_entity,
+                    self.check_bed_exists(),
+                ))
+        {
+            self.stop_sleep_in_bed(true, true);
+        }
+    }
+
     /// Vanilla `Player.isSleepingLongEnough`.
     #[must_use]
     pub fn is_sleeping_long_enough(&self) -> bool {
         self.is_sleeping() && self.get_sleep_timer() >= Self::FULL_SLEEP_TICKS
-    }
-
-    /// Whether `block` is a bed that a player sleeps in.
-    fn is_bed(block: &Block) -> bool {
-        block == &Block::STRAW_BED || block.has_tag(&tag::Block::MINECRAFT_BEDS)
-    }
-
-    /// The bed rule check of vanilla `Player.tick` while the player sleeps: when the bed rule of
-    /// the level no longer allows sleep (the day), the player wakes up, unless a handler of
-    /// `CanContinueSleepingEvent` lets it sleep on.
-    fn wake_when_the_bed_rule_ends_sleep(&self) {
-        if !self.is_sleeping() {
-            return;
-        }
-        let world = self.world();
-        let in_block = world.get_block(&self.living_entity.entity.block_pos.load());
-        if !Self::is_bed(in_block) {
-            return;
-        }
-        let can_sleep = world.dimension.bed_rule.can_sleep(world.is_dark_outside());
-        if !crate::plugin::living_events::can_continue_sleeping(&self.living_entity, can_sleep) {
-            self.wake_up();
-        }
-    }
-
-    /// The bed check of vanilla `LivingEntity.tick` while the entity sleeps: a player that
-    /// cannot interact with the level or whose bed is gone wakes up (`stopSleeping`, which resets
-    /// the sleep timer), unless a handler of `CanContinueSleepingEvent` lets it sleep on.
-    pub(crate) fn wake_when_the_bed_is_gone(&self) {
-        let Some(bed_pos) = self.sleeping_bed_pos.load() else {
-            return;
-        };
-        let can_interact = self.living_entity.is_alive() && !self.is_spectator();
-        let wakes = !can_interact || {
-            let has_bed = Self::is_bed(self.world().get_block(&bed_pos));
-            !crate::plugin::living_events::can_continue_sleeping(&self.living_entity, has_bed)
-        };
-        if wakes {
-            self.wake_up();
-            self.sleeping_since.store(None);
-        }
     }
 
     #[must_use]
@@ -3730,11 +3638,6 @@ impl Player {
             client.tick_network_latency(self);
         }
         self.tick_shoulders();
-<<<<<<< HEAD
-        self.wake_when_the_bed_rule_ends_sleep();
-=======
-        self.living_entity.report_equipment_changes(self);
->>>>>>> upstream/master
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
@@ -4083,14 +3986,18 @@ impl Player {
                 self.sleeping_since.store(Some(
                     sleeping_since.saturating_add(1).min(Self::FULL_SLEEP_TICKS),
                 ));
-                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`.
+                // Vanilla `Player.tick` rechecks the bed rule before `LivingEntity.tick`. A handler
+                // of `CanContinueSleepingEvent` can let the player sleep on.
                 let pos = BlockPos::floored_v(self.position());
                 let bed = world.get_block(&pos);
                 if (bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS))
-                    && !world
-                        .environment_attributes()
-                        .get_value_bed_rule(&pos)
-                        .can_sleep(world.is_dark_outside())
+                    && !crate::plugin::living_events::can_continue_sleeping(
+                        &self.living_entity,
+                        world
+                            .environment_attributes()
+                            .get_value_bed_rule(&pos)
+                            .can_sleep(world.is_dark_outside()),
+                    )
                 {
                     self.stop_sleep_in_bed(false, true);
                 }
@@ -4102,11 +4009,6 @@ impl Player {
             } else {
                 self.sleeping_since.store(None);
             }
-        }
-
-        // Vanilla `LivingEntity.tick`, through the `Player.stopSleeping` override.
-        if self.is_sleeping() && (!self.can_interact_with_level() || !self.check_bed_exists()) {
-            self.stop_sleep_in_bed(true, true);
         }
 
         if self.living_entity.health.load() <= 0.0 {
@@ -6064,11 +5966,8 @@ impl Player {
                     new_list.push(player.clone());
                     new_list
                 });
-<<<<<<< HEAD
-                let watched = self.watched_section.load();
-=======
                 new_world.update_sleeping_player_list();
->>>>>>> upstream/master
+                let watched = self.watched_section.load();
                 self.unload_watched_chunks(&current_world).await;
                 crate::plugin::level_events::chunk_unwatch(
                     &player,
@@ -6076,14 +5975,10 @@ impl Player {
                     watched.all_chunks_within(),
                 );
 
-<<<<<<< HEAD
                 self.change_world_chunks(&new_world);
-=======
-                self.change_world_chunks(&current_world.level, &new_world);
                 if cause == TeleportCause::EndPortal && current_world.dimension == Dimension::THE_END {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
->>>>>>> upstream/master
                 self.living_entity.entity.set_world(new_world.clone());
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
@@ -7802,26 +7697,7 @@ impl Player {
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
-<<<<<<< HEAD
-        let be_packet = match &*text.0.content {
-            pumpkin_util::text::TextContent::Translate {
-                translate,
-                bedrock_translate,
-                with,
-                ..
-            } => {
-                let key = bedrock_translate.as_deref().unwrap_or(translate.as_ref());
-                let parameters = with
-                    .iter()
-                    .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
-                    .collect();
-                SText::translation(text.0.to_bedrock_translation_message(key), parameters)
-            }
-            _ => SText::system_message(text.0.to_bedrock_legacy(locale)),
-        };
-=======
         let be_packet = World::component_to_bedrock_text(text, locale);
->>>>>>> upstream/master
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
@@ -8263,39 +8139,17 @@ impl Player {
     /// Returns the points that no item took.
     pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {
         while xp > 0 {
-            let mut candidates: Vec<(usize, EquipmentSlot, ItemStack)> = Vec::new();
+            let mut candidates: Vec<(usize, ItemStack)> = Vec::new();
 
-<<<<<<< HEAD
-        let selected_slot = self.inventory.get_selected_slot() as usize;
-        let mut slot_indexes: Vec<usize> = vec![selected_slot, PlayerInventory::OFF_HAND_SLOT];
-        for (slot_index, slot) in self.inventory.equipment_slots.iter() {
-            if slot.is_armor_slot() {
-                slot_indexes.push(*slot_index);
-=======
             let selected_slot = self.inventory.get_selected_slot() as usize;
-            let mut slot_pairs: Vec<(usize, EquipmentSlot)> = vec![
-                (selected_slot, EquipmentSlot::MAIN_HAND),
-                (PlayerInventory::OFF_HAND_SLOT, EquipmentSlot::OFF_HAND),
-            ];
+            let mut slot_indexes: Vec<usize> = vec![selected_slot, PlayerInventory::OFF_HAND_SLOT];
             for (slot_index, slot) in self.inventory.equipment_slots.iter() {
                 if slot.is_armor_slot() {
-                    slot_pairs.push((*slot_index, slot.clone()));
+                    slot_indexes.push(*slot_index);
                 }
->>>>>>> upstream/master
             }
 
-<<<<<<< HEAD
-        while xp > 0 {
-            let mut candidates: Vec<(usize, ItemStack)> = Vec::new();
-            for slot_index in &slot_indexes {
-                let stack = self.inventory.get_slot(*slot_index);
-                if stack.get_enchantment_level(&Enchantment::MENDING) > 0 && stack.get_damage() > 0
-                {
-                    candidates.push((*slot_index, stack));
-                }
-            }
-=======
-            for (slot_index, equipment_slot) in slot_pairs {
+            for slot_index in slot_indexes {
                 let stack = self.inventory.get_slot(slot_index);
                 if stack.get_damage() > 0
                     && stack.is_damageable()
@@ -8308,34 +8162,21 @@ impl Player {
                             })
                         })
                 {
-                    candidates.push((slot_index, equipment_slot, stack));
+                    candidates.push((slot_index, stack));
                 }
             }
 
->>>>>>> upstream/master
             if candidates.is_empty() {
                 return xp;
             }
 
-<<<<<<< HEAD
-            let idx = rand::random::<u32>() as usize % candidates.len();
-            let (slot_index, mut stack) = candidates.swap_remove(idx);
-
-            let to_repair_from_xp = stack.modify_durability_to_repair_from_xp(xp);
-            let repaired = stack.repair_item(to_repair_from_xp);
-            if repaired <= 0 {
-                return 0;
-            }
-            let xp_used =
-                (i64::from(repaired) * i64::from(xp) / i64::from(to_repair_from_xp)) as i32;
-=======
             let idx = pumpkin_util::random::RandomImpl::next_bounded_i32(
                 &mut pumpkin_util::random::xoroshiro128::Xoroshiro::from_seed(
                     pumpkin_util::random::get_seed(),
                 ),
                 candidates.len() as i32,
             ) as usize;
-            let (slot_index, equipment_slot, mut stack) = candidates.swap_remove(idx);
+            let (slot_index, mut stack) = candidates.swap_remove(idx);
 
             let to_repair =
                 crate::enchantment::EnchantmentHelper::modify_durability_to_repair_from_xp(
@@ -8347,7 +8188,6 @@ impl Player {
                 return 0;
             }
             let remaining = xp - (i64::from(repair) * i64::from(xp) / i64::from(to_repair)) as i32;
->>>>>>> upstream/master
 
             if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
                 && let Some(server) = self.world().server.upgrade()
@@ -8356,13 +8196,8 @@ impl Player {
                     crate::plugin::api::events::player::player_item_mend::PlayerItemMendEvent {
                         player: player_arc,
                         item_name: stack.item.registry_key.to_string(),
-<<<<<<< HEAD
-                        repair_amount: repaired,
-                        exp_consumed: xp_used,
-=======
                         repair_amount: repair,
                         exp_consumed: xp - remaining,
->>>>>>> upstream/master
                         cancelled: false,
                     };
                 event = server.plugin_manager.fire_blocking(&server, event);
@@ -8371,38 +8206,20 @@ impl Player {
                 }
             }
 
-<<<<<<< HEAD
-            let updated_stack = stack.clone();
-            self.inventory.set_slot(slot_index, updated_stack.clone());
-
-            xp -= xp_used;
-
-            self.try_send_slot_set_packet(&CSetPlayerInventory::new(
-                (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack),
-            ));
-            self.sync_inventory_to_client();
-        }
-        0
-=======
             stack.repair_item(repair);
             let updated_stack = stack.clone();
             self.inventory.set_slot(slot_index, updated_stack.clone());
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
-                &ItemStackSerializer::from(updated_stack.clone()),
+                &ItemStackSerializer::from(updated_stack),
             ));
             self.sync_inventory_to_client();
-
-            self.living_entity
-                .send_equipment_changes(&[(equipment_slot, updated_stack)]);
 
             xp = remaining;
         }
 
         xp
->>>>>>> upstream/master
     }
 
     pub fn increment_screen_handler_sync_id(&self) {
@@ -8453,14 +8270,10 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-<<<<<<< HEAD
-        let window_type = {
+        let (window_type, payment) = {
             // The close of a container emits a game event, and its handlers must not run under
             // the screen handler lock.
             let _fires = crate::world::fire_deferral::FireDeferral::start();
-=======
-        let (window_type, payment) = {
->>>>>>> upstream/master
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

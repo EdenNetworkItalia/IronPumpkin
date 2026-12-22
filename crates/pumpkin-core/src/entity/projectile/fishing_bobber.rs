@@ -10,13 +10,9 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use crate::entity::projectile::{
     ProjectileHit, get_hit_result_on_move_vector, hit_target_or_deflect_self, update_rotation,
 };
-<<<<<<< HEAD
-use crate::world::loot::{LootContextParameters, get_context_loot_table, roll_loot};
-=======
 use crate::plugin::player::fish::{PlayerFishEvent, PlayerFishState};
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, LootTableHandle, generate_loot_from_handle};
->>>>>>> upstream/master
+use crate::world::loot::{LootContextParameters, get_context_loot_table, roll_loot};
 use crate::{
     entity::{Entity, EntityBase, RemovalReason, living::LivingEntity, player::Player},
     server::Server,
@@ -163,33 +159,6 @@ impl FishingBobberEntity {
                 };
                 damage
             } else {
-<<<<<<< HEAD
-                5
-            };
-        } else if self.bite_countdown.load(Ordering::Relaxed) > 0 {
-            let luck =
-                crate::enchantment::helper::EnchantmentHelper::modify_fishing_luck_bonus(rod, 0.0)
-                    + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
-            let bobber_pos = self.entity.pos.load();
-            let player_pos = player.get_entity().pos.load();
-            let params = LootContextParameters {
-                position: Some(bobber_pos),
-                tool: Some(rod.clone()),
-                this_entity: Some(self),
-                // `FishingHook.retrieve`: the owner is the attacking entity.
-                killer_entity: Some(player),
-                world: Some(&world),
-                luck,
-                ..Default::default()
-            };
-            let items = fishing_loot(&params);
-            let delta = player_pos - bobber_pos;
-            let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
-
-            for item_stack in items {
-                if item_stack.is_empty() {
-                    continue;
-=======
                 self.set_hooked_entity(None);
                 if on_ground {
                     if !self.fire_in_ground(&world, hand) {
@@ -198,7 +167,6 @@ impl FishingBobberEntity {
                     2
                 } else {
                     0
->>>>>>> upstream/master
                 }
             }
         } else if self.bite_countdown.load(Ordering::Relaxed) > 0 {
@@ -300,16 +268,13 @@ impl FishingBobberEntity {
             position: Some(bobber_pos),
             tool: Some(rod.clone()),
             this_entity: Some(self),
+            // `FishingHook.retrieve` of NeoForge: the owner is the attacking entity.
+            killer_entity: Some(player),
             world: Some(world.as_ref()),
             luck,
             ..Default::default()
         };
-        let handle = world
-            .get_loot_table("minecraft:gameplay/fishing")
-            .unwrap_or(LootTableHandle::Static(
-                &pumpkin_data::loot_table::GAMEPLAY_FISHING,
-            ));
-        let items = generate_loot_from_handle(&handle, rand::random::<i64>(), &params);
+        let items = fishing_loot(&params);
 
         let mut catches = Vec::with_capacity(items.len());
         for item_stack in items {
@@ -567,7 +532,7 @@ impl FishingBobberEntity {
             ClipBlock::Collider,
         );
         if let Some(hit) = hit
-            && !crate::plugin::entity_events::projectile_impact(entity, || hit.clone())
+            && !crate::plugin::entity_events::projectile_impact(&self.entity, || hit.clone())
         {
             hit_target_or_deflect_self(caller, hit, server);
         }
@@ -959,13 +924,13 @@ impl EntityBase for FishingBobberEntity {
     }
 }
 
-<<<<<<< HEAD
 /// `FishingHook.retrieve` rolls `gameplay/fishing` with no seed, so vanilla takes the table's
 /// random sequence and each catch differs.
 fn fishing_loot(params: &LootContextParameters<'_>) -> Vec<ItemStack> {
     get_context_loot_table(params, "minecraft:gameplay/fishing")
         .map_or_else(Vec::new, |handle| roll_loot(&handle, 0, params))
-=======
+}
+
 /// Vanilla `FishingHook(Player, Level, int, int)`: throw origin offset and launch velocity.
 fn throw_setup(yaw: f32, pitch: f32) -> (Vector3<f64>, Vector3<f64>) {
     let y_angle = -yaw * DEG_TO_RAD - std::f32::consts::PI;
@@ -986,28 +951,11 @@ fn throw_setup(yaw: f32, pitch: f32) -> (Vector3<f64>, Vector3<f64>) {
     let triangle = || 0.5 + 0.010_336_5 * (rand::random::<f64>() - rand::random::<f64>());
     movement = movement.multiply(scale + triangle(), scale + triangle(), scale + triangle());
     (origin, movement)
->>>>>>> upstream/master
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-<<<<<<< HEAD
-
-    #[test]
-    fn each_catch_rolls_with_a_new_seed() {
-        let params = LootContextParameters::default();
-        let items = || -> Vec<&'static str> {
-            fishing_loot(&params)
-                .iter()
-                .map(|stack| stack.item.registry_key)
-                .collect()
-        };
-        let first = items();
-        assert!(!first.is_empty());
-        // The fish pool alone has four entries: 64 equal rolls in a row do not happen.
-        assert!((0..64).any(|_| items() != first));
-=======
     use crate::entity::ai::test_support::{java_sound_recipient, server};
     use crate::item::ItemBehaviour;
     use crate::item::items::fishing_rod::FishingRodItem;
@@ -1049,7 +997,7 @@ mod tests {
         let owner_id = player.get_entity().entity_id;
         assert_eq!(hook.entity.create_spawn_packet().data.0, owner_id);
         assert_eq!(hook.java_spawn_data().0, owner_id);
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
     }
@@ -1097,7 +1045,7 @@ mod tests {
         use_rod(2);
         assert!(hook.entity.is_removed());
         assert_eq!(uses(), 1);
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
     }
@@ -1129,7 +1077,7 @@ mod tests {
         hook.set_hooked_entity(Some(cod.get_entity()));
         assert_eq!(hook.reel_in(&player, &rod, Hand::Right), 3);
         assert!(player.has_advancement(pumpkin_data::Advancement::HUSBANDRY_FISHY_BUSINESS));
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
     }
@@ -1179,7 +1127,7 @@ mod tests {
                 .map(|damage| damage.damage),
             Some(1)
         );
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
     }
@@ -1252,7 +1200,7 @@ mod tests {
                 .map(|damage| damage.damage),
             Some(0)
         );
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
     }
@@ -1311,9 +1259,23 @@ mod tests {
                 .map(|damage| damage.damage),
             Some(0)
         );
-        player.remove().await;
+        player.remove(true).await;
         server.shutdown().await;
         Ok(())
->>>>>>> upstream/master
+    }
+
+    #[test]
+    fn each_catch_rolls_with_a_new_seed() {
+        let params = LootContextParameters::default();
+        let items = || -> Vec<&'static str> {
+            fishing_loot(&params)
+                .iter()
+                .map(|stack| stack.item.registry_key)
+                .collect()
+        };
+        let first = items();
+        assert!(!first.is_empty());
+        // The fish pool alone has four entries: 64 equal rolls in a row do not happen.
+        assert!((0..64).any(|_| items() != first));
     }
 }

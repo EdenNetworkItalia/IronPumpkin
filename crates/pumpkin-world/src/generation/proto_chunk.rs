@@ -71,7 +71,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
 use crate::generation::structure::template::BlockPlacer;
-use crate::tick::{SavedTick, TickPriority};
+use crate::tick::{ScheduledTick, TickPriority};
 #[path = "proto_chunk_ironpumpkin.rs"]
 mod ironpumpkin;
 
@@ -233,8 +233,8 @@ pub struct ProtoChunk {
     /// The entity NBT and whether the spawn runs vanilla `Mob.finalizeSpawn`.
     pending_structure_entities: Vec<(NbtCompound, bool)>,
     /// Vanilla `ProtoChunk.blockTicks`: the full chunk takes them.
-    pub block_ticks: Vec<SavedTick<&'static Block>>,
-    pub fluid_ticks: Vec<SavedTick<&'static Fluid>>,
+    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
+    pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     /// Vanilla `ProtoChunk.postProcessing`: the full chunk takes the marks.
     pub post_processing: crate::chunk::post_processing::PostProcessing,
     pub sky_light_height: u32,
@@ -275,7 +275,7 @@ pub struct VanillaFeatureEdits {
     blocks: Vec<((i32, i32, i32), BlockStateId)>,
     block_entities: Vec<NbtCompound>,
     entities: Vec<(NbtCompound, bool)>,
-    fluid_ticks: Vec<SavedTick<&'static Fluid>>,
+    fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     stage: StagedChunkEnum,
 }
 
@@ -972,7 +972,7 @@ impl ProtoChunk {
         if !self.holds(x, z) {
             return;
         }
-        self.block_ticks.push(SavedTick {
+        self.block_ticks.push(ScheduledTick {
             delay: 0,
             priority: TickPriority::Normal,
             position: BlockPos::new(x, y, z),
@@ -989,7 +989,7 @@ impl ProtoChunk {
         if !self.holds(x, z) {
             return;
         }
-        self.fluid_ticks.push(SavedTick {
+        self.fluid_ticks.push(ScheduledTick {
             delay: 0,
             priority: TickPriority::Normal,
             position: BlockPos::new(x, y, z),

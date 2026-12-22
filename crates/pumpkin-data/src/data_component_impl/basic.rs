@@ -1,11 +1,5 @@
-<<<<<<< HEAD
-use crate::data_component_impl::{DataComponentImpl, IdOr, get_i32_hash, get_str_hash, hash_ops};
-=======
 use crate::banner_pattern::BannerPattern;
-use crate::data_component_impl::{
-    DataComponentImpl, IdOr, get_i32_hash, get_idor_hash, get_str_hash,
-};
->>>>>>> upstream/master
+use crate::data_component_impl::{DataComponentImpl, IdOr, get_i32_hash, get_str_hash, hash_ops};
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -782,13 +776,21 @@ impl DataComponentImpl for BannerPatternsImpl {
         NbtTag::List(list)
     }
 
+    /// `BannerPattern.CODEC` encodes a registry pattern as its id, an inline one as a map.
     fn get_hash(&self) -> i32 {
         hash_ops::list(self.layers.iter().map(|layer| {
+            let pattern = match &layer.pattern {
+                BannerPatternHolder::Reference(pattern) => hash_ops::id(pattern.to_name()),
+                BannerPatternHolder::Inline {
+                    asset_id,
+                    translation_key,
+                } => hash_ops::MapHasher::new()
+                    .put("asset_id", hash_ops::string(&asset_id.to_string()))
+                    .put("translation_key", hash_ops::string(translation_key))
+                    .finish(),
+            };
             hash_ops::MapHasher::new()
-                .put(
-                    "pattern",
-                    hash_ops::string(&crate::dynamic::namespaced_name(&layer.pattern)),
-                )
+                .put("pattern", pattern)
                 .put("color", hash_ops::string(layer.color.name()))
                 .finish()
         })) as i32
@@ -957,58 +959,7 @@ impl LockImpl {
     /// Vanilla `LockCode.unlocksWith(ItemStack)` -> `ItemPredicate.test(ItemInstance)`.
     #[must_use]
     pub fn unlocks_with(&self, stack: &crate::item_stack::ItemStack) -> bool {
-<<<<<<< HEAD
-        if let Some(items_tag) = self.predicate.get("items") {
-            let Some(item_set) = super::IDSet::<crate::item::Item>::read(items_tag) else {
-                return false;
-            };
-            if stack.is_empty() || !item_set.contains(stack.item) {
-                return false;
-            }
-        }
-        let count = if stack.is_empty() {
-            0
-        } else {
-            i32::from(stack.item_count)
-        };
-        if let Some(count_tag) = self.predicate.get("count") {
-            match count_tag {
-                NbtTag::Int(exact) => {
-                    if count != *exact {
-                        return false;
-                    }
-                }
-                NbtTag::Compound(bounds) => {
-                    if bounds.get_numeric_int("min").is_some_and(|min| count < min)
-                        || bounds.get_numeric_int("max").is_some_and(|max| count > max)
-                    {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-        }
-        if let Some(components) = self.predicate.get_compound("components") {
-            for (comp_key, expected_tag) in &components.child_tags {
-                let Some(dc) = crate::data_component::DataComponent::try_from_name(comp_key) else {
-                    return false;
-                };
-                let Some(expected) = super::read_data(dc, expected_tag) else {
-                    return false;
-                };
-                if stack.is_empty()
-                    || !stack
-                        .get_data_component_by_id(dc)
-                        .is_some_and(|actual| actual.equal(expected.as_ref()))
-                {
-                    return false;
-                }
-            }
-        }
-        true
-=======
         super::item_predicate::matches(&self.predicate, stack)
->>>>>>> upstream/master
     }
 }
 impl DataComponentImpl for LockImpl {

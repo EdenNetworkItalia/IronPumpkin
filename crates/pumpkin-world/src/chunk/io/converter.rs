@@ -102,7 +102,7 @@ fn transcode_payload(
     match dst_format {
         RegionFormat::Pump => {
             if !payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                match ChunkData::internal_from_bytes(&payload, chunk_pos) {
+                match ChunkData::from_bytes_to_rewrite(&payload, chunk_pos) {
                     Ok(chunk) => {
                         if crate::attachments::bytes_hold_attachments(&payload) {
                             crate::attachments::warn_pump_drop((chunk_pos.x, chunk_pos.y));
@@ -304,6 +304,26 @@ fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
         && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
 }
 
+/// Drops a chunk that this build cannot read from an in-place upgrade, so the stored chunk stays
+/// as it is. The level reads it later, when the mods have registered their content, or refuses
+/// it. Vanilla `WorldUpgrader` also goes on after a chunk that fails.
+fn skip_unreadable<T>(
+    upgraded: Result<T, ChunkReadingError>,
+    chunk_pos: Vector2<i32>,
+) -> Result<Option<T>, ChunkReadingError> {
+    match upgraded {
+        Ok(upgraded) => Ok(Some(upgraded)),
+        Err(ChunkReadingError::ParsingError(err)) => {
+            warn!(
+                "Chunk {}, {} stays as it is stored: {err}",
+                chunk_pos.x, chunk_pos.y
+            );
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
     let mut file = PumpFile::open(path, region)?;
     let mut raw_chunks = Vec::new();
@@ -324,8 +344,14 @@ fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, Chunk
                 region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
                 region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
             );
-            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                .map_err(ChunkReadingError::ParsingError)?;
+            let Some(pump_bytes) = skip_unreadable(
+                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
+                    .map_err(ChunkReadingError::ParsingError),
+                chunk_pos,
+            )?
+            else {
+                return Ok(None);
+            };
             let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
             Ok(Some((index, encoded)))
         })
@@ -361,7 +387,8 @@ fn discover_dimension_folders(root_folder: &Path) -> Vec<PathBuf> {
     dim_folders
 }
 
-/// Upgrades any legacy `PCHK` v1/v2 chunks in `.pump` region files under `root_folder` to v3.
+/// Upgrades any legacy `PCHK` v1/v2/v3 chunks in `.pump` region files under `root_folder` to v4.
+/// A chunk that this build cannot read stays as it is.
 pub fn upgrade_pump_world(root_folder: &Path) -> Result<ConversionStats, ChunkConversionError> {
     let mut pump_regions = Vec::new();
     for dim_folder in discover_dimension_folders(root_folder) {
@@ -411,7 +438,7 @@ fn force_upgrade_region_file<R: RegionFile>(
         }
     }
 
-    let upgraded: Result<Vec<(usize, R::Encoded)>, ChunkConversionError> = raw_chunks
+    let upgraded: Result<Vec<Option<(usize, R::Encoded)>>, ChunkConversionError> = raw_chunks
         .into_par_iter()
         .map(|(index, raw)| {
             let chunk_pos = Vector2::new(
@@ -420,16 +447,42 @@ fn force_upgrade_region_file<R: RegionFile>(
             );
             let payload = R::decode_chunk(raw)?;
             let out_payload = if is_entities {
-                let entity_chunk = ChunkEntityData::from_bytes(&payload, chunk_pos)?;
+                let Some(entity_chunk) =
+                    skip_unreadable(ChunkEntityData::from_bytes(&payload, chunk_pos), chunk_pos)?
+                else {
+                    return Ok(None);
+                };
                 entity_chunk.to_bytes().map_err(|err| {
                     ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
                 })?
             } else if is_pump && payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?
+                let Some(pump_bytes) = skip_unreadable(
+                    ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
+                        .map_err(ChunkReadingError::ParsingError),
+                    chunk_pos,
+                )?
+                else {
+                    return Ok(None);
+                };
+                pump_bytes
             } else {
-                let chunk = ChunkData::internal_from_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?;
+                // The mods register their attachment types after this upgrade, so the chunk
+                // would lose its attachments.
+                if crate::attachments::bytes_hold_attachments(&payload) {
+                    warn!(
+                        "Chunk {}, {} stays as it is stored: it holds attachments of mods",
+                        chunk_pos.x, chunk_pos.y
+                    );
+                    return Ok(None);
+                }
+                let Some(chunk) = skip_unreadable(
+                    ChunkData::from_bytes_to_rewrite(&payload, chunk_pos)
+                        .map_err(ChunkReadingError::ParsingError),
+                    chunk_pos,
+                )?
+                else {
+                    return Ok(None);
+                };
                 if is_pump {
                     chunk.internal_to_pump_bytes().map_err(|err| {
                         ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
@@ -439,10 +492,10 @@ fn force_upgrade_region_file<R: RegionFile>(
                 }
             };
             let encoded = R::encode_chunk(out_payload, config)?;
-            Ok((index, encoded))
+            Ok(Some((index, encoded)))
         })
         .collect();
-    let upgraded = upgraded?;
+    let upgraded: Vec<(usize, R::Encoded)> = upgraded?.into_iter().flatten().collect();
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);
@@ -957,5 +1010,128 @@ mod tests {
         // Second run is a no-op.
         let second = upgrade_pump_world(dir.path()).unwrap();
         assert_eq!(second, ConversionStats::default());
+    }
+
+    /// A pump version 2 chunk with one section of the block state `state`.
+    fn legacy_pump_chunk(data_version: i32, pos: Vector2<i32>, state: u16) -> Bytes {
+        use bytes::BufMut;
+
+        let mut out = PUMP_CHUNK_MAGIC.to_vec();
+        out.put_u8(2);
+        out.put_i32(data_version);
+        out.put_i32(pos.x);
+        out.put_i32(pos.y);
+        out.put_i32(-64);
+        out.put_u8(9); // Full status.
+        out.put_u8(0); // No light, heightmaps or custom data.
+        out.put_u64(0);
+        out.put_u16(1);
+        out.put_u8(0); // One block state.
+        out.put_u16(state);
+        out.put_u8(0); // One biome.
+        out.put_u8(0);
+        out.put_u8(0); // No section light.
+        out.put_u32(0); // No block ticks, fluid ticks and block entities.
+        out.put_u32(0);
+        out.put_u32(0);
+        out.into()
+    }
+
+    #[test]
+    fn the_startup_upgrade_renumbers_26_3_chunks_and_keeps_those_it_cannot_read() {
+        use pumpkin_data::Block;
+
+        /// The ids of 26.3: stone bricks, and the first state of a mod block.
+        const STONE_BRICKS: u16 = 9488;
+        const FIRST_MOD_STATE: u16 = 35_723;
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir.path().join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region = Vector2::new(0, 0);
+        let chunk_pos = |index: usize| Vector2::new(index as i32, 0);
+        let payloads = [
+            legacy_pump_chunk(5023, chunk_pos(0), STONE_BRICKS),
+            legacy_pump_chunk(5023, chunk_pos(1), FIRST_MOD_STATE),
+            legacy_pump_chunk(5022, chunk_pos(2), STONE_BRICKS),
+        ];
+        let path = region_dir.join(PumpFile::file_name(region));
+        let mut file = PumpFile::open(&path, region).unwrap();
+        for (index, payload) in payloads.iter().enumerate() {
+            file.stage_chunk(index, PumpFile::encode_chunk(payload.clone(), &()).unwrap());
+        }
+        file.flush(true).unwrap();
+        drop(file);
+
+        for upgrade in [
+            upgrade_pump_world(dir.path()).unwrap(),
+            force_upgrade_world(dir.path(), &AnvilChunkConfig::default()).unwrap(),
+        ] {
+            assert_eq!(upgrade.chunks_converted, 1);
+            let file = PumpFile::open(&path, region).unwrap();
+            let stored = |index: usize| {
+                PumpFile::decode_chunk(file.read_chunk(index).unwrap().unwrap()).unwrap()
+            };
+            assert_eq!(stored(0)[4], PUMP_CHUNK_VERSION);
+            let chunk = ChunkData::internal_from_pump_bytes(&stored(0), chunk_pos(0)).unwrap();
+            assert_eq!(
+                chunk.section.get_block_absolute_y(0, -64, 0),
+                Some(Block::STONE_BRICKS.default_state.id)
+            );
+            assert_eq!(stored(1), payloads[1]);
+            assert_eq!(stored(2), payloads[2]);
+        }
+    }
+
+    #[test]
+    fn a_forced_upgrade_keeps_a_chunk_with_an_unregistered_mod_block() {
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+        let chunk_with = |x: i32, block: &str| {
+            let mut entry = NbtCompound::new();
+            entry.put_string("id", block.to_string());
+            let mut block_states = NbtCompound::new();
+            block_states.put_list("palette", vec![NbtTag::Compound(entry)]);
+            let mut section = NbtCompound::new();
+            section.put_byte("Y", 0);
+            section.put_compound("block_states", block_states);
+            let mut root = NbtCompound::new();
+            root.put_int("DataVersion", 5023);
+            root.put_int("xPos", x);
+            root.put_int("zPos", 0);
+            root.put_int("yPos", 0);
+            root.put_string("Status", "minecraft:full".to_string());
+            root.put_list("sections", vec![NbtTag::Compound(section)]);
+            pumpkin_nbt::Nbt::new(String::new(), root).write()
+        };
+        let payloads = [
+            chunk_with(0, "minecraft:stone"),
+            chunk_with(1, "test:not_registered"),
+        ];
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir.path().join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region = Vector2::new(0, 0);
+        let config = AnvilChunkConfig::default();
+        let path = region_dir.join(AnvilRegion::file_name(region));
+        let mut file = AnvilRegion::open(&path, region).unwrap();
+        for (index, payload) in payloads.iter().enumerate() {
+            file.stage_chunk(
+                index,
+                AnvilRegion::encode_chunk(payload.clone(), &config).unwrap(),
+            );
+        }
+        file.flush(true).unwrap();
+        drop(file);
+
+        let stats = force_upgrade_world(dir.path(), &config).unwrap();
+        assert_eq!(stats.chunks_converted, 1);
+        let file = AnvilRegion::open(&path, region).unwrap();
+        let stored = |index: usize| {
+            AnvilRegion::decode_chunk(file.read_chunk(index).unwrap().unwrap()).unwrap()
+        };
+        assert_ne!(stored(0), payloads[0]);
+        assert_eq!(stored(1), payloads[1]);
     }
 }

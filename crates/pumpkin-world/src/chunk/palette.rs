@@ -1106,13 +1106,6 @@ impl BlockPalette {
         }
     }
 
-<<<<<<< HEAD
-    /// `state` maps a stored id to the block state of this version.
-    pub(crate) fn read_pump_binary(
-        buf: &mut &[u8],
-        state: impl Fn(u16) -> BlockStateId,
-    ) -> Result<Self, super::ChunkParsingError> {
-=======
     pub(crate) fn collect_pump_v4_states(
         &self,
         table: &mut Vec<BlockStateId>,
@@ -1231,21 +1224,12 @@ impl BlockPalette {
                 flat.copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
 
-                let mut counts = vec![0; palette_len];
-                for idx in flat.iter_mut() {
-                    if *idx as usize >= palette_len {
-                        return Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
-                            "Block palette index {} out of bounds (len {palette_len})",
-                            *idx
-                        )));
-                    }
-                    counts[*idx as usize] += 1;
+                if let Some(idx) = flat.iter().find(|idx| usize::from(**idx) >= palette_len) {
+                    return Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
+                        "Block palette index {idx} out of bounds (len {palette_len})"
+                    )));
                 }
-                Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-                    storage: PaletteStorage::Indexed(indices),
-                    palette,
-                    counts,
-                })))
+                Ok(Self::from_pump_indices(indices, palette))
             }
             2 => {
                 if buf.remaining() < Self::VOLUME * 2 {
@@ -1266,8 +1250,40 @@ impl BlockPalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
->>>>>>> upstream/master
+    /// Two stored ids can map to one state: two unknown ids both load as air.
+    fn from_pump_indices(
+        indices: Box<[[[u8; Self::SIZE]; Self::SIZE]; Self::SIZE]>,
+        palette: Vec<BlockStateId>,
+    ) -> Self {
+        let flat = indices.as_flattened().as_flattened();
+        if (1..palette.len()).any(|i| palette[..i].contains(&palette[i])) {
+            let mut cube = Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+            for (slot, &idx) in cube
+                .as_flattened_mut()
+                .as_flattened_mut()
+                .iter_mut()
+                .zip(flat)
+            {
+                *slot = palette[idx as usize];
+            }
+            return Self::from_cube(cube);
+        }
+        let mut counts = vec![0; palette.len()];
+        for &idx in flat {
+            counts[idx as usize] += 1;
+        }
+        Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
+            storage: PaletteStorage::Indexed(indices),
+            palette,
+            counts,
+        }))
+    }
+
+    /// `state` maps a stored id to the block state of this version.
+    pub(crate) fn read_pump_binary(
+        buf: &mut &[u8],
+        state: impl Fn(u16) -> BlockStateId,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
         if !buf.has_remaining() {
@@ -1317,29 +1333,7 @@ impl BlockPalette {
                         *idx = 0;
                     }
                 }
-                // Two stored ids can map to one state: two unknown ids both load as air.
-                if (1..palette_len).any(|i| palette[..i].contains(&palette[i])) {
-                    let mut cube =
-                        Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
-                    for (slot, &idx) in cube
-                        .as_flattened_mut()
-                        .as_flattened_mut()
-                        .iter_mut()
-                        .zip(&*flat)
-                    {
-                        *slot = palette[idx as usize];
-                    }
-                    return Ok(Self::from_cube(cube));
-                }
-                let mut counts = vec![0; palette_len];
-                for &idx in flat.iter() {
-                    counts[idx as usize] += 1;
-                }
-                Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-                    storage: PaletteStorage::Indexed(indices),
-                    palette,
-                    counts,
-                })))
+                Ok(Self::from_pump_indices(indices, palette))
             }
             2 => {
                 if buf.remaining() < Self::VOLUME * 2 {

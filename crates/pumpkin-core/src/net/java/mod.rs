@@ -576,14 +576,8 @@ impl JavaClient {
                 let pos = Vector2::new(chunk.x, chunk.z);
                 let mut buf = Vec::with_capacity(32 * 1024);
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-<<<<<<< HEAD
-                if let Err(err) = CChunkData::new(&world, &chunk, &biomes, has_skylight)
-                    .write_packet_data(&mut buf, &key)
-                {
-=======
-                let packet = CChunkData::new(&chunk, &biomes, has_skylight);
-                if let Err(err) = Self::write_packet(&packet, &mut buf) {
->>>>>>> upstream/master
+                let packet = CChunkData::new(&world, &chunk, &biomes, has_skylight);
+                if let Err(err) = Self::write_packet_for_version(&packet, key, &mut buf) {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
                     continue;
@@ -839,14 +833,7 @@ impl JavaClient {
                         .collect(),
                     };
                 }
-<<<<<<< HEAD
-                if bundle
-                    && let Ok(delimiter) =
-                        Self::serialize_packet_for_version(&CBundleDelimiter, version.into())
-                {
-=======
                 if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
->>>>>>> upstream/master
                     packets.insert(0, delimiter.clone());
                     packets.insert(bundle_end + 1, delimiter);
                 }
@@ -1301,7 +1288,6 @@ impl JavaClient {
         written.unwrap_or(false)
     }
 
-<<<<<<< HEAD
     /// Queues `packet`, made by `make`, with its `PacketSentEvent` transform. The receiver
     /// completes when the writer completes the packet: `false` when a handler cancelled it. `None`
     /// when the packet was dropped instead of queued.
@@ -1321,10 +1307,8 @@ impl JavaClient {
         Some(completion_rx)
     }
 
-    /// A bare version encodes display ids.
-=======
-    /// For layouts other than the current one; everything else uses [`Self::write_packet`].
->>>>>>> upstream/master
+    /// For another layout than the current one, or for the content ids of one connection; everything
+    /// else uses [`Self::write_packet`]. A bare version encodes display ids.
     pub fn write_packet_for_version<P: ClientPacket>(
         packet: &P,
         version: impl Into<EncodingKey>,
@@ -1333,13 +1317,26 @@ impl JavaClient {
         pumpkin_protocol::java::packet_encoder::write_packet(packet, &version.into(), write)
     }
 
-    /// Writes the packet id and payload as `CURRENT_MC_VERSION`.
+    /// Writes the packet id and payload as `CURRENT_MC_VERSION`, with display ids.
     pub fn write_packet<P: ClientPacket>(
         packet: &P,
-<<<<<<< HEAD
+        write: impl Write,
+    ) -> Result<(), WritingError> {
+        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
+    }
+
+    pub fn serialize_packet_for_version<P: ClientPacket>(
+        packet: &P,
         version: EncodingKey,
     ) -> Result<Bytes, WritingError> {
         pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &version)
+    }
+
+    /// The bytes for every Java client that gets display ids, whatever its version. Older clients
+    /// get them translated by a `PacketSentEvent` handler. A packet with ids of custom content
+    /// uses the key of each connection: see [`Self::encoding_key`].
+    pub fn encode_packet<P: ClientPacket>(packet: &P) -> Result<Bytes, WritingError> {
+        Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION.into())
     }
 
     /// What packets for this connection are encoded for. Always `CURRENT_MC_VERSION`: older
@@ -1349,24 +1346,9 @@ impl JavaClient {
         EncodingKey::new(CURRENT_MC_VERSION, self.negotiated.content_ids)
     }
 
+    /// The bytes of `packet` for this connection.
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
         Self::serialize_packet_for_version(packet, self.encoding_key())
-=======
-        write: impl Write,
-    ) -> Result<(), WritingError> {
-        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
-    }
-
-    /// The bytes every Java client is sent, whatever its version. Older clients get them
-    /// translated by a `PacketSentEvent` handler.
-    pub fn encode_packet<P: ClientPacket>(packet: &P) -> Result<Bytes, WritingError> {
-        pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &CURRENT_MC_VERSION)
-    }
-
-    /// [`Self::encode_packet`] as a method.
-    pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
-        Self::encode_packet(packet)
->>>>>>> upstream/master
     }
 
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
@@ -1389,17 +1371,6 @@ impl JavaClient {
         }
     }
 
-<<<<<<< HEAD
-    pub fn write_packet<P: ClientPacket>(
-        &self,
-        packet: &P,
-        write: impl Write,
-    ) -> Result<(), WritingError> {
-        Self::write_packet_for_version(packet, self.encoding_key(), write)
-    }
-
-=======
->>>>>>> upstream/master
     /// Handles an incoming packet, routing it to the appropriate handler based on the current connection state.
     ///
     /// This function takes a `RawPacket` and routes it to the corresponding handler based on the current connection state.

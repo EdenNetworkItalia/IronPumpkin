@@ -1213,6 +1213,10 @@ pub enum ChunkParsingError {
     ChunkNotGenerated,
     #[error("Custom biome {0} is not registered")]
     MissingCustomBiome(Box<str>),
+    /// Only while the mods have not registered their content: writing the chunk back would lose
+    /// the block.
+    #[error("Block {0} is not registered yet")]
+    UnregisteredBlock(Box<str>),
     #[error(
         "Unsupported chunk DataVersion {0} (expected {expected} for Minecraft {mc_version}); upgrade the world with Minecraft Optimize World or --forceUpgrade first",
         expected = crate::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,

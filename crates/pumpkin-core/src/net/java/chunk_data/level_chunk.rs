@@ -202,7 +202,6 @@ impl ClientPacket for CChunkData<'_> {
         })?)?;
         write.write_slice(&sections_buf)?;
 
-<<<<<<< HEAD
         write.write_var_int(&VarInt(self.block_entities.len() as i32))?;
         for block_entity in &self.block_entities {
             let pos = block_entity.position;
@@ -215,57 +214,6 @@ impl ClientPacket for CChunkData<'_> {
                 (!block_entity.tag.is_empty()).then_some(&block_entity.tag),
                 &version.version(),
             )?;
-=======
-        {
-            let block_entities = chunk
-                .pending_block_entities
-                .lock()
-                .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-            write.write_var_int(&VarInt(block_entities.len() as i32))?;
-            for (pos, nbt) in block_entities.iter() {
-                let local_xz =
-                    ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
-
-                write.write_u8(local_xz as u8)?;
-                write.write_i16_be(pos.0.y as i16)?;
-
-                let id = nbt.get_string("id").map_or(0, |id_str| {
-                    let name = id_str.split(':').next_back().unwrap_or(id_str);
-                    pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                        .iter()
-                        .position(|&n| n == name)
-                        .unwrap_or(0)
-                });
-                write.write_var_int(&VarInt(id as i32))?;
-
-                // Command text and output are sent only when a game master opens the editor.
-                if matches!(
-                    nbt.get_string("id"),
-                    Some(
-                        "command_block"
-                            | crate::block::entities::command_block::CommandBlockEntity::ID
-                    )
-                ) {
-                    write_compound_nbt(&mut write, &pumpkin_nbt::NbtCompound::new(), *version)?;
-                    continue;
-                }
-                let mut client_nbt = nbt.clone();
-                for key in [
-                    "id",
-                    "x",
-                    "y",
-                    "z",
-                    "LootTable",
-                    "LootTableSeed",
-                    "SpawnPotentials",
-                    "PumpkinCustomData",
-                    "BukkitValues",
-                ] {
-                    client_nbt.child_tags.remove(key);
-                }
-                write_compound_nbt(&mut write, &client_nbt, *version)?;
-            }
->>>>>>> upstream/master
         }
 
         // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
@@ -696,9 +644,6 @@ mod tests {
             nbt,
         );
 
-<<<<<<< HEAD
-        let packet = packet_of(&chunk, &[]);
-=======
         let mut command = pumpkin_nbt::NbtCompound::new();
         command.put_string("id", "minecraft:command_block".to_owned());
         command.put_string("Command", "say private".to_owned());
@@ -706,9 +651,7 @@ mod tests {
             pumpkin_util::math::position::BlockPos::new(2, 64, 2),
             command,
         );
-        let biomes = test_biomes(&chunk);
-        let packet = CChunkData::new(&chunk, &biomes, true);
->>>>>>> upstream/master
+        let packet = packet_of(&chunk, &[]);
 
         let versions = [JavaMinecraftVersion::V_26_4];
 

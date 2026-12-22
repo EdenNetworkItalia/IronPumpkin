@@ -1,9 +1,10 @@
 //! The numeric ids of a pump chunk.
 //!
-//! The pump format stores block states, block ticks, fluid ticks and biomes by numeric id, and a
-//! Minecraft version renumbers them (26.4 adds block states and biomes and merges the flowing
-//! fluids). A chunk of an older data version reads through the tables that pumpkin-codegen builds
-//! from `assets/legacy/<data version>.json`. A data version without a table is rejected.
+//! The payload versions 1 to 3 store block states, block ticks, fluid ticks and biomes by numeric
+//! id, and a Minecraft version renumbers them (26.4 adds block states and biomes and merges the
+//! flowing fluids). Version 4 stores names. A numeric chunk of an older data version reads through
+//! the tables that pumpkin-codegen builds from `assets/legacy/<data version>.json`. A data version
+//! without a table is rejected.
 //!
 //! The fork wrote pump chunks with data version 4903 from 3116c68c1 to 0cc907fad, while its chunk
 //! writer produced the 26.2 NBT shape. They hold the ids of 5023 (26.3).
@@ -42,8 +43,8 @@ impl PumpIds {
             .ok_or(ChunkParsingError::UnsupportedDataVersion(data_version))
     }
 
-    pub(super) fn block_state(self, raw: u16) -> BlockStateId {
-        BlockStateId::new_or_air(match self {
+    pub(super) fn block_state(self, raw: u16) -> Option<BlockStateId> {
+        BlockStateId::new(match self {
             Self::Current => raw,
             Self::Legacy(ids) => legacy_id(ids.block_states, raw, BlockStateId::COUNT),
         })

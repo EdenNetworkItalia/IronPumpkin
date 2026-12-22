@@ -8,11 +8,7 @@ use crate::world::{World, map::MapData};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
-<<<<<<< HEAD
-use pumpkin_data::data_component_impl::CustomNameImpl;
-=======
-use pumpkin_data::data_component_impl::MapIdImpl;
->>>>>>> upstream/master
+use pumpkin_data::data_component_impl::{CustomNameImpl, MapIdImpl};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -524,18 +520,8 @@ impl EntityBase for ItemFrameEntity {
             send(data);
         }
 
-<<<<<<< HEAD
         let ver = client.encoding_key();
-        let item_serializer = ItemStackSerializer::from(
-            self.item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        );
-=======
-        let ver = pumpkin_data::packet::CURRENT_MC_VERSION;
         let item_serializer = ItemStackSerializer::from(self.get_item());
->>>>>>> upstream/master
         let rotation = self.get_rotation() as i32;
 
         let mut data = Vec::new();

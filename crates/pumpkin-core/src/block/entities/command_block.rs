@@ -194,8 +194,6 @@ impl BlockEntity for CommandBlockEntity {
         }
     }
 
-<<<<<<< HEAD
-=======
     fn get_custom_name(&self) -> Option<TextComponent> {
         self.custom_name
             .lock()
@@ -226,7 +224,6 @@ impl BlockEntity for CommandBlockEntity {
         }
     }
 
->>>>>>> upstream/master
     fn bedrock_block_actor_data(
         &self,
         state_id: pumpkin_data::BlockStateId,

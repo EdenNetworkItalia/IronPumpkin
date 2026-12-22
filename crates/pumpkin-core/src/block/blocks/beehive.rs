@@ -155,17 +155,10 @@ impl BeehiveBlock {
             &args.player.position(),
         );
         args.player.damage_item_in_slot(args.equipment_slot, 1);
-<<<<<<< HEAD
-        args.world.emit_game_event_by(
-            GameEvent::Shear.name(),
-            args.position.to_centered_f64(),
-            &args.player.living_entity.entity,
-=======
         args.world.emit_game_event_with_context(
             GameEvent::Shear.name(),
             args.position.to_centered_f64(),
             &GameEventContext::new(Some(args.player.as_ref()), None),
->>>>>>> upstream/master
         );
         true
     }
@@ -220,17 +213,10 @@ impl BeehiveBlock {
             args.player.sync_inventory_to_client();
         }
 
-<<<<<<< HEAD
-        args.world.emit_game_event_by(
-            GameEvent::FluidPickup.name(),
-            args.position.to_centered_f64(),
-            &args.player.living_entity.entity,
-=======
         args.world.emit_game_event_with_context(
             GameEvent::FluidPickup.name(),
             args.position.to_centered_f64(),
             &GameEventContext::new(Some(args.player.as_ref()), None),
->>>>>>> upstream/master
         );
         true
     }

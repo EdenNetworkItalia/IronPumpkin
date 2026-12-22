@@ -4,21 +4,18 @@ use crate::block::blocks::command::CommandBlock;
 use pumpkin_data::{block_properties::BlockProperties, translation};
 
 impl JavaClient {
-<<<<<<< HEAD
-    pub fn handle_set_command_block(&self, player: &Arc<Player>, command: &SSetCommandBlock<'_>) {
-=======
     pub fn handle_set_command_block(&self, player: &Arc<Player>, packet: &SSetCommandBlock<'_>) {
->>>>>>> upstream/master
         if !player.can_use_game_master_blocks() {
             player.send_system_message(&TextComponent::translate(
                 translation::java::ADVMODE_NOTALLOWED,
                 [],
             ));
-<<<<<<< HEAD
-=======
             return;
         }
         let world = player.world();
+        // The block change emits sounds and game events, and their handlers must not run under
+        // the edit lock.
+        let _fires = crate::world::fire_deferral::FireDeferral::start();
         let edit = world
             .command_block_edit_lock
             .lock()
@@ -41,7 +38,6 @@ impl JavaClient {
         };
         let (old_block, old_state) = world.get_block_and_state_id(&pos);
         if !CommandBlockLikeProperties::handles_block_id(old_block.id) {
->>>>>>> upstream/master
             return;
         }
         let mut props = CommandBlockLikeProperties::from_state_id(old_state);

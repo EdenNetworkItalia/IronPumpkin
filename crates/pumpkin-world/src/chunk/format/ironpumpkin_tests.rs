@@ -777,7 +777,7 @@ mod saved_before_the_lighting_engine {
         assert_same_content(&chunk, &expected, false);
 
         let bytes = chunk.internal_to_pump_bytes().expect("pump bytes");
-        assert_eq!(bytes[4], 2);
+        assert_eq!(bytes[4], PUMP_CHUNK_VERSION);
         let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
         assert_same_content(&resaved, &expected, false);
     }
@@ -850,14 +850,14 @@ fn a_saved_tick_with_a_negative_delay_runs_on_the_next_step() {
         saved_tick(3, -1, TickPriority::Normal as i32, LAMP),
     ]);
 
-    let mut due = chunk.block_ticks.step_tick(true);
-    due.sort_unstable();
+    let mut due = Vec::new();
+    chunk.block_ticks.due_head(1);
+    chunk.block_ticks.drain_due(1, None, &mut due);
     let order: Vec<_> = due.iter().map(|tick| tick.position.0.x).collect();
     assert_eq!(order, [1, 3, 2]);
 }
 
-/// A chunk keeps the negative delay of an overdue tick in the NBT format. The pump format stores
-/// the delay in one byte, so it keeps the tick as due on the next step and drops its age.
+/// A chunk keeps the negative delay of an overdue tick in both formats.
 #[test]
 fn an_overdue_tick_survives_both_chunk_formats() {
     const LAMP: &str = "minecraft:redstone_lamp";
@@ -875,8 +875,10 @@ fn an_overdue_tick_survives_both_chunk_formats() {
         Vector2::new(0, 0),
     )
     .unwrap();
-    assert_eq!(delays(&pump), [0, 4]);
-    let due = pump.block_ticks.step_tick(true);
+    assert_eq!(delays(&pump), [-3, 4]);
+    let mut due = Vec::new();
+    pump.block_ticks.due_head(1);
+    pump.block_ticks.drain_due(1, None, &mut due);
     assert_eq!(due.len(), 1);
     assert_eq!(due[0].position.0.x, 1);
 }
@@ -1138,6 +1140,13 @@ mod pump_chunks_of_26_3 {
         let pump = ChunkData::internal_from_bytes(&pump_bytes, pos).unwrap();
 
         assert_eq!(pump.status, anvil.status);
+        // `ClearLevelChunkHeightmapsFix` (5138) runs on both.
+        for chunk in [&pump, &anvil] {
+            let heightmaps = chunk.heightmap.lock().unwrap();
+            assert!(heightmaps.world_surface.is_none());
+            assert!(heightmaps.motion_blocking.is_none());
+            assert!(heightmaps.motion_blocking_no_leaves.is_none());
+        }
         let min_y = anvil.section.min_y;
         for y in min_y..min_y + anvil.section.count as i32 * 16 {
             for z in 0..16 {
@@ -1203,6 +1212,41 @@ mod pump_chunks_of_26_3 {
             levels
         };
         assert_eq!(light(&pump), light(&anvil));
+    }
+
+    /// The startup upgrade runs before the mods register their blocks, so a state id past the
+    /// generated ones can still get its block. Written back now, it would stay air.
+    #[test]
+    fn an_upgrade_before_the_content_freeze_refuses_an_unregistered_state() {
+        let pos = Vector2::new(0, 0);
+        assert!(matches!(
+            ChunkData::upgrade_pump_chunk_bytes(&pump_chunk_with_26_3_ids(), pos),
+            Err(ChunkParsingError::UnregisteredBlock(_))
+        ));
+        assert!(matches!(
+            ChunkData::from_bytes_to_rewrite(&pump_chunk_with_26_3_ids(), pos),
+            Err(ChunkParsingError::UnregisteredBlock(_))
+        ));
+
+        let bytes = pump_chunk(
+            &[(vec![0, 0x25, 0x10], vec![0, WARM_OCEAN_BIOME])],
+            &[(1, STONE_BRICKS_BLOCK)],
+            &[(1, FLOWING_WATER)],
+        );
+        assert_eq!(STONE_BRICKS, 0x2510);
+        let upgraded = ChunkData::upgrade_pump_chunk_bytes(&bytes, pos).unwrap();
+        assert_eq!(upgraded[4], PUMP_CHUNK_VERSION);
+        let chunk = ChunkData::internal_from_pump_bytes(&upgraded, pos).unwrap();
+        assert_eq!(
+            chunk.section.get_block_absolute_y(0, -64, 0),
+            Some(Block::STONE_BRICKS.default_state.id)
+        );
+        assert_eq!(
+            chunk.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(Biome::WARM_OCEAN.id)
+        );
+        assert_eq!(chunk.block_ticks.to_vec()[0].value, &Block::STONE_BRICKS);
+        assert_eq!(chunk.fluid_ticks.to_vec()[0].value.name, "water");
     }
 
     /// A data version without id tables is refused, so the chunk stays untouched on disk.

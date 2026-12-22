@@ -9,15 +9,10 @@ use crate::entity::{Entity, EntityBase};
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
 use pumpkin_data::damage::DamageType;
-<<<<<<< HEAD
-use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::enchantment::{Enchantment, EnchantmentEntityEffect, EnchantmentTarget};
-=======
-use pumpkin_data::data_component_impl::{EnchantmentsImpl, EquipmentSlot, Operation};
+use pumpkin_data::data_component_impl::{EquipmentSlot, Operation};
 use pumpkin_data::enchantment::{
     Enchantment, EnchantmentEntityEffect, EnchantmentTarget, LevelBasedValue,
 };
->>>>>>> upstream/master
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -724,17 +719,15 @@ impl EnchantmentHelper {
     }
 
     pub fn tick_effects(caller: &dyn EntityBase, living: &LivingEntity) {
-        let mut has_tick_effects = false;
-        Self::visit_equipped_stacks(living, caller.get_player(), |_, stack| {
-            Self::run_iteration_on_item(stack, |enchantment, _| {
-                has_tick_effects |= !enchantment.effects.tick.is_empty();
-            });
+        // The iteration fires `GetEnchantmentLevelEvent`: it runs with no equipment lock held.
+        let mut stacks = Vec::new();
+        Self::visit_equipped_stacks(living, caller.get_player(), |slot, stack| {
+            if !stack.is_empty() {
+                stacks.push((slot.clone(), stack.clone()));
+            }
         });
-        if !has_tick_effects {
-            return;
-        }
         let entity = caller.get_entity();
-        for (slot, stack) in Self::equipped_stacks(living, caller.get_player()) {
+        for (slot, stack) in stacks {
             Self::run_iteration_on_item(&stack, |enchantment, level| {
                 if enchantment.effects.tick.is_empty()
                     || !enchantment
@@ -769,26 +762,19 @@ impl EnchantmentHelper {
     }
 
     pub fn stop_stale_location_effects(caller: &dyn EntityBase, living: &LivingEntity) {
-        let mut active_slots: Vec<EquipmentSlot> = Vec::new();
-        {
-            let active = living
-                .active_location_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if active.is_empty() {
-                return;
-            }
-            for key in active.keys() {
-                if !active_slots.contains(&key.0) {
-                    active_slots.push(key.0.clone());
-                }
-            }
-        }
-        for slot in active_slots {
+        let active: Vec<(EquipmentSlot, &'static Enchantment)> = living
+            .active_location_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(key, enchantment)| (key.0.clone(), *enchantment))
+            .collect();
+        for (slot, enchantment) in active {
+            // `get_enchantment_level` fires `GetEnchantmentLevelEvent`: no lock is held here.
             let stack = Self::equipped_stack(living, caller.get_player(), &slot);
-            Self::stop_location_effects(living, &slot, |_, enchantment| {
-                stack.get_enchantment_level(enchantment) == 0
-            });
+            if stack.get_enchantment_level(enchantment) == 0 {
+                Self::stop_location_effects(living, &slot, |key, _| key.1 == enchantment.id);
+            }
         }
     }
 

@@ -108,10 +108,6 @@ pub(crate) fn palette_entry_to_state(compound: &NbtCompound) -> BlockStateId {
     let (Some(name), properties) = state_compound_parts(compound) else {
         return BlockStateId::AIR;
     };
-    let Some(block) = Block::from_name(name) else {
-        report_unknown_palette_block(name);
-        return BlockStateId::AIR;
-    };
     let properties: Vec<(&str, &str)> = properties
         .map(|properties| {
             properties
@@ -121,10 +117,35 @@ pub(crate) fn palette_entry_to_state(compound: &NbtCompound) -> BlockStateId {
                 .collect()
         })
         .unwrap_or_default();
+    palette_state(name, &properties)
+}
+
+/// The block name of a palette entry, which is a compound or the bare name of a default state.
+pub(crate) fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
+    match tag {
+        NbtTag::String(name) => Some(name),
+        NbtTag::Compound(compound) => state_compound_parts(compound).0,
+        _ => None,
+    }
+}
+
+/// Whether `name` is a block outside the vanilla namespace that the registry does not know.
+pub(crate) fn is_unregistered_mod_block(name: &str) -> bool {
+    name.split_once(':')
+        .is_some_and(|(namespace, _)| namespace != "minecraft")
+        && Block::from_name(name).is_none()
+}
+
+/// The state of a palette entry, by the rules of [`palette_entry_to_state`].
+pub(crate) fn palette_state(name: &str, properties: &[(&str, &str)]) -> BlockStateId {
+    let Some(block) = Block::from_name(name) else {
+        report_unknown_palette_block(name);
+        return BlockStateId::AIR;
+    };
     if properties.is_empty() {
         return block.default_state.id;
     }
-    let id = block.from_string_properties(&properties).to_state_id(block);
+    let id = block.from_string_properties(properties).to_state_id(block);
     let state_properties = block.string_properties(id).unwrap_or_default();
     let mut unknown = properties
         .iter()

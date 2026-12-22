@@ -159,13 +159,8 @@ pub struct Server {
     game_test_state: server_test_manager::GameTestServerState,
     game_test_driver: server_test_manager::GameTestDriver,
     pub enchantment_manager: Arc<enchantment::EnchantmentManager>,
-<<<<<<< HEAD
     /// The modded channels the server negotiates with `NeoForge` clients.
     pub network_registry: crate::net::java::neoforge::NetworkRegistry,
-    /// Assigns unique IDs to maps.
-    map_id: AtomicI32,
-=======
->>>>>>> upstream/master
     /// Mojang's public keys, used for chat session signing
     /// Pulled from Mojang API on startup
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
@@ -429,11 +424,7 @@ impl Server {
             game_test_state: server_test_manager::GameTestServerState::default(),
             game_test_driver: server_test_manager::GameTestDriver::default(),
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
-<<<<<<< HEAD
             network_registry: crate::net::java::neoforge::NetworkRegistry::new(),
-            map_id: level_info.load().map_id.into(),
-=======
->>>>>>> upstream/master
             worlds: ArcSwap::from_pointee(vec![]),
             online_profiles: Arc::default(),
             world_creation: std::sync::Mutex::default(),
