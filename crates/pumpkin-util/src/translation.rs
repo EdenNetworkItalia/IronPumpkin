@@ -179,6 +179,18 @@ pub fn get_bedrock_translation(
     bedrock_translate: Option<&str>,
     locale: Locale,
 ) -> String {
+    get_bedrock_translation_or(translate, bedrock_translate, None, locale)
+}
+
+/// Like [`get_bedrock_translation`], but an unknown key gives `fallback` when there is one. See
+/// [`get_translation_or`].
+#[must_use]
+pub fn get_bedrock_translation_or(
+    translate: &str,
+    bedrock_translate: Option<&str>,
+    fallback: Option<&str>,
+    locale: Locale,
+) -> String {
     let translations = TRANSLATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -205,7 +217,12 @@ pub fn get_bedrock_translation(
         .get(&java_key)
         .or_else(|| english.get(&java_key))
         .cloned()
-        .unwrap_or_else(|| bedrock_translate.unwrap_or(translate).to_string())
+        .unwrap_or_else(|| {
+            fallback
+                .or(bedrock_translate)
+                .unwrap_or(translate)
+                .to_string()
+        })
 }
 
 /// What a `%` in a translation string introduces.
@@ -365,7 +382,6 @@ pub fn translation_to_pretty<P: Into<Cow<'static, str>>>(
     locale: Locale,
     with: Vec<TextComponentBase>,
 ) -> String {
-<<<<<<< HEAD
     pretty_with(get_translation(&namespaced_key.into(), locale), with)
 }
 
@@ -375,26 +391,7 @@ pub fn pretty_with(translation: String, with: Vec<TextComponentBase>) -> String 
     if with.is_empty() || !translation.contains('%') {
         return translation;
     }
-
-    let (substitutions, indices) = reorder_substitutions(&translation, with);
-    let mut result = String::new();
-    let mut pos = 0;
-
-    for (idx, &range) in indices.iter().enumerate() {
-        let sub_idx = idx.clamp(0, substitutions.len() - 1);
-        let substitution = substitutions[sub_idx].clone().to_pretty_console();
-
-        result.push_str(&translation[pos..range.start]);
-        result.push_str(&substitution);
-        pos = range.end + 1;
-    }
-
-    result.push_str(&translation[pos..]);
-    result
-=======
-    let translation = get_translation(&namespaced_key.into(), locale);
     substitute_translation(&translation, with, TextComponentBase::to_pretty_console)
->>>>>>> upstream/master
 }
 
 /// Resolves a translation into plain text.
@@ -411,7 +408,6 @@ pub fn get_translation_text<P: Into<Cow<'static, str>>>(
     locale: Locale,
     with: Vec<TextComponentBase>,
 ) -> String {
-<<<<<<< HEAD
     text_with(
         get_translation(&namespaced_key.into(), locale),
         locale,
@@ -425,26 +421,7 @@ pub fn text_with(translation: String, locale: Locale, with: Vec<TextComponentBas
     if with.is_empty() || !translation.contains('%') {
         return translation;
     }
-
-    let (substitutions, indices) = reorder_substitutions(&translation, with);
-    let mut result = String::new();
-    let mut pos = 0;
-
-    for (idx, &range) in indices.iter().enumerate() {
-        let sub_idx = idx.clamp(0, substitutions.len() - 1);
-        let substitution = substitutions[sub_idx].clone().get_text(locale);
-
-        result.push_str(&translation[pos..range.start]);
-        result.push_str(&substitution);
-        pos = range.end + 1;
-    }
-
-    result.push_str(&translation[pos..]);
-    result
-=======
-    let translation = get_translation(&namespaced_key.into(), locale);
     substitute_translation(&translation, with, |sub| sub.get_text(locale))
->>>>>>> upstream/master
 }
 
 pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]>> =

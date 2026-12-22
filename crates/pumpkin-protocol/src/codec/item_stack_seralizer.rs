@@ -588,14 +588,11 @@ impl ItemStackSerializer<'_> {
         read: &mut impl NetworkReadExt,
         _version: &JavaMinecraftVersion,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
-<<<<<<< HEAD
-        let _nesting = enter_item_nesting()?;
-=======
         let (item, count, patch) = Self::read_template_parts(read)?;
         let count =
             u8::try_from(count).map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
         Ok(ItemStackSerializer(Cow::Owned(
-            ItemStack::new_with_component(count, item, patch.finish()),
+            patch.into_stack(count, item),
         )))
     }
 
@@ -606,8 +603,8 @@ impl ItemStackSerializer<'_> {
 
     fn read_template_parts(
         read: &mut impl NetworkReadExt,
-    ) -> Result<(&'static Item, i32, PatchBuilder), ReadingError> {
->>>>>>> upstream/master
+    ) -> Result<(&'static Item, i32, DecodedPatch), ReadingError> {
+        let _nesting = enter_item_nesting()?;
         let raw_item_id = read.get_var_int()?;
         let item_count = read.get_var_int()?.0;
 
@@ -667,23 +664,7 @@ impl ItemStackSerializer<'_> {
             patch.put(id, None);
         }
 
-<<<<<<< HEAD
-        let item_count_u8: u8 = item_count
-            .0
-            .try_into()
-            .map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
-
-        let stack = patch.into_stack(item_count_u8, item);
-        if stack.is_empty() {
-            return Err(ReadingError::Message(
-                "Can't read empty item stack template".into(),
-            ));
-        }
-
-        Ok(ItemStackSerializer(Cow::Owned(stack)))
-=======
         Ok((item, item_count, patch))
->>>>>>> upstream/master
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {

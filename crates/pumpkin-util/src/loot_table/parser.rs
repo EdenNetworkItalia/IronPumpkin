@@ -733,7 +733,6 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
     }
 }
 
-<<<<<<< HEAD
 /// Vanilla `SmeltItemFunction.MAP_CODEC`: `use_input_count` defaults to `true`.
 fn furnace_smelt(function: &Value) -> LootFunctionKind {
     LootFunctionKind::FurnaceSmelt {
@@ -742,7 +741,8 @@ fn furnace_smelt(function: &Value) -> LootFunctionKind {
             .and_then(Value::as_bool)
             .unwrap_or(true),
     }
-=======
+}
+
 fn parse_string_list(value: Option<&Value>) -> Vec<std::borrow::Cow<'static, str>> {
     let Some(value) = value else {
         return Vec::new();
@@ -758,5 +758,4 @@ fn parse_string_list(value: Option<&Value>) -> Vec<std::borrow::Cow<'static, str
             .collect();
     }
     Vec::new()
->>>>>>> upstream/master
 }
