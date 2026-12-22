@@ -544,20 +544,6 @@ impl SpearItem {
             .unwrap_or(0)
     }
 
-<<<<<<< HEAD
-    fn apply_post_damage_effects(stack: &ItemStack, target: &Entity) {
-        let Some(enchantments) = stack.get_all_enchantments() else {
-            return;
-        };
-        for (enchantment, level) in enchantments.enchantment.iter() {
-            if **enchantment == Enchantment::FIRE_ASPECT {
-                target.set_on_fire_for_ticks(u32::try_from(*level).unwrap_or(0) * 80);
-            }
-        }
-    }
-
-=======
->>>>>>> upstream/master
     fn targets_in_range(
         user: &dyn EntityBase,
         server: &Server,

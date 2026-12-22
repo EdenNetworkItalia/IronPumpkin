@@ -167,15 +167,11 @@ impl ReplaceDisk {
             if old_state_id != new_state.id {
                 changed = true;
                 if let Some(event) = self.trigger_game_event {
-<<<<<<< HEAD
-                    world.emit_game_event_by(event.name(), pos.to_centered_f64(), entity);
-=======
                     world.emit_game_event_with_context(
                         event.name(),
                         pos.to_centered_f64(),
                         &GameEventContext::new(source.as_deref(), None),
                     );
->>>>>>> upstream/master
                 }
             }
         }

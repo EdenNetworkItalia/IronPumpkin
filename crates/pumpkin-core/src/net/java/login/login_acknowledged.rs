@@ -96,48 +96,6 @@ impl PendingConnection {
             self.send_packet_now(&CConfigServerLinks::new(&links)).await;
         }
 
-<<<<<<< HEAD
-=======
-        let resource_config = &server.advanced_config.resource_pack.java;
-        if resource_config.enabled {
-            let uuid = Uuid::new_v3(&uuid::Uuid::NAMESPACE_DNS, resource_config.url.as_bytes());
-            let resource_pack = CConfigAddResourcePack::new(
-                &uuid,
-                &resource_config.url,
-                &resource_config.sha1,
-                resource_config.force,
-                if resource_config.prompt_message.is_empty() {
-                    None
-                } else {
-                    Some(TextComponent::text(resource_config.prompt_message.clone()))
-                },
-            );
-
-            self.send_packet_now(&resource_pack).await;
-        } else {
-            self.start_known_packs(server).await;
-        }
-        debug!("login acknowledged");
-        None
-    }
-
-    /// Starts the known packs exchange. Clients before 1.20.5 have no known packs, so
-    /// the registries follow right away.
-    pub async fn start_known_packs(&mut self, server: &Server) {
-        if std::mem::replace(&mut self.known_packs_started, true) {
-            return;
-        }
-        if self.version.load() >= JavaMinecraftVersion::V_1_20_5 {
-            self.send_known_packs(server).await;
-        } else {
-            let features = server.get_enabled_features();
-            self.send_packet_now(&CFeatureFlags::new(&features)).await;
-            self.handle_known_packs(server).await;
-        }
-    }
-
-    pub async fn send_known_packs(&mut self, server: &Server) {
->>>>>>> upstream/master
         let features = server.get_enabled_features();
         self.send_packet_now(&CFeatureFlags::new(&features)).await;
         self.start_configuration_tasks(server).await;
@@ -154,7 +112,6 @@ impl PendingConnection {
         let version_str = CURRENT_MC_VERSION.to_string();
         let loaded_packs = server.datapack_manager.get_loaded_packs();
         let known_packs = server.get_known_packs(&version_str, &loaded_packs);
-        self.awaiting_known_packs = true;
         self.send_packet_now(&CKnownPacks::new(&known_packs)).await;
     }
 

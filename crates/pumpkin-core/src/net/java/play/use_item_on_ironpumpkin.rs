@@ -9,16 +9,17 @@ use crate::world::BlockCapture;
 
 impl JavaClient {
     /// Ends a right click on a block that a handler of `RightClickBlock` cancelled, as
-    /// `handleUseItemOn` ends a use with the cancellation result: the client gets the block and its
-    /// block entity back, and a successful result swings the arm.
+    /// `handleUseItemOn` ends a use with the cancellation result: the client gets the block, its
+    /// block entity and the block next to it back, and a successful result swings the arm.
     pub(super) fn cancel_right_click_block(
         player: &Player,
         hand: Hand,
         world: &Arc<World>,
         position: BlockPos,
+        face: BlockDirection,
         event: &PlayerInteractEvent,
     ) {
-        player.sync_block_state(world, position);
+        super::resend_use_item_on(player, world, position, face);
         interact_events::swing_for(player, hand, event.cancellation_result);
     }
 }

@@ -58,33 +58,13 @@ impl JavaClient {
             let world = entity.world.load_full();
             let block = world.get_block(&position);
 
-<<<<<<< HEAD
             if let Some(event) =
                 interact_events::right_click_block(player, hand, block, position, face, cursor_pos)
                 && event.cancelled
             {
-                Self::cancel_right_click_block(player, hand, &world, position, &event);
+                Self::cancel_right_click_block(player, hand, &world, position, face, &event);
                 return Ok(());
             }
-=======
-            let event = PlayerInteractEvent::new(
-                player,
-                InteractAction::RightClickBlock,
-                block,
-                Some(position),
-                Some(face),
-                hand,
-            );
-
-            send_cancellable_blocking! {{
-                server;
-                event;
-                'cancelled: {
-                    resend_use_item_on(player, &world, position, face);
-                    return Ok(());
-                }
-            }}
->>>>>>> upstream/master
 
             // event may move the player or change it
             if !Arc::ptr_eq(&player.world(), &world) {
@@ -104,37 +84,17 @@ impl JavaClient {
         let world = entity.world.load_full();
         let block = world.get_block(&position);
 
-<<<<<<< HEAD
         let event =
             interact_events::right_click_block(player, hand, block, position, face, cursor_pos);
         if let Some(event) = &event
             && event.cancelled
         {
-            Self::cancel_right_click_block(player, hand, &world, position, event);
+            Self::cancel_right_click_block(player, hand, &world, position, face, event);
             return Ok(());
         }
         let (use_block, use_item) = event.map_or((TriState::Default, TriState::Default), |event| {
             (event.use_block, event.use_item)
         });
-=======
-        let event = PlayerInteractEvent::new(
-            player,
-            InteractAction::RightClickBlock,
-            block,
-            Some(position),
-            Some(face),
-            hand,
-        );
-
-        send_cancellable_blocking! {{
-            server;
-            event;
-            'cancelled: {
-                resend_use_item_on(player, &world, position, face);
-                return Ok(());
-            }
-        }}
->>>>>>> upstream/master
 
         // event may move the player or change the block and hand
         if !Arc::ptr_eq(&player.world(), &world) {
@@ -143,23 +103,6 @@ impl JavaClient {
         let block = world.get_block(&position);
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
-<<<<<<< HEAD
-=======
-        // TODO: vanilla ItemStack.useOn awards ITEM_USED after Item.useOn, only on a successful item interaction
-        if !item.is_empty()
-            && server
-                .item_registry
-                .should_record_use_on(item.item, || world.get_block(&position))
-        {
-            crate::item::record_item_use(player, item.item);
-        }
-        if !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(());
-        }
-        // statistic event may change the block and hand stack
-        let block = world.get_block(&position);
-        item = inventory.get_stack_in_hand(hand);
->>>>>>> upstream/master
         let before = item.clone();
         let item_id = item.item.id;
         let held_item_empty = inventory.held_item().is_empty();
@@ -293,7 +236,7 @@ impl JavaClient {
         // `onPlaceItemIntoWorld` awards `Stats.ITEM_USED` when the use consumed the action and no
         // handler cancelled the placement, and `ItemStack.useOn` only for a consumed action.
         if item_result.consumes_action() || should_try_decrement {
-            player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
+            crate::item::record_item_use(player, before.item);
         }
 
         // placement and statistic events may also have moved the player
