@@ -593,8 +593,10 @@ fn queueing_block_entity_syncs_is_linear() {
         assert_eq!(attachments.take_block_entity_sync().len(), count as usize);
         elapsed
     };
-    let small = time(2_500);
-    let large = time(10_000);
+    // The best of several runs: one slice of another process on a CI runner is as long as a run.
+    let best = |count: i32| (0..10).map(|_| time(count)).min().unwrap();
+    let small = best(2_500);
+    let large = best(10_000);
     assert!(
         large < small * 8,
         "4x the syncs cost {:.1}x the time: {small:?} for 2500, {large:?} for 10000",

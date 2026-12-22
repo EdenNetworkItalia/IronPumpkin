@@ -21,22 +21,25 @@ pub fn push_wit_nbt_tag(tag: NbtTag, tags: &mut Vec<WitNbtTag>) -> u32 {
         NbtTag::Double(value) => WitNbtTag::Double(value),
         NbtTag::ByteArray(value) => WitNbtTag::ByteArray(value.into_vec()),
         NbtTag::String(value) => WitNbtTag::StringTag(value.into()),
-        NbtTag::List(value) => WitNbtTag::ListTag(
-            value
-                .into_iter()
-                .map(|value| push_wit_nbt_tag(value, tags))
-                .collect(),
-        ),
-        NbtTag::Compound(value) => WitNbtTag::Compound(
-            value
-                .child_tags
-                .into_iter()
-                .map(|(key, value)| WitNbtEntry {
+        // Plain loops: an iterator adapter adds stack frames to every nesting level.
+        NbtTag::List(value) => {
+            let mut children = Vec::with_capacity(value.len());
+            for value in value {
+                children.push(push_wit_nbt_tag(value, tags));
+            }
+            WitNbtTag::ListTag(children)
+        }
+        NbtTag::Compound(value) => {
+            let mut entries = Vec::with_capacity(value.child_tags.len());
+            for (key, value) in value.child_tags {
+                let value = push_wit_nbt_tag(value, tags);
+                entries.push(WitNbtEntry {
                     key: key.into(),
-                    value: push_wit_nbt_tag(value, tags),
-                })
-                .collect(),
-        ),
+                    value,
+                });
+            }
+            WitNbtTag::Compound(entries)
+        }
         NbtTag::IntArray(value) => WitNbtTag::IntArray(value),
         NbtTag::LongArray(value) => WitNbtTag::LongArray(value),
     };
@@ -92,21 +95,21 @@ pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
             WitNbtTag::Double(value) => NbtTag::Double(*value),
             WitNbtTag::ByteArray(value) => NbtTag::ByteArray(value.clone().into()),
             WitNbtTag::StringTag(value) => NbtTag::String(value.clone().into()),
-            WitNbtTag::ListTag(value) => NbtTag::List(
-                value
-                    .iter()
-                    .map(|value| read_tag(*value, tags, visiting, remaining_nodes))
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            WitNbtTag::Compound(value) => NbtTag::Compound(NbtCompound {
-                child_tags: value
-                    .iter()
-                    .map(|entry| {
-                        read_tag(entry.value, tags, visiting, remaining_nodes)
-                            .map(|value| (entry.key.clone().into(), value))
-                    })
-                    .collect::<Result<_, _>>()?,
-            }),
+            WitNbtTag::ListTag(value) => {
+                let mut children = Vec::new();
+                for value in value {
+                    children.push(read_tag(*value, tags, visiting, remaining_nodes)?);
+                }
+                NbtTag::List(children)
+            }
+            WitNbtTag::Compound(value) => {
+                let mut compound = NbtCompound::new();
+                for entry in value {
+                    let value = read_tag(entry.value, tags, visiting, remaining_nodes)?;
+                    compound.child_tags.insert(entry.key.clone().into(), value);
+                }
+                NbtTag::Compound(compound)
+            }
             WitNbtTag::IntArray(value) => NbtTag::IntArray(value.clone()),
             WitNbtTag::LongArray(value) => NbtTag::LongArray(value.clone()),
         };
