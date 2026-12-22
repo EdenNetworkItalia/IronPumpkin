@@ -549,13 +549,8 @@ impl TrackedEntity {
         let power = CProjectilePower::new(VarInt(self.entity_id), power, 0.0, 0.0);
         // Neither packet holds a content id: one encoding serves every client mode.
         let (Ok(motion), Ok(power)) = (
-<<<<<<< HEAD:crates/pumpkin-core/src/world/entity_tracker.rs
-            JavaClient::serialize_packet_for_version(motion, CURRENT_MC_VERSION.into()),
-            JavaClient::serialize_packet_for_version(&power, CURRENT_MC_VERSION.into()),
-=======
             JavaClient::encode_packet(motion),
             JavaClient::encode_packet(&power),
->>>>>>> upstream/master:crates/pumpkin-core/src/world/entities/entity_tracker.rs
         ) else {
             return;
         };
@@ -1058,18 +1053,12 @@ impl TrackedEntity {
             }
         }
 
-<<<<<<< HEAD:crates/pumpkin-core/src/world/entity_tracker.rs
-        if let Some(client) = player.client.java() {
-            let version = client.encoding_key();
-            if let Some(non_default) = self
-=======
         if let Some(client) = player.client.java()
             && let Some(non_default) = self
->>>>>>> upstream/master:crates/pumpkin-core/src/world/entities/entity_tracker.rs
                 .entity
                 .get_entity()
                 .synched_data
-                .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+                .get_non_default_values_for_version(&client.encoding_key())
         {
             let packet = CSetEntityMetadata::new(self.entity_id.into(), non_default);
             if let Ok(packet_data) = client.serialize_packet(&packet) {
@@ -1548,15 +1537,7 @@ impl TrackedEntity {
         } else if ids.len() == count as usize {
             Some(data)
         } else {
-<<<<<<< HEAD:crates/pumpkin-core/src/world/entity_tracker.rs
-            JavaClient::serialize_packet_for_version(
-                &CRemoveEntities::new(&ids),
-                CURRENT_MC_VERSION.into(),
-            )
-            .ok()
-=======
             JavaClient::encode_packet(&CRemoveEntities::new(&ids)).ok()
->>>>>>> upstream/master:crates/pumpkin-core/src/world/entities/entity_tracker.rs
         }
     }
 
@@ -2264,18 +2245,11 @@ mod tests {
     fn stale_tracking_drops_only_the_departing_actors_movement()
     -> Result<(), Box<dyn std::error::Error>> {
         let movement = |id| {
-<<<<<<< HEAD:crates/pumpkin-core/src/world/entity_tracker.rs
-            JavaClient::serialize_packet_for_version(
-                &CUpdateEntityPos::new(VarInt(id), Vector3::new(1, 0, 0), false),
-                CURRENT_MC_VERSION.into(),
-            )
-=======
             JavaClient::encode_packet(&CUpdateEntityPos::new(
                 VarInt(id),
                 Vector3::new(1, 0, 0),
                 false,
             ))
->>>>>>> upstream/master:crates/pumpkin-core/src/world/entities/entity_tracker.rs
         };
         let other = movement(301)?;
         assert!(TrackedEntity::filter_java_pairing_extra(300, movement(300)?).is_none());

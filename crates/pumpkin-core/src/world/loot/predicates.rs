@@ -17,12 +17,8 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
-<<<<<<< HEAD
-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World};
+use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable};
 use pumpkin_util::random::RandomGenerator;
-=======
-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, Xoroshiro};
->>>>>>> upstream/master
 
 pub(super) fn matches_entity(
     target: LootEntityTarget,
