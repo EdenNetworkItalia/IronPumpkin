@@ -108,10 +108,11 @@ impl MobEffect for ShockEffect {
         duration % 20 == 0
     }
 
-    fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) {
+    fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) -> bool {
         let world = living.entity.world.load();
         let position = living.entity.pos.load();
         let _ = sound_events::play_sound(&world, &ZAP, SoundCategory::Hostile, &position, 1.0, 1.0);
+        true
     }
 }
 
@@ -167,7 +168,6 @@ The mapping from the Java code to the Rust code:
 | `new RangedAttribute(.., 20.0, 0.0, 1000.0).setSyncable(true)` | `AttributeBuilder::ranged(MANA, 20.0, 0.0, 1000.0).syncable(true)` |
 | `extends MobEffect`, `super(MobEffectCategory.HARMFUL, 0x00FFFF)` | `MobEffectBuilder::new(SHOCK, MobEffectCategory::Harmful, 0x00_FF_FF)` and `impl MobEffect` |
 | `addAttributeModifier(MANA, .., -2.0, ADD_VALUE)` | `.attribute_modifier(MANA, "examplemod:shock", -2.0, Operation::AddValue)` |
-| `applyEffectTick` returns `false` to remove the effect | `apply_effect_tick` returns nothing. Remove the effect with `mob_effects::remove_effect`. |
 
 ---
 
