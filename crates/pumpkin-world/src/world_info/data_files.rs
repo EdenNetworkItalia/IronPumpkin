@@ -1,18 +1,11 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-<<<<<<< HEAD
-=======
-    io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write},
->>>>>>> upstream/master
     path::{Path, PathBuf},
 };
 
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
-use pumpkin_nbt::{
-    Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava,
-    nbt_compress::read_gzip_compound_tag, tag::NbtTag,
-};
+use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
 use pumpkin_util::math::vector2::Vector2;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -30,7 +23,6 @@ const MAP_INDEX_FILE: &str = "maps/last_id.dat";
 pub const NO_MAP_ID: i32 = -1;
 pub const MAP_COLORS_LEN: usize = 128 * 128;
 pub const MAX_MAP_SCALE: i8 = 4;
-const MAX_SAVED_DATA_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct DataFileRoot<T> {
@@ -1066,28 +1058,8 @@ fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
     })
 }
 
-<<<<<<< HEAD
 /// Reads the `data` compound of a saved data file in `data/minecraft`. A failed read logs the
 /// failure, keeps a copy of the unreadable file and reads its `_old` copy instead.
-=======
-fn read_saved_data_root(mut file: File) -> Result<NbtCompound, WorldInfoError> {
-    let mut header = [0u8; 2];
-    let read_len = file.read(&mut header)?;
-    file.seek(SeekFrom::Start(0))?;
-    if read_len == 2 && header == [0x1f, 0x8b] {
-        read_gzip_compound_tag(file)
-            .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))
-    } else {
-        let mut buf = Vec::new();
-        file.take(MAX_SAVED_DATA_BYTES).read_to_end(&mut buf)?;
-        let mut reader = NbtReadHelperJava::new(Cursor::new(buf));
-        let nbt = Nbt::read(&mut reader)
-            .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?;
-        Ok(nbt.root_tag)
-    }
-}
-
->>>>>>> upstream/master
 pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
@@ -1098,10 +1070,6 @@ pub fn read_saved_data(
     else {
         return Ok(None);
     };
-<<<<<<< HEAD
-=======
-    let root = read_saved_data_root(file)?;
->>>>>>> upstream/master
     let data = root
         .get_compound("data")
         .ok_or_else(|| WorldInfoError::DeserializationError("missing 'data' compound".into()))?;
@@ -1393,13 +1361,9 @@ pub fn write_saved_data(
 ) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
     let path = directory.join(name);
-<<<<<<< HEAD
-=======
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let temporary = directory.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
->>>>>>> upstream/master
 
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
@@ -1532,7 +1496,7 @@ mod tests {
         minimal_root.put_compound("data", minimal_inner);
         let uncompressed_path = dir.path().join("data/minecraft/maps/9.dat");
         let mut file = File::create(&uncompressed_path)?;
-        Nbt::new(String::new(), minimal_root).write_to_writer(&mut file)?;
+        pumpkin_nbt::Nbt::new(String::new(), minimal_root).write_to_writer(&mut file)?;
 
         let minimal_loaded = read_map_data(dir.path(), 9)?.unwrap();
         assert_eq!(minimal_loaded.scale, MAX_MAP_SCALE);

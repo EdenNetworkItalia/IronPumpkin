@@ -74,42 +74,12 @@ pub struct ScheduledTick<T> {
     pub value: T,
 }
 
-<<<<<<< HEAD
-/// Vanilla `SavedTick`: a scheduled tick as a chunk saves it. The delay is the trigger tick minus
-/// the game time (`ScheduledTick.toSavedTick`), so it is negative for a tick that is overdue.
-#[derive(Clone)]
-pub struct SavedTick<T> {
-    pub delay: i32,
-    pub priority: TickPriority,
-    pub position: BlockPos,
-    pub value: T,
-}
-
-impl<T> SavedTick<T> {
-    /// The delay as the pump chunk format stores it, in one byte. An overdue tick saves as 0,
-    /// which runs on the next step like any overdue tick, and loses only its age.
-    #[must_use]
-    pub fn pump_delay(&self) -> u8 {
-        u8::try_from(self.delay.clamp(0, i32::from(u8::MAX))).unwrap_or(u8::MAX)
-    }
-}
-
-#[derive(Clone)]
-pub struct OrderedTick<T> {
-    /// The ticks since the trigger tick: more than 0 for a tick that waited in a loaded chunk
-    /// that did not block tick.
-    pub ticks_overdue: u64,
-    pub priority: TickPriority,
-    /// Vanilla `ScheduledTick.subTickOrder`. A loaded tick takes a negative order, so it runs
-    /// before a tick scheduled after the load.
-=======
 /// A tick due at `trigger_tick`. Ordered like vanilla `ScheduledTick.DRAIN_ORDER`.
 #[derive(Clone)]
 pub struct OrderedTick<T> {
     pub trigger_tick: i64,
     pub priority: TickPriority,
     /// Schedule order; loaded ticks are negative so they run first.
->>>>>>> upstream/master
     pub sub_tick_order: i64,
 
     pub position: BlockPos,
@@ -117,31 +87,14 @@ pub struct OrderedTick<T> {
 }
 
 impl<T> OrderedTick<T> {
-<<<<<<< HEAD
-    pub const fn new(position: BlockPos, value: T) -> Self {
-        Self {
-            ticks_overdue: 0,
-            priority: TickPriority::Normal,
-            sub_tick_order: 0,
-            position,
-            value,
-        }
-=======
     pub(crate) const fn key(&self) -> (i64, TickPriority, i64) {
         (self.trigger_tick, self.priority, self.sub_tick_order)
->>>>>>> upstream/master
     }
 }
 
 impl<T> PartialEq for OrderedTick<T> {
     fn eq(&self, other: &Self) -> bool {
-<<<<<<< HEAD
-        self.ticks_overdue == other.ticks_overdue
-            && self.priority == other.priority
-            && self.sub_tick_order == other.sub_tick_order
-=======
         self.key() == other.key()
->>>>>>> upstream/master
     }
 }
 
@@ -153,23 +106,13 @@ impl<T> PartialOrd for OrderedTick<T> {
     }
 }
 
-/// Vanilla `ScheduledTick.DRAIN_ORDER`: the earlier trigger tick first, then the priority, then
-/// the sub-tick order.
 impl<T> Ord for OrderedTick<T> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-<<<<<<< HEAD
-        other
-            .ticks_overdue
-            .cmp(&self.ticks_overdue)
-            .then_with(|| self.priority.cmp(&other.priority))
-            .then_with(|| self.sub_tick_order.cmp(&other.sub_tick_order))
-=======
         self.key().cmp(&other.key())
->>>>>>> upstream/master
     }
 }
 
-impl<T> SavedTick<T>
+impl<T> ScheduledTick<T>
 where
     T: ToResourceLocation,
 {
@@ -186,7 +129,7 @@ where
     }
 }
 
-impl<T> SavedTick<T>
+impl<T> ScheduledTick<T>
 where
     T: FromResourceLocation,
 {
@@ -196,11 +139,7 @@ where
         let y = nbt.get_int("y")?;
         let z = nbt.get_int("z")?;
         let delay = nbt.get_int("t")?;
-<<<<<<< HEAD
-        let priority = TickPriority::try_from(nbt.get_int("p")?).ok()?;
-=======
         let priority = TickPriority::by_value(nbt.get_int("p")?);
->>>>>>> upstream/master
         let res_loc_str = nbt.get_string("i")?;
         let res_loc = ResourceLocation::from_str(res_loc_str).ok()?;
         let value = T::from_resource_location(&res_loc)?;

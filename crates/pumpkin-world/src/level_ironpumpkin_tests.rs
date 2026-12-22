@@ -249,8 +249,15 @@ async fn fetch_finds_chunk_published_before_its_listener() {
 
 /// The step of the tick pass for the chunk `pos` that does block tick.
 fn step(level: &Level, pos: Vector2<i32>) -> TickData {
-    let ticking = FxHashSet::from_iter([pos]);
-    level.get_tick_data(&FxHashSet::default(), &ticking, 0)
+    level.lock_entity_ready_chunks().insert(pos);
+    collect(level, &FxHashSet::from_iter([pos]))
+}
+
+fn collect(level: &Level, ticking: &FxHashSet<Vector2<i32>>) -> TickData {
+    let mut ticks = TickData::default();
+    level.get_tick_data(&mut ticks, &FxHashSet::default(), ticking, 0);
+    level.collect_fluid_ticks(&mut ticks, ticking);
+    ticks
 }
 
 /// A chunk that loads from disk with scheduled block and fluid ticks joins the set that the tick
@@ -274,6 +281,7 @@ async fn a_chunk_loaded_from_disk_steps_its_saved_ticks() {
                         value: &Block::REDSTONE_LAMP,
                     },
                     0,
+                    0,
                 );
                 chunk.fluid_ticks.schedule_tick(
                     &ScheduledTick {
@@ -282,6 +290,7 @@ async fn a_chunk_loaded_from_disk_steps_its_saved_ticks() {
                         position: at.up(),
                         value: &Fluid::WATER,
                     },
+                    0,
                     1,
                 );
             }
@@ -289,15 +298,15 @@ async fn a_chunk_loaded_from_disk_steps_its_saved_ticks() {
         }
     }
     let (_temp_dir, level) = save_chunks(saved).await;
-    assert!(level.chunks_with_scheduled_ticks.is_empty());
+    assert!(level.lock_scheduled_chunks().is_empty());
 
     level.get_or_fetch_chunk(pos, |_| ()).await;
     assert!(
-        level.chunks_with_scheduled_ticks.contains(&pos),
+        level.lock_scheduled_chunks().contains(&pos),
         "the loaded chunk with ticks is not in the stepped set"
     );
     assert!(
-        level.chunks_with_scheduled_ticks.len() == 1,
+        level.lock_scheduled_chunks().len() == 1,
         "a loaded chunk without ticks joined the stepped set"
     );
 
@@ -315,7 +324,7 @@ async fn a_chunk_loaded_from_disk_steps_its_saved_ticks() {
             "block ticks at step {tick}"
         );
     }
-    assert!(!level.chunks_with_scheduled_ticks.contains(&pos));
+    assert!(!level.lock_scheduled_chunks().contains(&pos));
     level.shutdown().await;
 }
 
@@ -411,7 +420,7 @@ async fn a_generated_chunk_steps_its_fluid_ticks() {
         "the generated chunk lost its fluid tick"
     );
     assert!(
-        level.chunks_with_scheduled_ticks.contains(&pos),
+        level.lock_scheduled_chunks().contains(&pos),
         "the generated chunk with fluid ticks is not in the stepped set"
     );
 
@@ -454,12 +463,13 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
                 position: BlockPos::new(3, 70, 4),
                 value: &Block::REDSTONE_LAMP,
             },
+            level.tick_clock.load(Ordering::Relaxed),
             0,
         );
     };
     schedule(&chunk);
     level.loaded_chunks.insert(pos, chunk.clone());
-    level.chunks_with_scheduled_ticks.insert(pos);
+    level.track_scheduled_chunk(pos);
     let stop = AtomicBool::new(false);
     let steps = AtomicU64::new(0);
     let iterations: u64 = std::env::var("TICK_RACE_ITER")
@@ -471,7 +481,7 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
             let no_block_tick = std::env::var("TICK_RACE_NOTICK").is_ok();
             while !stop.load(Ordering::Relaxed) {
                 if no_block_tick {
-                    level.get_tick_data(&FxHashSet::default(), &FxHashSet::default(), 0);
+                    collect(&level, &FxHashSet::default());
                 } else {
                     step(&level, pos);
                 }
@@ -485,7 +495,7 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
             let has_ticks = chunk.block_ticks.has_ticks() || chunk.fluid_ticks.has_ticks();
             level.loaded_chunks.insert(pos, chunk.clone());
             if has_ticks {
-                level.chunks_with_scheduled_ticks.insert(pos);
+                level.track_scheduled_chunk(pos);
             }
             let wait_two_steps = || {
                 let start = steps.load(Ordering::SeqCst);
@@ -493,18 +503,16 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
                     std::hint::spin_loop();
                 }
             };
-            let missing = || {
-                chunk.block_ticks.has_ticks() && !level.chunks_with_scheduled_ticks.contains(&pos)
-            };
+            let missing =
+                || chunk.block_ticks.has_ticks() && !level.lock_scheduled_chunks().contains(&pos);
             wait_two_steps();
-            // The step removes the entry and adds it again, so one read can fall in between.
-            // A lost registration stays lost.
+            // The tick can run between the two reads of `missing`. A lost registration stays lost.
             if missing() && {
                 wait_two_steps();
                 missing()
             } {
                 lost += 1;
-                level.chunks_with_scheduled_ticks.insert(pos);
+                level.track_scheduled_chunk(pos);
             }
         }
         stop.store(true, Ordering::Relaxed);

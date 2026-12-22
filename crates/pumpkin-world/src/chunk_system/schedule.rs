@@ -13,7 +13,7 @@ use crate::level::{Level, LoadedChunkChange, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use slotmap::Key;
 use std::cmp::{Ordering, max};
 use std::collections::{BinaryHeap, HashMap};
@@ -74,7 +74,7 @@ pub struct GenerationSchedule {
     send_level: Arc<LevelChannel>,
 
     public_chunk_map: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
-    chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
+    scheduled_chunks: Arc<std::sync::Mutex<FxHashSet<Vector2<i32>>>>,
     loaded_chunk_changes: Arc<crossbeam::queue::SegQueue<LoadedChunkChange>>,
     chunk_map: HashMap<ChunkPos, ChunkHolder>,
     unload_chunks: HashSetType<ChunkPos>,
@@ -113,7 +113,10 @@ impl GenerationSchedule {
         // world generation run once the chunk is loaded. The chunk joins the map first: the tick
         // step drops a chunk of the set that it does not find in the map.
         if has_ticks {
-            self.chunks_with_scheduled_ticks.insert(pos);
+            self.scheduled_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(pos);
         }
         if previous.is_none() {
             self.loaded_chunk_changes
@@ -185,7 +188,7 @@ impl GenerationSchedule {
                     last_high_priority: Vec::new(),
                     send_level: level_channel,
                     public_chunk_map: level_sched.loaded_chunks.clone(),
-                    chunks_with_scheduled_ticks: level_sched.chunks_with_scheduled_ticks.clone(),
+                    scheduled_chunks: level_sched.scheduled_chunks.clone(),
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),

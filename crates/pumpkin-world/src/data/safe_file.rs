@@ -8,14 +8,20 @@
 
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind, Write},
+    io::{self, Cursor, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag};
+use pumpkin_nbt::{
+    Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava,
+    nbt_compress::read_gzip_compound_tag,
+};
 use tracing::{error, warn};
+
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+const MAX_PLAIN_NBT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Why a file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -105,16 +111,29 @@ pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Reads a gzip NBT file. A missing file gives `Ok(None)`.
+/// Reads an NBT file, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
+fn read_compound(mut file: File) -> Result<NbtCompound, ReadError> {
+    let mut header = Vec::new();
+    file.by_ref().take(2).read_to_end(&mut header)?;
+    file.rewind()?;
+    if header == GZIP_MAGIC {
+        return Ok(read_gzip_compound_tag(file)?);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PLAIN_NBT_BYTES).read_to_end(&mut bytes)?;
+    Ok(Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes)))?.root_tag)
+}
+
+/// Reads an NBT file. A missing file gives `Ok(None)`.
 fn read_existing(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
     match File::open(path) {
-        Ok(file) => Ok(Some(read_gzip_compound_tag(file)?)),
+        Ok(file) => Ok(Some(read_compound(file)?)),
         Err(open_error) if open_error.kind() == ErrorKind::NotFound => Ok(None),
         Err(open_error) => Err(open_error.into()),
     }
 }
 
-/// Reads a gzip NBT file, falling back to its `_old` copy (vanilla `PlayerDataStorage.load`).
+/// Reads an NBT file, falling back to its `_old` copy (vanilla `PlayerDataStorage.load`).
 ///
 /// - `Ok(Some(..))`: the file, or its `_old` copy when the file is missing or unreadable.
 /// - `Ok(None)`: neither file exists.
@@ -312,6 +331,17 @@ mod tests {
         let path = dir.path().join("a.dat");
         assert!(matches!(read_gzip_or_old(&path), Ok(None)));
         assert!(corrupted_copies(dir.path(), "a_corrupted_").is_empty());
+    }
+
+    #[test]
+    fn a_plain_nbt_file_is_readable() {
+        let dir = scratch();
+        let path = dir.path().join("a.dat");
+        let mut compound = NbtCompound::new();
+        compound.put_int("v", 1);
+        fs::write(&path, Nbt::new(String::new(), compound).write()).expect("write");
+
+        assert_eq!(value_of(&path, "v"), Some(1));
     }
 
     #[test]
