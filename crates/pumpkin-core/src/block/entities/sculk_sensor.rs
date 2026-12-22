@@ -184,6 +184,21 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
                 .write_nbt(),
         );
     }
+<<<<<<< HEAD
+=======
+    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
+        let mut nbt = NbtCompound::new();
+        nbt.put_int(
+            "last_vibration_frequency",
+            self.last_vibration_frequency.load(Ordering::Relaxed),
+        );
+        Some(nbt)
+    }
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
+>>>>>>> upstream/master
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
@@ -245,10 +260,15 @@ mod tests {
                 world
                     .level
                     .loaded_chunks
+<<<<<<< HEAD
                     .insert(pos, ChunkData::empty_sync(x, z));
                 // The fork ticks a chunk at its vanilla loading level, which a forced ticket
                 // gives: block entities and scheduled ticks need `shouldTickBlocksAt`.
                 world.set_chunk_forced_for_test(pos, true);
+=======
+                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                test_support::load_entities(world, Vector2::new(x, z));
+>>>>>>> upstream/master
             }
         }
         world.update_active_chunks();
@@ -1268,8 +1288,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sculk_sensor_only_hears_successful_placement() -> Result<(), Box<dyn std::error::Error>>
     {
+        use crate::block::BlockPlaceContext;
         use pumpkin_data::{item::Item, item_stack::ItemStack};
-        use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -1293,14 +1313,10 @@ mod tests {
         server
             .plugin_manager
             .register_blocking::<GenericGameEvent, _>(probe.clone(), EventPriority::Normal, None);
-        let packet = SUseItemOn {
-            hand: VarInt(0),
-            position: support,
-            face: VarInt(1),
+        let place_context = BlockPlaceContext {
+            clicked_pos: support,
+            clicked_face: BlockDirection::Up,
             cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            inside_block: false,
-            is_against_world_border: false,
-            sequence: VarInt(0),
         };
         let target = support.up();
         let mut observations = Vec::new();
@@ -1320,9 +1336,7 @@ mod tests {
                     &player,
                     &Block::STONE,
                     &server,
-                    &packet,
-                    support,
-                    BlockDirection::Up,
+                    &place_context,
                     &ItemStack::new(1, &Item::STONE),
                 )
                 .map_err(|_| "placement rejected before write")?;

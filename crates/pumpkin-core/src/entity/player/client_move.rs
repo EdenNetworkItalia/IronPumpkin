@@ -46,11 +46,11 @@ pub enum ClientMoveOutcome {
 }
 
 impl Player {
-    const fn clamp_horizontal(pos: f64) -> f64 {
+    pub(crate) const fn clamp_horizontal(pos: f64) -> f64 {
         pos.clamp(-3.0E7, 3.0E7)
     }
 
-    const fn clamp_vertical(pos: f64) -> f64 {
+    pub(crate) const fn clamp_vertical(pos: f64) -> f64 {
         pos.clamp(-2.0E7, 2.0E7)
     }
 
@@ -148,6 +148,10 @@ impl Player {
 
     /// Snap the client back. Vanilla `ServerGamePacketListenerImpl.teleport` used when a move is refused.
     pub fn reject_client_move(&self) {
+        self.send_position_correction();
+    }
+
+    pub(super) fn send_position_correction(&self) {
         let entity = self.get_entity();
         let position = entity.pos.load();
         let teleport_id = self.start_teleport(position);
@@ -350,7 +354,6 @@ impl Player {
         }
         if delta.length_squared() > 1.0E-5 {
             self.update_last_action_time();
-            self.check_location_enchantments(pos, requested.on_ground);
         }
         entity.emit_client_movement(self, delta);
         self.progress_motion(delta);

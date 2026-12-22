@@ -15,6 +15,7 @@ use std::sync::Arc;
 pub mod blocks;
 pub mod entities;
 pub mod fluid;
+pub mod placement;
 pub mod registry;
 pub(crate) mod screen_validity;
 pub mod viewer;
@@ -27,7 +28,6 @@ use pumpkin_data::block_rotation::{Mirror, Rotation};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::screen_handler::ScreenHandlerFactory;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
@@ -174,9 +174,11 @@ pub trait BlockBehaviour: Send + Sync {
 
     fn on_scheduled_tick(&self, _args: OnScheduledTickArgs<'_>) {}
 
-    fn on_state_replaced(&self, _args: OnStateReplacedArgs<'_>) {}
+    fn should_changed_state_keep_block_entity(&self, _old_block: &Block) -> bool {
+        false
+    }
 
-    // --- Redstone/Comparator Methods ---
+    fn on_state_replaced(&self, _args: OnStateReplacedArgs<'_>) {}
 
     /// Sides where redstone connects to
     fn emits_redstone_power(&self, _args: EmitsRedstonePowerArgs<'_>) -> bool {
@@ -192,6 +194,8 @@ pub trait BlockBehaviour: Send + Sync {
     fn get_strong_redstone_power(&self, _args: GetRedstonePowerArgs<'_>) -> u8 {
         0
     }
+
+    fn collect_pick_item_components(&self, _state_id: BlockStateId, _stack: &mut ItemStack) {}
 
     fn get_comparator_output(&self, _args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         None
@@ -350,6 +354,14 @@ pub struct OnSyncedBlockEventArgs<'a> {
     pub data: u8,
 }
 
+/// Protocol-agnostic placement context for `can_place_at`, `can_update_at`, and `on_place`.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockPlaceContext {
+    pub clicked_pos: BlockPos,
+    pub clicked_face: BlockDirection,
+    pub cursor_pos: Vector3<f32>,
+}
+
 pub struct OnPlaceArgs<'a> {
     pub server: &'a Server,
     pub world: &'a World,
@@ -358,12 +370,13 @@ pub struct OnPlaceArgs<'a> {
     pub direction: BlockDirection,
     pub player: &'a Player,
     pub replacing: BlockIsReplacing,
-    pub use_item_on: &'a SUseItemOn,
+    pub place_context: &'a BlockPlaceContext,
 }
 
 pub struct RandomTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state_id: BlockStateId,
     pub position: &'a BlockPos,
 }
 
@@ -376,7 +389,7 @@ pub struct CanPlaceAtArgs<'a> {
     pub position: &'a BlockPos,
     pub direction: Option<BlockDirection>,
     pub player: Option<&'a Player>,
-    pub use_item_on: Option<&'a SUseItemOn>,
+    pub place_context: Option<&'a BlockPlaceContext>,
 }
 
 pub struct CanUpdateAtArgs<'a> {
@@ -386,7 +399,7 @@ pub struct CanUpdateAtArgs<'a> {
     pub position: &'a BlockPos,
     pub direction: BlockDirection,
     pub player: &'a Player,
-    pub use_item_on: &'a SUseItemOn,
+    pub place_context: &'a BlockPlaceContext,
 }
 
 pub struct PlacedArgs<'a> {
@@ -457,7 +470,7 @@ pub struct PrepareArgs<'a> {
 }
 
 pub struct GetStateForNeighborUpdateArgs<'a> {
-    pub world: &'a World,
+    pub world: &'a Arc<World>,
     pub block: &'a Block,
     pub state_id: BlockStateId,
     pub position: &'a BlockPos,
@@ -469,6 +482,7 @@ pub struct GetStateForNeighborUpdateArgs<'a> {
 pub struct OnScheduledTickArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
+    pub state_id: BlockStateId,
     pub position: &'a BlockPos,
 }
 
@@ -512,9 +526,11 @@ pub struct GetInsideCollisionShapeArgs<'a> {
     pub position: &'a BlockPos,
 }
 
-#[derive(Clone)]
+/// A queued block event. Vanilla `BlockEventData`: it only runs if `block` is still at `pos`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockEvent {
     pub pos: BlockPos,
+    pub block: BlockId,
     pub r#type: u8,
     pub data: u8,
 }
@@ -526,7 +542,17 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
+<<<<<<< HEAD
     finish_loot(world, block, pos, roll_loot(world, block, pos, params))
+=======
+    finish_loot(
+        world,
+        block,
+        pos,
+        params.tool.as_ref(),
+        roll_loot(world, block, params),
+    )
+>>>>>>> upstream/master
 }
 
 /// `Block.getDrops`: rolls the loot table of `block` with `params`, as `LootContextParamSets.BLOCK`
@@ -589,11 +615,13 @@ pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
+    tool: Option<&ItemStack>,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
+<<<<<<< HEAD
 
     let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
         block_pos: *pos,
@@ -611,7 +639,41 @@ pub(crate) fn finish_loot(
 
     let mut items = event.items;
     collect_block_entity_components(block, world.get_block_entity(pos).as_ref(), &mut items);
+=======
+    // A drop listener can replace the block entity at this position.
+    let block_entity = world.get_block_entity(pos);
+    let mut items = fire_block_drop_event(world, pos, items);
+    if let Some(block_entity) = block_entity {
+        for stack in &mut items {
+            if block_entity.is_loot_item(block, stack) {
+                block_entity.collect_loot_components(stack, tool);
+            }
+        }
+    }
+>>>>>>> upstream/master
     items
+}
+
+pub(crate) fn fire_block_drop_event(
+    world: &Arc<World>,
+    pos: &BlockPos,
+    items: Vec<ItemStack>,
+) -> Vec<ItemStack> {
+    let Some(server) = world.server.upgrade().filter(|_| !items.is_empty()) else {
+        return items;
+    };
+    let event = crate::plugin::block::block_drop_item::BlockDropItemEvent::new(
+        *pos,
+        world.clone(),
+        None,
+        items,
+    );
+    let event = server.plugin_manager.fire_blocking(&server, event);
+    if event.cancelled {
+        Vec::new()
+    } else {
+        event.items
+    }
 }
 
 pub fn drop_loot(
@@ -633,10 +695,11 @@ pub(crate) fn drop_rolled_loot(
     params: &LootContextParameters,
     items: Vec<ItemStack>,
 ) {
-    for stack in finish_loot(world, block, pos, items) {
+    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
         world.drop_stack(pos, stack);
     }
 
+<<<<<<< HEAD
     if experience {
         drop_experience(world, pos, experience_to_drop(block, params.tool.as_ref()));
     }
@@ -646,6 +709,14 @@ pub(crate) fn drop_rolled_loot(
 #[must_use]
 pub fn experience_to_drop(block: &Block, tool: Option<&ItemStack>) -> u32 {
     let has_silk_touch = tool.is_some_and(|tool| {
+=======
+    if experience && block == &Block::SPAWNER {
+        blocks::spawner::SpawnerBlock::spawn_after_break(world, pos);
+        return;
+    }
+
+    let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
+>>>>>>> upstream/master
         pumpkin_data::Enchantment::from_name("silk_touch")
             .is_some_and(|e| tool.get_enchantment_level(e) > 0)
     });
@@ -654,6 +725,7 @@ pub fn experience_to_drop(block: &Block, tool: Option<&ItemStack>) -> u32 {
     }
     block.experience.as_ref().map_or(0, |experience| {
         let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
+<<<<<<< HEAD
         u32::try_from(experience.experience.get(&mut random)).unwrap_or(0)
     })
 }
@@ -672,6 +744,24 @@ pub fn drop_experience(world: &Arc<World>, pos: &BlockPos, amount: u32) {
         if event.exp > 0 {
             ExperienceOrbEntity::spawn(world, pos.to_f64(), event.exp as u32);
         }
+=======
+        let amount = experience.experience.get(&mut random);
+        pop_experience(world, pos, pos.to_f64(), amount);
+    }
+}
+
+fn pop_experience(world: &Arc<World>, pos: &BlockPos, origin: Vector3<f64>, amount: i32) {
+    if amount <= 0 {
+        return;
+    }
+    let mut event =
+        crate::plugin::block::block_exp::BlockExpEvent::new(*pos, world.clone(), amount);
+    if let Some(server) = world.server.upgrade() {
+        event = server.plugin_manager.fire_blocking(&server, event);
+    }
+    if event.exp > 0 {
+        ExperienceOrbEntity::spawn(world, origin, event.exp as u32);
+>>>>>>> upstream/master
     }
 }
 

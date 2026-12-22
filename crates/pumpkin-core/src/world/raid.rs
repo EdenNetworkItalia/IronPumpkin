@@ -731,9 +731,41 @@ impl Raid {
         if !full_chunks.contains(&center_chunk) || !is_entity_chunk_live(&center_chunk) {
             return false;
         }
+<<<<<<< HEAD
         // Restoring raiders also waits for the entities of every full chunk in raid range, so
         // raiders that have not loaded yet do not count as dead.
         !self.restoring_entities || full_chunks.iter().all(is_entity_chunk_live)
+=======
+        if !is_entity_chunk_live(&center_chunk) {
+            world.request_entity_chunk(center_chunk);
+            return false;
+        }
+        if !self.restoring_entities {
+            return true;
+        }
+        // Require the 5x5 chunks around the raid center to have both block and live entity
+        // chunks loaded (and explicitly request/activate entity chunks for any loaded chunk
+        // in raid range so low client view distance cannot stall restoration).
+        let mut all_ready = true;
+        for dx in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
+            for dz in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
+                let cp = pumpkin_util::math::vector2::Vector2::new(
+                    center_chunk.x + dx,
+                    center_chunk.y + dz,
+                );
+                let in_core =
+                    dx.abs() <= REQUIRED_CHUNK_RADIUS && dz.abs() <= REQUIRED_CHUNK_RADIUS;
+                let loaded = world.level.is_chunk_loaded(&cp);
+                if in_core && !loaded {
+                    all_ready = false;
+                } else if loaded && !is_entity_chunk_live(&cp) {
+                    world.request_entity_chunk(cp);
+                    all_ready = false;
+                }
+            }
+        }
+        all_ready
+>>>>>>> upstream/master
     }
 
     #[allow(clippy::too_many_lines)]

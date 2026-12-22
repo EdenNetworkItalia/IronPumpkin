@@ -271,7 +271,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
             let drop = &drops[0];
             let item = drop.item;
             let display_comp = TextComponent::text("[")
-                .add_child(item.translated_name())
+                .add_child(drop.translated_name())
                 .add_child(TextComponent::text("]"))
                 .hover_event(item.show_item_hover(Some(drop.item_count as i32)));
             TextComponent::translate_cross(
@@ -288,7 +288,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
             let drop = &drops[0];
             let item = drop.item;
             let display_comp = TextComponent::text("[")
-                .add_child(item.translated_name())
+                .add_child(drop.translated_name())
                 .add_child(TextComponent::text("]"))
                 .hover_event(item.show_item_hover(Some(drop.item_count as i32)));
             TextComponent::translate_cross(

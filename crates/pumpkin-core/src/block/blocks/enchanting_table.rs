@@ -3,10 +3,9 @@ use pumpkin_data::Block;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::block::entities::enchanting_table::EnchantingTableBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, PathComputationType, PlacedArgs,
+    BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs, PathComputationType,
 };
 use pumpkin_data::{
     BlockState,
@@ -27,11 +26,6 @@ use pumpkin_util::text::TextComponent;
 pub struct EnchantingTableBlock;
 
 impl BlockBehaviour for EnchantingTableBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = EnchantingTableBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
         if let Some(factory) = self.get_screen_handler_factory(GetScreenHandlerFactoryArgs {
             server: args.server,

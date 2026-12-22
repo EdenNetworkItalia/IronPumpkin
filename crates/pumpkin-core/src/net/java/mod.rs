@@ -230,6 +230,10 @@ pub struct JavaClient {
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
     pub last_vehicle_id: AtomicCell<Option<i32>>,
+    /// Vanilla `dropSpamThrottler`: creative item drops, raised per drop and lowered each tick.
+    pub drop_spam_count: AtomicI32,
+    /// Vanilla `vehicleFirstGood*`: the controlled vehicle's position at the start of the tick.
+    pub vehicle_first_good_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
@@ -290,6 +294,8 @@ impl JavaClient {
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
+            drop_spam_count: AtomicI32::new(0),
+            vehicle_first_good_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
@@ -569,16 +575,15 @@ impl JavaClient {
             for chunk in valid_chunks {
                 let pos = Vector2::new(chunk.x, chunk.z);
                 let mut buf = Vec::with_capacity(32 * 1024);
-                if let Err(err) = buf.write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
-                {
-                    error!("Failed to write chunk data id: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
-                }
                 let biomes = chunk_data::section_biomes(&chunk, &level);
+<<<<<<< HEAD
                 if let Err(err) = CChunkData::new(&world, &chunk, &biomes, has_skylight)
                     .write_packet_data(&mut buf, &key)
                 {
+=======
+                let packet = CChunkData::new(&chunk, &biomes, has_skylight);
+                if let Err(err) = Self::write_packet(&packet, &mut buf) {
+>>>>>>> upstream/master
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));
                     continue;
@@ -834,10 +839,14 @@ impl JavaClient {
                         .collect(),
                     };
                 }
+<<<<<<< HEAD
                 if bundle
                     && let Ok(delimiter) =
                         Self::serialize_packet_for_version(&CBundleDelimiter, version.into())
                 {
+=======
+                if bundle && let Ok(delimiter) = Self::encode_packet(&CBundleDelimiter) {
+>>>>>>> upstream/master
                     packets.insert(0, delimiter.clone());
                     packets.insert(bundle_end + 1, delimiter);
                 }
@@ -1292,6 +1301,7 @@ impl JavaClient {
         written.unwrap_or(false)
     }
 
+<<<<<<< HEAD
     /// Queues `packet`, made by `make`, with its `PacketSentEvent` transform. The receiver
     /// completes when the writer completes the packet: `false` when a handler cancelled it. `None`
     /// when the packet was dropped instead of queued.
@@ -1312,6 +1322,9 @@ impl JavaClient {
     }
 
     /// A bare version encodes display ids.
+=======
+    /// For layouts other than the current one; everything else uses [`Self::write_packet`].
+>>>>>>> upstream/master
     pub fn write_packet_for_version<P: ClientPacket>(
         packet: &P,
         version: impl Into<EncodingKey>,
@@ -1320,8 +1333,10 @@ impl JavaClient {
         pumpkin_protocol::java::packet_encoder::write_packet(packet, &version.into(), write)
     }
 
-    pub fn serialize_packet_for_version<P: ClientPacket>(
+    /// Writes the packet id and payload as `CURRENT_MC_VERSION`.
+    pub fn write_packet<P: ClientPacket>(
         packet: &P,
+<<<<<<< HEAD
         version: EncodingKey,
     ) -> Result<Bytes, WritingError> {
         pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &version)
@@ -1336,6 +1351,22 @@ impl JavaClient {
 
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
         Self::serialize_packet_for_version(packet, self.encoding_key())
+=======
+        write: impl Write,
+    ) -> Result<(), WritingError> {
+        Self::write_packet_for_version(packet, CURRENT_MC_VERSION, write)
+    }
+
+    /// The bytes every Java client is sent, whatever its version. Older clients get them
+    /// translated by a `PacketSentEvent` handler.
+    pub fn encode_packet<P: ClientPacket>(packet: &P) -> Result<Bytes, WritingError> {
+        pumpkin_protocol::java::packet_encoder::serialize_packet(packet, &CURRENT_MC_VERSION)
+    }
+
+    /// [`Self::encode_packet`] as a method.
+    pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
+        Self::encode_packet(packet)
+>>>>>>> upstream/master
     }
 
     /// `false` when serialization or enqueueing fails (closed, buffer full). A
@@ -1358,6 +1389,7 @@ impl JavaClient {
         }
     }
 
+<<<<<<< HEAD
     pub fn write_packet<P: ClientPacket>(
         &self,
         packet: &P,
@@ -1366,6 +1398,8 @@ impl JavaClient {
         Self::write_packet_for_version(packet, self.encoding_key(), write)
     }
 
+=======
+>>>>>>> upstream/master
     /// Handles an incoming packet, routing it to the appropriate handler based on the current connection state.
     ///
     /// This function takes a `RawPacket` and routes it to the corresponding handler based on the current connection state.

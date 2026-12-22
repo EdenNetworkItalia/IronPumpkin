@@ -88,7 +88,7 @@ impl CommandExecutor for BlockReplaceExecutor {
                 TextComponent::text(pos.0.y.to_string()),
                 TextComponent::text(pos.0.z.to_string()),
                 TextComponent::text("[")
-                    .add_child(item.translated_name())
+                    .add_child(parsed_stack.translated_name())
                     .add_child(TextComponent::text("]"))
                     .hover_event(item.show_item_hover(Some(count))),
             ],
@@ -214,7 +214,7 @@ impl CommandExecutor for EntityReplaceExecutor {
                 [
                     targets[0].as_ref().get_display_name(),
                     TextComponent::text("[")
-                        .add_child(item.translated_name())
+                        .add_child(parsed_stack.translated_name())
                         .add_child(TextComponent::text("]"))
                         .hover_event(item.show_item_hover(Some(count))),
                 ],
@@ -226,7 +226,7 @@ impl CommandExecutor for EntityReplaceExecutor {
                 [
                     TextComponent::text(modified_count.to_string()),
                     TextComponent::text("[")
-                        .add_child(item.translated_name())
+                        .add_child(parsed_stack.translated_name())
                         .add_child(TextComponent::text("]"))
                         .hover_event(item.show_item_hover(Some(count))),
                 ],

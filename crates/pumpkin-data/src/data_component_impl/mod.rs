@@ -111,7 +111,50 @@ macro_rules! default_impl {
 }
 
 pub fn get_str_hash(val: &str) -> u32 {
+<<<<<<< HEAD
     hash_ops::string(val)
+=======
+    let mut digest = Digest::new();
+    digest.update(&[12]);
+    // HashOps.createString writes the Java string length and UTF-16 code units.
+    let len = if val.is_ascii() {
+        val.len()
+    } else {
+        val.encode_utf16().count()
+    };
+    digest.update(&(len as u32).to_le_bytes());
+    for unit in val.encode_utf16() {
+        digest.update(&unit.to_le_bytes());
+    }
+    digest.finalize() as u32
+>>>>>>> upstream/master
+}
+
+pub fn get_map_hash<'a>(fields: impl IntoIterator<Item = (&'a str, u32)>) -> u32 {
+    // HashOps orders entries by unsigned key hash, then value hash.
+    let mut entries: Vec<_> = fields
+        .into_iter()
+        .map(|(key, value)| (get_str_hash(key), value))
+        .collect();
+    entries.sort_unstable();
+    let mut digest = Digest::new();
+    digest.update(&[2]);
+    for (key, value) in entries {
+        digest.update(&key.to_le_bytes());
+        digest.update(&value.to_le_bytes());
+    }
+    digest.update(&[3]);
+    digest.finalize() as u32
+}
+
+pub fn get_list_hash(hashes: impl IntoIterator<Item = u32>) -> u32 {
+    let mut digest = Digest::new();
+    digest.update(&[4]);
+    for value in hashes {
+        digest.update(&value.to_le_bytes());
+    }
+    digest.update(&[5]);
+    digest.finalize() as u32
 }
 
 pub fn get_i32_hash(val: i32) -> u32 {
@@ -638,7 +681,11 @@ pub mod book;
 pub mod combat;
 pub mod entity_variant;
 pub mod food;
+<<<<<<< HEAD
 pub mod hash_ops;
+=======
+mod item_predicate;
+>>>>>>> upstream/master
 pub mod utility;
 
 // Re-export all component implementations

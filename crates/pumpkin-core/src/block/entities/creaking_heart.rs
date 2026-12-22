@@ -191,6 +191,10 @@ impl BlockEntity for CreakingHeartBlockEntity {
             .store(previous.is_comparator_dirty(), Relaxed);
     }
 
+    fn is_ticking(&self) -> bool {
+        true
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let Some(state_id) = world.get_block_state_id_if_loaded(&self.position) else {
             return;
@@ -744,7 +748,7 @@ impl CreakingHeartBlockEntity {
             } else {
                 (creaking, heart)
             };
-            world.spawn_trail_particle(source, target, color, rng.random_range(10..50));
+            world.spawn_trail_particle(source, target, color, rng.random_range(10..50), true);
         }
     }
 
@@ -847,7 +851,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        entity::ai::test_support::{server, world},
+        entity::ai::test_support::{load_entities, server, world},
         plugin::{
             BoxFuture, EventRwHandler,
             api::events::{EventPriority, world::generic_game::GenericGameEvent},
@@ -1002,10 +1006,21 @@ mod tests {
             .level
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
+<<<<<<< HEAD
         // Scheduled ticks run only in a block ticking chunk, as vanilla
         // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
         world.set_chunk_forced_for_test(pos.chunk_position(), true);
         world.update_active_chunks();
+=======
+        // Scheduled ticks only run in ticking chunks.
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(pos.chunk_position());
+        world.update_active_chunks();
+        load_entities(&world, pos.chunk_position());
+>>>>>>> upstream/master
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1080,10 +1095,21 @@ mod tests {
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+<<<<<<< HEAD
         // Scheduled ticks run only in a block ticking chunk, as vanilla
         // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
         world.set_chunk_forced_for_test(chunk, true);
         world.update_active_chunks();
+=======
+        // Scheduled ticks only run in ticking chunks.
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk);
+        world.update_active_chunks();
+        load_entities(&world, chunk);
+>>>>>>> upstream/master
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;
@@ -1116,7 +1142,8 @@ mod tests {
         );
 
         world.set_block_state(&position.west(), log, BlockFlags::empty());
-        // Run the one-tick neighbor check while the east chunk is still unloaded.
+        // Drain the neighbor update before the east chunk becomes available. Like vanilla,
+        // a tick scheduled between ticks runs on the next one.
         world.tick_chunks();
         assert_eq!(world.get_block_state_id_if_loaded(&position.east()), None);
         let uprooted = world.get_block_state_id(&position);

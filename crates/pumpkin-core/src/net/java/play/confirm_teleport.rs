@@ -110,18 +110,22 @@ mod view_tests {
 
     use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::java::client::play::{
-        CGameEvent, CKeepAlive, CPlayerPosition, CRespawn, GameEvent,
+        CDisguisedChatMessage, CGameEvent, CKeepAlive, CPlayerChatMessage, CPlayerInfoUpdate,
+        CPlayerPosition, CRemovePlayerInfo, CRespawn, GameEvent, InitChat, PlayerAction,
+        PlayerInfoFlags,
     };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-    use pumpkin_protocol::java::server::play::{SClientCommand, SConfirmTeleport};
+    use pumpkin_protocol::java::server::play::{SChatMessage, SClientCommand, SConfirmTeleport};
     use pumpkin_protocol::packet::MultiVersionJavaPacket;
-    use pumpkin_protocol::ser::NetworkReadExt;
+    use pumpkin_protocol::ser::{NetworkReadExt, NetworkReadSliceExt};
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
     use pumpkin_util::{
         GameMode,
         math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+        text::TextComponent,
     };
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use uuid::Uuid;
@@ -131,6 +135,10 @@ mod view_tests {
         entity::{EntityBase, player::Player},
         net::{
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+            chat::{
+                FilterMask, OutgoingChatMessage, PlayerChatMessage, SignedMessageBody,
+                SignedMessageLink,
+            },
             java::{JavaClient, pending::PendingConnection},
         },
         plugin::{
@@ -188,7 +196,7 @@ mod view_tests {
                 .join("world")
                 .to_string_lossy()
                 .into_owned(),
-            allow_nether: false,
+            allow_nether: *dimension == Dimension::THE_NETHER,
             allow_end: *dimension == Dimension::THE_END,
             ..Default::default()
         };
@@ -203,6 +211,15 @@ mod view_tests {
         )
         .await?;
         let world = server.get_loaded_world(dimension).ok_or("No world")?;
+        let (player, peer) = join_test_player(&server, &world, "TeleportTest")?;
+        Ok((directory, server, world, player, peer))
+    }
+
+    fn join_test_player(
+        server: &Arc<Server>,
+        world: &Arc<World>,
+        name: &str,
+    ) -> TestResult<(Arc<Player>, Peer)> {
         let (transport, peer) = tokio::io::duplex(1 << 20);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
@@ -211,11 +228,11 @@ mod view_tests {
             "127.0.0.1:25565".parse()?,
             0,
             PacketRateLimiter::new(false, 0.0, 0.0),
-            Arc::downgrade(&server),
+            Arc::downgrade(server),
         );
         let profile = GameProfile {
             id: Uuid::new_v4(),
-            name: "TeleportTest".into(),
+            name: name.into(),
             properties: ArcSwap::from_pointee(vec![]),
             profile_actions: None,
         };
@@ -231,14 +248,14 @@ mod view_tests {
             Arc::new(ClientPlatform::Java(client)),
             profile,
             PlayerConfig::default(),
-            &world,
+            world,
             GameMode::Creative,
         ));
         if let ClientPlatform::Java(client) = player.client.as_ref() {
             client.set_player(player.clone());
         }
         world.add_player(&player)?;
-        Ok((directory, server, world, player, peer))
+        Ok((player, peer))
     }
 
     type Decoder = TCPNetworkDecoder<tokio::io::BufReader<Peer>>;
@@ -351,11 +368,112 @@ mod view_tests {
             .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         end.set_block_state(&PORTAL, portal.default_state.id, BlockFlags::empty());
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        // Keep the spawn search inside the preloaded test chunk.
+        overworld.set_game_rule(&GameRule::RespawnRadius, GameRuleValue::Int(0));
+        let spawn = overworld.get_spawn_location().0.chunk_position();
+        overworld
+            .level
+            .loaded_chunks
+            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
         for _ in 0..2 {
-            player
-                .get_entity()
-                .try_use_portal(player.as_ref(), overworld.clone(), PORTAL);
+            player.get_entity().try_use_portal(
+                player.as_ref(),
+                overworld.clone(),
+                PORTAL,
+                if portal == &Block::END_PORTAL {
+                    crate::world::portal::PortalType::End
+                } else {
+                    crate::world::portal::PortalType::Nether
+                },
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn end_portal_return_uses_a_safe_bed_exit_and_faces_the_bed() -> TestResult<()> {
+        let (_dir, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let world = server.find_respawn_dimension();
+        let bed = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(bed.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &bed.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &bed.add(1, -1, 0),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(&bed, Block::RED_BED.default_state.id, BlockFlags::empty());
+        player.set_respawn_point(world.dimension.clone(), bed, 0.0, 0.0, false);
+        let exit = crate::world::portal::PortalType::end_destination(&end, world, player.as_ref())
+            .await
+            .ok_or("missing return destination")?;
+        assert_eq!(exit.position, Vector3::new(9.5, 64.0, 8.5));
+        assert_eq!(exit.yaw, Some(90.0));
+        assert!(!exit.missing_respawn_block);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn end_portal_return_preserves_anchor_charge_until_death() -> TestResult<()> {
+        use pumpkin_data::block_properties::RespawnAnchorLikeProperties as Anchor;
+        let (_dir, _server, world, player, _peer) = java_player_in(&Dimension::THE_NETHER).await?;
+        let anchor = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(anchor.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &anchor.add(0, -1, -1),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &anchor,
+            Anchor { charges: 1 }.to_state_id(&Block::RESPAWN_ANCHOR),
+            BlockFlags::empty(),
+        );
+        player.set_respawn_point(world.dimension.clone(), anchor, 45.0, 0.0, false);
+        for consume in [false, true] {
+            let exit = player
+                .calculate_respawn_point(consume)
+                .await
+                .ok_or("missing anchor exit")?;
+            assert_eq!(exit.position, Vector3::new(8.5, 64.0, 7.5));
+            assert_eq!(exit.yaw, 0.0);
+            let state = Anchor::from_state_id(world.get_block_state_id(&anchor));
+            assert_eq!(state.charges, u8::from(!consume));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn end_gateway_vehicle_uses_first_player_passenger_cooldown() -> TestResult<()> {
+        use pumpkin_data::entity::EntityType;
+        let (_dir, _server, world, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let vehicle = crate::entity::r#type::from_type(
+            &EntityType::MINECART,
+            PORTAL.to_f64(),
+            &world,
+            Uuid::new_v4(),
+        );
+        let entity = vehicle.get_entity();
+        entity.add_passenger_silently(vehicle.clone(), player.clone());
+        assert!(player.get_entity().has_vehicle());
+        entity.portal_cooldown.store(1, Ordering::Relaxed);
+        assert!(entity.try_use_portal(
+            vehicle.as_ref(),
+            world.clone(),
+            PORTAL,
+            crate::world::portal::PortalType::EndGateway
+        ));
+        assert_eq!(entity.portal_cooldown.load(Ordering::Relaxed), 10);
+        Ok(())
     }
 
     fn perform_respawn(player: &Arc<Player>) -> TestResult<()> {
@@ -402,6 +520,10 @@ mod view_tests {
         };
 
         // Stepping into the portal fires the event and rolls the credits, once.
+        player
+            .get_entity()
+            .velocity
+            .store(Vector3::new(0.5, -1.0, 0.0));
         enter_exit_portal(&server, &player);
         assert_eq!(portal_events.load(Ordering::Relaxed), 1);
         assert!(player.won_game.load(Ordering::Relaxed));
@@ -424,6 +546,7 @@ mod view_tests {
         let mut packets =
             packets_through(&mut decoder, CRespawn::to_id(CURRENT_MC_VERSION)).await?;
         assert!(Arc::ptr_eq(&player.world(), &overworld));
+        assert_eq!(player.get_entity().velocity.load(), Vector3::default());
         assert!(end.players_in_credits.load().is_empty());
         assert!(!player.won_game.load(Ordering::Relaxed));
         packets.extend(received_packets(&player, &mut decoder).await?);
@@ -508,6 +631,235 @@ mod view_tests {
         assert_eq!(left.load(Ordering::Relaxed), 1);
         assert!(end.players_in_credits.load().is_empty());
         assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chat_and_tab_list_span_dimensions() -> TestResult<()> {
+        let (_directory, server, end, sender, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = join_test_player(&server, &overworld, "OverworldViewer")?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let java = sender.client.java().ok_or("a Java client")?;
+        let message = "across dimensions";
+        java.handle_chat_message(
+            &server,
+            &sender,
+            SChatMessage {
+                message,
+                timestamp: 0,
+                salt: 0,
+                signature: None,
+                message_count: VarInt(0),
+                acknowledged: &[],
+                checksum: 0,
+            },
+        )
+        .await;
+        sender.set_tab_list_latency(42);
+
+        let chat_id = CDisguisedChatMessage::to_id(CURRENT_MC_VERSION);
+        let update_id = CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION);
+        let packets = received_packets(&viewer, &mut decoder).await?;
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|(id, payload)| {
+                    *id == chat_id
+                        && payload
+                            .windows(message.len())
+                            .any(|bytes| bytes == message.as_bytes())
+                })
+                .count(),
+            1
+        );
+        let mut updates = packets.iter().filter(|(id, _)| *id == update_id);
+        let (_, payload) = updates
+            .next()
+            .ok_or("cross-dimension tab update was missing")?;
+        let mut payload = payload.as_slice();
+        assert_eq!(payload.get_u8()?, PlayerInfoFlags::UPDATE_LATENCY.bits());
+        assert_eq!(payload.get_var_int()?.0, 1);
+        assert_eq!(payload.get_uuid()?, sender.gameprofile.id);
+        assert_eq!(payload.get_var_int()?.0, 42);
+        assert!(updates.next().is_none());
+
+        // Removing the entity for a transfer leaves the online player's tab entry intact.
+        let remove_id = CRemovePlayerInfo::to_id(CURRENT_MC_VERSION);
+        end.remove_player(&sender, false)
+            .await
+            .ok_or("sender left the End early")?;
+        sender.get_entity().set_world(overworld.clone());
+        overworld.add_player(&sender)?;
+        overworld.add_arriving_player(&sender);
+        assert!(
+            received_packets(&viewer, &mut decoder)
+                .await?
+                .iter()
+                .all(|(id, _)| *id != update_id && *id != remove_id)
+        );
+
+        overworld
+            .remove_player(&sender, true)
+            .await
+            .ok_or("sender left early")?;
+        let packets = received_packets(&viewer, &mut decoder).await?;
+        let (_, payload) = packets
+            .iter()
+            .find(|(id, _)| *id == remove_id)
+            .ok_or("disconnect did not remove the tab entry")?;
+        let mut payload = payload.as_slice();
+        assert_eq!(payload.get_var_int()?.0, 1);
+        assert_eq!(payload.get_uuid()?, sender.gameprofile.id);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signed_chat_packs_the_senders_history_for_a_cross_dimension_recipient()
+    -> TestResult<()> {
+        const CACHED: [u8; 256] = [1; 256];
+        const UNCACHED: [u8; 256] = [2; 256];
+        const SIGNATURE: [u8; 256] = [3; 256];
+        const MESSAGE: &str = "signed chat across dimensions";
+
+        let (_directory, server, _end, sender, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = join_test_player(&server, &overworld, "OverworldViewer")?;
+        viewer
+            .signature_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache_signatures(&[Box::from(CACHED)]);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        server.initialize_scoreboard(&viewer);
+        overworld
+            .remove_player(&viewer, false)
+            .await
+            .ok_or("viewer was not in the overworld")?;
+
+        let sender_id = sender.gameprofile.id;
+        let session_id = Uuid::new_v4();
+        server.broadcast_player_info(&CPlayerInfoUpdate::new(
+            PlayerInfoFlags::INITIALIZE_CHAT.bits(),
+            &[pumpkin_protocol::java::client::play::Player {
+                uuid: sender_id,
+                actions: &[PlayerAction::InitializeChat(Some(InitChat {
+                    session_id,
+                    expires_at: i64::MAX,
+                    public_key: Box::from([4; 1]),
+                    signature: Box::from([5; 1]),
+                }))],
+            }],
+        ));
+
+        let message = PlayerChatMessage::new(
+            SignedMessageLink::new(0, sender_id, session_id),
+            Some(Box::from(SIGNATURE)),
+            SignedMessageBody::new(
+                MESSAGE.into(),
+                0,
+                0,
+                vec![Box::from(CACHED), Box::from(UNCACHED)],
+            ),
+            None,
+            FilterMask::PassThrough,
+        );
+        // A deadlock on the synchronous delivery path must time out the test.
+        let (sent, delivered) = tokio::sync::oneshot::channel();
+        let _delivery_thread = std::thread::spawn(move || {
+            server.broadcast_chat_message(
+                &message,
+                Player::is_text_filtering_enabled,
+                Some(&sender),
+                (pumpkin_data::world::RAW + 1).into(),
+                &TextComponent::empty(),
+                None,
+            );
+            let _ = sent.send(());
+        });
+        tokio::time::timeout(Duration::from_secs(10), delivered).await??;
+
+        let packet_id = CPlayerChatMessage::to_id(CURRENT_MC_VERSION);
+        let packets = received_packets(&viewer, &mut decoder).await?;
+        let mut chat_packets = packets.iter().filter(|(id, _)| {
+            *id == packet_id || *id == CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION)
+        });
+        let (id, session) = chat_packets
+            .next()
+            .ok_or("chat session announcement was missing")?;
+        assert_eq!(*id, CPlayerInfoUpdate::to_id(CURRENT_MC_VERSION));
+        let mut session = session.as_slice();
+        assert_eq!(session.get_u8()?, PlayerInfoFlags::INITIALIZE_CHAT.bits());
+        assert_eq!(session.get_var_int()?.0, 1);
+        assert_eq!(session.get_uuid()?, sender_id);
+        assert!(session.get_bool()?);
+        assert_eq!(session.get_uuid()?, session_id);
+        let (id, data) = chat_packets
+            .next()
+            .ok_or("cross-dimension signed chat was missing")?;
+        assert_eq!(*id, packet_id);
+        let mut data = data.as_slice();
+        assert_eq!(data.get_var_int()?.0, 0);
+        assert_eq!(data.get_uuid()?, sender_id);
+        assert_eq!(data.get_var_int()?.0, 0);
+        assert!(data.get_bool()?);
+        assert_eq!(data.read_slice_borrowed(SIGNATURE.len())?, SIGNATURE);
+        assert_eq!(data.get_str()?.as_ref(), MESSAGE);
+        let _timestamp = data.get_i64_be()?;
+        let _salt = data.get_i64_be()?;
+        assert_eq!(data.get_var_int()?.0, 2);
+        assert_eq!(data.get_var_int()?.0, 1);
+        assert_eq!(data.get_var_int()?.0, 0);
+        assert_eq!(data.read_slice_borrowed(UNCACHED.len())?, UNCACHED);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_chat_uses_consecutive_recipient_packet_indices() -> TestResult<()> {
+        const SENDERS: usize = 4;
+        const MESSAGES_PER_SENDER: i32 = 8;
+        let (_directory, _server, _world, viewer, peer) = java_player_with_peer().await?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let barrier = Arc::new(std::sync::Barrier::new(SENDERS));
+        let mut deliveries = Vec::new();
+        for _ in 0..SENDERS {
+            let barrier = barrier.clone();
+            let viewer = viewer.clone();
+            let (done, delivery) = tokio::sync::oneshot::channel();
+            deliveries.push(delivery);
+            std::thread::spawn(move || {
+                let sender = Uuid::new_v4();
+                barrier.wait();
+                for _ in 0..MESSAGES_PER_SENDER {
+                    let message = OutgoingChatMessage::create(PlayerChatMessage::unsigned(
+                        sender,
+                        "concurrent chat".into(),
+                    ));
+                    message.send_to_player(
+                        &viewer,
+                        false,
+                        (pumpkin_data::world::RAW + 1).into(),
+                        &TextComponent::empty(),
+                        None,
+                    );
+                }
+                let _ = done.send(());
+            });
+        }
+        for delivery in deliveries {
+            tokio::time::timeout(Duration::from_secs(10), delivery).await??;
+        }
+        let chat_id = CPlayerChatMessage::to_id(CURRENT_MC_VERSION);
+        let indices = received_packets(&viewer, &mut decoder)
+            .await?
+            .into_iter()
+            .filter(|(id, _)| *id == chat_id)
+            .map(|(_, data)| Ok(data.as_slice().get_var_int()?.0))
+            .collect::<TestResult<Vec<_>>>()?;
+        assert_eq!(
+            indices,
+            (0..SENDERS as i32 * MESSAGES_PER_SENDER).collect::<Vec<_>>()
+        );
         Ok(())
     }
 
