@@ -173,19 +173,13 @@ impl BlockBehaviour for DecoratedPotBlock {
                 SoundCategory::Blocks,
                 &args.position.to_centered_f64(),
             );
-<<<<<<< HEAD
-            args.world
-                .add_synced_block_event(*args.position, EVENT_POT_WOBBLES, WOBBLE_NEGATIVE);
-            args.world.emit_game_event_by(
-=======
             args.world.add_synced_block_event(
                 *args.position,
                 &Block::DECORATED_POT,
                 EVENT_POT_WOBBLES,
                 WOBBLE_NEGATIVE,
             );
-            args.world.emit_game_event(
->>>>>>> upstream/master
+            args.world.emit_game_event_by(
                 GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),
                 &args.player.living_entity.entity,

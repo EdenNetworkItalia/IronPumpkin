@@ -1006,21 +1006,11 @@ mod tests {
             .level
             .loaded_chunks
             .insert(east, ChunkData::empty_sync(1, 0));
-<<<<<<< HEAD
-        // Scheduled ticks run only in a block ticking chunk, as vanilla
+        // Scheduled ticks run only in a block ticking chunk with loaded entities, as vanilla
         // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
         world.set_chunk_forced_for_test(pos.chunk_position(), true);
         world.update_active_chunks();
-=======
-        // Scheduled ticks only run in ticking chunks.
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(pos.chunk_position());
-        world.update_active_chunks();
         load_entities(&world, pos.chunk_position());
->>>>>>> upstream/master
         let state = CreakingHeartLikeProperties {
             axis: Axis::X,
             creaking_heart_state: CreakingHeartState::Uprooted,
@@ -1095,21 +1085,11 @@ mod tests {
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
-<<<<<<< HEAD
-        // Scheduled ticks run only in a block ticking chunk, as vanilla
+        // Scheduled ticks run only in a block ticking chunk with loaded entities, as vanilla
         // `ServerLevel.isPositionTickingWithEntitiesLoaded`.
         world.set_chunk_forced_for_test(chunk, true);
         world.update_active_chunks();
-=======
-        // Scheduled ticks only run in ticking chunks.
-        world
-            .forced_chunks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(chunk);
-        world.update_active_chunks();
         load_entities(&world, chunk);
->>>>>>> upstream/master
         let mut props =
             CreakingHeartLikeProperties::from_state_id(Block::CREAKING_HEART.default_state.id);
         props.axis = Axis::X;

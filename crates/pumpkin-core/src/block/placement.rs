@@ -9,24 +9,23 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
 use crate::block::entities::{
-    block_entity_from_nbt, command_block::CommandBlockEntity, mob_spawner::MobSpawnerBlockEntity,
-    trial_spawner::TrialSpawnerBlockEntity,
+    block_entity_from_nbt, command_block::CommandBlockEntity, only_op_can_set_nbt,
 };
 use crate::block::registry::BlockRegistry;
-use crate::block::{BlockIsReplacing, BlockPlaceContext};
+use crate::block::{BlockIsReplacing, BlockPlaceContext, is_game_master_block};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::plugin::block::block_can_build::BlockCanBuildEvent;
-use crate::plugin::block::block_place::BlockPlaceEvent;
+use crate::plugin::level_events;
 use crate::server::Server;
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
@@ -244,6 +243,11 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        // Vanilla `GameMasterBlockItem.getPlacementState`.
+        if is_game_master_block(placed_block) && !player.can_use_game_master_blocks() {
+            return Ok(None);
+        }
+
         if !self.can_place_at(
             Some(server),
             Some(&*world),
@@ -297,18 +301,6 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        let mut event = BlockPlaceEvent::new(
-            player.clone(),
-            placed_block,
-            clicked_block,
-            final_block_pos,
-            true,
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
-            return Ok(None);
-        }
-
         // Obstruction uses the natural placement shape, before the item's state overrides.
         if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
             // Wall variants can have different properties from the item's standing block.
@@ -320,6 +312,25 @@ impl BlockRegistry {
                         .unwrap_or(new_state);
                 }
             }
+        }
+
+        if !level_events::player_place(
+            server,
+            &world,
+            player,
+            placed_block,
+            clicked_block,
+            final_block_pos,
+            new_state,
+        ) {
+            // The placement context has no hand, so both slots go back to the client.
+            for hand in Hand::all() {
+                player.resync_hand_slot(hand);
+            }
+            return Ok(None);
+        }
+        if !Arc::ptr_eq(&player.world(), &world) {
+            return Ok(None);
         }
 
         // A placement callback may have replaced the validated target, even with the same block.
@@ -354,15 +365,10 @@ impl BlockRegistry {
                     .nbt
                     .get_string("id")
                     .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
-                if id_matches
-                    && ((!matches!(
-                        existing_be.resource_location(),
-                        CommandBlockEntity::ID
-                            | MobSpawnerBlockEntity::ID
-                            | TrialSpawnerBlockEntity::ID
-                    ) && !placed_block.has_tag(&tag::Block::MINECRAFT_ALL_SIGNS))
-                        || player.can_use_game_master_blocks())
-                {
+                // Vanilla `BlockItem.updateCustomBlockEntityTag`.
+                let may_set_nbt =
+                    !only_op_can_set_nbt(expected_id) || player.can_use_game_master_blocks();
+                if id_matches && may_set_nbt {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
                     for (k, v) in &block_entity_data.nbt.child_tags {

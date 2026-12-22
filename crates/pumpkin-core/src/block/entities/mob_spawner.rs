@@ -45,33 +45,6 @@ pub struct BaseSpawner {
     potentials: Vec<(i32, Arc<SpawnEntry>)>,
 }
 
-<<<<<<< HEAD
-pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtCompound) {
-    nbt.put_short(DELAY_TAG, params.delay as i16);
-    nbt.put_short("MinSpawnDelay", params.min_delay as i16);
-    nbt.put_short("MaxSpawnDelay", params.max_delay as i16);
-    nbt.put_short("SpawnCount", params.spawn_count as i16);
-    nbt.put_short("SpawnRange", params.spawn_range as i16);
-    nbt.put_short("MaxNearbyEntities", params.max_nearby_entities as i16);
-    nbt.put_short("RequiredPlayerRange", params.required_player_range as i16);
-
-    if let Some(entity_type) = params.entity_type {
-        let mut spawn_entry = NbtCompound::new();
-        let mut entity_nbt = params.entity_nbt.as_deref().cloned().unwrap_or_default();
-        entity_nbt.put_string(
-            "id",
-            pumpkin_data::dynamic::namespaced_name(entity_type.resource_name).into_owned(),
-        );
-        spawn_entry.put_compound("entity", entity_nbt);
-        nbt.put_compound("SpawnData", spawn_entry);
-    }
-}
-
-pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
-    fn entity_tag(data: &NbtCompound) -> Option<&NbtCompound> {
-        let entity = data.get_compound("entity").unwrap_or(data);
-        entity.get_string("id").map(|_| entity)
-=======
 impl BaseSpawner {
     pub(crate) fn new(entity_type: Option<&'static EntityType>) -> Self {
         Self {
@@ -90,7 +63,6 @@ impl BaseSpawner {
             ),
             potentials: Vec::new(),
         }
->>>>>>> upstream/master
     }
 
     pub(crate) fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -267,20 +239,6 @@ pub(super) fn spawn_with_passengers(world: &Arc<World>, entities: &[Arc<dyn Enti
     true
 }
 
-<<<<<<< HEAD
-#[expect(clippy::too_many_lines)]
-pub(crate) fn tick_spawner<F: FnOnce()>(
-    world: &Arc<World>,
-    position: BlockPos,
-    delay: &AtomicI32,
-    params: &SpawnerParams,
-    on_reset: F,
-) {
-    // A placeholder type is not summonable: the spawner keeps it and spawns nothing.
-    let Some(entity_type) = params.entity_type.filter(|ty| ty.summonable) else {
-        return;
-    };
-=======
 fn same_spawn_class(a: &EntityType, b: &EntityType) -> bool {
     a.id == b.id
         || (a.has_tag(&tag::EntityType::MINECRAFT_BOAT)
@@ -292,7 +250,6 @@ fn same_spawn_class(a: &EntityType, b: &EntityType) -> bool {
             && is_chest_boat(b)
             && b != &EntityType::BAMBOO_CHEST_RAFT)
 }
->>>>>>> upstream/master
 
 impl BaseSpawner {
     fn reset_delay(&self, on_change: &impl Fn(), on_reset: &impl Fn()) {
@@ -339,6 +296,7 @@ impl BaseSpawner {
         )
     }
 
+    #[expect(clippy::too_many_lines)]
     pub(crate) fn tick(
         &self,
         world: &Arc<World>,
@@ -360,23 +318,13 @@ impl BaseSpawner {
             self.delay.fetch_sub(1, Ordering::Relaxed);
             return;
         }
-        if entity.get_mob().is_some()
-            && !crate::plugin::entity_events::check_spawn_position(
-                &entity,
-                world,
-                crate::plugin::level::EntitySpawnReason::Spawner,
-                Some(position),
-                || true,
-            )
-        {
-            continue;
-        }
 
         let search_box = BoundingBox::from_block(&position).expand_all(f64::from(self.spawn_range));
         let data = self.next(&on_change).load_full();
         let mut reset_delay = false;
         for _ in 0..self.spawn_count {
-            let Some(entity_type) = data.entity_type() else {
+            // A placeholder type is not summonable: the spawner keeps it and spawns nothing.
+            let Some(entity_type) = data.entity_type().filter(|ty| ty.summonable) else {
                 reset();
                 return;
             };
@@ -407,10 +355,19 @@ impl BaseSpawner {
             entity
                 .get_entity()
                 .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-            if entity.get_mob().is_some_and(|mob| {
-                (data.custom_spawn_rules.is_none() && !mob.check_spawn_rules(world.as_ref()))
-                    || !mob.check_spawn_obstruction(world.as_ref())
-            }) {
+            // `EventHooks.checkSpawnPositionSpawner`.
+            if let Some(mob) = entity.get_mob()
+                && !crate::plugin::entity_events::check_spawn_position(
+                    &entity,
+                    world,
+                    crate::plugin::level::EntitySpawnReason::Spawner,
+                    Some(position),
+                    || {
+                        (data.custom_spawn_rules.is_some() || mob.check_spawn_rules(world.as_ref()))
+                            && mob.check_spawn_obstruction(world.as_ref())
+                    },
+                )
+            {
                 continue;
             }
 

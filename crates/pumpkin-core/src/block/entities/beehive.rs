@@ -130,18 +130,6 @@ impl BlockEntity for BeehiveBlockEntity {
         }
     }
 
-<<<<<<< HEAD
-=======
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        self.write_nbt(&mut nbt);
-        Some(nbt)
-    }
-
-    fn update_packet_nbt(&self) -> Option<NbtCompound> {
-        None
-    }
-
     fn is_ticking(&self) -> bool {
         true
     }
@@ -167,7 +155,6 @@ impl BlockEntity for BeehiveBlockEntity {
             .is_none_or(|saved_bees| saved_bees != live_bees.as_slice())
     }
 
->>>>>>> upstream/master
     fn tick(&self, world: &Arc<World>) {
         if self.is_empty() {
             return;
@@ -345,32 +332,17 @@ impl BeehiveBlockEntity {
             SoundCategory::Blocks,
             &self.position.to_f64(),
         );
-<<<<<<< HEAD
-        world.emit_game_event_with_context(
-            GameEvent::BlockChange.name(),
-            self.position.to_centered_f64(),
-            &crate::world::game_event::GameEventContext::of_entity_state(
-                Some(bee as &dyn crate::entity::EntityBase),
-                world.get_block_state_id(&self.position),
-            ),
-=======
         let state = world.get_block_state(&self.position);
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             self.position.to_centered_f64(),
             &GameEventContext::new(Some(bee), Some(state)),
->>>>>>> upstream/master
         );
         world.remove_entity(bee);
         self.dirty.store(true, Relaxed);
     }
 
-<<<<<<< HEAD
-    #[expect(clippy::too_many_lines)]
-    pub fn release_occupants(
-=======
     pub fn empty_all_living_from_hive(
->>>>>>> upstream/master
         &self,
         world: &Arc<World>,
         state: BlockStateId,
@@ -579,83 +551,6 @@ impl BeehiveBlockEntity {
         } else {
             0.55 + f64::from(entity.width() / 2.0)
         };
-<<<<<<< HEAD
-        let flower = *self
-            .flower_pos
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut failed = Vec::new();
-        let honey_before = props.honey_level;
-        let mut expected_state = state;
-        let sedated = player.is_some() && CampfireBlock::is_smokey_pos(world, &self.position);
-        for occupant in candidates {
-            let Some(bee) = occupant
-                .extract_compound()
-                .and_then(|data| self.restore_occupant(world, data, flower))
-            else {
-                failed.push(occupant);
-                continue;
-            };
-            let entity = bee.get_entity();
-            let exit_distance = if front_blocked {
-                0.0
-            } else {
-                0.55 + f64::from(entity.width() / 2.0)
-            };
-            let pos = self.position.to_centered_f64().add_raw(
-                f64::from(facing.x) * exit_distance,
-                -f64::from(entity.height() / 2.0),
-                f64::from(facing.z) * exit_distance,
-            );
-            entity.set_pos(pos);
-            if !emergency && bee.has_nectar() {
-                bee.drop_off_nectar();
-                // Every bee reads the hive state from before this tick, so the last one sets the level.
-                if honey_before < MAX_HONEY_LEVEL {
-                    let increase = if rand::random_range(0..100) == 0 {
-                        2
-                    } else {
-                        1
-                    };
-                    props.honey_level = (honey_before + increase).min(MAX_HONEY_LEVEL);
-                    // Vanilla sets the level before the `block_change` of each bee.
-                    let new_state = props.to_state_id(block);
-                    if new_state != expected_state
-                        && world
-                            .set_block_state_if(
-                                &self.position,
-                                new_state,
-                                BlockFlags::NOTIFY_ALL,
-                                |current| current == expected_state,
-                            )
-                            .is_some()
-                    {
-                        expected_state = new_state;
-                    }
-                }
-            }
-            world.play_sound(
-                Sound::BlockBeehiveExit,
-                SoundCategory::Blocks,
-                &self.position.to_f64(),
-            );
-            // Vanilla emits before the bee joins the world, so the bee itself is the cause.
-            let owner: Arc<dyn crate::entity::EntityBase> = bee.clone();
-            world.emit_game_event_with_context(
-                GameEvent::BlockChange.name(),
-                self.position.to_centered_f64(),
-                &crate::world::game_event::GameEventContext::of_owner_state(
-                    &owner,
-                    world.get_block_state_id(&self.position),
-                ),
-            );
-            if !world.spawn_entity(bee.clone()) {
-                failed.push(occupant);
-                continue;
-            }
-            if let Some(player) = player
-                && pos.squared_distance_to_vec(&player.get_entity().pos.load()) <= 16.0
-=======
         let pos = self.position.to_centered_f64().add_raw(
             f64::from(facing.x) * exit_distance,
             -f64::from(entity.height() / 2.0),
@@ -666,7 +561,6 @@ impl BeehiveBlockEntity {
             if status == BeeReleaseStatus::HoneyDelivered
                 && block.has_tag(&tag::Block::MINECRAFT_BEEHIVES)
                 && props.honey_level < MAX_HONEY_LEVEL
->>>>>>> upstream/master
             {
                 let bonus = world
                     .random
@@ -694,33 +588,20 @@ impl BeehiveBlockEntity {
                     *expected = next;
                 }
             }
-<<<<<<< HEAD
-        }
-
-        self.mark_chunk_dirty(world);
-
-        let mut bees = self
-            .bees
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let bees = bees.get_or_insert_with(Vec::new);
-        bees.extend(failed);
-        !bees.is_empty()
-=======
             let center = self.position.to_centered_f64();
             world.play_sound(Sound::BlockBeehiveExit, SoundCategory::Blocks, &center);
-            let current_state = world.get_block_state(&self.position);
+            // Vanilla emits before the bee joins the world, so the bee itself is the cause.
+            let owner: Arc<dyn EntityBase> = bee.clone();
             world.emit_game_event_with_context(
                 GameEvent::BlockChange.name(),
                 center,
-                &GameEventContext::new(Some(bee.as_ref()), Some(current_state)),
+                &GameEventContext::of_owner_state(&owner, world.get_block_state_id(&self.position)),
             );
             true
         }) {
             return None;
         }
         Some(bee)
->>>>>>> upstream/master
     }
 
     pub(crate) fn has_living_occupants(&self) -> bool {

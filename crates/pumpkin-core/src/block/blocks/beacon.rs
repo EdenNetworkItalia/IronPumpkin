@@ -1,5 +1,3 @@
-use crate::block::screen_validity::with_block;
-use pumpkin_data::Block;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -67,14 +65,6 @@ impl BlockBehaviour for BeaconBlock {
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
         let block_entity = args.world.get_block_entity(args.position)?;
-<<<<<<< HEAD
-        let inventory = block_entity.get_inventory()?;
-        Some(with_block(
-            Box::new(BeaconScreenFactory(inventory)),
-            *args.position,
-            |block| block.id == Block::BEACON.id,
-        ))
-=======
         let entity: Arc<dyn std::any::Any + Send + Sync> = block_entity;
         let beacon = entity.downcast::<BeaconBlockEntity>().ok()?;
         Some(Box::new(BeaconScreenFactory(beacon)))
@@ -142,6 +132,5 @@ mod tests {
         player.inventory().set_held_item(key);
         assert!(open());
         Ok(())
->>>>>>> upstream/master
     }
 }

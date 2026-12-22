@@ -6,33 +6,18 @@ use crate::command::CommandSender;
 use crate::entity::EntityBase;
 use crate::{
     block::{
-<<<<<<< HEAD
-        BlockBehaviour, BlockMetadata, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs,
-        OnScheduledTickArgs, PlacedArgs, registry::BlockActionResult,
-=======
         BlockBehaviour, BlockMetadata, CanPlaceAtArgs, NormalUseArgs, OnNeighborUpdateArgs,
         OnPlaceArgs, OnScheduledTickArgs, registry::BlockActionResult,
->>>>>>> upstream/master
     },
     server::Server,
     world::World,
 };
 
-<<<<<<< HEAD
-use pumpkin_data::block_properties::{CommandBlockLikeProperties, Facing};
-use pumpkin_data::{Block, BlockId, BlockState, BlockStateId, FacingExt, Rotation};
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::CBlockEntityData;
-
-use pumpkin_util::math::position::BlockPos;
-=======
 use pumpkin_data::block_properties::CommandBlockLikeProperties;
 use pumpkin_data::{Block, BlockId, BlockState, BlockStateId, FacingExt, Mirror, Rotation};
 
 use pumpkin_protocol::{codec::var_int::VarInt, java::client::play::CBlockEntityData};
 use pumpkin_util::{math::position::BlockPos, text::TextComponent};
->>>>>>> upstream/master
 use pumpkin_world::tick::TickPriority;
 use tracing::warn;
 
@@ -237,43 +222,21 @@ impl BlockBehaviour for CommandBlock {
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-<<<<<<< HEAD
-        {
-            if !args.player.can_use_game_master_blocks() {
-                return BlockActionResult::Pass;
-            }
-            let Some(block_entity) = args.world.get_block_entity(args.position) else {
-                return BlockActionResult::Pass;
-            };
-            // Vanilla `ServerPlayer.openCommandBlock`: the command goes to the opener only.
-            if let Some(type_id) = block_entity.get_id() {
-                let mut nbt = NbtCompound::new();
-                block_entity.write_nbt(&mut nbt);
-                let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                World::broadcast_java_players(
-                    &CBlockEntityData::new(
-                        *args.position,
-                        VarInt(i32::from(type_id)),
-                        bytes.as_ref().into(),
-                    ),
-                    std::iter::once(args.player),
-                );
-            }
-            BlockActionResult::SuccessServer
-=======
         if !args.player.can_use_game_master_blocks() {
             return BlockActionResult::Pass;
->>>>>>> upstream/master
         }
         let Some(entity) = Self::entity(args.world, args.position) else {
             return BlockActionResult::Pass;
         };
-        if let Some(client) = args.player.client.java() {
+        // Vanilla `ServerPlayer.openCommandBlock`: the command goes to the opener only.
+        if let Some(client) = args.player.client.java()
+            && let Some(type_id) = entity.get_id()
+        {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_nbt(&mut nbt);
             client.try_send_packet(&CBlockEntityData::new(
                 *args.position,
-                VarInt(entity.get_id() as i32),
+                VarInt(i32::from(type_id)),
                 pumpkin_nbt::Nbt::from(nbt).write_unnamed().as_ref().into(),
             ));
         }
@@ -281,135 +244,7 @@ impl BlockBehaviour for CommandBlock {
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-<<<<<<< HEAD
-        {
-            let command_blocks_work =
-                { args.world.level_info.load().game_rules.command_blocks_work };
-            if !command_blocks_work {
-                return;
-            }
-            if let Some(block_entity) = args.world.get_block_entity(args.position) {
-                if block_entity.resource_location() != CommandBlockEntity::ID {
-                    return;
-                }
-                let Some(command_entity) =
-                    block_entity.as_any().downcast_ref::<CommandBlockEntity>()
-                else {
-                    warn!("Block entity at {} is not a command block", args.position);
-                    return;
-                };
-
-                Self::update(
-                    args.world,
-                    args.block,
-                    command_entity,
-                    args.position,
-                    block_receives_redstone_power(args.world, args.position),
-                );
-            }
-        }
-    }
-
-    fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {
-        let command_blocks_work = { args.world.level_info.load().game_rules.command_blocks_work };
-        if !command_blocks_work {
-            return;
-        }
-        let Some(block_entity) = args.world.get_block_entity(args.position) else {
-            return;
-        };
-        if block_entity.resource_location() != CommandBlockEntity::ID {
-            return;
-        }
-
-        let Some(command_entity) = block_entity.as_any().downcast_ref::<CommandBlockEntity>()
-        else {
-            warn!("Block entity at {} is not a command block", args.position);
-            return;
-        };
-        let Some(server) = args.world.server.upgrade() else {
-            return;
-        };
-
-        let block = args.world.get_block(args.position);
-        let state_id = args.world.get_block_state_id(args.position);
-        let props = CommandBlockLikeProperties::from_state_id(state_id);
-        let was_condition_met = command_entity.condition_met.load(Ordering::Acquire);
-
-        let should_execute = if block == &Block::REPEATING_COMMAND_BLOCK {
-            // Vanilla computes the next condition before using the condition captured
-            // for this tick.
-            Self::mark_condition_met(args.world, command_entity, args.position);
-            was_condition_met
-        } else if block == &Block::COMMAND_BLOCK {
-            was_condition_met
-        } else {
-            // Sequence command blocks execute only as part of a chain.
-            false
-        };
-
-        if should_execute {
-            let command = command_entity
-                .command
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let world = args.world.clone();
-            let position = *args.position;
-            let facing = props.facing;
-            Self::execute(&server, world.clone(), block_entity.clone(), &command);
-            Self::chain_execute(
-                &server,
-                &world,
-                position.offset(facing.to_block_direction().to_offset()),
-            );
-        } else if props.conditional {
-            command_entity.success_count.store(0, Ordering::Release);
-        }
-
-        let is_auto = command_entity.auto.load(Ordering::Relaxed);
-        let can_run = command_entity.powered.load(Ordering::Relaxed) || is_auto;
-        if block == &Block::REPEATING_COMMAND_BLOCK && can_run {
-            args.world
-                .schedule_block_tick(block, *args.position, 1, TickPriority::Normal);
-        }
-
-        args.world
-            .update_neighbour_for_output_signal(args.position, block);
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let send_command_feedback = args
-            .world
-            .level_info
-            .load()
-            .game_rules
-            .send_command_feedback;
-
-        let command_entity = if let Some(block_entity) = args.world.get_block_entity(args.position)
-            && let Ok(existing) = Arc::downcast::<CommandBlockEntity>(block_entity)
-        {
-            existing
-                .track_output
-                .store(send_command_feedback, Ordering::Relaxed);
-            if args.block.id == Block::CHAIN_COMMAND_BLOCK.id {
-                existing.auto.store(true, Ordering::Relaxed);
-            }
-            existing
-        } else {
-            let entity = Arc::new(CommandBlockEntity::new(
-                *args.position,
-                send_command_feedback,
-                args.block.id == Block::CHAIN_COMMAND_BLOCK.id,
-            ));
-            args.world.add_block_entity(entity.clone());
-            entity
-        };
-
-        if args.world.level_info.load().game_rules.command_blocks_work {
-=======
         if let Some(entity) = Self::entity(args.world, args.position) {
->>>>>>> upstream/master
             Self::update(
                 args.world,
                 args.block,

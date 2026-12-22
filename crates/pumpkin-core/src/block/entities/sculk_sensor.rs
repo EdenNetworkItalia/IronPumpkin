@@ -184,21 +184,10 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
                 .write_nbt(),
         );
     }
-<<<<<<< HEAD
-=======
-    fn chunk_data_nbt(&self) -> Option<NbtCompound> {
-        let mut nbt = NbtCompound::new();
-        nbt.put_int(
-            "last_vibration_frequency",
-            self.last_vibration_frequency.load(Ordering::Relaxed),
-        );
-        Some(nbt)
-    }
     fn is_ticking(&self) -> bool {
         true
     }
 
->>>>>>> upstream/master
     fn tick(&self, world: &Arc<World>) {
         tick_block_listener(
             world,
@@ -260,15 +249,11 @@ mod tests {
                 world
                     .level
                     .loaded_chunks
-<<<<<<< HEAD
                     .insert(pos, ChunkData::empty_sync(x, z));
                 // The fork ticks a chunk at its vanilla loading level, which a forced ticket
                 // gives: block entities and scheduled ticks need `shouldTickBlocksAt`.
                 world.set_chunk_forced_for_test(pos, true);
-=======
-                    .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
-                test_support::load_entities(world, Vector2::new(x, z));
->>>>>>> upstream/master
+                test_support::load_entities(world, pos);
             }
         }
         world.update_active_chunks();
