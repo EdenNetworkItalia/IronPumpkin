@@ -70,6 +70,7 @@ The registration SHALL fail for a `light_emission` above 15. Status: planned (ta
 | `rarity` | common | `ExtendedFluidProperties` |
 | `drip_info` (filled cauldron block, particle) | none | `ExtendedFluidProperties` |
 | `sounds` | empty map | `ExtendedFluidProperties` |
+| `description_id` | `fluid.<namespace>.<path>` | `ExtendedFluidProperties` |
 
 #### Scenario: Light out of range
 - **WHEN** a mod registers a fluid with `light_emission` 16
@@ -78,7 +79,7 @@ The registration SHALL fail for a `light_emission` above 15. Status: planned (ta
 ### Requirement: Fluid behaviour
 A fluid registration SHALL take a behaviour, a trait object. Its methods have the defaults of `BaseFlowingFluid`, `Fluid` and `IFluidExtension`. The scenario "Default behaviour" lists them.
 
-The flow parameters SHALL be methods that receive the world, because 26.4.1 has no flow parameter properties. A method outside that list SHALL NOT exist until a ported mod needs it. Status: planned (task 6.19).
+The flow parameters SHALL be methods that receive the world, because 26.4.1 has no flow parameter properties. The trait SHALL have each method that at least one mod of the reference modpack overrides on the server. Status: planned (task 6.19).
 
 #### Scenario: Default behaviour
 - **WHEN** a mod registers a fluid with the default behaviour
@@ -94,6 +95,19 @@ The flow parameters SHALL be methods that receive the world, because 26.4.1 has 
 | `can_be_replaced_with` | true only for the direction down and a different fluid |
 | `before_destroying_block` | does nothing: the engine drops the loot of the block after it |
 | `random_tick` | does nothing |
+| `tick` | the vanilla tick: compute the new liquid of a flowing state, write it, then spread |
+| `new_liquid` | the vanilla result from the 4 neighbours, the source rule and the fluid above |
+| `spread_to` | fills a liquid container, or destroys the block with its loot and writes the target state |
+| `height` | 1.0 below the same fluid, else the own height |
+| `flow` | the vanilla current from the heights of the neighbours |
+| `shape` | one box with the height of the fluid |
+| `entity_inside` | extinguishes the entity when `can_extinguish` is true |
+| `can_hydrate` | the property `can_hydrate` |
+| `path_type` | the property `path_type` |
+| `sound` | the entry of the `sounds` map |
+| `description_id` | the property `description_id` |
+| `description` | a translatable text with the description id |
+| `light_emission` | the property `light_emission` |
 | `move_entity` | false: the engine moves the entity |
 | `set_item_movement` | the fluid movement of an item with `item_movement_multiplier` |
 | `bucket` | one item of `bucket_item` |
@@ -141,6 +155,58 @@ A mod fluid SHALL flow, spread and decay as vanilla `FlowingFluid` does with the
 - **WHEN** two sources of a fluid with the default behaviour flank a flowing block on solid ground
 - **THEN** the flowing block stays a flowing block
 
+### Requirement: Own flow steps
+A behaviour MAY replace the tick, the computation of the new liquid and the spread into a position: `tick`, `new_liquid` and `spread_to`. Each SHALL be able to run the vanilla step. The vanilla step SHALL call the other steps through the behaviour. The server SHALL test the replace rule and fire the spread event before it calls `spread_to`. Status: planned (task 6.19).
+
+#### Scenario: Own new liquid
+- **WHEN** the `new_liquid` of a behaviour returns no liquid, and a flowing block of the fluid gets a tick
+- **THEN** the block becomes air, and the source next to it stays
+
+#### Scenario: Own spread
+- **WHEN** the `spread_to` of a behaviour writes stone in place of the target state for the direction down
+- **THEN** a source above air gives stone below it, and the fluid spreads to the sides at a later tick
+
+#### Scenario: Own tick
+- **WHEN** the `tick` of a behaviour counts its calls and then runs the vanilla step
+- **THEN** the fluid flows as with the default behaviour, and the count is the number of its fluid ticks
+
+#### Scenario: A cancelled spread
+- **WHEN** a listener cancels the spread event of a mod fluid
+- **THEN** `spread_to` does not run for that position
+
+### Requirement: Own fluid states
+A fluid registration MAY add state properties next to `source` and `level`, as `createFluidStateDefinition` does. The liquid block SHALL have the same extra properties. Status: planned (task 6.46).
+
+#### Scenario: An extra property
+- **WHEN** a mod registers `examplemod:concrete` with the extra property `hardness` with the values 0 to 3, and its `new_liquid` returns a state with `hardness` 2
+- **THEN** the block in the world has `hardness` 2, and a later `tick` reads 2 from its state
+
+### Requirement: Functions of a fluid state
+The registration MAY give functions of the state for the source flag, the amount and the own height. It MAY name a block of the mod in place of the automatic liquid block, with a function for each direction between block states and fluid states. The freeze SHALL evaluate each function once per state. It SHALL fail when the two directions do not agree. Status: planned (task 6.46).
+
+#### Scenario: Own layers
+- **WHEN** a mod registers a fluid with its own block with 16 layers, and gives the amount and the own height per layer
+- **THEN** `Fluid::fluid_state_of` gives the fluid with that amount and that height for each of the 16 block states
+
+#### Scenario: A mismatch
+- **WHEN** the two functions of a fluid do not agree for one state
+- **THEN** the freeze fails with an error that names the fluid and the block state
+
+### Requirement: Own height, flow and shape
+The server SHALL ask the behaviour of a mod fluid for its height in the world, for its current and for its shape. The entity scan, the eyes check, the boat and the fishing bobber SHALL use the height. The push of an entity SHALL use the current. A ray that hits fluids SHALL use the shape. Status: planned (task 6.46).
+
+#### Scenario: Height
+- **WHEN** the `height` of a behaviour returns 0.5 and a player stands in a source of that fluid
+- **THEN** the tracker of the fluid has the height 0.5 above the bottom of the block
+
+#### Scenario: Flow
+- **WHEN** the `flow` of a behaviour returns a current to the east and `flow_scale` is above 0
+- **THEN** an entity in a source of that fluid moves to the east
+
+#### Scenario: Shape
+- **WHEN** the `shape` of a behaviour returns a box with the height 0.25, and a ray that hits fluids passes at the height 0.5
+- **THEN** the ray does not hit the fluid
+
 ### Requirement: Fluid contact rules
 A mod SHALL register a contact rule for a fluid, as `FluidInteractionRegistry.addInteraction` does. A rule SHALL have a condition and a result. The condition SHALL receive the world, the position of the fluid, the position of the neighbour and the state of the fluid. The rules of vanilla SHALL stay in the vanilla code and SHALL run before the mod rules. Status: planned (task 6.19).
 
@@ -179,7 +245,7 @@ The vanilla empty bucket SHALL ask the fluid of a source block for its bucket th
 - **THEN** a source of the fluid appears and the dispenser holds an empty bucket
 
 ### Requirement: Filled buckets
-A filled bucket of a mod fluid SHALL be an item behaviour that names its fluid. That behaviour SHALL place a source, play the bucket empty sound of the `sounds` map, or the vanilla sound when the map has none, and return an empty bucket. Status: planned (task 6.20).
+A filled bucket of a mod fluid SHALL be an item behaviour that names its fluid. That behaviour SHALL place a source, play the bucket empty sound that `sound` gives, or the vanilla sound when it gives none, and return an empty bucket. Status: planned (task 6.20).
 
 #### Scenario: Place a fluid
 - **WHEN** a player uses a bucket of `examplemod:brine` on a block
@@ -188,6 +254,17 @@ A filled bucket of a mod fluid SHALL be an item behaviour that names its fluid. 
 #### Scenario: Vaporize
 - **WHEN** `is_vaporized_on_placement` returns true for the position
 - **THEN** no fluid appears, `on_vaporize` runs, and the player holds an empty bucket
+
+### Requirement: Names and sounds of a fluid
+The server SHALL ask the behaviour for the description, the description id and the sound of an action. The bucket code SHALL ask `sound` for the empty sound and for the vaporize sound. Status: planned (task 6.20).
+
+#### Scenario: Own description
+- **WHEN** a behaviour returns the text "Hot Brine" from `description`
+- **THEN** the hover name of a stack of that fluid is "Hot Brine"
+
+#### Scenario: Own sound
+- **WHEN** a behaviour returns a mod sound for the bucket empty action, and the `sounds` map is empty
+- **THEN** a bucket of the fluid plays that sound
 
 ### Requirement: Entity fluid trackers
 The entity fluid scan SHALL keep one tracker for each fluid that the entity touches, as `EntityFluidInteraction` does. A tracker SHALL hold the height, the flag for the eyes, and the current. A mod fluid SHALL NOT count as water or lava. The scan SHALL push the entity with `flow_scale` of each fluid whose `can_push_entity` is true. An entity that touches only vanilla fluids SHALL allocate nothing for mod fluids. Status: planned (task 6.21).
@@ -251,12 +328,23 @@ Status: planned (task 6.21).
 - **WHEN** a player falls fast enough to cross a layer of one block of that fluid in one tick
 - **THEN** the fall distance is 0 after that tick
 
+### Requirement: Inside a mod fluid
+For each position of a mod fluid that an entity is inside, the server SHALL call `entity_inside` once per tick with the world, the position, the entity and the effect collector. The collected effects SHALL run after the block scan, in the order of `InsideBlockEffectType`. Status: planned (task 6.21).
+
+#### Scenario: A fluid that hurts
+- **WHEN** the `entity_inside` of a behaviour damages the entity, and a cow stands in the fluid
+- **THEN** the cow takes that damage
+
+#### Scenario: Ignite and extinguish
+- **WHEN** an `entity_inside` adds the effects extinguish and lava ignite in this order
+- **THEN** the ignite effect runs first and the extinguish effect runs last, so the entity does not burn
+
 ### Requirement: Boats, items, plants and paths
 The code outside the living entities SHALL use the properties of a mod fluid:
 - a boat floats when `supports_boating` is true;
 - an item entity moves with `set_item_movement` of its highest fluid;
-- farmland and sugar cane count a fluid with `can_hydrate` true as water;
-- the path finder reads `path_type` for a position in the fluid and `adjacent_path_type` for a position next to it.
+- farmland and sugar cane count a fluid as water when `can_hydrate` returns true for the state, the plant block and its position;
+- the path finder asks `path_type` for a position in the fluid and `adjacent_path_type` for a position next to it.
 
 Status: planned (task 6.38).
 
@@ -271,6 +359,14 @@ Status: planned (task 6.38).
 #### Scenario: Farmland
 - **WHEN** a fluid with `can_hydrate` true is within the water range of farmland
 - **THEN** the farmland gets wet
+
+#### Scenario: Water for one block only
+- **WHEN** a `can_hydrate` returns true for farmland and false for each other block
+- **THEN** farmland near the fluid gets wet, and concrete powder next to it stays powder
+
+#### Scenario: Own path type
+- **WHEN** the `path_type` of a behaviour returns `LAVA`
+- **THEN** a cow does not take a path through the fluid
 
 #### Scenario: An item
 - **WHEN** an item entity is in a mod fluid with the default behaviour
