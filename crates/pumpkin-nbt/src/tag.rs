@@ -562,8 +562,8 @@ impl NbtTag {
             Self::Short(short) => Some(short as i8),
             Self::Int(int) => Some(int as i8),
             Self::Long(long) => Some(long as i8),
-            Self::Float(float) => Some(float.floor() as i32 as i8),
-            Self::Double(double) => Some(double.floor() as i32 as i8),
+            Self::Float(float) => Some(float.floor() as i8),
+            Self::Double(double) => Some(double.floor() as i8),
             _ => None,
         }
     }

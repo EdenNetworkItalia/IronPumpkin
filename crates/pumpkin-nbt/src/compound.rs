@@ -499,6 +499,16 @@ mod tests {
     use super::NbtCompound;
     use uuid::Uuid;
 
+    /// Vanilla `FloatTag.byteValue` and `DoubleTag.byteValue`: `SignedBytes.saturatedCast`.
+    #[test]
+    fn numeric_byte_saturates_floating_point_tags() {
+        let mut nbt = NbtCompound::new();
+        nbt.put_float("float", 300.0);
+        nbt.put_double("double", -300.5);
+        assert_eq!(nbt.get_numeric_byte("float"), Some(i8::MAX));
+        assert_eq!(nbt.get_numeric_byte("double"), Some(i8::MIN));
+    }
+
     #[test]
     fn numeric_short_saturates_floating_point_tags() {
         let mut nbt = NbtCompound::new();
