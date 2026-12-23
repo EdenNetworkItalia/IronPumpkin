@@ -14,7 +14,7 @@ fn missing_values_are_written_without_resetting_explicit_settings()
         "default_gamemode = \"Creative\"\nforce_gamemode = true\naccepts-transfers = false\n[telemetry]\nenabled = false\n",
     )?;
 
-    let config = PumpkinConfig::load(&dir);
+    let config = PumpkinConfig::load(&dir)?;
     let saved = fs::read_to_string(&path)?;
     fs::remove_dir_all(&dir)?;
 
@@ -32,8 +32,7 @@ fn missing_values_are_written_without_resetting_explicit_settings()
 }
 
 #[test]
-fn invalid_values_do_not_reset_other_fields_in_the_same_table()
--> Result<(), Box<dyn std::error::Error>> {
+fn invalid_values_stop_the_load_and_keep_the_file() -> Result<(), Box<dyn std::error::Error>> {
     let source = r#"
 default_gamemode = "Creative"
 force_gamemode = true
@@ -68,38 +67,26 @@ interval_secs = 600
     fs::create_dir(&dir)?;
     let path = dir.join("pumpkin.toml");
     fs::write(&path, source)?;
-    let config = PumpkinConfig::load(&dir);
+    let loaded = PumpkinConfig::load(&dir);
     let unchanged = fs::read_to_string(&path)?;
     fs::remove_dir_all(&dir)?;
 
-    assert_eq!(config.basic.default_gamemode, GameMode::Creative);
-    assert!(config.basic.force_gamemode);
-    assert_eq!(
-        config.basic.default_difficulty,
-        pumpkin_util::Difficulty::Normal
-    );
-    assert_eq!(config.advanced.networking.java.motd, "Family server");
-    assert_eq!(config.advanced.networking.java.view_distance.get(), 8);
-    assert_eq!(config.advanced.networking.java.max_players, 1000);
-    assert_eq!(config.advanced.networking.java.compression.info.level, 4);
-    assert_eq!(
-        config.advanced.networking.java.compression.info.threshold,
-        512
-    );
-    assert_eq!(config.advanced.logging.level, "debug");
-    let pumpkin_config::chunk::ChunkConfig::Anvil(anvil) = config.advanced.world.chunk else {
-        return Err("the valid Anvil storage format should be retained".into());
+    let Err(error) = loaded else {
+        return Err("invalid values must stop the load".into());
     };
-    assert_eq!(anvil.compression.level, 6);
-    assert!(matches!(
-        anvil.compression.algorithm,
-        pumpkin_config::chunk::Compression::ZLib
-    ));
-    assert_eq!(
-        config.telemetry.enabled,
-        pumpkin_config::telemetry::TelemetryConfig::default().enabled
-    );
-    assert_eq!(config.telemetry.interval_secs, 600);
+    for setting in [
+        "default_difficulty",
+        "networking.java.max_players",
+        "networking.java.compression.level",
+        "logging.file",
+        "world.chunk.compression.level",
+        "telemetry.enabled",
+    ] {
+        assert!(
+            error.contains(&format!("`{setting}`")),
+            "{setting}: {error}"
+        );
+    }
     assert_eq!(unchanged, source);
     Ok(())
 }

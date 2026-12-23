@@ -26,7 +26,7 @@ async fn start(dir: &Path) -> std::sync::Arc<Server> {
         basic,
         advanced,
         TelemetryConfig::default(),
-        VanillaData::load(),
+        VanillaData::load().unwrap(),
         Vec::new(),
     )
     .await

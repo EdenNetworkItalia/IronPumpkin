@@ -1,4 +1,9 @@
-use std::{env, fs, io::ErrorKind, path::Path, sync::RwLock};
+use std::{
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+    sync::RwLock,
+};
 
 use pumpkin_world::data::safe_file::{keep_unreadable, mark_readable, write_atomic};
 use serde::{Deserialize, Serialize};
@@ -27,16 +32,59 @@ pub struct VanillaData {
 }
 
 impl VanillaData {
-    #[must_use]
-    pub fn load() -> Self {
-        Self {
-            banned_ip_list: RwLock::new(banned_ip::BannedIpList::load()),
-            banned_player_list: RwLock::new(banned_player::BannedPlayerList::load()),
+    /// Loads the files of the `data` folder.
+    ///
+    /// # Errors
+    /// A ban list does not read, see [`Self::check_ban_lists`].
+    pub fn load() -> Result<Self, String> {
+        // Both ban lists read before a file is written.
+        let (banned_ips, banned_players) = Self::read_ban_lists()?;
+        Ok(Self {
+            banned_ip_list: RwLock::new(banned_ips.unwrap_or_else(new_file)),
+            banned_player_list: RwLock::new(banned_players.unwrap_or_else(new_file)),
             operator_config: RwLock::new(op::OperatorConfig::load()),
             user_cache: RwLock::new(usercache::UserCache::load()),
             whitelist_config: RwLock::new(whitelist::WhitelistConfig::load()),
-        }
+        })
     }
+
+    /// Reads the ban lists and writes nothing, so that a start can check them before it changes
+    /// any file.
+    ///
+    /// # Errors
+    /// A ban list does not read. Without it banned players could join.
+    pub fn check_ban_lists() -> Result<(), String> {
+        Self::read_ban_lists().map(drop)
+    }
+
+    fn read_ban_lists() -> Result<
+        (
+            Option<banned_ip::BannedIpList>,
+            Option<banned_player::BannedPlayerList>,
+        ),
+        String,
+    > {
+        let data_dir = data_dir();
+        Ok((
+            banned_ip::BannedIpList::read(&data_dir.join(banned_ip::BannedIpList::get_path()))?,
+            banned_player::BannedPlayerList::read(
+                &data_dir.join(banned_player::BannedPlayerList::get_path()),
+            )?,
+        ))
+    }
+}
+
+/// The empty list of a missing file, which this writes.
+fn new_file<T: Default + Serialize + SaveJSONConfiguration>() -> T {
+    let list = T::default();
+    list.save();
+    list
+}
+
+fn data_dir() -> PathBuf {
+    env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(DATA_FOLDER)
 }
 
 pub trait LoadJSONConfiguration {
@@ -45,8 +93,7 @@ pub trait LoadJSONConfiguration {
     where
         Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
     {
-        let exe_dir = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let data_dir = exe_dir.join(DATA_FOLDER);
+        let data_dir = data_dir();
         if !data_dir.exists() {
             debug!("creating new data root folder");
             let _ = fs::create_dir(&data_dir);
@@ -105,10 +152,9 @@ pub trait LoadJSONConfiguration {
 pub trait SaveJSONConfiguration: LoadJSONConfiguration {
     fn save(&self)
     where
-        Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
+        Self: Sized + Serialize,
     {
-        let exe_dir = env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let data_dir = exe_dir.join(DATA_FOLDER);
+        let data_dir = data_dir();
         if !data_dir.exists() {
             debug!("creating new data root folder");
             let _ = fs::create_dir(&data_dir);
@@ -118,7 +164,7 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
 
     fn save_to(&self, path: &Path)
     where
-        Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
+        Self: Sized + Serialize,
     {
         let content = match serde_json::to_string_pretty(self) {
             Ok(content) => content,
@@ -142,8 +188,12 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
 
 #[cfg(test)]
 mod tests {
-    use super::{whitelist::WhitelistConfig, *};
+    use super::{
+        banlist_serializer::BannedPlayerEntry, banned_ip::BannedIpList,
+        banned_player::BannedPlayerList, whitelist::WhitelistConfig, *,
+    };
     use tempfile::tempdir;
+    use uuid::Uuid;
 
     #[test]
     fn a_save_after_a_failed_load_keeps_the_unreadable_file() {
@@ -207,5 +257,127 @@ mod tests {
 
         assert!(link.is_symlink());
         assert!(!target.exists());
+    }
+
+    fn player_ban(id: u128) -> BannedPlayerEntry {
+        BannedPlayerEntry {
+            uuid: Uuid::from_u128(id),
+            name: format!("player{id}"),
+            created: time::OffsetDateTime::UNIX_EPOCH,
+            source: "Server".to_string(),
+            expires: None,
+            reason: "grief".to_string(),
+        }
+    }
+
+    /// A list that the server wrote, broken in each of its parts: the read fails with the line,
+    /// and no file changes.
+    #[test]
+    fn a_broken_ban_list_fails_closed() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-players.json");
+        let mut list = BannedPlayerList::default();
+        list.banned_players = vec![player_ban(1), player_ban(2)];
+        list.save_to(&path);
+        let written = fs::read_to_string(&path).unwrap();
+        let second_record = written.rfind("\"reason\"").unwrap();
+
+        let mut not_utf8 = written.clone().into_bytes();
+        not_utf8[second_record + 1] = 0xFF;
+        for broken in [
+            format!("x{written}").into_bytes(),
+            written.replacen("\"uuid\"", "\"uuid", 1).into_bytes(),
+            written.replacen("},", "}", 1).into_bytes(),
+            written.as_bytes()[..second_record + 3].to_vec(),
+            written.trim_end().trim_end_matches(']').as_bytes().to_vec(),
+            format!("{written}]").into_bytes(),
+            b"{}".to_vec(),
+            Vec::new(),
+            not_utf8,
+        ] {
+            fs::write(&path, &broken).unwrap();
+            let Err(error) = BannedPlayerList::read(&path) else {
+                panic!("{}", String::from_utf8_lossy(&broken));
+            };
+            assert!(error.contains("banned-players.json"), "{error}");
+            assert!(error.contains(", line "), "{error}");
+            assert_eq!(fs::read(&path).unwrap(), broken);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_ban_list_that_cannot_be_read_fails_closed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-ips.json");
+        assert!(matches!(BannedIpList::read(&path), Ok(None)));
+
+        symlink(dir.path().join("elsewhere.json"), &path).unwrap();
+        assert!(BannedIpList::read(&path).is_err());
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "[]").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&path).is_ok() {
+            return; // Root reads every file.
+        }
+        assert!(BannedIpList::read(&path).is_err());
+    }
+
+    #[test]
+    fn one_bad_entry_keeps_the_list() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-players.json");
+        let good = serde_json::to_string(&player_ban(1)).unwrap();
+        // The key reads, so the ban holds.
+        let keyed = format!(
+            r#"{{"uuid":"{}",  "name":"b","expires":"soon","reason":7}}"#,
+            Uuid::from_u128(2)
+        );
+        let expired = format!(
+            r#"{{"uuid":"{}","expires":"2000-01-01 00:00:00+00:00"}}"#,
+            Uuid::from_u128(3)
+        );
+        let keyless = r#"{"uuid":"nobody","name":"c"}"#;
+        fs::write(&path, format!("[{good},{keyed},{expired},{keyless},17]")).unwrap();
+        let banned = |list: &BannedPlayerList| -> Vec<Uuid> {
+            list.banned_players.iter().map(|ban| ban.uuid).collect()
+        };
+
+        let mut list = BannedPlayerList::read(&path).unwrap().unwrap();
+        assert_eq!(banned(&list), [Uuid::from_u128(1), Uuid::from_u128(2)]);
+        assert_eq!(list.banned_players[1].expires, None);
+
+        list.banned_players.push(player_ban(4));
+        list.save_to(&path);
+        let saved = fs::read_to_string(&path).unwrap();
+        for raw in [keyed.as_str(), &expired, keyless, "17"] {
+            assert!(saved.contains(raw), "{raw} is not in {saved}");
+        }
+        let mut list = BannedPlayerList::read(&path).unwrap().unwrap();
+        assert_eq!(banned(&list), [1, 2, 4].map(Uuid::from_u128));
+
+        // A pardon takes the bad entry with its ban.
+        list.banned_players
+            .retain(|ban| ban.uuid != Uuid::from_u128(2));
+        list.save_to(&path);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains(&keyed), "{saved}");
+        assert!(saved.contains(keyless), "{saved}");
+    }
+
+    #[test]
+    fn a_bad_ip_ban_with_an_address_stays_active() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-ips.json");
+        fs::write(&path, r#"[{"ip":"192.0.2.1"},{"ip":"not an address"}]"#).unwrap();
+
+        let list = BannedIpList::read(&path).unwrap().unwrap();
+
+        assert_eq!(list.banned_ips.len(), 1);
+        assert_eq!(list.banned_ips[0].ip.to_string(), "192.0.2.1");
     }
 }

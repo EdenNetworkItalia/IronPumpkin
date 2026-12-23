@@ -1,19 +1,39 @@
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::{Serialize, Serializer};
 use time::OffsetDateTime;
 
 use crate::net::GameProfile;
 
-use super::{LoadJSONConfiguration, SaveJSONConfiguration, banlist_serializer::BannedPlayerEntry};
+use super::{
+    LoadJSONConfiguration, SaveJSONConfiguration,
+    banlist_serializer::{BadEntry, BannedPlayerEntry, read_ban_list, serialize_ban_list},
+};
 
-#[derive(Deserialize, Serialize, Default)]
-#[serde(transparent)]
+/// Not `Deserialize`: the default list of [`LoadJSONConfiguration::load`] would let banned
+/// players join.
+#[derive(Default)]
 pub struct BannedPlayerList {
     pub banned_players: Vec<BannedPlayerEntry>,
+    /// The entries of the file that do not read.
+    bad: Vec<BadEntry<BannedPlayerEntry>>,
+}
+
+impl Serialize for BannedPlayerList {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_ban_list(&self.banned_players, &self.bad, serializer)
+    }
 }
 
 impl BannedPlayerList {
+    /// See [`read_ban_list`].
+    pub(super) fn read(path: &Path) -> Result<Option<Self>, String> {
+        Ok(read_ban_list(path)?.map(|(banned_players, bad)| Self {
+            banned_players,
+            bad,
+        }))
+    }
+
     #[must_use]
     pub fn get_entry(&mut self, profile: &GameProfile) -> Option<&BannedPlayerEntry> {
         self.remove_invalid_entries();

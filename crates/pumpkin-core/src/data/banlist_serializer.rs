@@ -1,12 +1,14 @@
-use std::net::IpAddr;
+use std::{fmt::Display, fs, io::ErrorKind, net::IpAddr, path::Path};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned, ser::SerializeSeq};
+use serde_json::{Value, value::RawValue};
 use time::OffsetDateTime;
+use tracing::error;
 use uuid::Uuid;
 
 use crate::net::GameProfile;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannedPlayerEntry {
     pub uuid: Uuid,
     pub name: String,
@@ -37,7 +39,7 @@ impl BannedPlayerEntry {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannedIpEntry {
     pub ip: IpAddr,
     #[serde(with = "format::date")]
@@ -66,11 +68,164 @@ impl BannedIpEntry {
     }
 }
 
+/// An entry of a ban list file.
+pub(super) trait BanEntry: Serialize + DeserializeOwned + Clone + PartialEq {
+    /// The ban that an entry imposes when its key reads and another part of it does not, as vanilla
+    /// `BanListEntry(user, JsonObject)` reads it: an expiry that does not read is forever. `None`:
+    /// the key does not read, or the ban has expired.
+    fn from_key(entry: &Value) -> Option<Self>;
+}
+
+impl BanEntry for BannedPlayerEntry {
+    fn from_key(entry: &Value) -> Option<Self> {
+        let field = |name| entry.get(name).and_then(Value::as_str);
+        let expires = field("expires").and_then(format::parse);
+        if has_expired(expires) {
+            return None;
+        }
+        Some(Self {
+            uuid: field("uuid")?.parse().ok()?,
+            name: field("name").unwrap_or_default().to_string(),
+            created: created_or_epoch(field("created")),
+            source: field("source").unwrap_or(UNKNOWN_SOURCE).to_string(),
+            expires,
+            reason: field("reason").unwrap_or(DEFAULT_REASON).to_string(),
+        })
+    }
+}
+
+impl BanEntry for BannedIpEntry {
+    fn from_key(entry: &Value) -> Option<Self> {
+        let field = |name| entry.get(name).and_then(Value::as_str);
+        let expires = field("expires").and_then(format::parse);
+        if has_expired(expires) {
+            return None;
+        }
+        Some(Self {
+            ip: field("ip")?.parse().ok()?,
+            created: created_or_epoch(field("created")),
+            source: field("source").unwrap_or(UNKNOWN_SOURCE).to_string(),
+            expires,
+            reason: field("reason").unwrap_or(DEFAULT_REASON).to_string(),
+        })
+    }
+}
+
+const UNKNOWN_SOURCE: &str = "(Unknown)";
+const DEFAULT_REASON: &str = "Banned by an operator.";
+
+/// A fixed date, so that two reads of one entry give equal bans.
+fn created_or_epoch(date: Option<&str>) -> OffsetDateTime {
+    date.and_then(format::parse)
+        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+}
+
+fn has_expired(expires: Option<OffsetDateTime>) -> bool {
+    expires.is_some_and(|expires| expires < OffsetDateTime::now_utc())
+}
+
+/// An entry of a ban list file that does not read. A save writes it back as it is.
+pub(super) struct BadEntry<E> {
+    raw: Box<RawValue>,
+    /// The ban that the list holds for it.
+    ban: Option<E>,
+}
+
+/// The entries of a ban list file that read, and those that do not.
+pub(super) type BanFile<E> = (Vec<E>, Vec<BadEntry<E>>);
+
+fn line_at(content: &[u8], offset: usize) -> usize {
+    content[..offset].split(|byte| *byte == b'\n').count()
+}
+
+/// Reads a ban list and writes nothing. `Ok(None)`: there is no file.
+///
+/// An element of the array that is no ban entry is a bad entry: the other bans stay.
+///
+/// # Errors
+/// The file cannot be read or is no JSON array. The server must not start then, because banned
+/// players could join.
+pub(super) fn read_ban_list<E: BanEntry>(path: &Path) -> Result<Option<BanFile<E>>, String> {
+    let name = path.display();
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound && !path.is_symlink() => return Ok(None),
+        Err(err) => return Err(format!("Couldn't read the ban list {name}: {err}")),
+    };
+    let broken =
+        |line: usize, cause: &dyn Display| format!("Invalid ban list {name}, line {line}: {cause}");
+    let content = std::str::from_utf8(&bytes)
+        .map_err(|err| broken(line_at(&bytes, err.valid_up_to()), &err))?;
+    let elements: Vec<&RawValue> =
+        serde_json::from_str(content).map_err(|err| broken(err.line(), &err))?;
+
+    let mut entries = Vec::with_capacity(elements.len());
+    let mut bad = Vec::new();
+    for element in elements {
+        let text = element.get();
+        let err = match serde_json::from_str::<E>(text) {
+            Ok(entry) => {
+                entries.push(entry);
+                continue;
+            }
+            Err(err) => err,
+        };
+        // The element borrows from `content`.
+        let line = line_at(
+            content.as_bytes(),
+            text.as_ptr().addr() - content.as_ptr().addr(),
+        );
+        let ban = serde_json::from_str(text)
+            .ok()
+            .and_then(|value| E::from_key(&value));
+        let effect = if ban.is_some() {
+            "Its ban stays active"
+        } else {
+            "It bans nobody"
+        };
+        error!("Bad entry in {name}, line {line}: {err}. {effect} and it stays in the file");
+        entries.extend(ban.clone());
+        bad.push(BadEntry {
+            raw: element.to_owned(),
+            ban,
+        });
+    }
+    Ok(Some((entries, bad)))
+}
+
+/// Writes a ban list. A bad entry keeps its text. When a command removed or changed its ban, the
+/// text goes with it.
+pub(super) fn serialize_ban_list<E: BanEntry, S: Serializer>(
+    entries: &[E],
+    bad: &[BadEntry<E>],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let mut unused: Vec<&BadEntry<E>> = bad.iter().collect();
+    let mut list = serializer.serialize_seq(None)?;
+    for entry in entries {
+        match unused
+            .iter()
+            .position(|bad| bad.ban.as_ref() == Some(entry))
+        {
+            Some(index) => list.serialize_element(&unused.remove(index).raw)?,
+            None => list.serialize_element(entry)?,
+        }
+    }
+    for bad in unused.iter().filter(|bad| bad.ban.is_none()) {
+        list.serialize_element(&bad.raw)?;
+    }
+    list.end()
+}
+
 mod format {
 
     const DATE_FORMAT: &[time::format_description::FormatItem<'static>] = time::macros::format_description!(
         "[year]-[month]-[day] [hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]"
     );
+
+    pub fn parse(date: &str) -> Option<time::OffsetDateTime> {
+        time::OffsetDateTime::parse(date, DATE_FORMAT).ok()
+    }
 
     pub mod date {
         use serde::{self, Deserialize, Deserializer, Serializer};
