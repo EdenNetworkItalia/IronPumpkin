@@ -5,8 +5,10 @@
 //! of the unreadable file under `<name>_corrupted_<timestamp>` and tries `<name>_old`, as vanilla
 //! `PlayerDataStorage.load` and `backup` do. A caller that falls back to default data after a failed
 //! read therefore never destroys the only copy of the data that failed to read.
+//! [`write_atomic`] saves the files that an administrator edits, without an `_old` copy.
 
 use std::{
+    fmt::Display,
     fs::{self, File},
     io::{self, Cursor, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -79,7 +81,7 @@ fn corrupted_path(path: &Path) -> PathBuf {
 }
 
 /// The current time in UTC as `YYYY-MM-DD_HH-MM-SS`, the format of vanilla `FileNameDateFormatter`.
-fn file_name_timestamp() -> String {
+pub(crate) fn file_name_timestamp() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -111,25 +113,66 @@ fn format_file_name_timestamp(seconds: u64) -> String {
     )
 }
 
-/// Copies a file to `<name>_corrupted_<timestamp>.<extension>` (vanilla `PlayerDataStorage.backup`).
+/// Keeps an unreadable file as `<name>_corrupted_<timestamp>.<extension>` (vanilla
+/// `PlayerDataStorage.backup`).
 ///
-/// Returns the path of the copy. A failed copy is logged and gives `None`.
+/// The file is copied. It is moved when it cannot be copied, because the next saves would destroy
+/// it. A file whose bytes an earlier copy already holds gets no second copy.
+///
+/// Returns the path of the kept file. A failure is logged and gives `None`.
 pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
     if !path.is_file() {
         return None;
     }
+    if let Some(earlier) = earlier_backup(path) {
+        return Some(earlier);
+    }
     let backup = corrupted_path(path);
-    match fs::copy(path, &backup) {
-        Ok(_) => Some(backup),
-        Err(copy_error) => {
+    let Err(copy_error) = fs::copy(path, &backup) else {
+        return Some(backup);
+    };
+    match rename(path, &backup) {
+        Ok(()) => Some(backup),
+        Err(rename_error) => {
             warn!(
-                "Failed to copy the unreadable {} to {}: {copy_error}",
+                "Failed to keep the unreadable {} as {}: {copy_error}, {rename_error}",
                 path.display(),
                 backup.display()
             );
             None
         }
     }
+}
+
+/// The `_corrupted_` copy that already holds the bytes of a file.
+fn earlier_backup(path: &Path) -> Option<PathBuf> {
+    let prefix = format!("{}_corrupted_", path.file_stem()?.to_string_lossy());
+    let length = path.metadata().ok()?.len();
+    let bytes = fs::read(path).ok()?;
+    fs::read_dir(path.parent()?)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|entry| {
+            entry
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() == length)
+        })
+        .map(|entry| entry.path())
+        .find(|earlier| fs::read(earlier).is_ok_and(|earlier| earlier == bytes))
+}
+
+/// Logs a file that failed to read and keeps it with [`backup_corrupted`].
+pub fn keep_unreadable(path: &Path, cause: &impl Display) {
+    let kept = backup_corrupted(path);
+    error!(
+        "Failed to read {}: {cause}. {}",
+        path.display(),
+        kept.map_or_else(
+            || "No copy of it was kept.".to_string(),
+            |kept| format!("It is kept as {}.", kept.display())
+        )
+    );
 }
 
 /// Reads an NBT file, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
@@ -168,15 +211,7 @@ pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
         Ok(Some(compound)) => return Ok(Some(compound)),
         Ok(None) => {}
         Err(read_error) => {
-            let kept = backup_corrupted(path);
-            error!(
-                "Failed to read {}: {read_error}. {}",
-                path.display(),
-                kept.map_or_else(
-                    || "No copy of it was kept.".to_string(),
-                    |kept| format!("A copy is kept as {}.", kept.display())
-                )
-            );
+            keep_unreadable(path, &read_error);
             failure = Some(read_error);
         }
     }
@@ -191,15 +226,7 @@ pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
         }
         Ok(None) => failure.map_or(Ok(None), Err),
         Err(read_error) => {
-            let kept = backup_corrupted(&old);
-            error!(
-                "Failed to read {}: {read_error}. {}",
-                old.display(),
-                kept.map_or_else(
-                    || "No copy of it was kept.".to_string(),
-                    |kept| format!("A copy is kept as {}.", kept.display())
-                )
-            );
+            keep_unreadable(&old, &read_error);
             Err(failure.unwrap_or(read_error))
         }
     }
@@ -216,6 +243,44 @@ pub fn try_exists_with_old(path: &Path) -> io::Result<bool> {
 /// the temporary file becomes the file. A crash between the two renames leaves `_old` only, which
 /// [`read_gzip_or_old`] reads. A failed second rename puts `_old` back.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_temporary(path, bytes, |temporary| replace_file(path, temporary))
+}
+
+/// Writes a file in one step and keeps no `_old` copy, for the files that an administrator edits or
+/// deletes: a deleted list must not come back from its `_old` copy.
+///
+/// A file that cannot be replaced, such as one that a container mounts by itself, is written in
+/// place.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // A rename onto a symbolic link would replace the link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let written = write_temporary(&target, bytes, |temporary| {
+        if let Ok(current) = fs::metadata(&target) {
+            fs::set_permissions(temporary, current.permissions())?;
+        }
+        rename(temporary, &target)
+    });
+    match written {
+        Err(denied)
+            if matches!(
+                denied.kind(),
+                ErrorKind::ResourceBusy
+                    | ErrorKind::PermissionDenied
+                    | ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            fs::write(&target, bytes)
+        }
+        written => written,
+    }
+}
+
+/// Writes a temporary file next to `path` and passes it to `put_in_place`.
+fn write_temporary(
+    path: &Path,
+    bytes: &[u8],
+    put_in_place: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temporary = path.with_file_name(format!(
         "{name}.{}.{}.tmp",
@@ -227,7 +292,7 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        replace_file(path, &temporary)
+        put_in_place(&temporary)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -398,6 +463,57 @@ mod tests {
         let kept = corrupted_copies(dir.path(), "a_corrupted_");
         assert_eq!(kept.len(), 1);
         assert_eq!(fs::read(&kept[0]).expect("kept copy"), b"not nbt");
+    }
+
+    /// An advancements file that fails to read is not replaced, so every join reads it again.
+    #[test]
+    fn a_second_failed_read_of_the_same_bytes_makes_no_second_copy() {
+        let dir = scratch();
+        let path = dir.path().join("a.json");
+        fs::write(&path, b"broken").expect("write");
+        let earlier = dir.path().join("a_corrupted_2026-01-01_00-00-00.json");
+        fs::copy(&path, &earlier).expect("an earlier copy");
+
+        assert_eq!(backup_corrupted(&path), Some(earlier));
+        assert_eq!(corrupted_copies(dir.path(), "a_corrupted_").len(), 1);
+
+        fs::write(&path, b"broke!").expect("write");
+        assert!(backup_corrupted(&path).is_some());
+        assert_eq!(corrupted_copies(dir.path(), "a_corrupted_").len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_copied_is_moved() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch();
+        let path = dir.path().join("a.json");
+        fs::write(&path, b"[1]").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("permissions");
+        if fs::read(&path).is_ok() {
+            return; // Root reads every file.
+        }
+
+        let kept = backup_corrupted(&path).expect("kept file");
+        write_atomic(&path, b"[]").expect("save of the default data");
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).expect("permissions");
+        assert_eq!(fs::read(&kept).expect("kept file"), b"[1]");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_atomic_write_keeps_a_symbolic_link_and_no_old_copy() {
+        let dir = scratch();
+        let (target, link) = (dir.path().join("target.json"), dir.path().join("ops.json"));
+        fs::write(&target, b"[1]").expect("write");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+
+        write_atomic(&link, b"[2]").expect("save");
+
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).expect("target"), b"[2]");
+        assert_eq!(fs::read_dir(dir.path()).expect("directory").count(), 2);
     }
 
     #[test]
