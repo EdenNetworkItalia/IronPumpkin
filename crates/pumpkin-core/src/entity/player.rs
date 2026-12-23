@@ -824,6 +824,9 @@ pub struct Player {
     /// The `RootVehicle` data of a ride that is not in the world: it waits for the join, or it left
     /// the world with the player.
     root_vehicle: Mutex<Option<NbtCompound>>,
+    /// Set under the lock of `root_vehicle` when the player starts to leave: from then on no join
+    /// takes the ride out of `root_vehicle`.
+    leaving: AtomicBool,
     /// The vehicle to mount when its chunk loads, from data with an `Attach` and no `Entity`.
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
@@ -1192,6 +1195,7 @@ impl Player {
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
             root_vehicle: Mutex::new(None),
+            leaving: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
@@ -1693,7 +1697,7 @@ impl Player {
             .map_err(|e| format!("Failed to save player data: {e}"));
         server
             .player_data_storage
-            .save_dropped_rides(server, &self.gameprofile.id)
+            .save_entities_after_ride_change(server, &self.gameprofile.id)
             .await;
         let advancements = server
             .advancement_manager
@@ -1719,6 +1723,12 @@ impl Player {
             self.on_handled_screen_closed();
         }
 
+        let root_vehicle = self
+            .root_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.leaving.store(true, Ordering::Release);
+        drop(root_vehicle);
         self.leave_vehicle_on_disconnect().await;
 
         self.stats
@@ -1738,6 +1748,21 @@ impl Player {
             .is_ok()
         {
             entity.removed.store(true, Ordering::Release);
+        }
+        // Vanilla `Entity.setRemoved`: the entity leaves its vehicle, and its passengers leave it.
+        // Something can have seated the player since it left its ride.
+        if let Some(vehicle) = entity.get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_on_disconnect(self.entity_id());
+        }
+        let passengers = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            entity.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
         }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -1858,20 +1883,20 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
-        // A player that left during the join keeps the data for its save.
-        if entity.is_removed() {
+        // A player that leaves during the join keeps the data for its save.
+        if self.leaving.load(Ordering::Acquire) {
             return;
         }
         let Some(root_vehicle) = stored().clone() else {
             return;
         };
         let world = self.world();
-        if let Some(root) = root_vehicle
+        let ride = root_vehicle
             .get_compound("Entity")
-            .and_then(|ride| world.load_ride(ride))
-        {
+            .and_then(|ride| world.load_ride(ride));
+        if let Some(root) = &ride {
             let attach = read_attach(&root_vehicle);
-            if let Some(vehicle) = self_and_passengers(&root)
+            if let Some(vehicle) = self_and_passengers(root)
                 .into_iter()
                 .find(|vehicle| Some(vehicle.get_entity().entity_uuid) == attach)
             {
@@ -1887,11 +1912,23 @@ impl Player {
                     "Could not seat {} on the saved vehicle",
                     self.gameprofile.name
                 );
-                world.remove_entity(root.as_ref());
+                for entity in self_and_passengers(root).iter().rev() {
+                    world.remove_entity(entity.as_ref());
+                }
             }
         }
-        // Only now: a save during the load must hold the ride in the player data.
-        *stored() = None;
+        {
+            // Only now: a save during the load must hold the ride in the player data.
+            let mut stored = stored();
+            if !self.leaving.load(Ordering::Acquire) {
+                *stored = None;
+                return;
+            }
+        }
+        // The player left meanwhile, and its data holds the ride.
+        if let Some(root) = &ride {
+            world.remove_ride(root, self);
+        }
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {

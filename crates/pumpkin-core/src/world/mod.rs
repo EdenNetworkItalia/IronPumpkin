@@ -1455,7 +1455,11 @@ impl World {
                 continue;
             }
             // An unload already took `entities` out of the world: the chunk is their only copy.
-            if !unloading && self.is_saved_with_player(entity) {
+            // A ride that left with its player during these checks is in the player file.
+            if !unloading
+                && (self.is_saved_with_player(entity)
+                    || ironpumpkin::left_the_world(entity.as_ref()))
+            {
                 continue;
             }
             let mut nbt = NbtCompound::new();

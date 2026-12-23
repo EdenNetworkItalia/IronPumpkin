@@ -1,13 +1,23 @@
 //! Rides in the player files and in the entity chunks, and the autosave of live entities.
 
-use super::{board_boat, live_copies, records_of};
-use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+use super::{board_boat, force_test_chunk, live_copies, records_of, saved_ride};
+use crate::entity::{EntityBase, NBTStorage, ai::test_support, r#type::from_type};
+use crate::plugin::{
+    BoxFuture, EventRwHandler,
+    api::events::{
+        EventPriority, entity::entity_spawn::EntitySpawnEvent,
+        player::player_leave::PlayerLeaveEvent,
+    },
+};
 use crate::server::Server;
 use crate::world::World;
 use pumpkin_data::{dimension::Dimension, entity::EntityType};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
-use std::sync::Arc;
+use pumpkin_world::data::player_data::PlayerDataStorage;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -16,6 +26,404 @@ const POS: Vector3<f64> = Vector3::new(8.5, 64.0, 8.5);
 
 fn entity(world: &Arc<World>, kind: &'static EntityType) -> Arc<dyn EntityBase> {
     from_type(kind, POS, world, Uuid::new_v4())
+}
+
+fn holds(nbt: &NbtCompound, uuid: Uuid) -> bool {
+    nbt.get_uuid("UUID") == Some(uuid)
+        || nbt.get_list("Passengers").is_some_and(|riders| {
+            riders
+                .iter()
+                .filter_map(|rider| rider.extract_compound())
+                .any(|rider| holds(rider, uuid))
+        })
+}
+
+/// Player data with the ride `root` and the direct vehicle `attach`.
+fn data_with_ride(
+    player: &Arc<crate::entity::player::Player>,
+    root: &Arc<dyn EntityBase>,
+    attach: Uuid,
+) -> NbtCompound {
+    let mut data = NbtCompound::new();
+    NBTStorage::write_nbt(player.as_ref(), &mut data);
+    let mut ride = NbtCompound::new();
+    EntityBase::write_nbt(root.as_ref(), &mut ride);
+    let mut root_vehicle = NbtCompound::new();
+    root_vehicle.put_uuid("Attach", attach);
+    root_vehicle.put_compound("Entity", ride);
+    data.put_compound("RootVehicle", root_vehicle);
+    data
+}
+
+/// `PlayerList.remove` dismounts the player, then removes `vehicle.getPassengersAndSelf()`: an
+/// entity that rides the player is no longer in that ride and stays in the level.
+#[tokio::test]
+async fn an_entity_on_the_leaving_rider_is_not_lost() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    board_boat(&world, &player);
+    let cow = entity(&world, &EntityType::COW);
+    let uuid = cow.get_entity().entity_uuid;
+    assert!(world.spawn_entity(cow.clone()));
+    assert!(
+        player
+            .get_entity()
+            .add_passenger_forced(player.clone(), cow.clone())
+    );
+    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+
+    player.remove(true).await;
+    player.save_on_disconnect(&server).await;
+    let live = live_copies(&world, uuid);
+    let file = server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no player file")?;
+    let in_file = saved_ride(&file).is_some_and(|ride| holds(ride, uuid));
+    world.save().await?;
+    let records = records_of(&chunk, uuid);
+    server.shutdown().await;
+    assert!(
+        live == 1 || in_file || records == 1,
+        "the cow is lost: live {live}, in the player file {in_file}, chunk records {records}"
+    );
+    Ok(())
+}
+
+struct HeldLeave {
+    entered: Mutex<Option<oneshot::Sender<()>>>,
+    release: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl EventRwHandler<PlayerLeaveEvent> for HeldLeave {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut PlayerLeaveEvent,
+    ) -> BoxFuture<'a, ()> {
+        let entered = self.entered.lock().unwrap().take();
+        let release = self.release.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(entered) = entered {
+                let _ = entered.send(());
+            }
+            if let Some(release) = release {
+                let _ = release.await;
+            }
+        })
+    }
+}
+
+/// A Bedrock join runs on another task than the leave. A join that loads the ride while the leave
+/// waits for a `PlayerLeaveEvent` handler must not seat the player that leaves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let id = player.gameprofile.id;
+    let boat = entity(&world, &EntityType::OAK_BOAT);
+    let uuid = boat.get_entity().entity_uuid;
+    let data = data_with_ride(&player, &boat, uuid);
+    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    server
+        .plugin_manager
+        .register_blocking::<PlayerLeaveEvent, _>(
+            Arc::new(HeldLeave {
+                entered: Mutex::new(Some(entered_tx)),
+                release: Mutex::new(Some(release_rx)),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+    let leave = {
+        let player = player.clone();
+        tokio::spawn(async move { player.remove(true).await })
+    };
+    entered_rx.await?;
+    world.announce_player_join(&player, &server).await;
+    let _ = release_tx.send(());
+    leave.await?;
+    player.save_on_disconnect(&server).await;
+
+    let live = live_copies(&world, uuid);
+    let ghost = player.get_entity().is_removed() && player.get_entity().has_vehicle();
+
+    // The next session of the player saves newer data.
+    let storage = PlayerDataStorage::new(server.player_data_storage.data_path(), true);
+    let mut newer = NbtCompound::new();
+    newer.put_int("NextSession", 1);
+    storage.save_player_data(&id, newer)?;
+    world.save().await?;
+    let (_, after) = storage.load_player_data(&id)?;
+    let kept = after.get_int("NextSession") == Some(1);
+    server.shutdown().await;
+    let (_, last) = storage.load_player_data(&id)?;
+    let kept_after_shutdown = last.get_int("NextSession") == Some(1);
+    assert!(
+        !ghost && kept && kept_after_shutdown,
+        "player that left still rides: {ghost}, live boats {live}, file of the next session kept \
+         by a world save: {kept}, by the shutdown: {kept_after_shutdown}"
+    );
+    Ok(())
+}
+
+/// A save of the world that meets the leave of the rider must not write the ride to the chunk
+/// too. The `vehicle` lock of the boat holds the save between its `is_removed` check and its
+/// `is_saved_with_player` check, while the real `remove_ride` claims the boat and dismounts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_that_races_the_leave_writes_one_copy() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = board_boat(&world, &player);
+    let uuid = boat.get_entity().entity_uuid;
+    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+
+    // `leave_vehicle_on_disconnect`: the file first, then the stored data, then `remove_ride`.
+    assert!(server.player_data_storage.save_ride(&player, uuid));
+    let data = data_with_ride(&player, &boat, uuid);
+    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
+    let handle = tokio::runtime::Handle::current();
+    let pause = std::time::Duration::from_millis(500);
+    let (save, leave) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let held = boat.get_entity().vehicle.lock().unwrap();
+                let save = {
+                    let world = world.clone();
+                    handle.spawn(async move { world.save().await })
+                };
+                std::thread::sleep(pause);
+                let leave = {
+                    let (world, boat, player) = (world.clone(), boat.clone(), player.clone());
+                    handle.spawn_blocking(move || world.remove_ride(&boat, &player))
+                };
+                std::thread::sleep(pause);
+                drop(held);
+                (save, leave)
+            })
+            .join()
+            .unwrap()
+    });
+    save.await??;
+    assert!(leave.await?);
+    let records = records_of(&chunk, uuid);
+    let file = server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no player file")?;
+    let in_file = saved_ride(&file).is_some();
+    server.shutdown().await;
+    assert!(in_file);
+    assert_eq!(
+        records, 0,
+        "the chunk and the player file both hold the boat"
+    );
+    Ok(())
+}
+
+/// `ServerPlayer.loadAndSpawnParentVehicle` discards the vehicle and its indirect passengers when
+/// the player could not be seated.
+#[tokio::test]
+async fn an_unseated_ride_is_discarded_with_its_passengers() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = entity(&world, &EntityType::OAK_BOAT);
+    let cow = entity(&world, &EntityType::COW);
+    boat.get_entity()
+        .add_passenger_silently(boat.clone(), cow.clone());
+    let data = data_with_ride(&player, &boat, Uuid::new_v4());
+    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
+    world.announce_player_join(&player, &server).await;
+    let boats = live_copies(&world, boat.get_entity().entity_uuid);
+    let cows = live_copies(&world, cow.get_entity().entity_uuid);
+    server.shutdown().await;
+    assert_eq!((boats, cows), (0, 0), "(boats, cows) left in the world");
+    Ok(())
+}
+
+/// A ride that the player file cannot hold stays in the world and in its chunk.
+#[tokio::test]
+async fn a_failed_player_write_keeps_the_ride_in_the_chunk() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = board_boat(&world, &player);
+    let uuid = boat.get_entity().entity_uuid;
+    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+    let path = server.player_data_storage.data_path().to_path_buf();
+    std::fs::remove_dir_all(&path)?;
+    std::fs::write(&path, b"")?;
+
+    world.save().await?;
+    let while_riding = records_of(&chunk, uuid);
+    player.remove(true).await;
+    player.save_on_disconnect(&server).await;
+    let live = live_copies(&world, uuid);
+    world.save().await?;
+    let after = records_of(&chunk, uuid);
+    server.shutdown().await;
+    assert_eq!((while_riding, live, after), (1, 1, 1));
+    Ok(())
+}
+
+/// The ride moves from the file of the first player to the file of the second one, and at each
+/// step one place holds it.
+#[tokio::test]
+async fn a_shared_boat_moves_between_the_player_files() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (first, _peer) = test_support::java_sound_recipient(&server, &world, "First")?;
+    let (second, _peer2) = test_support::java_sound_recipient(&server, &world, "Second")?;
+    let boat = board_boat(&world, &first);
+    let uuid = boat.get_entity().entity_uuid;
+    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+    let rides = |player: &Arc<crate::entity::player::Player>| {
+        server
+            .player_data_storage
+            .load_data(&player.gameprofile.id)
+            .ok()
+            .flatten()
+            .is_some_and(|data| saved_ride(&data).is_some())
+    };
+    world.save().await?;
+    let alone = (rides(&first), rides(&second), records_of(&chunk, uuid));
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), second.clone())
+    );
+    first.remove(true).await;
+    first.save_on_disconnect(&server).await;
+    let left = (rides(&first), rides(&second), live_copies(&world, uuid));
+    second.remove(true).await;
+    second.save_on_disconnect(&server).await;
+    world.save().await?;
+    let gone = (
+        rides(&second),
+        live_copies(&world, uuid),
+        records_of(&chunk, uuid),
+    );
+    server.shutdown().await;
+    assert_eq!(alone, (true, false, 0));
+    assert_eq!(left, (false, true, 1));
+    assert_eq!(gone, (true, 0, 0));
+    Ok(())
+}
+
+/// After a crash the chunk and the player file can both hold the ride: one copy goes live.
+#[tokio::test]
+async fn a_ride_in_the_file_and_in_the_chunk_goes_live_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = entity(&world, &EntityType::OAK_BOAT);
+    let uuid = boat.get_entity().entity_uuid;
+    let data = data_with_ride(&player, &boat, uuid);
+    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+    let mut record = NbtCompound::new();
+    EntityBase::write_nbt(boat.as_ref(), &mut record);
+    chunk.data.lock().unwrap().push(record);
+
+    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
+    world.announce_player_join(&player, &server).await;
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let live = live_copies(&world, uuid);
+    let seated = player.get_entity().has_vehicle();
+    world.save().await?;
+    let records = records_of(&chunk, uuid);
+    server.shutdown().await;
+    assert_eq!((live, seated, records), (1, true, 0));
+    Ok(())
+}
+
+/// A join that is still loading the ride when the player leaves: `leave` runs while the spawn
+/// event of the boat fires, so the ride goes live after the leave ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_during_the_load_of_the_ride_keeps_it_in_the_file_only() -> TestResult {
+    struct LeaveOnSpawn(Mutex<Option<Arc<crate::entity::player::Player>>>);
+    impl EventRwHandler<EntitySpawnEvent> for LeaveOnSpawn {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            _event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            let player = self.0.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(player) = player {
+                    player.remove(true).await;
+                    player.save_on_disconnect(server).await;
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    world.update_active_chunks();
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = entity(&world, &EntityType::OAK_BOAT);
+    let uuid = boat.get_entity().entity_uuid;
+    let data = data_with_ride(&player, &boat, uuid);
+    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(
+            Arc::new(LeaveOnSpawn(Mutex::new(Some(player.clone())))),
+            EventPriority::Normal,
+            None,
+        );
+    world.announce_player_join(&player, &server).await;
+
+    let live = live_copies(&world, uuid);
+    let seated = player.get_entity().has_vehicle();
+    let file = server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no player file")?;
+    server.shutdown().await;
+    assert!(player.get_entity().is_removed());
+    assert!(saved_ride(&file).is_some(), "the file lost the ride");
+    assert_eq!((live, seated), (0, false));
+    Ok(())
 }
 
 /// Copies the files of a running server and starts a server on them, as after a crash.
@@ -161,6 +569,49 @@ async fn save_all_writes_live_entities_to_the_region_files() -> TestResult {
     crashed_server.shutdown().await;
     server.shutdown().await;
     assert_eq!(records, 1);
+    Ok(())
+}
+
+/// Vanilla `MinecraftServer.saveEverything` saves the chunks right after the players. A ride that a
+/// periodic player save takes into the player file leaves the region file of its chunk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let pos = Vector2::new(0, 0);
+    load_test_chunks(&world, &[pos]);
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = entity(&world, &EntityType::OAK_BOAT);
+    let uuid = boat.get_entity().entity_uuid;
+    assert!(world.spawn_entity(boat.clone()));
+    server.save_all().await?;
+    let (_image, before_server, before) = after_a_crash(&folder).await?;
+    let before_ride = records_on_disk(&before, pos, uuid).await;
+    before_server.shutdown().await;
+
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), player.clone())
+    );
+    if let Some(save) = server.player_data_storage.save_players(&server) {
+        save.await?;
+    }
+    let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
+    let records = records_on_disk(&crashed, pos, uuid).await;
+    let file = crashed_server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no player file")?;
+    crashed_server.shutdown().await;
+    server.shutdown().await;
+    assert_eq!(before_ride, 1);
+    assert!(saved_ride(&file).is_some());
+    assert_eq!(
+        records, 0,
+        "the region file and the player file hold the boat"
+    );
     Ok(())
 }
 

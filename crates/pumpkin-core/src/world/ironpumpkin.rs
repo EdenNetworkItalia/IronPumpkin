@@ -1,9 +1,8 @@
 use super::{
     Arc, Block, BlockBreakEvent, BlockFlags, BlockPos, BlockState, BlockStateId, CLevelEvent,
     CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Ordering, Player,
-    RemovalReason, StructureKeys, StructureStart, Uuid, VarInt, Vector2, Vector3, World,
-    WorldEvent, cause_id, has_exactly_one_player_passenger, load_entity_from_nbt, saved_chunk_pos,
-    self_and_passengers,
+    RemovalReason, StructureKeys, StructureStart, VarInt, Vector2, Vector3, World, WorldEvent,
+    cause_id, has_exactly_one_player_passenger, load_entity_from_nbt, self_and_passengers,
 };
 
 use std::cell::{Cell, RefCell};
@@ -16,6 +15,36 @@ use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::living::ItemDrop;
 
 use super::sound::is_closer_than;
+
+/// Collects `entity` and its passengers, without the players and what rides them.
+fn collect_ride(entity: &Arc<dyn EntityBase>, ride: &mut Vec<Arc<dyn EntityBase>>) {
+    if entity.get_player().is_some() {
+        return;
+    }
+    ride.push(entity.clone());
+    let passengers = entity
+        .get_entity()
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for passenger in &passengers {
+        collect_ride(passenger, ride);
+    }
+}
+
+/// Whether the entity is removed, or its ride leaves the world with its player.
+pub(super) fn left_the_world(entity: &dyn EntityBase) -> bool {
+    let mut vehicle = entity.get_entity().get_vehicle();
+    while let Some(current) = vehicle {
+        if current.get_entity().removal_reason.load() == Some(RemovalReason::UnloadedWithPlayer) {
+            return true;
+        }
+        vehicle = current.get_entity().get_vehicle();
+    }
+    // After the vehicles: a passenger is claimed before its vehicle lets it go.
+    entity.get_entity().is_removed()
+}
 
 impl World {
     /// Runs what `set_block_state` held back for the blocks of a capture, after no handler
@@ -164,32 +193,6 @@ impl World {
             })
     }
 
-    /// Writes the chunks of the live entities with these UUIDs to the disk.
-    pub(crate) async fn save_chunks_of(&self, uuids: &[Uuid]) -> Result<(), String> {
-        let _save_guard = self.dimension_data_save_lock.lock().await;
-        // The final save of the world has every entity.
-        if self.closing.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let mut chunks: Vec<_> = self
-            .entities
-            .load()
-            .iter()
-            .filter(|entity| uuids.contains(&entity.get_entity().entity_uuid))
-            .map(|entity| saved_chunk_pos(entity.as_ref()))
-            .collect();
-        chunks.sort_unstable_by_key(|pos| (pos.x, pos.y));
-        chunks.dedup();
-        if chunks.is_empty() {
-            return Ok(());
-        }
-        self.snapshot_entities(false, &chunks).await?;
-        self.level
-            .save_chunk_snapshot(&chunks)
-            .await
-            .map_err(|err| err.to_string())
-    }
-
     /// The periodic save of the world data and of the live entities, as `ServerLevel.save` with
     /// `PersistentEntitySectionManager.autoSave`.
     pub(super) async fn autosave(self: &Arc<Self>) {
@@ -241,7 +244,8 @@ impl World {
     }
 
     /// Takes a ride and its only player apart and the ride out of the world, as
-    /// `PlayerList.remove` does. Returns `false` when something else removed the root before.
+    /// `PlayerList.remove` does. An entity that rides the player stays in the world. Returns
+    /// `false` when something else removed the root before.
     pub(crate) fn remove_ride(&self, root: &Arc<dyn EntityBase>, player: &Player) -> bool {
         // The claim comes before the dismount: until then a chunk unload leaves the ride to its
         // player, and after it a save skips the ride, so no chunk gets a second copy.
@@ -252,10 +256,11 @@ impl World {
                 .compare_exchange(None, Some(RemovalReason::UnloadedWithPlayer))
                 .is_ok()
         };
-        let mut ride = self_and_passengers(root);
-        ride.retain(|entity| entity.get_player().is_none());
+        let mut ride = Vec::new();
+        collect_ride(root, &mut ride);
         if !claim(root) {
-            return false;
+            return root.get_entity().removal_reason.load()
+                == Some(RemovalReason::UnloadedWithPlayer);
         }
         ride.retain(|entity| Arc::ptr_eq(entity, root) || claim(entity));
         if let Some(vehicle) = player.get_entity().get_vehicle() {

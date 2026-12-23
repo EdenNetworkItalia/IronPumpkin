@@ -9,7 +9,7 @@ use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use std::{
@@ -45,8 +45,8 @@ struct SavedFile {
     order: u64,
     /// The entities of `RootVehicle.Entity`.
     ride: Vec<Uuid>,
-    /// Entities that left `ride` and that no chunk saved since.
-    dropped: Vec<Uuid>,
+    /// Whether `ride` changed and the entity chunks were not saved since.
+    ride_changed: bool,
 }
 
 /// Orders the writes of the player files: they run on several threads, and an older snapshot must
@@ -54,13 +54,22 @@ struct SavedFile {
 #[derive(Default)]
 struct SaveOrder {
     last: AtomicU64,
-    files: DashMap<Uuid, SavedFile>,
+    files: DashMap<Uuid, Arc<Mutex<SavedFile>>>,
 }
 
 impl SaveOrder {
     /// The order of a snapshot that starts now.
     fn next(&self) -> u64 {
         self.last.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Runs `f` on the entry of the player. The map is free meanwhile: `f` can write to the disk.
+    fn with_file<R>(&self, uuid: &Uuid, f: impl FnOnce(&mut SavedFile) -> R) -> R {
+        let file = self.files.entry(*uuid).or_default().clone();
+        let mut file = file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(&mut file)
     }
 
     /// Writes the snapshot unless the file holds a newer one. Returns whether it wrote.
@@ -71,51 +80,46 @@ impl SaveOrder {
         order: u64,
         nbt: NbtCompound,
     ) -> Result<bool, PlayerDataError> {
-        let mut file = self.files.entry(*uuid).or_default();
-        if file.order > order {
-            return Ok(false);
-        }
-        let ride = saved_ride_uuids(&nbt);
-        storage.save_player_data(uuid, nbt)?;
-        file.order = order;
-        let old = std::mem::replace(&mut file.ride, ride);
-        file.dropped.extend(old);
-        let SavedFile { ride, dropped, .. } = &mut *file;
-        dropped.retain(|entity| !ride.contains(entity));
-        Ok(true)
+        self.with_file(uuid, |file| {
+            if file.order > order {
+                return Ok(false);
+            }
+            let ride = saved_ride_uuids(&nbt);
+            storage.save_player_data(uuid, nbt)?;
+            file.order = order;
+            file.ride_changed |= file.ride != ride;
+            file.ride = ride;
+            Ok(true)
+        })
     }
 
     /// Notes the ride of a file that was read from the disk.
     fn note_loaded(&self, uuid: &Uuid, nbt: &NbtCompound) {
         let ride = saved_ride_uuids(nbt);
         if !ride.is_empty() {
-            let mut file = self.files.entry(*uuid).or_default();
-            if file.order == 0 {
-                file.ride = ride;
-            }
+            self.with_file(uuid, |file| {
+                if file.order == 0 {
+                    file.ride = ride;
+                }
+            });
         }
     }
 
-    /// Writes the chunks of the entities that the file of the player no longer holds. Vanilla
-    /// `MinecraftServer.saveEverything` saves the chunks right after the players. The autosave does
-    /// not write live entities, so without this a crash loses a vehicle that the player left.
-    async fn save_dropped(&self, worlds: &[Arc<World>], uuid: &Uuid) {
-        let dropped = self
-            .files
-            .get_mut(uuid)
-            .map(|mut file| std::mem::take(&mut file.dropped))
-            .unwrap_or_default();
-        if dropped.is_empty() {
-            return;
-        }
-        for world in worlds {
-            if let Err(error) = world.save_chunks_of(&dropped).await {
-                error!("Failed to save the vehicle that player {uuid} left: {error}");
-                // The next save of the player tries again.
-                if let Some(mut file) = self.files.get_mut(uuid) {
-                    file.dropped.extend(&dropped);
-                }
-            }
+    /// Whether a write changed the ride in the file since the last call.
+    fn take_ride_change(&self, uuid: &Uuid) -> bool {
+        self.with_file(uuid, |file| std::mem::take(&mut file.ride_changed))
+    }
+}
+
+/// Writes the entity chunks after an entity moved between them and a player file. Vanilla
+/// `MinecraftServer.saveEverything` saves the chunks right after the players. A crash before the
+/// next autosave would else lose the entity or leave two copies of it.
+async fn save_entities_after_ride_change(worlds: &[Arc<World>]) {
+    for world in worlds {
+        if world.level.save_enabled.load(Ordering::Relaxed)
+            && let Err(error) = world.save_live_entities().await
+        {
+            error!("Failed to save the entities after a player save: {error}");
         }
     }
 }
@@ -185,51 +189,59 @@ impl ServerPlayerData {
 
         // Only save players periodically based on save_interval
         let last_save = self.last_save.load();
-        let should_save = now.duration_since(last_save) >= self.save_interval;
-
-        if should_save && self.storage.is_save_enabled() {
+        if now.duration_since(last_save) >= self.save_interval && self.storage.is_save_enabled() {
             self.last_save.store(now);
-            // Snapshot all online players periodically across all worlds
-            let mut snapshots = Vec::new();
-            for world in server.worlds.load().iter() {
-                for player in world.players.load().iter() {
-                    if !player.client.should_persist_player_data() {
-                        continue;
-                    }
-                    let order = self.order.next();
-                    let mut nbt = NbtCompound::new();
-                    player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, order, nbt));
-                    self.fire_save_to_file(player);
-                }
-            }
-
-            if snapshots.is_empty() {
-                return;
-            }
-
-            let storage = self.storage.clone();
-            let save_order = self.order.clone();
-            let worlds = server.worlds.load_full();
-            let runtime = server.runtime.clone();
-            // The tick runs on a simulation thread with no Tokio context, so use the
-            // server's runtime handle instead of `tokio::task::spawn_blocking`.
-            server.runtime.spawn_blocking(move || {
-                for (uuid, order, nbt) in snapshots {
-                    if let Err(e) = save_order.write(&storage, &uuid, order, nbt) {
-                        error!("Failed to save player data for {uuid}: {e}");
-                    }
-                    runtime.block_on(save_order.save_dropped(&worlds, &uuid));
-                }
-                debug!("Periodic player data save completed");
-            });
+            drop(self.save_players(server));
         }
+    }
+
+    /// Takes a snapshot of all online players and writes it on another thread. Returns the write,
+    /// or `None` without a player to save.
+    pub(crate) fn save_players(&self, server: &Server) -> Option<tokio::task::JoinHandle<()>> {
+        // Snapshot all online players across all worlds
+        let mut snapshots = Vec::new();
+        for world in server.worlds.load().iter() {
+            for player in world.players.load().iter() {
+                if !player.client.should_persist_player_data() {
+                    continue;
+                }
+                let order = self.order.next();
+                let mut nbt = NbtCompound::new();
+                player.write_nbt(&mut nbt);
+                snapshots.push((player.gameprofile.id, order, nbt));
+                self.fire_save_to_file(player);
+            }
+        }
+
+        if snapshots.is_empty() {
+            return None;
+        }
+
+        let storage = self.storage.clone();
+        let save_order = self.order.clone();
+        let worlds = server.worlds.load_full();
+        let runtime = server.runtime.clone();
+        // The tick runs on a simulation thread with no Tokio context, so use the
+        // server's runtime handle instead of `tokio::task::spawn_blocking`.
+        Some(server.runtime.spawn_blocking(move || {
+            let mut ride_changed = false;
+            for (uuid, order, nbt) in snapshots {
+                if let Err(e) = save_order.write(&storage, &uuid, order, nbt) {
+                    error!("Failed to save player data for {uuid}: {e}");
+                }
+                ride_changed |= save_order.take_ride_change(&uuid);
+            }
+            if ride_changed {
+                runtime.block_on(save_entities_after_ride_change(&worlds));
+            }
+            debug!("Periodic player data save completed");
+        }))
     }
 
     /// Saves all players' data immediately.
     ///
     /// This function immediately saves all online players' data to disk.
-    /// Useful for server shutdown or backup operations.
+    /// Useful for server shutdown or backup operations. The caller saves the worlds after it.
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
 
@@ -242,6 +254,7 @@ impl ServerPlayerData {
                 .filter(|player| player.client.should_persist_player_data())
             {
                 self.extract_data_and_save_player(player)?;
+                self.order.take_ride_change(&player.gameprofile.id);
                 total_players += 1;
             }
         }
@@ -305,16 +318,22 @@ impl ServerPlayerData {
         Ok(())
     }
 
-    /// Writes the chunks of the vehicles that the last save of the player took out of its file.
-    pub(crate) async fn save_dropped_rides(&self, server: &Server, uuid: &Uuid) {
-        self.order.save_dropped(&server.worlds.load(), uuid).await;
+    /// Writes the entity chunks if a save changed the ride in the file of the player.
+    pub(crate) async fn save_entities_after_ride_change(&self, server: &Server, uuid: &Uuid) {
+        if self.order.take_ride_change(uuid) {
+            save_entities_after_ride_change(&server.worlds.load_full()).await;
+        }
     }
 
     /// Writes the player file so that it holds the ride of the player with the root `root`, without
     /// the save event. Returns `false` when the file does not hold the ride: the player rides
-    /// something else, its data is not saved, or the write failed.
+    /// something else, its data is not saved, it left, or the write failed.
     pub(crate) fn save_ride(&self, player: &Player, root: Uuid) -> bool {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        // The next session of a player that left can already have newer data in the file.
+        if !self.storage.is_save_enabled()
+            || !player.client.should_persist_player_data()
+            || player.living_entity.entity.is_removed()
+        {
             return false;
         }
         loop {
