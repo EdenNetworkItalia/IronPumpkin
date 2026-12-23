@@ -69,7 +69,7 @@ A cycle in the feature order SHALL stop the server at the first decorated chunk 
 - **THEN** the server stops with that error, which names both biomes
 
 ### Requirement: Runtime JSON reader
-The server SHALL read features and placed features from JSON at run time. The supported feature types are `ore`, `scattered_ore`, `tree`, `simple_block`, `random_selector` and `weighted_random_selector`, with their placements. A feature file SHALL have its fields next to `type`, with no `config` object. A file SHALL pass the conditions of `neoforge-data-conditions`. An invalid file SHALL be skipped with a log line that names its id. Status: planned (task 6.26).
+The server SHALL read features and placed features from JSON at run time. A feature file SHALL have its fields next to `type`, with no `config` object. A file SHALL pass the conditions of `neoforge-data-conditions`. An invalid file SHALL be skipped with a log line that names its id. Status: planned (task 6.26).
 
 #### Scenario: A data pack ore
 - **WHEN** a mod data pack has an `ore` feature and a placed feature in JSON
@@ -82,6 +82,13 @@ The server SHALL read features and placed features from JSON at run time. The su
 #### Scenario: An unknown placement modifier
 - **WHEN** a placed feature file names a placement modifier that does not exist
 - **THEN** the server logs the id and the cause, and loads the other files
+
+### Requirement: Feature types of the reader
+The supported vanilla feature types SHALL be `ore`, `scattered_ore`, `tree`, `simple_block`, `random_selector`, `weighted_random_selector`, `simple_random_selector`, `random_boolean_selector`, `geode`, `block_column`, `root_system` and `waterlogged_vegetation_patch`, with their placements. These are the vanilla types that a mod of the reference modpack uses. Status: planned (task 6.26).
+
+#### Scenario: A data pack geode
+- **WHEN** a mod data pack has a `geode` feature of mod blocks and its placed feature in JSON
+- **THEN** the feature generates as the vanilla amethyst geode does, with the mod blocks
 
 ### Requirement: Differential test
 A test SHALL parse every vanilla feature of the supported types, and every vanilla placed feature that names one, from the 26.4.1 pack in `assets/datapack` at run time. The test SHALL fail when the pack is not the one of 26.4.1. The test SHALL compare each result with the generated value. A difference SHALL fail the test. Status: planned (task 6.26).
@@ -121,11 +128,41 @@ The server SHALL apply the NeoForge biome modifiers `add_features`, `remove_feat
 - **THEN** it does not apply, and the server logs it
 
 ### Requirement: Biome modifier types
-A mod SHALL register a biome modifier type in a decoder registry. Its behaviour SHALL receive the biome, the phase and a builder with the feature lists and the spawn lists of that biome. The four built-in types SHALL use the same contract. Status: planned (task 6.28).
+A mod SHALL register a biome modifier type in a decoder registry. Its behaviour SHALL receive the biome, the phase and a builder of the biome. The four built-in types SHALL use the same contract. Status: planned (task 6.28).
 
 #### Scenario: A mod modifier type
 - **WHEN** a mod registers the type `examplemod:add_if_cold`, and a modifier file of that type adds a placed feature in the phase `ADD` to each cold biome
 - **THEN** new chunks of `minecraft:snowy_plains` place the feature, and new chunks of `minecraft:desert` do not
+
+### Requirement: Biome builder
+The builder SHALL read and change each part that `ModifiableBiomeInfo.BiomeInfo.Builder` of NeoForge has. The scenario "The parts of the builder" lists them. The server code SHALL use the changed values. Status: planned (task 6.28).
+
+#### Scenario: The parts of the builder
+- **WHEN** a modifier changes a part of the table
+- **THEN** each reader of the table uses the new value
+
+| Part | Values | Readers |
+|:--|:--|:--|
+| climate | precipitation, temperature, temperature modifier, downfall | rain and snow, freezing, the surface, clients |
+| environment attributes | each vanilla attribute with its modifier | the attribute checks at a position, clients |
+| special effects | water, foliage, dry foliage and grass colour, grass colour modifier | clients |
+| generation settings | the feature list per step, the carver list | chunk generation |
+| spawn settings | the spawn lists, the spawn costs | natural spawning |
+
+#### Scenario: A colder biome
+- **WHEN** a modifier sets the temperature of `minecraft:plains` to -0.5
+- **THEN** it snows in plains, and water with sky access freezes there
+
+#### Scenario: Another carver list
+- **WHEN** a modifier removes each carver of `minecraft:plains`
+- **THEN** new chunks whose carver biome is plains start no cave and no canyon there
+
+### Requirement: Changed biomes on the client
+The registry data SHALL hold the changed climate, attributes and effects of a modified biome, with the full content of the entry, on each connection. A biome without a change SHALL have the same registry data as without modifiers. Status: planned (task 6.28).
+
+#### Scenario: A water colour
+- **WHEN** a modifier sets the water colour of `minecraft:swamp` to red and a client joins
+- **THEN** the entry `minecraft:swamp` of the registry data has that colour
 
 ### Requirement: Order of biome modifiers
 The server SHALL run the phases in the order of `BiomeModifier.Phase`: `BEFORE_EVERYTHING`, `ADD`, `REMOVE`, `MODIFY`, `AFTER_EVERYTHING`. In a phase, the modifiers SHALL run in the order of their file path with the ending `.json`, then of the namespace. Status: planned (task 6.28).
