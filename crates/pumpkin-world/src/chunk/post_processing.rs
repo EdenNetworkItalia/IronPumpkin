@@ -6,7 +6,7 @@
 //! `LiquidBlock` tick or `Block.updateFromNeighbourShapes`.
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 
 /// The vanilla `PostProcessing` tag of the chunk NBT.
 pub const POST_PROCESSING_TAG: &str = "PostProcessing";
@@ -97,10 +97,12 @@ impl PostProcessing {
         Self { sections }
     }
 
-    /// Moves the sculk vein marks of an old save out of `custom_data` into this list.
+    /// Moves the sculk vein marks of an old save out of `custom_data` into this list. A position in
+    /// another chunk is dropped, because a mark has no chunk and would hit a wrong block.
     pub fn take_legacy_sculk_veins(
         &mut self,
         custom_data: &mut NbtCompound,
+        chunk: Vector2<i32>,
         min_y: i32,
         section_count: usize,
     ) {
@@ -110,7 +112,11 @@ impl PostProcessing {
             return;
         };
         for packed in positions {
-            let pos = BlockPos::from_i64(packed).0;
+            let pos = BlockPos::from_i64(packed);
+            if pos.chunk_position() != chunk {
+                continue;
+            }
+            let pos = pos.0;
             self.mark(
                 (pos.y >> 4) - (min_y >> 4),
                 section_count,
@@ -171,7 +177,6 @@ mod tests {
     #[test]
     fn saved_sculk_vein_marks_move_into_the_list() {
         use crate::chunk::ChunkData;
-        use pumpkin_util::math::vector2::Vector2;
 
         for encode in [
             |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
@@ -187,7 +192,13 @@ mod tests {
             let mut data = chunk.custom_data.lock().unwrap();
             data.put(
                 LEGACY_SCULK_VEINS,
-                NbtTag::LongArray(vec![first.as_long(), second.as_long(), first.as_long()]),
+                NbtTag::LongArray(vec![
+                    first.as_long(),
+                    second.as_long(),
+                    first.as_long(),
+                    // Another chunk.
+                    BlockPos::new(13, -20, 40).as_long(),
+                ]),
             );
             data.put(LEGACY_TICKED_VEINS, NbtTag::LongArray(vec![1, 0]));
             data.put("test:kept", NbtTag::Int(3));

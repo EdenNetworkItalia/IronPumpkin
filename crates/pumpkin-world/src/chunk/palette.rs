@@ -752,6 +752,34 @@ impl BiomePalette {
 /// Noise biomes and block biomes share the disk codec: vanilla `Strategy.createForNoiseBiomes` and
 /// `createForBiomes` differ only in the size of the cube.
 impl<const DIM: usize> PalettedContainer<u8, DIM> {
+    pub(crate) fn collect_pump_v4_biomes(
+        &self,
+        table: &mut Vec<u8>,
+        index_map: &mut FxHashMap<u8, u16>,
+    ) {
+        let mut insert = |id: u8| {
+            if !index_map.contains_key(&id)
+                && let Ok(idx) = u16::try_from(table.len())
+            {
+                index_map.insert(id, idx);
+                table.push(id);
+            }
+        };
+        match self {
+            Self::Homogeneous(id) => insert(*id),
+            Self::Heterogeneous(data) => {
+                for &id in &data.palette {
+                    insert(id);
+                }
+                if let PaletteStorage::Dense(cube) = &data.storage {
+                    for &id in cube.as_flattened().as_flattened() {
+                        insert(id);
+                    }
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
@@ -1390,34 +1418,6 @@ impl BiomePalette {
         }
     }
 
-    pub(crate) fn collect_pump_v4_biomes(
-        &self,
-        table: &mut Vec<u8>,
-        index_map: &mut FxHashMap<u8, u16>,
-    ) {
-        let mut insert = |id: u8| {
-            if !index_map.contains_key(&id)
-                && let Ok(idx) = u16::try_from(table.len())
-            {
-                index_map.insert(id, idx);
-                table.push(id);
-            }
-        };
-        match self {
-            Self::Homogeneous(id) => insert(*id),
-            Self::Heterogeneous(data) => {
-                for &id in &data.palette {
-                    insert(id);
-                }
-                if let PaletteStorage::Dense(cube) = &data.storage {
-                    for &id in cube.as_flattened().as_flattened() {
-                        insert(id);
-                    }
-                }
-            }
-        }
-    }
-
     pub(crate) fn write_pump_binary_v4(&self, out: &mut Vec<u8>, index_map: &FxHashMap<u8, u16>) {
         use bytes::BufMut;
 
@@ -1657,13 +1657,14 @@ pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
-/// The block of a noise biome cell that always has the biome of the cell. `BiomeManager.getBiome`
-/// gives it fraction 0 on each axis, and `getFiddle` moves a corner by less than 0.45, so no other
-/// corner is nearer.
+/// The block of a noise biome cell that has the biome of the cell most often.
+/// `BiomeManager.getBiome` gives it fraction 0 on each axis. `getFiddle` moves each corner by up to
+/// 0.45 per axis, so in about 0.6 % of the cells another corner is still nearer.
 pub(crate) const NOISE_BIOME_SAMPLE_OFFSET: usize = 2;
 
 impl SectionBiomePalette {
-    /// The noise biomes that these block biomes were computed from.
+    /// The noise biomes that these block biomes were computed from, as far as they show them. See
+    /// [`NOISE_BIOME_SAMPLE_OFFSET`].
     #[must_use]
     pub fn noise_biomes(&self) -> BiomePalette {
         let block = |quart| quart * (Self::SIZE / BiomePalette::SIZE) + NOISE_BIOME_SAMPLE_OFFSET;

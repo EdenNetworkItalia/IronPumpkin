@@ -531,7 +531,7 @@ impl CommandExecutor for PlaceStructureExecutor {
                                 &mut placer,
                             );
 
-                            for nbt in chunk.pending_block_entities.drain(..) {
+                            for nbt in chunk.take_pending_block_entities() {
                                 placer.block_entity_nbts.push(nbt);
                             }
                             for (nbt, finalize) in chunk.take_pending_structure_entities() {
@@ -649,7 +649,7 @@ impl CommandExecutor for PlaceFeatureExecutor {
             &mut placer,
         );
 
-        for nbt in chunk.pending_block_entities.drain(..) {
+        for nbt in chunk.take_pending_block_entities() {
             placer.block_entity_nbts.push(nbt);
         }
 

@@ -75,24 +75,20 @@ impl CommandExecutor for FillBiomeExecutor {
         };
 
         let level = &world.level;
-        let loaded_chunk = |pos: Vector2<i32>| level.read_chunk_sync(&pos, Arc::clone);
         let mut chunks = Vec::new();
         for chunk_z in min_z >> 4..=max_z >> 4 {
             for chunk_x in min_x >> 4..=max_x >> 4 {
-                let chunk = loaded_chunk(Vector2::new(chunk_x, chunk_z))
+                let chunk = level
+                    .read_chunk_sync(&Vector2::new(chunk_x, chunk_z), Arc::clone)
                     .ok_or_else(|| ERROR_NOT_LOADED.create_without_context())?;
                 chunks.push(chunk);
             }
         }
 
-        // Block biomes that a chunk computes later would follow the noise biomes changed below.
-        for chunk_z in (min_z >> 4) - 1..=(max_z >> 4) + 1 {
-            for chunk_x in (min_x >> 4) - 1..=(max_x >> 4) + 1 {
-                if let Some(chunk) = loaded_chunk(Vector2::new(chunk_x, chunk_z)) {
-                    chunk.ensure_block_biomes(loaded_chunk, level.biome_zoom_seed());
-                }
-            }
-        }
+        level.pin_block_biomes(
+            Vector2::new(min_x >> 4, min_z >> 4),
+            Vector2::new(max_x >> 4, max_z >> 4),
+        );
 
         let mut changed_count = 0;
         for chunk in chunks {
