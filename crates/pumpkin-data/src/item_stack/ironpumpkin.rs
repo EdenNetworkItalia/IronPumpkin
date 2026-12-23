@@ -79,14 +79,6 @@ impl ItemStack {
             .map_or(0, |(_, level)| (*level).max(0))
     }
 
-    /// Vanilla `ItemStack.isBroken`: a damageable stack with no durability left.
-    #[must_use]
-    pub fn is_broken(&self) -> bool {
-        self.is_damageable()
-            && !self.is_unbreakable()
-            && self.get_damage() >= self.get_max_damage().unwrap_or(0)
-    }
-
     /// Vanilla `EnchantmentHelper.modifyDurabilityToRepairFromXp`: the durability that `durability`
     /// points of experience repair, after the `repair_with_xp` effects of the enchantments of the
     /// stack (mending doubles it).

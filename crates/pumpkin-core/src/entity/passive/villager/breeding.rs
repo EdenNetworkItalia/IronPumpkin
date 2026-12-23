@@ -49,8 +49,8 @@ pub(crate) fn vanilla_villager_type_for_biome(registry_id: &str) -> VillagerType
         "bamboo_jungle" | "jungle" | "sparse_jungle" => VillagerType::Jungle,
         "savanna" | "savanna_plateau" | "windswept_savanna" => VillagerType::Savanna,
         "deep_frozen_ocean" | "frozen_ocean" | "frozen_river" | "frozen_peaks" | "grove"
-        | "ice_spikes" | "jagged_peaks" | "snowy_beach" | "snowy_plains" | "snowy_slopes"
-        | "snowy_taiga" => VillagerType::Snow,
+        | "ice_caves" | "ice_spikes" | "jagged_peaks" | "snowy_beach" | "snowy_plains"
+        | "snowy_slopes" | "snowy_taiga" => VillagerType::Snow,
         "mangrove_swamp" | "swamp" => VillagerType::Swamp,
         "old_growth_pine_taiga"
         | "old_growth_spruce_taiga"
@@ -129,6 +129,8 @@ mod tests {
         let installed = install(BuiltinDataMaps::vanilla());
         assert_eq!(villager_type_for_biome("desert"), VillagerType::Desert);
         assert_eq!(villager_type_for_biome("plains"), VillagerType::Plains);
+        // 26.4 `VillagerType.BY_BIOME` adds `Biomes.ICE_CAVES`.
+        assert_eq!(villager_type_for_biome("ice_caves"), VillagerType::Snow);
         let mut maps = BuiltinDataMaps::vanilla();
         maps.villager_types
             .insert("plains".to_owned(), VillagerType::Swamp);

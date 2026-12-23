@@ -8,7 +8,6 @@ impl JavaClient {
     /// dig start). Returns `None` when a handler cancelled it: the action does not run and the
     /// client gets the block back. Otherwise returns `use_block`.
     pub(super) fn fire_left_click_block(
-        &self,
         player: &Arc<Player>,
         player_action: &SPlayerAction,
         action: LeftClickBlockAction,
@@ -17,7 +16,7 @@ impl JavaClient {
         let use_block =
             interact_events::left_click_block(player, position, player_action.face, action);
         if use_block.is_none() {
-            self.sync_block_state_to_client(&player.world(), position);
+            player.sync_block_state(&player.world(), position);
         }
         use_block
     }

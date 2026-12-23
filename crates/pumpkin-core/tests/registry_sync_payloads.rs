@@ -79,8 +79,10 @@ fn entry(id: u16, name: &str) -> (i32, String) {
     (i32::from(id), name.to_owned())
 }
 
-/// No mod registers content: the snapshots equal those of a `NeoForge` 26.3.0.64-beta server
-/// without mods (run (b) of `tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/`).
+/// No mod registers content: the snapshots hold the vanilla 26.4 registries in protocol id order
+/// (`--reports` `registries.json` of the 26.4 server jar) and the three attributes of
+/// `NeoForgeMod`, as a `NeoForge` server without mods lists them (run (b) of
+/// `tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/` is the 26.3 capture).
 fn without_content() {
     assert!(RegistrySyncPayloads::get().is_none(), "before the freeze");
     dynamic::freeze().unwrap();
@@ -91,7 +93,7 @@ fn without_content() {
     assert_eq!(
         shape(&registries[0]),
         (
-            1286,
+            1311,
             entry(0, "minecraft:air"),
             entry(BlockId::COUNT - 1, "minecraft:firefly_bush")
         )
@@ -99,7 +101,7 @@ fn without_content() {
     assert_eq!(
         shape(&registries[1]),
         (
-            1658,
+            1686,
             entry(0, "minecraft:air"),
             entry(Item::COUNT - 1, "minecraft:ominous_bottle")
         )
@@ -107,7 +109,7 @@ fn without_content() {
     assert_eq!(
         shape(&registries[2]),
         (
-            161,
+            163,
             entry(0, "minecraft:acacia_boat"),
             entry(EntityType::COUNT - 1, "minecraft:fishing_bobber")
         )
@@ -115,9 +117,9 @@ fn without_content() {
     assert_eq!(
         shape(&registries[3]),
         (
-            40,
+            41,
             entry(0, "minecraft:speed"),
-            entry(39, "minecraft:breath_of_the_nautilus")
+            entry(40, "minecraft:freezing")
         )
     );
     // The attributes of `NeoForgeMod` follow the vanilla ones, as on the `NeoForge` server.
@@ -132,9 +134,9 @@ fn without_content() {
     assert_eq!(
         shape(&registries[5]),
         (
-            122,
+            123,
             entry(0, "minecraft:custom_data"),
-            entry(121, "minecraft:cushion/color")
+            entry(122, "minecraft:cushion/color")
         )
     );
     // `NeoForge` registers no attachment type of its own.

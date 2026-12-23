@@ -1,7 +1,9 @@
+use crate::banner_pattern::BannerPattern;
 use crate::data_component_impl::{DataComponentImpl, IdOr, get_i32_hash, get_str_hash, hash_ops};
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use std::borrow::Cow;
 
@@ -127,7 +129,7 @@ impl DataComponentImpl for CustomNameImpl {
     fn write_data(&self) -> NbtTag {
         self.name
             .clone()
-            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_2)
+            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(self.name.clone().get_text().as_str()) as i32
@@ -228,7 +230,7 @@ impl DataComponentImpl for LoreImpl {
                 .iter()
                 .map(|line| {
                     line.to_nbt_tag_for_version(
-                        &pumpkin_util::version::JavaMinecraftVersion::V_26_2,
+                        &pumpkin_util::version::JavaMinecraftVersion::V_26_4,
                     )
                 })
                 .collect(),
@@ -414,6 +416,7 @@ impl DataComponentImpl for CustomModelDataImpl {
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct TooltipDisplayImpl {
+    pub split_lines: bool,
     pub hide_tooltip: bool,
     pub hidden_components: Cow<'static, [crate::data_component::DataComponent]>,
 }
@@ -424,6 +427,7 @@ impl Default for TooltipDisplayImpl {
 }
 impl TooltipDisplayImpl {
     pub const DEFAULT: Self = Self {
+        split_lines: true,
         hide_tooltip: false,
         hidden_components: Cow::Borrowed(&[]),
     };
@@ -432,6 +436,7 @@ impl TooltipDisplayImpl {
         let Some(compound) = data.extract_compound() else {
             return Some(Self::DEFAULT);
         };
+        let split_lines = compound.get_bool("split_lines").unwrap_or(true);
         let hide_tooltip = compound.get_bool("hide_tooltip").unwrap_or(false);
         let hidden_components = compound
             .get_list("hidden_components")
@@ -445,6 +450,7 @@ impl TooltipDisplayImpl {
             })
             .map_or(Cow::Borrowed(&[][..]), Cow::Owned);
         Some(Self {
+            split_lines,
             hide_tooltip,
             hidden_components,
         })
@@ -453,6 +459,9 @@ impl TooltipDisplayImpl {
 impl DataComponentImpl for TooltipDisplayImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
+        if !self.split_lines {
+            compound.put_bool("split_lines", false);
+        }
         if self.hide_tooltip {
             compound.put_bool("hide_tooltip", true);
         }
@@ -544,7 +553,8 @@ pub struct NoteBlockSoundImpl {
 }
 impl NoteBlockSoundImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_string().map(|sound| Self {
+        let sound = pumpkin_util::identifier::Identifier::parse(data.extract_string()?).ok()?;
+        Some(Self {
             sound: sound.to_string(),
         })
     }
@@ -696,8 +706,17 @@ impl DataComponentImpl for CushionColorImpl {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum BannerPatternHolder {
+    Reference(BannerPattern),
+    Inline {
+        asset_id: Identifier,
+        translation_key: String,
+    },
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct BannerPatternLayer {
-    pub pattern: String,
+    pub pattern: BannerPatternHolder,
     pub color: crate::dye_color::DyeColor,
 }
 
@@ -711,16 +730,25 @@ impl BannerPatternsImpl {
 
     #[must_use]
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let mut layers = Vec::new();
-        if let NbtTag::List(list) = data {
-            for tag in list {
-                if let Some(compound) = tag.extract_compound() {
-                    let pattern = compound.get_string("pattern")?.to_string();
-                    let color_str = compound.get_string("color")?;
-                    let color = crate::dye_color::DyeColor::by_name(color_str).unwrap_or_default();
-                    layers.push(BannerPatternLayer { pattern, color });
-                }
-            }
+        let NbtTag::List(list) = data else {
+            return None;
+        };
+        let mut layers = Vec::with_capacity(list.len());
+        for tag in list {
+            let layer = tag.extract_compound()?;
+            let pattern = match layer.get("pattern")? {
+                // IronPumpkin 26.3 saved the patterns of a banner from the creative inventory
+                // without a name. Only the layer is lost, not the banner.
+                NbtTag::String(id) if id.is_empty() => continue,
+                NbtTag::String(id) => BannerPatternHolder::Reference(BannerPattern::from_name(id)?),
+                NbtTag::Compound(value) => BannerPatternHolder::Inline {
+                    asset_id: Identifier::parse(value.get_string("asset_id")?).ok()?,
+                    translation_key: value.get_string("translation_key")?.to_owned(),
+                },
+                _ => return None,
+            };
+            let color = crate::dye_color::DyeColor::by_name(layer.get_string("color")?)?;
+            layers.push(BannerPatternLayer { pattern, color });
         }
         Some(Self { layers })
     }
@@ -731,20 +759,41 @@ impl DataComponentImpl for BannerPatternsImpl {
         let mut list = Vec::new();
         for layer in &self.layers {
             let mut compound = NbtCompound::new();
-            compound.put_string("pattern", layer.pattern.clone());
+            match &layer.pattern {
+                BannerPatternHolder::Reference(pattern) => {
+                    compound.put_string("pattern", format!("minecraft:{}", pattern.to_name()));
+                }
+                BannerPatternHolder::Inline {
+                    asset_id,
+                    translation_key,
+                } => {
+                    let mut value = NbtCompound::new();
+                    value.put_string("asset_id", asset_id.to_string());
+                    value.put_string("translation_key", translation_key.clone());
+                    compound.put_compound("pattern", value);
+                }
+            }
             compound.put_string("color", layer.color.name().to_string());
             list.push(NbtTag::Compound(compound));
         }
         NbtTag::List(list)
     }
 
+    /// `BannerPattern.CODEC` encodes a registry pattern as its id, an inline one as a map.
     fn get_hash(&self) -> i32 {
         hash_ops::list(self.layers.iter().map(|layer| {
+            let pattern = match &layer.pattern {
+                BannerPatternHolder::Reference(pattern) => hash_ops::id(pattern.to_name()),
+                BannerPatternHolder::Inline {
+                    asset_id,
+                    translation_key,
+                } => hash_ops::MapHasher::new()
+                    .put("asset_id", hash_ops::string(&asset_id.to_string()))
+                    .put("translation_key", hash_ops::string(translation_key))
+                    .finish(),
+            };
             hash_ops::MapHasher::new()
-                .put(
-                    "pattern",
-                    hash_ops::string(&crate::dynamic::namespaced_name(&layer.pattern)),
-                )
+                .put("pattern", pattern)
                 .put("color", hash_ops::string(layer.color.name()))
                 .finish()
         })) as i32
@@ -913,54 +962,7 @@ impl LockImpl {
     /// Vanilla `LockCode.unlocksWith(ItemStack)` -> `ItemPredicate.test(ItemInstance)`.
     #[must_use]
     pub fn unlocks_with(&self, stack: &crate::item_stack::ItemStack) -> bool {
-        if let Some(items_tag) = self.predicate.get("items") {
-            let Some(item_set) = super::IDSet::<crate::item::Item>::read(items_tag) else {
-                return false;
-            };
-            if stack.is_empty() || !item_set.contains(stack.item) {
-                return false;
-            }
-        }
-        let count = if stack.is_empty() {
-            0
-        } else {
-            i32::from(stack.item_count)
-        };
-        if let Some(count_tag) = self.predicate.get("count") {
-            match count_tag {
-                NbtTag::Int(exact) => {
-                    if count != *exact {
-                        return false;
-                    }
-                }
-                NbtTag::Compound(bounds) => {
-                    if bounds.get_numeric_int("min").is_some_and(|min| count < min)
-                        || bounds.get_numeric_int("max").is_some_and(|max| count > max)
-                    {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-        }
-        if let Some(components) = self.predicate.get_compound("components") {
-            for (comp_key, expected_tag) in &components.child_tags {
-                let Some(dc) = crate::data_component::DataComponent::try_from_name(comp_key) else {
-                    return false;
-                };
-                let Some(expected) = super::read_data(dc, expected_tag) else {
-                    return false;
-                };
-                if stack.is_empty()
-                    || !stack
-                        .get_data_component_by_id(dc)
-                        .is_some_and(|actual| actual.equal(expected.as_ref()))
-                {
-                    return false;
-                }
-            }
-        }
-        true
+        super::item_predicate::matches(&self.predicate, stack)
     }
 }
 impl DataComponentImpl for LockImpl {

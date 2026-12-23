@@ -20,7 +20,10 @@ use pumpkin_protocol::{
     java::{
         client::{
             config::CConfigPing,
-            login::{CEncryptionRequest, CLoginDisconnect, CSetCompression},
+            login::{
+                CApplyOptions, CEncryptionRequest, CLoginDisconnect, CSetCompression,
+                FLAG_COMPRESSION, FLAG_ENCRYPTION,
+            },
         },
         neoforge::{
             CommonRegisterPayload, CommonVersionPayload, ConnectionProtocol,
@@ -42,14 +45,13 @@ use pumpkin_protocol::{
             handshake::SHandShake,
             login::{
                 SEncryptionResponse, SLoginAcknowledged, SLoginCookieResponse,
-                SLoginPluginResponse, SLoginStart,
+                SLoginPluginResponse, SLoginStart, SOptionsApplied,
             },
         },
     },
     ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt},
 };
 use pumpkin_util::{identifier::Identifier, uuid::offline_player_uuid};
-use rsa::{Pkcs1v15Encrypt, PublicKey, pkcs8::DecodePublicKey};
 use tokio::{
     io::{BufReader, BufWriter},
     net::{
@@ -64,6 +66,7 @@ pub use play::{PlayOutcome, PlayReport, StepReport, play};
 use crate::{
     Error,
     channels::ChannelMap,
+    key_exchange,
     record::{
         Decode, Direction, Entry, State, decode_payload as describe_payload, read_disconnect_reason,
     },
@@ -112,13 +115,14 @@ enum ConnectionType {
 }
 
 /// The clientbound login packets this client knows by name.
-const LOGIN_PACKETS: [(PacketId, &str); 6] = [
+const LOGIN_PACKETS: [(PacketId, &str); 7] = [
+    (login::APPLY_OPTIONS, "apply_options"),
     (login::COOKIE_REQUEST, "cookie_request"),
     (login::CUSTOM_QUERY, "custom_query"),
-    (login::HELLO, "hello"),
-    (login::LOGIN_COMPRESSION, "login_compression"),
+    (login::KEY, "key"),
     (login::LOGIN_DISCONNECT, "login_disconnect"),
     (login::LOGIN_FINISHED, "login_finished"),
+    (login::SETUP_COMPRESSION, "setup_compression"),
 ];
 
 /// The clientbound configuration packets this client knows by name.
@@ -405,6 +409,11 @@ impl<'a> Session<'a> {
         })
         .await?;
 
+        // Vanilla 26.4 login: the server announces compression, and `apply_options` and the
+        // options of `login_finished` switch encryption and compression on after the client
+        // answers.
+        let mut pending_keys = None;
+        let mut compression_threshold = None;
         loop {
             let packet = self.decoder.get_raw_packet().await?;
             let mut body = &packet.payload[..];
@@ -417,15 +426,32 @@ impl<'a> Session<'a> {
                 body,
                 false,
             );
-            if packet.id == login::LOGIN_COMPRESSION {
+            if packet.id == login::SETUP_COMPRESSION {
                 let threshold = CSetCompression::read(&mut body, version)?.threshold.0;
                 // A negative threshold turns compression off, which is the default already.
-                if let Ok(threshold) = usize::try_from(threshold) {
+                compression_threshold = usize::try_from(threshold).ok();
+            } else if packet.id == login::APPLY_OPTIONS {
+                let connection_options = CApplyOptions::read(&mut body, version)?.options;
+                self.send(&SOptionsApplied).await?;
+                if connection_options & FLAG_ENCRYPTION != 0 {
+                    let keys: key_exchange::ClientKeys = pending_keys
+                        .take()
+                        .ok_or("apply_options before the key exchange")?;
+                    self.encoder
+                        .set_encryption(&keys.outbound_key, &keys.outbound_iv)?;
+                    self.decoder
+                        .set_encryption(&keys.inbound_key, &keys.inbound_iv)?;
+                }
+            } else if packet.id == login::LOGIN_FINISHED {
+                // The options byte ends the packet.
+                let connection_options = packet.payload.last().copied().unwrap_or(0);
+                self.send(&SLoginAcknowledged).await?;
+                if connection_options & FLAG_COMPRESSION != 0
+                    && let Some(threshold) = compression_threshold
+                {
                     self.decoder.set_compression(threshold);
                     self.encoder.set_compression((threshold, COMPRESSION_LEVEL));
                 }
-            } else if packet.id == login::LOGIN_FINISHED {
-                self.send(&SLoginAcknowledged).await?;
                 // ClientHandshakePacketListenerImpl.handleLoginFinished sends the brand and the
                 // client information right after the acknowledgement.
                 let mut brand = Vec::new();
@@ -459,37 +485,40 @@ impl<'a> Session<'a> {
                 let key = body.get_str_borrowed()?;
                 self.send(&SLoginCookieResponse { key, payload: None })
                     .await?;
-            } else if packet.id == login::HELLO {
-                self.enable_encryption(body).await?;
+            } else if packet.id == login::KEY {
+                pending_keys = Some(self.exchange_keys(body).await?);
             } else {
                 return Err(format!("unexpected login packet 0x{:02x}", packet.id).into());
             }
         }
     }
 
-    /// `ClientHandshakePacketListenerImpl.handleHello` without the session server join, which
-    /// an offline login skips. Pumpkin asks for encryption even in offline mode by default.
-    async fn enable_encryption(&mut self, mut body: &[u8]) -> Result<(), Error> {
+    /// Vanilla 26.4 `ClientHandshakePacketListenerImpl.handleHello` without the session server
+    /// join, which an offline login skips: the client answers the key exchange and keeps the
+    /// stream keys until `apply_options`. Pumpkin asks for encryption even in offline mode by
+    /// default.
+    async fn exchange_keys(&mut self, mut body: &[u8]) -> Result<key_exchange::ClientKeys, Error> {
         let request = CEncryptionRequest::read(&mut body, &CURRENT_MC_VERSION)?;
         if request.should_authenticate {
             return Err("the server is in online mode: only offline login is supported".into());
         }
-        let public_key = PublicKey::from_public_key_der(request.public_key)
-            .map_err(|e| format!("bad server public key: {e}"))?;
-        let secret: [u8; 16] = rand::random();
-        let mut rng = rand::rng();
-        self.send(&SEncryptionResponse {
-            shared_secret: public_key
-                .encrypt(&mut rng, Pkcs1v15Encrypt, &secret)?
-                .into(),
-            verify_token: public_key
-                .encrypt(&mut rng, Pkcs1v15Encrypt, request.verify_token)?
-                .into(),
+        let keys = key_exchange::derive(
+            rand::random(),
+            &key_exchange::ServerOffer {
+                server_name: request.server_id,
+                server_key: request.public_key,
+                salt: request.salt,
+                protocol_version: CURRENT_MC_VERSION.protocol_version(),
+                authentication_requested: request.should_authenticate,
+            },
+            &self.options.username,
+        )?;
+        self.send(&SEncryptionResponse::KeyExchange {
+            client_key: keys.client_key.clone().into_boxed_slice(),
+            signature: keys.signature,
         })
         .await?;
-        self.encoder.set_encryption(&secret)?;
-        self.decoder.set_encryption(&secret)?;
-        Ok(())
+        Ok(keys)
     }
 
     async fn configuration(&mut self) -> Result<Outcome, Error> {

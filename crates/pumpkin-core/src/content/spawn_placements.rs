@@ -311,7 +311,8 @@ mod tests {
         assert_eq!(result, Err(SpawnPlacementError::PlacementWithoutReplace));
     }
 
-    /// The vanilla 26.3 types that `SpawnPlacements` does not register.
+    /// The vanilla 26.4 types that `SpawnPlacements` does not register: the 163 types of the
+    /// registry minus the 84 `register(EntityTypes.X, ...)` calls of `SpawnPlacements`.
     const WITHOUT_PLACEMENT: &[&str] = &[
         "acacia_boat",
         "acacia_chest_boat",
@@ -349,6 +350,7 @@ mod tests {
         "furnace_minecart",
         "glow_item_frame",
         "hopper_minecart",
+        "ice_ball",
         "interaction",
         "item",
         "item_display",
@@ -395,7 +397,7 @@ mod tests {
 
     #[test]
     fn the_types_without_a_vanilla_placement_need_one_on_their_first_registration() {
-        assert_eq!(WITHOUT_PLACEMENT.len(), 78);
+        assert_eq!(WITHOUT_PLACEMENT.len(), 79);
         for entity_type in EntityType::ALL {
             let name = format!("minecraft:{}", entity_type.resource_name);
             let expected = !WITHOUT_PLACEMENT.contains(&entity_type.resource_name);

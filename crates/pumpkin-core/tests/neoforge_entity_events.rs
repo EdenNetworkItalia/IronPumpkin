@@ -27,7 +27,7 @@ use pumpkin_core::{
     command::CommandSender,
     entity::{
         Entity, EntityBase,
-        boss::ender_dragon::EnderDragonPart,
+        boss::ender_dragon::EnderDragonEntity,
         experience_orb::ExperienceOrbEntity,
         mob::{enderman::EndermanEntity, slime::SlimeEntity, warden::WardenEntity},
         projectile::ProjectileHit,
@@ -807,13 +807,11 @@ fn split(slot: i32) -> (Arc<dyn EntityBase>, Log) {
     (slime, seen)
 }
 
+/// Vanilla 26.4 `Slime.remove` splits a slime that is dead or dying when it leaves the world,
+/// which `LivingEntity.tickDeath` does at the end of the death animation.
 fn kill_and_split(slime: &Arc<dyn EntityBase>) {
-    slime
-        .get_living_entity()
-        .unwrap()
-        .dead
-        .store(true, std::sync::atomic::Ordering::Relaxed);
-    slime.get_mob().unwrap().post_tick();
+    slime.get_living_entity().unwrap().set_health(0.0);
+    support::world().remove_entity(slime.as_ref());
 }
 
 /// `MobSplitEvent` fires before the children of a dead slime spawn, and the server spawns the
@@ -1385,7 +1383,6 @@ fn a_falling_block_fires_the_invulnerability_check() {
 }
 
 /// Vanilla `EnderDragonPart.hurtServer` reads `isInvulnerableToBase` before it hurts the parent.
-/// A part is not in the world, so the damage goes through the dragon as the target.
 #[test]
 fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
     let _serial = support::serial();
@@ -1393,11 +1390,13 @@ fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
     load(pos);
     let dragon = spawn(&EntityType::ENDER_DRAGON, center(pos));
     let health = |dragon: &Arc<dyn EntityBase>| dragon.get_living_entity().unwrap().health.load();
+    let dragon_entity = dragon
+        .cast_any()
+        .downcast_ref::<EnderDragonEntity>()
+        .unwrap();
+    // The neck: a part takes damage for its dragon, as `EnderDragon.hurt(part, ...)`.
     let part = |invulnerable: bool| {
-        let part = EnderDragonPart::new(
-            Entity::new(support::world(), center(pos), &EntityType::ENDER_DRAGON),
-            dragon.get_entity().entity_uuid,
-        );
+        let part = dragon_entity.parts[1].clone();
         part.entity
             .invulnerable
             .store(invulnerable, Ordering::Relaxed);
@@ -1405,9 +1404,13 @@ fn an_invulnerable_dragon_part_does_not_hurt_its_dragon() {
     };
     let before = health(&dragon);
 
-    part(true).damage(dragon.as_ref(), 1.0, DamageType::GENERIC);
+    // Vanilla 26.4 `EnderDragon.hurt(level, part, source, damage)` takes health only from a
+    // player or a damage of `#always_hurts_ender_dragons`, such as an explosion.
+    let neck = part(true);
+    neck.damage(neck.as_ref(), 1.0, DamageType::EXPLOSION);
     assert_eq!(health(&dragon), before);
 
-    part(false).damage(dragon.as_ref(), 1.0, DamageType::GENERIC);
+    let neck = part(false);
+    neck.damage(neck.as_ref(), 1.0, DamageType::EXPLOSION);
     assert!(health(&dragon) < before);
 }

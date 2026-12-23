@@ -288,7 +288,7 @@ fn a_plugin_passes_a_spawn_placement_check() {
         MobSpawnEventSpawnPlacementCheck::new(
             &EntityType::ZOMBIE,
             support::world(),
-            EntitySpawnReason::ChunkGeneration,
+            EntitySpawnReason::ChunkGeneration(&pumpkin_data::chunk::Biome::PLAINS),
             BlockPos::new(1, 64, 2),
             false,
         ),

@@ -8,7 +8,7 @@ use pumpkin_data::{
     dynamic::ContentKind,
     fluid::Fluid,
     game_event::GameEvent,
-    registry::REGISTRY_V_26_3,
+    registry::REGISTRY_V_26_4,
     tag::{RegistryKey, get_tag_values},
     villager::{VillagerProfession, VillagerType},
 };
@@ -89,7 +89,7 @@ fn static_registry(registry: &Identifier) -> Option<Static> {
 /// A synced data pack registry: its entries live in the dynamic registries of the server.
 fn is_synced_data_pack_registry(registry: &Identifier) -> bool {
     registry.is_vanilla()
-        && REGISTRY_V_26_3
+        && REGISTRY_V_26_4
             .iter()
             .any(|known| known.registry_id == registry.path())
 }

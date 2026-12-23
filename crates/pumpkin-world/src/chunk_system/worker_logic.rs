@@ -5,6 +5,7 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
+use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -16,10 +17,19 @@ use tracing::{debug, error, warn};
 
 pub enum RecvChunk {
     IO(Chunk),
+    MissingCustomBiome(Box<str>),
     Generation(Cache),
+    NoiseFailed(
+        Cache,
+        std::sync::Weak<crate::generation::generator::WorldGenerator>,
+    ),
     GenerationFailure {
         pos: ChunkPos,
         stage: StagedChunkEnum,
+        error: String,
+    },
+    UnsupportedVersion {
+        pos: ChunkPos,
         error: String,
     },
 }
@@ -117,6 +127,24 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
+/// A new chunk for one that is not on disk or failed to load. As vanilla
+/// `ChunkMap.handleChunkLoadFailure`, a failure is reported and the chunk generates again.
+fn new_chunk<D: Send, E: std::error::Error>(
+    loaded: LoadedData<D, E>,
+    level: &Level,
+) -> (ChunkPos, RecvChunk) {
+    let pos = match loaded {
+        LoadedData::Missing(pos) => pos,
+        LoadedData::Error((pos, err)) => {
+            error!("Failed to load chunk {pos:?}, it generates again: {err}");
+            pos
+        }
+        LoadedData::Loaded(_) => unreachable!(),
+    };
+    let chunk = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());
+    (pos, RecvChunk::IO(Chunk::Proto(Box::new(chunk))))
+}
+
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -184,18 +212,33 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                LoadedData::Error((
+                    pos,
+                    ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
+                )) => {
+                    if send
+                        .send((pos, RecvChunk::MissingCustomBiome(name)))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
                     if send
                         .send((
                             pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
+                            RecvChunk::UnsupportedVersion {
+                                pos,
+                                error: err.to_string(),
+                            },
                         ))
                         .is_err()
                     {
+                        break;
+                    }
+                }
+                loaded @ (LoadedData::Missing(_) | LoadedData::Error(_)) => {
+                    if send.send(new_chunk(loaded, &level)).is_err() {
                         break;
                     }
                 }
@@ -204,6 +247,34 @@ pub async fn io_read_work(
         let _ = fetch_task.await;
     }
     debug!("io read thread stop");
+}
+
+pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<Item = ChunkPos>) {
+    {
+        let mut data = lock
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for i in positions {
+            match data.entry(i) {
+                Entry::Occupied(mut entry) => {
+                    let rc = entry.get_mut();
+                    if *rc <= 1 {
+                        entry.remove();
+                    } else {
+                        *rc -= 1;
+                    }
+                }
+                Entry::Vacant(_) => {
+                    warn!(
+                        "io_write: attempted to release missing lock entry for {:?}",
+                        i
+                    );
+                }
+            }
+        }
+    }
+    lock.1.notify_waiters();
 }
 
 /// How often the writer checks for region files with chunks waiting to be written.
@@ -263,31 +334,7 @@ pub async fn io_write_work(
             Err(_) => true,
         };
 
-        {
-            let mut data = lock
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for i in positions {
-                match data.entry(i) {
-                    Entry::Occupied(mut entry) => {
-                        let rc = entry.get_mut();
-                        if *rc <= 1 {
-                            entry.remove();
-                        } else {
-                            *rc -= 1;
-                        }
-                    }
-                    Entry::Vacant(_) => {
-                        warn!(
-                            "io_write: attempted to release missing lock entry for {:?}",
-                            i
-                        );
-                    }
-                }
-            }
-        }
-        lock.1.notify_waiters();
+        release_chunk_writes(&lock, positions);
 
         if upgrade_failed {
             error!("Failed to upgrade chunks for saving");
@@ -313,17 +360,16 @@ pub fn run_generation(
     };
     // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        cache.advance(
-            stage,
-            &level.world_gen.load(),
-            portal_ref,
-            &level.lighting_config,
-        );
-        cache // Return cache on success
+        let generator = level.world_gen.load();
+        if cache.advance(stage, &generator, portal_ref, &level.lighting_config) {
+            RecvChunk::Generation(cache)
+        } else {
+            RecvChunk::NoiseFailed(cache, Arc::downgrade(&generator))
+        }
     }));
 
     match result {
-        Ok(cache) => RecvChunk::Generation(cache),
+        Ok(result) => result,
         Err(payload) => {
             let msg = payload
                 .downcast_ref::<&str>()
@@ -390,7 +436,8 @@ mod tests {
             dir.path().to_path_buf(),
             42,
             pumpkin_data::dimension::Dimension::OVERWORLD,
-        );
+        )
+        .expect("open test level");
         (level, dir)
     }
 
@@ -544,16 +591,17 @@ mod tests {
             value: &Block::REDSTONE_LAMP,
         };
         // Same delay, so the saved order decides which runs first.
-        chunk.block_ticks.schedule_tick(&lamp(7, 2), 0);
-        chunk.block_ticks.schedule_tick(&lamp(3, 2), 1);
-        chunk.block_ticks.schedule_tick(&lamp(5, 6), 2);
+        chunk.block_ticks.schedule_tick(&lamp(7, 2), 0, 0);
+        chunk.block_ticks.schedule_tick(&lamp(3, 2), 0, 1);
+        chunk.block_ticks.schedule_tick(&lamp(5, 6), 0, 2);
         chunk.fluid_ticks.schedule_tick(
             &ScheduledTick {
                 delay: 3,
                 priority: TickPriority::Normal,
                 position: BlockPos::new(1, 71, 4),
-                value: &Fluid::FLOWING_WATER,
+                value: &Fluid::WATER,
             },
+            0,
             3,
         );
         chunk
@@ -591,15 +639,18 @@ mod tests {
         let mut block_runs = Vec::new();
         let mut fluid_runs = Vec::new();
         for step in 1..=6 {
-            let mut due = full.block_ticks.step_tick(true);
-            due.sort_unstable();
+            let mut due = Vec::new();
+            full.block_ticks.due_head(step);
+            full.block_ticks.drain_due(step, None, &mut due);
             if !due.is_empty() {
                 block_runs.push((
                     step,
                     due.iter().map(|tick| tick.position.0.x).collect::<Vec<_>>(),
                 ));
             }
-            let due = full.fluid_ticks.step_tick(true);
+            let mut due = Vec::new();
+            full.fluid_ticks.due_head(step);
+            full.fluid_ticks.drain_due(step, None, &mut due);
             if !due.is_empty() {
                 fluid_runs.push((
                     step,

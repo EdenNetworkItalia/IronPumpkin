@@ -141,7 +141,7 @@ impl VehicleEntity {
 
     /// Vanilla `Entity.kill`: removes the vehicle and lets listeners know it died.
     pub fn kill(&self) {
-        self.entity.kill_and_emit_die(None);
+        self.entity.kill_and_emit_die();
     }
 
     pub fn kill_and_drop_self(&self) {
@@ -234,7 +234,7 @@ impl VehicleEntity {
     /// `true` when the hit destroys the vehicle. A creative attacker that doesn't destroy it
     /// discards it instead.
     // TODO: vanilla `ignoreExplosion` spares vehicles from mob explosions without
-    // `mobGriefing`; `is_immune_to_explosion` doesn't get the explosion yet.
+    // `mobGriefing`; vehicles don't override `ignore_explosion` yet.
     pub fn hurt(
         &self,
         amount: f32,

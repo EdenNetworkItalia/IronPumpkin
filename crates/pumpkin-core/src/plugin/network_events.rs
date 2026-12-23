@@ -649,18 +649,22 @@ pub fn send_to_player(player: &Player, channel: &str, data: &[u8]) -> Result<(),
 /// The channel of the spawn data of an entity with `IEntityWithComplexSpawn`.
 pub const ADVANCED_ADD_ENTITY_CHANNEL: &str = "neoforge:advanced_add_entity";
 
-/// Sends the spawn data of `entity` to the client that starts to track it.
+/// The serialized spawn data packet of `entity` for the client that starts to track it, or
+/// `None` when the entity has no spawn data or the client did not negotiate the channel.
 ///
-/// The entity needs spawn data, and the client must have negotiated the channel. The payload is
-/// the entity id as a `VarInt` and the data as a length-prefixed byte array. A caller sends it
-/// right after the spawn packet of the entity and before its entity data packet, as the pairing
-/// bundle of `NeoForge` does.
+/// The payload is the entity id as a `VarInt` and the data as a length-prefixed byte array. The
+/// caller sends it through the pairing queue, right after the spawn packet of the entity and
+/// before its entity data packet, as the pairing bundle of `NeoForge` does. It calls the mod's
+/// `write_spawn_data` here, outside the pairing guard.
 ///
 /// `NeoForge`: `IEntityExtension.sendPairingData` with `AdvancedAddEntityPayload`.
-pub fn send_spawn_data<E: EntityBase + ?Sized>(entity: &E, client: &JavaClient) {
+pub fn spawn_data_packet<E: EntityBase + ?Sized>(
+    entity: &E,
+    client: &JavaClient,
+) -> Option<bytes::Bytes> {
     let mut data = Vec::new();
     if !entity.write_spawn_data(&mut data) {
-        return;
+        return None;
     }
     let mut payload = Vec::with_capacity(data.len() + 10);
     if payload
@@ -669,20 +673,15 @@ pub fn send_spawn_data<E: EntityBase + ?Sized>(entity: &E, client: &JavaClient) 
         .and_then(|()| payload.write_slice(&data))
         .is_err()
     {
-        return;
+        return None;
     }
     // A vanilla client did not negotiate the channel: it gets nothing.
-    if negotiated_channels(client.negotiated_state())
+    negotiated_channels(client.negotiated_state())
         .check_send(ConnectionProtocol::Play, ADVANCED_ADD_ENTITY_CHANNEL)
-        .is_err()
-    {
-        return;
-    }
-    if let Ok(packet) =
-        client.serialize_packet(&CCustomPayload::new(ADVANCED_ADD_ENTITY_CHANNEL, &payload))
-    {
-        client.try_enqueue_packet(packet);
-    }
+        .ok()?;
+    client
+        .serialize_packet(&CCustomPayload::new(ADVANCED_ADD_ENTITY_CHANNEL, &payload))
+        .ok()
 }
 
 /// Sends a payload to every player of the server whose client negotiated `channel`, skips the

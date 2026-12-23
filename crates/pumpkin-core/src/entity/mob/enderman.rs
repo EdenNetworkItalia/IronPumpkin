@@ -228,7 +228,7 @@ impl EndermanEntity {
         world.emit_game_event_with_context(
             GameEvent::Teleport.name(),
             origin,
-            &GameEventContext::of_entity(Some(self)),
+            &GameEventContext::new(Some(self), None),
         );
         if !entity.is_silent() {
             let destination_block_pos = entity.block_pos.load();

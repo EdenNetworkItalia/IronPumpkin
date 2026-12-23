@@ -5,7 +5,6 @@ use pumpkin_util::{
     BlockDirection,
     math::{block_box::BlockBox, position::BlockPos, vector2::Vector2},
 };
-use tracing::error;
 
 use super::structures::StructurePosition;
 
@@ -45,18 +44,12 @@ impl StructureStart {
         })
     }
 
-    /// Vanilla `StructureStart.loadStaticStart`. Only the piece boxes are read, so a piece
-    /// type that Pumpkin does not know still counts towards the bounding box.
+    /// Vanilla `StructureStart.load`, with the structure that the key of the start names. Only
+    /// the piece boxes are read, so a piece type that Pumpkin does not know still counts towards
+    /// the bounding box. A start without pieces, such as the `INVALID` start of a chunk saved
+    /// before 26.4, gives `None`.
     #[must_use]
-    pub fn load_static_start(tag: &NbtCompound) -> Option<Self> {
-        let id = tag.get_string("id").unwrap_or_default();
-        if id == "INVALID" {
-            return None;
-        }
-        let Some(structure) = StructureKeys::from_name(id) else {
-            error!("Unknown structure id: {id}");
-            return None;
-        };
+    pub fn load(structure: StructureKeys, tag: &NbtCompound) -> Option<Self> {
         let chunk_pos = Vector2::new(
             tag.get_int("ChunkX").unwrap_or(0),
             tag.get_int("ChunkZ").unwrap_or(0),
@@ -104,13 +97,10 @@ pub fn adjust_bounding_box(structure: StructureKeys, bounding_box: BlockBox) -> 
 /// those of its `addAdditionalSaveData`. Of the piece types that do not write theirs yet, vanilla
 /// loads mineshaft, fortress, temple, monument and buried treasure pieces with the type-specific
 /// fields at their defaults, but drops every stronghold piece because it requires `EntryDoor`, so
-/// a stronghold start loads as invalid.
+/// a stronghold start does not load. The key of the start names the structure: since 26.4 the tag
+/// has no `id`.
 #[must_use]
-pub fn create_tag(
-    structure: StructureKeys,
-    chunk_pos: Vector2<i32>,
-    position: &StructurePosition,
-) -> NbtCompound {
+pub fn create_tag(chunk_pos: Vector2<i32>, position: &StructurePosition) -> NbtCompound {
     let collector = position
         .collector
         .lock()
@@ -142,7 +132,6 @@ pub fn create_tag(
         .collect();
 
     let mut tag = NbtCompound::new();
-    tag.put_string("id", format!("minecraft:{}", structure.to_name()));
     tag.put_int("ChunkX", chunk_pos.x);
     tag.put_int("ChunkZ", chunk_pos.y);
     tag.put_int("references", 0);

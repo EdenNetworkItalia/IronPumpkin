@@ -98,7 +98,8 @@ impl TestWorld {
                     folder.path().to_path_buf(),
                     0,
                     dimension.clone(),
-                ),
+                )
+                .unwrap(),
                 Arc::new(ArcSwap::from_pointee(LevelData::default(Seed(0)))),
                 dimension,
                 default_registry(),
@@ -800,6 +801,7 @@ fn a_refused_capability_insert_keeps_the_item() {
     behaviour.on_scheduled_tick(OnScheduledTickArgs {
         world: &test.world,
         block: &Block::DROPPER,
+        state_id: test.world.get_block_state_id(&at),
         position: &at,
     });
     assert_eq!(dropper_target.get_amount_as_long(0), 1);
@@ -850,6 +852,7 @@ fn a_dropper_inserts_into_the_item_capability_of_a_plain_block() {
     behaviour.on_scheduled_tick(OnScheduledTickArgs {
         world: &test.world,
         block: &Block::DROPPER,
+        state_id: test.world.get_block_state_id(&at),
         position: &at,
     });
     assert_eq!(handler.get_amount_as_long(0), 1);
@@ -910,6 +913,7 @@ fn the_block_capability_wins_over_a_chest_minecart_for_a_hopper_and_a_dropper() 
     behaviour.on_scheduled_tick(OnScheduledTickArgs {
         world: &test.world,
         block: &Block::DROPPER,
+        state_id: test.world.get_block_state_id(&at),
         position: &at,
     });
     assert_eq!(dropper_target.get_amount_as_long(0), 1);
@@ -960,6 +964,7 @@ fn a_crafter_dispenses_into_the_item_capability_of_a_block() {
     behaviour.on_scheduled_tick(OnScheduledTickArgs {
         world: &test.world,
         block: &Block::CRAFTER,
+        state_id: test.world.get_block_state_id(&at),
         position: &at,
     });
     // One diamond block crafts nine diamonds.

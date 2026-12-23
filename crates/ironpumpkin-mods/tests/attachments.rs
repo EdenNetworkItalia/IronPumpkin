@@ -351,7 +351,7 @@ fn a_block_entity_saves_with_its_chunk_data() {
         "only the synced type is queued: {queued:?}"
     );
 
-    support::RUNTIME.block_on(world.save());
+    support::RUNTIME.block_on(world.save()).unwrap();
     let saved = world
         .level
         .read_chunk_sync(&pos.chunk_position(), |chunk| {

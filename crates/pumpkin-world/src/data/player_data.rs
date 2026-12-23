@@ -87,8 +87,16 @@ impl PlayerDataStorage {
 
         // The read logs its own failure with the path
         match read_gzip_or_old(&self.get_player_data_path(uuid)) {
-            Ok(Some(nbt)) => {
+            Ok(Some(mut nbt)) => {
                 debug!("Loaded player data for {uuid} from disk");
+                // Vanilla `PlayerDataStorage.load`: a file without a version gets every fix.
+                let version = nbt.get_int("DataVersion").unwrap_or(-1);
+                pumpkin_datafix::update_to_current(
+                    pumpkin_datafix::DataFixType::Player,
+                    &mut nbt,
+                    version,
+                    &pumpkin_datafix::FixContext::default(),
+                );
                 Ok((true, nbt))
             }
             Ok(None) => {
@@ -139,5 +147,58 @@ impl PlayerDataStorage {
         })?;
         debug!("Saved player data for {uuid} to disk");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PlayerDataStorage;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    /// Vanilla `PlayerDataStorage.load` runs `DataFixTypes.PLAYER.updateToCurrentVersion`.
+    #[test]
+    fn a_player_file_of_an_older_version_gets_the_data_fixes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let storage = PlayerDataStorage::new(dir.path(), true);
+        let uuid = uuid::Uuid::from_u128(7);
+        let item = |id: &str, components: NbtCompound| {
+            let mut item = NbtCompound::new();
+            item.put_string("id", id.into());
+            item.put_int("count", 1);
+            item.put_compound("components", components);
+            NbtTag::Compound(item)
+        };
+        let mut components = NbtCompound::new();
+        components.put_compound("minecraft:consumable", NbtCompound::new());
+        let mut player = NbtCompound::new();
+        // 26.2: `v5012` renames the map, `v5125` writes the default sound.
+        player.put_int("DataVersion", 4903);
+        player.put_list(
+            "Inventory",
+            vec![
+                item("minecraft:ocean_explorer_map", NbtCompound::new()),
+                item("minecraft:stick", components),
+            ],
+        );
+        storage.save_player_data(&uuid, player).unwrap();
+
+        let (_, loaded) = storage.load_player_data(&uuid).unwrap();
+        let items: Vec<_> = loaded
+            .get_list("Inventory")
+            .unwrap()
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .collect();
+        assert_eq!(
+            items[0].get_string("id"),
+            Some("minecraft:ocean_monument_map")
+        );
+        assert_eq!(
+            items[1]
+                .get_compound("components")
+                .and_then(|c| c.get_compound("minecraft:consumable"))
+                .and_then(|c| c.get_string("sound")),
+            Some("minecraft:entity.generic.eat")
+        );
     }
 }

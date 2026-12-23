@@ -4,6 +4,7 @@ use pumpkin_data::translation;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::text::TextComponent;
 
+use crate::entity::mob::piglin_ai::PiglinAi;
 use crate::entity::player::Player;
 
 use super::container::{self, MinecartInventory};
@@ -30,7 +31,7 @@ impl ChestMinecart {
         player: &Arc<Player>,
         minecart: &dyn crate::entity::EntityBase,
     ) -> bool {
-        container::open(
+        let opened = container::open(
             entity,
             player,
             &self.inventory,
@@ -41,7 +42,11 @@ impl ChestMinecart {
             ),
             false,
             Some(minecart),
-        )
+        );
+        if opened {
+            PiglinAi::anger_nearby_piglins(&entity.world.load(), player, true);
+        }
+        opened
     }
 
     pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {

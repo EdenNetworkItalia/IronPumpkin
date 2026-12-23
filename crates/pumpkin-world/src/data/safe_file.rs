@@ -8,14 +8,23 @@
 
 use std::{
     fs::{self, File},
-    io::{self, ErrorKind, Write},
+    io::{self, Cursor, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag};
+use pumpkin_nbt::{
+    Nbt, compound::NbtCompound, deserializer::NbtReadHelperJava,
+    nbt_compress::read_gzip_compound_tag,
+};
 use tracing::{error, warn};
+
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+const MAX_PLAIN_NBT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Why a file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +37,24 @@ pub enum ReadError {
 
 /// The number of saves in this process, for the name of a temporary file.
 static SAVES: AtomicU64 = AtomicU64::new(0);
+
+/// Held for the renames of one save. The renames of two saves of one file must not interleave.
+static REPLACING: Mutex<()> = Mutex::new(());
+
+/// Renames a file. As vanilla `Util.runWithRetries` it tries 10 times: on Windows a virus scanner
+/// or a backup that has the file open denies the rename for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(denied) if denied.kind() == ErrorKind::PermissionDenied && attempt < 10 => {
+                std::thread::sleep(Duration::from_millis(attempt * 5));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
 
 /// The path of the previous copy of a file: `<name>.dat` gives `<name>.dat_old`.
 #[must_use]
@@ -105,16 +132,29 @@ pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Reads a gzip NBT file. A missing file gives `Ok(None)`.
+/// Reads an NBT file, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
+fn read_compound(mut file: File) -> Result<NbtCompound, ReadError> {
+    let mut header = Vec::new();
+    Read::by_ref(&mut file).take(2).read_to_end(&mut header)?;
+    file.rewind()?;
+    if header == GZIP_MAGIC {
+        return Ok(read_gzip_compound_tag(file)?);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PLAIN_NBT_BYTES).read_to_end(&mut bytes)?;
+    Ok(Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes)))?.root_tag)
+}
+
+/// Reads an NBT file. A missing file gives `Ok(None)`.
 fn read_existing(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
     match File::open(path) {
-        Ok(file) => Ok(Some(read_gzip_compound_tag(file)?)),
+        Ok(file) => Ok(Some(read_compound(file)?)),
         Err(open_error) if open_error.kind() == ErrorKind::NotFound => Ok(None),
         Err(open_error) => Err(open_error.into()),
     }
 }
 
-/// Reads a gzip NBT file, falling back to its `_old` copy (vanilla `PlayerDataStorage.load`).
+/// Reads an NBT file, falling back to its `_old` copy (vanilla `PlayerDataStorage.load`).
 ///
 /// - `Ok(Some(..))`: the file, or its `_old` copy when the file is missing or unreadable.
 /// - `Ok(None)`: neither file exists.
@@ -196,14 +236,15 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn replace_file(target: &Path, new: &Path) -> io::Result<()> {
+    let _replacing = REPLACING.lock().unwrap_or_else(PoisonError::into_inner);
     let old = old_path(target);
-    let had_target = match fs::rename(target, &old) {
+    let had_target = match rename(target, &old) {
         Ok(()) => true,
         Err(rename_error) if rename_error.kind() == ErrorKind::NotFound => false,
         Err(rename_error) => return Err(rename_error),
     };
-    if let Err(rename_error) = fs::rename(new, target) {
-        if had_target && let Err(restore_error) = fs::rename(&old, target) {
+    if let Err(rename_error) = rename(new, target) {
+        if had_target && let Err(restore_error) = rename(&old, target) {
             error!(
                 "Failed to restore {} from {}: {restore_error}",
                 target.display(),
@@ -312,6 +353,17 @@ mod tests {
         let path = dir.path().join("a.dat");
         assert!(matches!(read_gzip_or_old(&path), Ok(None)));
         assert!(corrupted_copies(dir.path(), "a_corrupted_").is_empty());
+    }
+
+    #[test]
+    fn a_plain_nbt_file_is_readable() {
+        let dir = scratch();
+        let path = dir.path().join("a.dat");
+        let mut compound = NbtCompound::new();
+        compound.put_int("v", 1);
+        fs::write(&path, Nbt::new(String::new(), compound).write()).expect("write");
+
+        assert_eq!(value_of(&path, "v"), Some(1));
     }
 
     #[test]

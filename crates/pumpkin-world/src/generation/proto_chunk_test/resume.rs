@@ -165,6 +165,163 @@ fn structure_references_are_rebuilt_when_resuming_generation() {
 }
 
 #[test]
+fn pump_resume_preserves_worker_progress_and_queued_entities() {
+    use crate::chunk::ChunkData;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let generator = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    for stage in [
+        StagedChunkEnum::Noise,
+        StagedChunkEnum::Surface,
+        StagedChunkEnum::Carvers,
+        StagedChunkEnum::Features,
+    ] {
+        let mut proto = ProtoChunk::new(2, -1, &generator);
+        proto.stage = stage;
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", "minecraft:sheep".into());
+        proto.add_structure_entity(entity.clone());
+        // A template placed without `finalizeEntities` keeps its flag through the save.
+        let mut template_entity = NbtCompound::new();
+        template_entity.put_string("id", "minecraft:villager".into());
+        proto.add_template_entity(template_entity.clone(), false);
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(data) = chunk else {
+            unreachable!()
+        };
+        let bytes = data.internal_to_pump_bytes().unwrap();
+        let loaded = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap();
+        let mut resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
+        assert_eq!(resumed.stage, stage);
+        assert_eq!(
+            resumed.take_pending_structure_entities(),
+            [(entity.clone(), true), (template_entity.clone(), false)]
+        );
+        assert!(!resumed.preserved_tags.child_tags.contains_key("entities"));
+        assert!(
+            !resumed
+                .preserved_tags
+                .child_tags
+                .contains_key("PumpkinEntityFinalize")
+        );
+    }
+}
+
+/// The blocks that differ between a chunk that never unloaded and one that a server before 26.4
+/// saved at `stage`, both finished up to the carvers. That server wrote the noise, surface and
+/// carver stages as `terrain`, with no marker.
+fn blocks_lost_by_a_26_3_resume(stage: StagedChunkEnum) -> Vec<(i32, i32, usize)> {
+    use crate::chunk::ChunkData;
+    use crate::generation::proto_chunk::GenerationCache;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::Block;
+    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    let finish = |chunk: &mut ProtoChunk, stage: StagedChunkEnum, x: i32, z: i32| {
+        if chunk.stage == StagedChunkEnum::Noise && stage > StagedChunkEnum::Noise {
+            chunk.step_to_surface(generator, &surface_biomes(&world_gen, x, z));
+        }
+        if chunk.stage == StagedChunkEnum::Surface && stage > StagedChunkEnum::Surface {
+            chunk.step_to_carvers(generator);
+        }
+    };
+    let mut lost = Vec::new();
+    for (x, z) in [(0, 0), (1, 0), (2, 0), (3, 0), (0, 5), (7, 9)] {
+        let until_stage = || {
+            let mut chunk = ProtoChunk::new(x, z, &world_gen);
+            chunk.step_to_biomes(generator);
+            chunk.set_structure_starts(generator);
+            chunk.set_structure_references(generator);
+            chunk.step_to_noise(generator);
+            finish(&mut chunk, stage, x, z);
+            if stage == StagedChunkEnum::Carvers {
+                // Features of the neighbours: blobs in the stone and in the deepslate.
+                for y in [-40, -20, 20, 40] {
+                    for (bx, bz) in [(3, 4), (12, 9)] {
+                        let pos = Vector3::new(x * 16 + bx, y, z * 16 + bz);
+                        let block = GenerationCache::get_block_state(&chunk, &pos).to_block_id();
+                        if block == Block::STONE.id || block == Block::DEEPSLATE.id {
+                            chunk.set_block_state(pos.x, y, pos.z, Block::TUFF.default_state);
+                        }
+                    }
+                }
+            }
+            chunk
+        };
+        let mut never_unloaded = until_stage();
+        finish(&mut never_unloaded, StagedChunkEnum::Carvers, x, z);
+
+        let mut saved = Chunk::Proto(Box::new(until_stage()));
+        saved.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(saved) = saved else {
+            unreachable!()
+        };
+        saved
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .child_tags
+            .remove("PumpkinTerrainStage");
+        let bytes = saved.internal_to_bytes();
+        let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(x, z)).unwrap();
+        let mut resumed = ProtoChunk::from_chunk_data(&loaded, &world_gen);
+        finish(&mut resumed, StagedChunkEnum::Carvers, x, z);
+
+        let mut different = 0;
+        for bx in 0..16 {
+            for y in -64..320 {
+                for bz in 0..16 {
+                    let pos = Vector3::new(x * 16 + bx, y, z * 16 + bz);
+                    if GenerationCache::get_block_state(&resumed, &pos)
+                        != GenerationCache::get_block_state(&never_unloaded, &pos)
+                    {
+                        different += 1;
+                    }
+                }
+            }
+        }
+        if different > 0 {
+            lost.push((x, z, different));
+        }
+    }
+    lost
+}
+
+#[test]
+fn a_26_3_noise_chunk_still_gets_its_surface_and_carvers() {
+    assert_eq!(blocks_lost_by_a_26_3_resume(StagedChunkEnum::Noise), []);
+}
+
+#[test]
+fn a_26_3_surface_chunk_still_gets_its_carvers() {
+    assert_eq!(blocks_lost_by_a_26_3_resume(StagedChunkEnum::Surface), []);
+}
+
+#[test]
+fn a_26_3_carved_chunk_keeps_the_features_of_its_neighbours() {
+    assert_eq!(blocks_lost_by_a_26_3_resume(StagedChunkEnum::Carvers), []);
+}
+
+#[test]
 fn block_entities_survive_chunk_data_resume() {
     use crate::chunk_system::chunk_state::Chunk;
     use pumpkin_config::lighting::LightingEngineConfig;
@@ -476,8 +633,8 @@ fn scheduled_ticks_survive_chunk_data_resume() {
     // Two block ticks and two fluid ticks, in the order they were scheduled in.
     proto.schedule_block_tick(33, 70, 49, &Block::REDSTONE_LAMP);
     proto.schedule_block_tick(34, 70, 49, &Block::REDSTONE_TORCH);
-    proto.schedule_fluid_tick(35, 71, 50, &Fluid::FLOWING_WATER);
-    proto.schedule_fluid_tick(36, 71, 50, &Fluid::FLOWING_LAVA);
+    proto.schedule_fluid_tick(35, 71, 50, &Fluid::WATER);
+    proto.schedule_fluid_tick(36, 71, 50, &Fluid::LAVA);
     let mut staged = Chunk::Proto(Box::new(proto));
     staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
     let Chunk::Level(saved) = staged else {
@@ -492,7 +649,8 @@ fn scheduled_ticks_survive_chunk_data_resume() {
         ),
         (
             "pump file",
-            ChunkData::internal_from_pump_bytes(&saved.internal_to_pump_bytes(), pos).unwrap(),
+            ChunkData::internal_from_pump_bytes(&saved.internal_to_pump_bytes().unwrap(), pos)
+                .unwrap(),
         ),
     ];
     for (format, loaded) in formats {
@@ -524,8 +682,8 @@ fn scheduled_ticks_survive_chunk_data_resume() {
         assert_eq!(
             fluids,
             [
-                (BlockPos::new(35, 71, 50), Fluid::FLOWING_WATER.id),
-                (BlockPos::new(36, 71, 50), Fluid::FLOWING_LAVA.id),
+                (BlockPos::new(35, 71, 50), Fluid::WATER.id),
+                (BlockPos::new(36, 71, 50), Fluid::LAVA.id),
             ],
             "{format}: fluid ticks"
         );

@@ -64,15 +64,16 @@ impl ParrotEntity {
             .load()
             .get_entities_at_box(&e.bounding_box.load().expand(20.0, 20.0, 20.0))
             .into_iter()
-            .filter(|m| m.get_mob().is_some() && can_imitate(m.get_entity().entity_type))
+            .filter(|m| {
+                m.get_mob().is_some()
+                    && !m.get_entity().is_silent()
+                    && can_imitate(m.get_entity().entity_type)
+            })
             .collect();
         if candidates.is_empty() {
             return false;
         }
         let target = &candidates[rand::rng().random_range(0..candidates.len())];
-        if target.get_entity().is_silent() {
-            return false;
-        }
         e.world.load().play_sound_fine(
             parrot_imitation(target.get_entity().entity_type),
             entity.sound_source(),
@@ -427,8 +428,8 @@ impl Mob for ParrotEntity {
     }
 }
 
-/// Vanilla 26.3 `Parrot.MOB_SOUND_MAP`, including the deliberately empty happy ghast sound. A
-/// parrot also imitates the types of the `parrot_imitations` data map.
+/// Vanilla `Parrot.MOB_SOUND_MAP`. A parrot also imitates the types of the `parrot_imitations`
+/// data map.
 pub(crate) const IMITATIONS: &[(&EntityType, Sound)] = &[
     (&EntityType::BLAZE, Sound::EntityParrotImitateBlaze),
     (&EntityType::BOGGED, Sound::EntityParrotImitateBogged),
@@ -448,8 +449,8 @@ pub(crate) const IMITATIONS: &[(&EntityType, Sound)] = &[
     ),
     (&EntityType::ENDERMITE, Sound::EntityParrotImitateEndermite),
     (&EntityType::EVOKER, Sound::EntityParrotImitateEvoker),
+    (&EntityType::FROSTBITE, Sound::EntityParrotImitateFrostbite),
     (&EntityType::GHAST, Sound::EntityParrotImitateGhast),
-    (&EntityType::HAPPY_GHAST, Sound::IntentionallyEmpty),
     (&EntityType::GUARDIAN, Sound::EntityParrotImitateGuardian),
     (&EntityType::HOGLIN, Sound::EntityParrotImitateHoglin),
     (&EntityType::HUSK, Sound::EntityParrotImitateHusk),

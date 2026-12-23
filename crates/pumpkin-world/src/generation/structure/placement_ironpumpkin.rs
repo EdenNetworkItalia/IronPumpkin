@@ -23,6 +23,7 @@ impl GlobalStructureCache {
         }
         let computed = self
             .structure_starts
+            .0
             .get()?
             .get(&key)?
             .value()

@@ -23,6 +23,15 @@ Some directories have their own `AGENTS.md` with details for that area. Read it 
 - `crates/pumpkin-world/AGENTS.md`: chunk loading, world generation and how to check it against vanilla.
 - `tools/pumpkin-codegen/AGENTS.md`: generators, regenerating and generated-file churn.
 
+## Skills
+
+Task-specific skills live in `.agents/skills/`. Always read `.agents/skills/pumpkin-contributing/SKILL.md` first for any task in this repo, no exceptions, then read any domain skill that applies before changing code:
+
+- `.agents/skills/pumpkin-contributing/SKILL.md` (**always required**): common pitfalls, API caveats, self-review passes and handover checks for any Pumpkin task.
+- `.agents/skills/pumpkin-mob-parity/SKILL.md`: mob parity workflow, trackers (`references/tracker-format.md`), Brain/Goal AI, mounts and entity islands.
+- `.agents/skills/pumpkin-block-parity/SKILL.md`: block placement, survival, shape/neighbour updates, redstone, block entities and drops.
+- `.agents/skills/pumpkin-item-parity/SKILL.md`: item use paths, data components, hands, durability, dispensers and projectiles.
+
 ## Vanilla parity
 
 A gameplay change is correct when it behaves like the official server, not when it compiles and looks plausible. Reviewers compare PRs against the decompiled vanilla source, so work from that source too, not from memory or the wiki. Both are often wrong about the details that matter here: tick order, rounding, which side effects happen and when.
@@ -64,14 +73,14 @@ Regenerate with `cargo run --locked -p pumpkin-codegen` and never edit `crates/p
 
 Paths are under `crates/pumpkin-core/src/`. Forgetting to register a new implementation is a common mistake, so copy the wiring of the closest existing example.
 
-| Adding          | Example to follow                | Register in                                                                  |
-| :-------------- | :------------------------------- | :--------------------------------------------------------------------------- |
-| Block behaviour | `block/blocks/dirt_path.rs`      | `block/blocks/mod.rs`, `block/registry.rs`                                   |
-| Block entity    | `block/entities/campfire.rs`     | `block_entity_from_nbt()` in `block/entities/mod.rs`                         |
-| Item behaviour  | `item/items/bucket.rs`           | `default_registry()` in `item/items/mod.rs`                                  |
-| Mob             | `entity/mob/bat.rs`              | `from_type()` in `entity/type.rs`, spawn rules in `world/natural_spawner.rs` |
-| AI goal         | `entity/ai/goal/melee_attack.rs` | `add_goal` / `add_target_goal` on `MobEntity`                                |
-| Command         | `command/commands/time.rs`       | `default_dispatcher()` in `command/commands/mod.rs`                          |
+| Adding          | Example to follow                | Register in                                                                          |
+| :-------------- | :------------------------------- | :----------------------------------------------------------------------------------- |
+| Block behaviour | `block/blocks/dirt_path.rs`      | `block/blocks/mod.rs`, `block/registry.rs`                                           |
+| Block entity    | `block/entities/campfire.rs`     | `block_entity_from_nbt()` in `block/entities/mod.rs`                                 |
+| Item behaviour  | `item/items/bucket.rs`           | `default_registry()` in `item/items/mod.rs`                                          |
+| Mob             | `entity/mob/bat.rs`              | `from_type()` in `entity/type.rs`, spawn rules in `world/spawner/natural_spawner.rs` |
+| AI goal         | `entity/ai/goal/melee_attack.rs` | `add_goal` / `add_target_goal` on `MobEntity`                                        |
+| Command         | `command/commands/time.rs`       | `default_dispatcher()` in `command/commands/mod.rs`                                  |
 
 Things that aren't obvious from the code:
 

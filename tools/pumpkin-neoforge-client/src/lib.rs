@@ -5,6 +5,7 @@
 
 pub mod channels;
 pub mod compare;
+pub mod key_exchange;
 pub mod record;
 pub mod registries;
 pub mod script;

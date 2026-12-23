@@ -50,7 +50,10 @@ use crate::{
         config_custom_payload::ConfigCustomPayloadEvent,
         packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
     },
-    server::Server,
+    server::{
+        Server,
+        session_key_exchange::{SessionKeyExchange, StreamKeys},
+    },
 };
 
 use super::{
@@ -92,6 +95,7 @@ pub struct PendingConnection {
     pub brand: Option<String>,
     pub packet_limiter: PacketRateLimiter,
     pub verify_token: Option<[u8; 4]>,
+    pub session_key_exchange: Option<SessionKeyExchange>,
     pub vine_challenge: Option<[u8; 16]>,
     pub client_channels: ClientChannels,
     /// The `NeoForge` probe ping went out and its pong has not come back.
@@ -117,6 +121,10 @@ pub struct PendingConnection {
     /// Whether `CLoginSuccess` has been sent, mirroring vanilla's
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
+    /// The verified stream keys, switched on once the client answers `CApplyOptions`.
+    pub pending_stream_keys: Option<StreamKeys>,
+    /// Compression announced to the client, switched on at login acknowledgement.
+    pub requested_compression: Option<CompressionInfo>,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -166,7 +174,10 @@ impl PendingConnection {
             packet_limiter,
             login_started: false,
             login_success_sent: false,
+            pending_stream_keys: None,
+            requested_compression: None,
             verify_token: None,
+            session_key_exchange: None,
             vine_challenge: None,
             client_channels: ClientChannels::default(),
             neoforge_probe_pending: false,
@@ -192,10 +203,7 @@ impl PendingConnection {
         self.close_token.cancelled().await;
     }
 
-    pub async fn set_encryption(&mut self, shared_secret: &[u8]) -> Result<(), EncryptionError> {
-        let crypt_key: [u8; 16] = shared_secret
-            .try_into()
-            .map_err(|_| EncryptionError::SharedWrongLength)?;
+    pub async fn set_encryption(&mut self, keys: &StreamKeys) -> Result<(), EncryptionError> {
         // Drain all unencrypted outgoing bytes before switching the wire cipher.
         // A failed flush is fatal; the client must not see mixed wire modes.
         self.network_writer
@@ -203,10 +211,10 @@ impl PendingConnection {
             .await
             .map_err(|err| EncryptionError::UnencryptedFlushFailed(err.to_string()))?;
         self.network_writer
-            .set_encryption(&crypt_key)
+            .set_encryption(&keys.outbound_key, &keys.outbound_iv)
             .map_err(|_| EncryptionError::AlreadyEncrypted)?;
         self.network_reader
-            .set_encryption(&crypt_key)
+            .set_encryption(&keys.inbound_key, &keys.inbound_iv)
             .map_err(|_| EncryptionError::AlreadyEncrypted)?;
         Ok(())
     }
@@ -269,10 +277,34 @@ impl PendingConnection {
         self.server.upgrade()
     }
 
-    /// Encoded as 26.3. `JavaConnectionPacketSentEvent` can rewrite it.
+    /// Clients before 26.4 log in with RSA and a verify token instead of the key exchange.
+    pub(super) fn uses_rsa_login(&self) -> bool {
+        self.version.load() < JavaMinecraftVersion::V_26_4
+    }
+
+    /// The layout of the encryption request and response. The current packets have no field for
+    /// the RSA verify token, so an RSA login uses 26.3's.
+    pub(super) fn encryption_layout(&self) -> JavaMinecraftVersion {
+        if self.uses_rsa_login() {
+            JavaMinecraftVersion::V_26_3
+        } else {
+            CURRENT_MC_VERSION
+        }
+    }
+
+    /// Encoded as `CURRENT_MC_VERSION`. `JavaConnectionPacketSentEvent` can rewrite it.
     pub async fn send_packet_now<P: ClientPacket>(&mut self, packet: &P) {
+        self.send_packet_now_as(packet, CURRENT_MC_VERSION).await;
+    }
+
+    /// [`Self::send_packet_now`] with the packet encoded as `layout`.
+    pub(super) async fn send_packet_now_as<P: ClientPacket>(
+        &mut self,
+        packet: &P,
+        layout: JavaMinecraftVersion,
+    ) {
         let mut packet_buf = Vec::new();
-        let key = pumpkin_protocol::EncodingKey::new(CURRENT_MC_VERSION, self.content_ids);
+        let key = pumpkin_protocol::EncodingKey::new(layout, self.content_ids);
         if let Err(err) = JavaClient::write_packet_for_version(packet, key, &mut packet_buf) {
             error!("Failed to write packet: {err:?}");
             return;
@@ -615,7 +647,7 @@ impl PendingConnection {
                         server,
                         pumpkin_protocol::java::server::login::SEncryptionResponse::read(
                             &mut payload,
-                            &version,
+                            &self.encryption_layout(),
                         )?,
                     )
                     .await)
@@ -643,6 +675,9 @@ impl PendingConnection {
                     )?,
                 );
                 Ok(None)
+            }
+            id if id == pumpkin_protocol::java::server::login::SOptionsApplied::to_id(version) => {
+                Ok(self.handle_options_applied(server).await)
             }
             id if id
                 == pumpkin_protocol::java::server::login::SLoginAcknowledged::to_id(version) =>

@@ -121,16 +121,25 @@ pub fn get_translation(key: &str, locale: Locale) -> String {
     get_translation_or(key, None, locale)
 }
 
-/// The translation of `key` in `locale`, then in `en_us`. `None` when neither table has the key.
+/// The translation of `key` in `locale`, then in `en_us`, then the Bedrock entry of `en_us` under
+/// the key without its `minecraft:` or `pumpkin:` namespace. `None` when no table has the key.
 #[must_use]
 pub fn find_translation(key: &str, locale: Locale) -> Option<String> {
     let translations = TRANSLATIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key = key.to_lowercase();
+    let english = &translations[Locale::EnUs as usize];
     translations[locale as usize]
         .get(&key)
-        .or_else(|| translations[Locale::EnUs as usize].get(&key))
+        .or_else(|| english.get(&key))
+        .or_else(|| {
+            // Bedrock keys also work under both namespaces. Exact translations win.
+            let bare = key
+                .strip_prefix("minecraft:")
+                .or_else(|| key.strip_prefix("pumpkin:"))?;
+            english.get(bare)
+        })
         .cloned()
 }
 
@@ -148,6 +157,72 @@ pub fn get_translation_or(key: &str, fallback: Option<&str>, locale: Locale) -> 
             str::to_owned,
         )
     })
+}
+
+/// Returns whether `key` exists in Bedrock's bundled translation table.
+#[must_use]
+pub fn has_bedrock_translation(key: &str) -> bool {
+    let key = key.to_lowercase();
+    if key.starts_with("minecraft:") || key.starts_with("pumpkin:") {
+        return false;
+    }
+    let translations = TRANSLATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    translations[Locale::EnUs as usize].contains_key(&key)
+}
+
+/// Looks up a translation for Bedrock formatting, preferring Bedrock's key and falling back to Java.
+#[must_use]
+pub fn get_bedrock_translation(
+    translate: &str,
+    bedrock_translate: Option<&str>,
+    locale: Locale,
+) -> String {
+    get_bedrock_translation_or(translate, bedrock_translate, None, locale)
+}
+
+/// Like [`get_bedrock_translation`], but an unknown key gives `fallback` when there is one. See
+/// [`get_translation_or`].
+#[must_use]
+pub fn get_bedrock_translation_or(
+    translate: &str,
+    bedrock_translate: Option<&str>,
+    fallback: Option<&str>,
+    locale: Locale,
+) -> String {
+    let translations = TRANSLATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let english = &translations[Locale::EnUs as usize];
+    let lookup_bare = |k: &str| {
+        let lower = k.to_lowercase();
+        translations[locale as usize]
+            .get(&lower)
+            .or_else(|| english.get(&lower))
+            .cloned()
+    };
+
+    if let Some(be_key) = bedrock_translate
+        && let Some(found) = lookup_bare(be_key)
+    {
+        return found;
+    }
+    if let Some(found) = lookup_bare(translate) {
+        return found;
+    }
+
+    let java_key = format!("minecraft:{translate}").to_lowercase();
+    translations[locale as usize]
+        .get(&java_key)
+        .or_else(|| english.get(&java_key))
+        .cloned()
+        .unwrap_or_else(|| {
+            fallback
+                .or(bedrock_translate)
+                .unwrap_or(translate)
+                .to_string()
+        })
 }
 
 /// What a `%` in a translation string introduces.
@@ -265,6 +340,34 @@ pub fn reorder_substitutions(
     (substitutions, ranges)
 }
 
+/// Substitutes placeholders in `translation` using `render` to format each component.
+#[must_use]
+pub fn substitute_translation(
+    translation: &str,
+    with: Vec<TextComponentBase>,
+    render: impl Fn(TextComponentBase) -> String,
+) -> String {
+    if with.is_empty() || !translation.contains('%') {
+        return translation.to_string();
+    }
+
+    let (substitutions, indices) = reorder_substitutions(translation, with);
+    let mut result = String::new();
+    let mut pos = 0;
+
+    for (idx, &range) in indices.iter().enumerate() {
+        let sub_idx = idx.clamp(0, substitutions.len() - 1);
+        let substitution = render(substitutions[sub_idx].clone());
+
+        result.push_str(&translation[pos..range.start]);
+        result.push_str(&substitution);
+        pos = range.end + 1;
+    }
+
+    result.push_str(&translation[pos..]);
+    result
+}
+
 /// Resolves a translation into formatted console output.
 ///
 /// # Arguments
@@ -288,22 +391,7 @@ pub fn pretty_with(translation: String, with: Vec<TextComponentBase>) -> String 
     if with.is_empty() || !translation.contains('%') {
         return translation;
     }
-
-    let (substitutions, indices) = reorder_substitutions(&translation, with);
-    let mut result = String::new();
-    let mut pos = 0;
-
-    for (idx, &range) in indices.iter().enumerate() {
-        let sub_idx = idx.clamp(0, substitutions.len() - 1);
-        let substitution = substitutions[sub_idx].clone().to_pretty_console();
-
-        result.push_str(&translation[pos..range.start]);
-        result.push_str(&substitution);
-        pos = range.end + 1;
-    }
-
-    result.push_str(&translation[pos..]);
-    result
+    substitute_translation(&translation, with, TextComponentBase::to_pretty_console)
 }
 
 /// Resolves a translation into plain text.
@@ -333,22 +421,7 @@ pub fn text_with(translation: String, locale: Locale, with: Vec<TextComponentBas
     if with.is_empty() || !translation.contains('%') {
         return translation;
     }
-
-    let (substitutions, indices) = reorder_substitutions(&translation, with);
-    let mut result = String::new();
-    let mut pos = 0;
-
-    for (idx, &range) in indices.iter().enumerate() {
-        let sub_idx = idx.clamp(0, substitutions.len() - 1);
-        let substitution = substitutions[sub_idx].clone().get_text(locale);
-
-        result.push_str(&translation[pos..range.start]);
-        result.push_str(&substitution);
-        pos = range.end + 1;
-    }
-
-    result.push_str(&translation[pos..]);
-    result
+    substitute_translation(&translation, with, |sub| sub.get_text(locale))
 }
 
 pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]>> =
@@ -472,12 +545,10 @@ pub static TRANSLATIONS: LazyLock<Mutex<[HashMap<String, String>; Locale::COUNT]
             if let Some((key, value)) = line.split_once('=') {
                 let key = key.trim().to_lowercase();
                 let value = value.trim().to_string();
-                array[Locale::EnUs as usize].insert(key.clone(), value.clone());
-                // Preserve Java's minecraft: entries; Bedrock still has its bare keys.
-                array[Locale::EnUs as usize]
-                    .entry(format!("minecraft:{key}"))
-                    .or_insert_with(|| value.clone());
-                array[Locale::EnUs as usize].insert(format!("pumpkin:{key}"), value);
+                let english = &mut array[Locale::EnUs as usize];
+                // Preserve Bedrock's precedence over bundled Pumpkin translations.
+                english.remove(&format!("pumpkin:{key}"));
+                english.insert(key, value);
             }
         }
 
@@ -824,6 +895,13 @@ mod tests {
             get_translation("commands.scoreboard.players.get.success", Locale::EnUs),
             "%1$d"
         );
+        assert_eq!(
+            get_translation(
+                "pumpkin:commands.scoreboard.players.get.success",
+                Locale::EnUs
+            ),
+            "%1$d"
+        );
         let message = TextComponent::from_content(TextContent::Translate {
             translate: "commands.scoreboard.players.get.success".into(),
             bedrock_translate: Some("commands.scoreboard.players.get.success".into()),
@@ -831,6 +909,32 @@ mod tests {
             with: vec![arg("7")],
         });
         assert_eq!(message.0.to_bedrock_legacy(Locale::EnUs), "7");
+    }
+
+    #[test]
+    #[expect(
+        deprecated,
+        reason = "Exercise Java-only translation components like advancements"
+    )]
+    fn bedrock_resolves_java_only_advancement_translations() {
+        let title = TextComponent::translate("advancements.story.mine_stone.title", []);
+        let bracketed = title
+            .clone()
+            .wrap_in_square_brackets()
+            .color_named(crate::text::color::NamedColor::Green);
+        let command_feedback = TextComponent::translate(
+            "commands.advancement.grant.one.to.one.success",
+            [bracketed.clone(), TextComponent::text("Steve")],
+        );
+        let bedrock_item = TextComponent::translate("item.diamond.name", []);
+
+        assert_eq!(title.0.to_bedrock_string(), "Stone Age");
+        assert_eq!(bracketed.0.to_bedrock_legacy(Locale::EnUs), "§a[Stone Age]");
+        assert_eq!(
+            command_feedback.0.to_bedrock_legacy(Locale::EnUs),
+            "Granted the advancement §a[Stone Age]§r to Steve"
+        );
+        assert_eq!(bedrock_item.0.to_bedrock_string(), "%item.diamond.name");
     }
 
     #[test]

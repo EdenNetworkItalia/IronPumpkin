@@ -719,6 +719,8 @@ fn mob_effect_from(
         fade_in_ticks: 0,
         fade_out_ticks: 0,
         fade_out_threshold_ticks: 0,
+        // `MobEffect` takes the tinted `entity_effect` without a particle factory.
+        particle: None,
     }
 }
 

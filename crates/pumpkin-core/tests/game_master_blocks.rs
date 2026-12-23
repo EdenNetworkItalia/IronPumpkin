@@ -13,15 +13,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pumpkin_core::block::blocks::command::CommandBlock;
-use pumpkin_core::block::{BlockBehaviour, OnScheduledTickArgs};
+use pumpkin_core::block::{BlockBehaviour, BlockPlaceContext, OnScheduledTickArgs};
 use pumpkin_core::entity::player::Player;
 use pumpkin_data::data_component_impl::BlockEntityDataImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, BlockDirection};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, PermissionLvl};
 use pumpkin_world::world::BlockFlags;
@@ -76,17 +74,12 @@ fn place_on_top(player: &Arc<Player>, block: &'static Block, floor: BlockPos) ->
             player,
             block,
             server,
-            &SUseItemOn {
-                hand: VarInt(0),
-                position: floor,
-                face: VarInt(1),
+            &BlockPlaceContext {
+                clicked_pos: floor,
+                clicked_face: BlockDirection::Up,
                 cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-                inside_block: false,
-                is_against_world_border: false,
-                sequence: VarInt(1),
             },
-            floor,
-            BlockDirection::Up,
+            &player.inventory().held_item(),
         )
         .unwrap()
         .is_some()
@@ -132,6 +125,7 @@ fn place_and_power_command_block(player: &Arc<Player>, slot: i32) -> (bool, bool
         CommandBlock.on_scheduled_tick(OnScheduledTickArgs {
             world: &world,
             block: &Block::COMMAND_BLOCK,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
     }
@@ -278,7 +272,7 @@ fn only_a_game_master_breaks_a_game_master_block() {
     let break_with = |permission| {
         player.permission_lvl.store(permission);
         set(pos, &Block::COMMAND_BLOCK);
-        let broken = player.break_block(&pos);
+        let broken = player.break_block(&world, &pos);
         let left = world.get_block(&pos);
         world.remove_block_entity(&pos);
         set(pos, &Block::AIR);

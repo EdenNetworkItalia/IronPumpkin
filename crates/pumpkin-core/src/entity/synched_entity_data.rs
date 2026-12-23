@@ -48,7 +48,7 @@ impl<T: MetadataSerializer + Clone + Send + Sync + 'static> ErasedSerializer
         let mut buf = Vec::new();
         let _ = self.value.write_metadata(
             &mut buf,
-            &EncodingKey::new(JavaMinecraftVersion::V_26_3, ContentIds::Real),
+            &EncodingKey::new(JavaMinecraftVersion::V_26_4, ContentIds::Real),
         );
         buf
     }
@@ -267,7 +267,7 @@ mod test {
         data.define(PLAYER_MODE_CUSTOMISATION, 0u8);
         assert!(data.set(PLAYER_MODE_CUSTOMISATION, 0x7Fu8));
 
-        let current = data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into());
+        let current = data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4.into());
         let legacy =
             data.get_non_default_values_for_version(&JavaMinecraftVersion::V_1_20_5.into());
         assert!(current.is_some());
@@ -285,7 +285,7 @@ mod test {
         data.define(PLAYER_MODE_CUSTOMISATION, 0u8);
 
         assert!(
-            data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3.into())
+            data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_4.into())
                 .is_none()
         );
     }
@@ -301,13 +301,13 @@ mod test {
 
         assert!(!data.set(PLAYER_MODE_CUSTOMISATION, 3u8));
         assert!(
-            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3.into())
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_4.into())
                 .is_none()
         );
 
         data.set_forced(PLAYER_MODE_CUSTOMISATION, 3u8);
         assert!(
-            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3.into())
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_4.into())
                 .is_some()
         );
     }

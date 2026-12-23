@@ -1813,7 +1813,8 @@ fn a_packet_split_across_the_end_of_the_negotiation_wait_is_read_whole() {
 
 /// The wait does not read the packets of the client into memory. With compression, a packet of
 /// a few KiB on the wire holds up to 8 MiB, so the memory of the process must not grow while the
-/// client sends them.
+/// client sends them. It reads the resident memory from `/proc`, so it runs on Linux only.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_negotiation_wait_does_not_buffer_the_packets_of_a_client() {
     let rss = || {

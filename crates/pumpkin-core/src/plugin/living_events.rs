@@ -403,17 +403,16 @@ pub fn player_projectile(
     get_projectile(player.get_entity(), weapon, projectile, slot)
 }
 
-/// The ammunition of a mob for `weapon`, vanilla `Monster.getProjectile`: an arrow, after
-/// `LivingGetProjectileEvent`. A mob that gets no ammunition shoots an arrow, as
-/// `ProjectileUtil.getMobArrow` does.
-pub fn mob_projectile(entity: &crate::entity::Entity, weapon: &ItemStack) -> ItemStack {
-    let arrow = || ItemStack::new(1, &pumpkin_data::item::Item::ARROW);
-    let (projectile, _) = get_projectile(entity, weapon, arrow(), None);
-    if projectile.is_empty() {
-        arrow()
-    } else {
-        projectile
-    }
+/// The ammunition of a mob for `weapon`, vanilla `Monster.getProjectile`: `found` is what vanilla
+/// finds (the held ammunition, else an arrow), after `LivingGetProjectileEvent`. Returns the
+/// projectile and whether it is still `found`.
+pub fn mob_projectile(
+    entity: &crate::entity::Entity,
+    weapon: &ItemStack,
+    found: ItemStack,
+) -> (ItemStack, bool) {
+    let (projectile, slot) = get_projectile(entity, weapon, found, Some(0));
+    (projectile, slot.is_some())
 }
 
 /// Fires `LivingEventLivingJumpEvent` after `entity` jumped.

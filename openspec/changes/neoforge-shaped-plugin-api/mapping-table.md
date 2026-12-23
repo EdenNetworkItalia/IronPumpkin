@@ -77,7 +77,7 @@ How to read it:
 | `LivingDamageEvent.Post` | 25 | event class | `pumpkin_core::plugin::living::LivingDamageEventPost` | supported |
 | `PlayerEvent.PlayerRespawnEvent` | 24 | event class | `event-bus.event::player-event-player-respawn-event` | supported |
 | `ServerAboutToStartEvent` | 24 | event class | `pumpkin_core::plugin::server::ServerAboutToStartEvent` | supported |
-| `ServerStoppingEvent` | 24 | event class | `pumpkin_core::plugin::server::ServerStoppingEvent` (fires after the ticker thread exits, with a 30 s bound) | supported |
+| `ServerStoppingEvent` | 24 | event class | `pumpkin_core::plugin::server::ServerStoppingEvent` (fires after the ticker thread exits, with no time limit) | supported |
 | `PlayerTickEvent.Post` | 24 | event class | `pumpkin_core::plugin::level::PlayerTickEventPost` | supported |
 | `FMLLoadCompleteEvent` | 24 | event class | `NativeMod::load_complete` (the Synced configs load right after it) | supported |
 | `PlayerEvent.Clone` | 23 | event class | `event-bus.event::player-event-clone` | supported |
@@ -654,7 +654,7 @@ How to read it:
 | `PayloadRegistrar#configurationBidirectional` | 0 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::configuration_bidirectional` | supported |
 | `IPayloadContext#handle` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
 | `IPayloadContext#channelHandlerContext` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
-| `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::send_spawn_data` | supported |
+| `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::spawn_data_packet` | supported |
 | `neoforge:advanced_container_set_data` | 0 | Payloads | gap: 32-bit data slots of a mod menu; M5 | planned |
 | `neoforge:advanced_open_screen` | 0 | Payloads | gap: extra data of `openMenu` and mod menu types; M5 | planned |
 | `neoforge:auxiliary_light_data` | 0 | Payloads | `network` doc, not supported | planned |

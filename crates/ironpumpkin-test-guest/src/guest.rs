@@ -15,7 +15,10 @@ mod bindings {
     });
 }
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, PoisonError},
+};
 
 use bindings::{
     ChunkBuffer, CommandError, CommandSender, CommandSuggestions, ConsumedArgs, Context, Entity,
@@ -370,9 +373,25 @@ struct State {
     log: Vec<String>,
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::default();
+/// The state of the plugin. A `wasm32-wasip3` component runs each call as its own task, and a
+/// `thread_local!` is not shared between tasks, so the state is a global.
+struct Global(Mutex<State>);
+
+// SAFETY: a Wasm component instance runs on one thread, so nothing shares the handles of `State`.
+unsafe impl Send for Global {}
+unsafe impl Sync for Global {}
+
+impl Global {
+    fn with_borrow<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        f(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn with_borrow_mut<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
+
+static STATE: LazyLock<Global> = LazyLock::new(|| Global(Mutex::default()));
 
 /// Logs what handler `slot` sees, then runs its action.
 fn handle(

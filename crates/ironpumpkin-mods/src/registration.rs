@@ -614,7 +614,7 @@ fn add_blocks(block_entity_type: &str, blocks: &[&str]) -> Result<(), Registrati
     };
     for (block_name, vanilla) in blocks {
         if let Some(vanilla) = vanilla {
-            if vanilla.default_state.block_entity_type != index {
+            if vanilla.block_entity_type != index {
                 warn!(
                     "BlockEntityTypeAddBlocksEvent: vanilla block \"{block_name}\" keeps its block entity type, not \"{name}\""
                 );

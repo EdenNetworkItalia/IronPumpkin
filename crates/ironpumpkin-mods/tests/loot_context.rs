@@ -69,11 +69,13 @@ use ironpumpkin_mods::{
         item::Item,
     },
     pumpkin_util::{
+        Hand,
         math::{position::BlockPos, vector3::Vector3},
         random::RandomImpl,
     },
     register_mod,
 };
+use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::world::BlockFlags;
 
@@ -1021,14 +1023,20 @@ fn fishing_rolls_the_owner_as_the_attacking_entity() {
             &EntityType::FISHING_BOBBER,
         ),
         &player,
+        0.0,
+        0.0,
+        0,
+        0,
+        Hand::Right,
     );
     bobber
         .bite_countdown
         .store(5, std::sync::atomic::Ordering::Relaxed);
     let rod = ItemStack::new(1, &Item::FISHING_ROD);
+    player.inventory().set_stack(0, rod.clone());
 
     let rolls = rolls_of("minecraft:gameplay/fishing", || {
-        bobber.reel_in(&player, &rod);
+        bobber.reel_in(&player, &rod, Hand::Right);
     });
     assert_eq!(rolls.len(), 1);
     assert_eq!(rolls[0].attacking_entity, Some(entity_id(player.as_ref())));

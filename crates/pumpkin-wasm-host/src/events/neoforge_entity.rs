@@ -44,7 +44,7 @@ use crate::{
 const fn to_wasm_spawn_reason(reason: EntitySpawnReason) -> WitEntitySpawnReason {
     match reason {
         EntitySpawnReason::Natural => WitEntitySpawnReason::Natural,
-        EntitySpawnReason::ChunkGeneration => WitEntitySpawnReason::ChunkGeneration,
+        EntitySpawnReason::ChunkGeneration(_) => WitEntitySpawnReason::ChunkGeneration,
         EntitySpawnReason::Spawner => WitEntitySpawnReason::Spawner,
         EntitySpawnReason::Structure => WitEntitySpawnReason::Structure,
         EntitySpawnReason::Breeding => WitEntitySpawnReason::Breeding,

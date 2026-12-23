@@ -6,11 +6,11 @@
 //! The two plugins are real v0.2 guests of `crates/ironpumpkin-test-guest` (`dispatch-guest` and
 //! `dispatch-peer`), loaded by the v0.2 host next to the native mods of this file. The test builds
 //! them itself, with a nested `cargo build` into `target/tmp/wasm-dispatch/target`, so it needs
-//! the `wasm32-wasip1` standard library and a host cargo. Android runs no host cargo, so the file
+//! the `wasm32-wasip3` standard library and a host cargo. Android runs no host cargo, so the file
 //! is empty there.
 //!
 //! ```text
-//! rustup target add wasm32-wasip1
+//! rustup target add wasm32-wasip3
 //! cargo test -p ironpumpkin-mods --test wasm_dispatch
 //! ```
 //!
@@ -447,7 +447,7 @@ fn build_guests(target: &Path) -> PathBuf {
                 "--manifest-path",
                 "crates/ironpumpkin-test-guest/Cargo.toml",
                 "--target",
-                "wasm32-wasip1",
+                "wasm32-wasip3",
                 "--release",
                 "--locked",
                 guest,
@@ -462,33 +462,12 @@ fn build_guests(target: &Path) -> PathBuf {
         let output = output.unwrap();
         assert!(
             output.status.success(),
-            "the build of the v0.2 test guests failed. If `std` is missing for `wasm32-wasip1`, \
-             run `rustup target add wasm32-wasip1`, or on Fedora install \
-             `rust-std-static-wasm32-wasip1`:\n{}",
+            "the build of the v0.2 test guests failed. If `std` is missing for `wasm32-wasip3`, \
+             run `rustup target add wasm32-wasip3`:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    target.join("wasm32-wasip1/release")
-}
-
-/// The module `module` made a component in `dir` with the reactor adapter of the `wasmtime`
-/// version in `Cargo.lock`.
-fn component(dir: &Path, name: &str, module: &Path) -> PathBuf {
-    let bytes = std::fs::read(module).unwrap();
-    let component = wit_component::ComponentEncoder::default()
-        .module(&bytes)
-        .unwrap()
-        .validate(true)
-        .adapter(
-            wasi_preview1_component_adapter_provider::WASI_SNAPSHOT_PREVIEW1_ADAPTER_NAME,
-            wasi_preview1_component_adapter_provider::WASI_SNAPSHOT_PREVIEW1_REACTOR_ADAPTER,
-        )
-        .unwrap()
-        .encode()
-        .unwrap();
-    let path = dir.join(format!("{name}.wasm"));
-    std::fs::write(&path, component).unwrap();
-    path
+    target.join("wasm32-wasip3/release")
 }
 
 /// The server with both mods and both plugins, created once per process.
@@ -507,8 +486,9 @@ static SETUP: LazyLock<()> = LazyLock::new(|| {
     let lock = File::create(dir.join("load.lock")).unwrap();
     lock.lock().unwrap();
     let release = build_guests(&dir.join("target"));
-    let guest = component(&dir, GUEST, &release.join("ironpumpkin_test_guest.wasm"));
-    let peer = component(&dir, PEER, &release.join("examples/dispatch_peer.wasm"));
+    // The `wasm32-wasip3` target links a component, so the guests load as built.
+    let guest = release.join("ironpumpkin_test_guest.wasm");
+    let peer = release.join("examples/dispatch_peer.wasm");
     support::RUNTIME.block_on(async {
         server
             .plugin_manager
@@ -2434,7 +2414,7 @@ fn a_plugin_takes_a_record_while_a_wasm_handler_listens_to_the_game_event() {
     set(pos, &Block::JUKEBOX);
     let jukebox = Arc::new(pumpkin_core::block::entities::jukebox::JukeboxBlockEntity::new(pos));
     support::world().add_block_entity(jukebox.clone());
-    jukebox.set_record(ItemStack::new(1, &Item::MUSIC_DISC_CAT));
+    jukebox.set_the_item(&support::world(), ItemStack::new(1, &Item::MUSIC_DISC_CAT));
     jukebox.start_playing(1000);
     let native_fires = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fires = Arc::clone(&native_fires);
@@ -2717,7 +2697,7 @@ fn a_plugin_clears_a_playing_jukebox_while_a_wasm_handler_listens_to_the_game_ev
     set(pos, &Block::JUKEBOX);
     let jukebox = Arc::new(pumpkin_core::block::entities::jukebox::JukeboxBlockEntity::new(pos));
     support::world().add_block_entity(jukebox.clone());
-    jukebox.set_record(ItemStack::new(1, &Item::MUSIC_DISC_CAT));
+    jukebox.set_the_item(&support::world(), ItemStack::new(1, &Item::MUSIC_DISC_CAT));
     jukebox.start_playing(1000);
 
     let seen = import_fires(
@@ -2732,7 +2712,8 @@ fn a_plugin_clears_a_playing_jukebox_while_a_wasm_handler_listens_to_the_game_ev
 
 /// `player.get-mining-speed` returns inside a guest call while a Wasm handler listens to
 /// `GetEnchantmentLevelEvent`, and a native handler still changes the result: Efficiency 5 on
-/// the held pickaxe makes the player mine faster.
+/// the held pickaxe makes the player mine faster. As in vanilla, the attribute modifiers of the
+/// enchantments apply when the equipment changes (`LivingEntity.collectEquipmentChanges`).
 #[test]
 fn a_plugin_reads_the_mining_speed_while_a_wasm_handler_listens_to_the_enchantment_level() {
     let _serial = setup();
@@ -2754,6 +2735,18 @@ fn a_plugin_reads_the_mining_speed_while_a_wasm_handler_listens_to_the_enchantme
             event.set_level(&pumpkin_data::Enchantment::EFFICIENCY, 5);
         }
     });
+
+    for stack in [
+        ItemStack::EMPTY.clone(),
+        ItemStack::new(1, &Item::GOLDEN_PICKAXE),
+    ] {
+        player
+            .inventory()
+            .set_stack_in_hand(pumpkin_util::Hand::Right, stack);
+        player
+            .living_entity
+            .detect_equipment_updates(player.as_ref());
+    }
 
     let enchanted: f32 = ipc_returns(&command).parse().unwrap();
 
@@ -3009,7 +3002,7 @@ fn assert_jukebox_keeps_its_record(
     jukebox: &pumpkin_core::block::entities::jukebox::JukeboxBlockEntity,
 ) {
     let start = std::time::Instant::now();
-    while jukebox.get_record().is_empty() {
+    while jukebox.get_the_item().is_empty() {
         assert!(
             start.elapsed() < std::time::Duration::from_secs(60),
             "the jukebox holds no record"
@@ -3017,7 +3010,7 @@ fn assert_jukebox_keeps_its_record(
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert_eq!(jukebox.get_record().item.registry_key, "music_disc_cat");
+    assert_eq!(jukebox.get_the_item().item.registry_key, "music_disc_cat");
 }
 
 /// A `clear`, then a `set-stack`, of a jukebox in one guest call: the calls keep their order, so

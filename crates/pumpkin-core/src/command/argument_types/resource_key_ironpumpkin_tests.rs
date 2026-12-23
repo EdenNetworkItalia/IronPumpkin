@@ -18,7 +18,8 @@ fn loaded_worlds(root: &std::path::Path, dimensions: &[Dimension]) -> Vec<Arc<Wo
                 &LevelConfig::default(),
                 root.to_path_buf(),
                 0,
-            );
+            )
+            .unwrap();
             Arc::new(World::load(
                 level,
                 level_info.clone(),

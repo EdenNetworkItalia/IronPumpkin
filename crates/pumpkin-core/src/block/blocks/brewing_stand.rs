@@ -2,15 +2,12 @@ use crate::block::screen_validity::with_block_entities;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::block::{
-    GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, PathComputationType, PlacedArgs,
-};
+use crate::block::{GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, PathComputationType};
 use crate::block::{
     registry::BlockActionResult,
     {BlockBehaviour, NormalUseArgs},
 };
 
-use crate::block::entities::brewing_stand::BrewingStandBlockEntity;
 use pumpkin_data::BlockState;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
@@ -81,11 +78,6 @@ impl BlockBehaviour for BrewingStandBlock {
             Box::new(BrewingScreenFactory(inventory, pd)),
             &[block_entity],
         ))
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let be = BrewingStandBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(be));
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

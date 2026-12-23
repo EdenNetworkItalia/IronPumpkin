@@ -258,7 +258,7 @@ fn check_neoforge_client(server: &Server, port: u16, synced_config: &[u8]) {
 
     // The generated entries keep their ids and the custom entry takes the first free id.
     let expectations = RegistryExpectations::parse(include_str!(
-        "../../../tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-test-mod-registries.toml"
+        "../../../tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-test-mod-registries-26.4.toml"
     ))
     .unwrap();
     let custom: Vec<&str> = expectations
@@ -279,7 +279,7 @@ fn check_neoforge_client(server: &Server, port: u16, synced_config: &[u8]) {
         ]
     );
     assert_eq!(
-        expectations.0[0].at.get(&1286).map(String::as_str),
+        expectations.0[0].at.get(&1311).map(String::as_str),
         Some(BLOCK)
     );
     let failures = check_registries(&entries, &expectations);

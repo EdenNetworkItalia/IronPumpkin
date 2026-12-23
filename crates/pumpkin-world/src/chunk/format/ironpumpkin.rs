@@ -11,11 +11,11 @@ impl ChunkData {
             .child_tags
             .iter()
             .filter_map(|(key, tag)| {
-                if StructureKeys::from_name(key).is_none() {
+                let Some(structure) = StructureKeys::from_name(key) else {
                     error!("Unknown structure start: {key}");
                     return None;
-                }
-                StructureStart::load_static_start(tag.extract_compound()?)
+                };
+                StructureStart::load(structure, tag.extract_compound()?)
             })
             .collect()
     }

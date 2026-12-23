@@ -287,10 +287,13 @@ fn a_neoforge_level_file_loads() {
     assert_eq!(world.get_existing_data(mana()), Some(9));
 
     // `LevelAttachmentsSavedData#isDirty` is always true: the file stays, with an empty data.
+    // The saved file carries the current data version, 5141 in 26.4.1 (`version.json`
+    // `world_version`; `SavedDataStorage.encodeUnchecked` calls `NbtUtils.addCurrentDataVersion`),
+    // not the 5023 of the older file that was read.
     world.remove_data(mana());
     hooks::save_level(&world);
     let root = read_gzip_compound_tag(std::fs::File::open(&path).unwrap()).unwrap();
-    assert_eq!(root.get_int("DataVersion"), Some(5023));
+    assert_eq!(root.get_int("DataVersion"), Some(5141));
     assert!(root.get_compound("data").unwrap().is_empty());
 }
 
@@ -490,7 +493,7 @@ fn a_sleeping_block_entity_gets_its_initial_sync() {
     let chest = world.get_block_entity(&pos).unwrap();
     attachments::block_entity(&world, &chest).set_data(mana(), 11);
     world.attachments.take_block_entity_sync();
-    support::RUNTIME.block_on(world.save());
+    support::RUNTIME.block_on(world.save()).unwrap();
     // As after a restart: the block entity sleeps in the chunk data.
     world
         .block_entities
@@ -575,26 +578,33 @@ fn a_packet_handler_can_read_the_synced_holder() {
     support::RUNTIME.block_on(world.remove_player(&player, false));
 }
 
-/// Question 5: `queue_block_entity_sync` deduplicates with `Vec::contains`, so N syncs in one
-/// tick cost N^2/2 comparisons.
+/// Question 5: `queue_block_entity_sync` must not scan the queue for a duplicate. The scan of a
+/// `Vec` in the same process is the yardstick, because the ratio of two timings of the queue
+/// depends on the caches and the allocator of the machine.
 #[test]
-fn queueing_block_entity_syncs_is_linear() {
+fn queueing_block_entity_syncs_does_not_scan_the_queue() {
+    const COUNT: i32 = 10_000;
+    let positions = || (0..COUNT).map(|i| (BlockPos(Vector3::new(i, 64, 0)), 0u32));
+
     let attachments =
         ironpumpkin_mods::pumpkin_core::plugin::attachments::WorldAttachments::default();
-    let time = |count: i32| {
-        let start = std::time::Instant::now();
-        for i in 0..count {
-            attachments.queue_block_entity_sync(BlockPos(Vector3::new(i, 64, 0)), 0);
+    let start = std::time::Instant::now();
+    for (pos, index) in positions().chain(positions()) {
+        attachments.queue_block_entity_sync(pos, index);
+    }
+    let queued = start.elapsed();
+    assert_eq!(attachments.take_block_entity_sync().len(), COUNT as usize);
+
+    let mut scanned = Vec::new();
+    let start = std::time::Instant::now();
+    for entry in positions().chain(positions()) {
+        if !scanned.contains(&entry) {
+            scanned.push(entry);
         }
-        let elapsed = start.elapsed();
-        assert_eq!(attachments.take_block_entity_sync().len(), count as usize);
-        elapsed
-    };
-    let small = time(2_500);
-    let large = time(10_000);
+    }
+    let scan = start.elapsed();
     assert!(
-        large < small * 8,
-        "4x the syncs cost {:.1}x the time: {small:?} for 2500, {large:?} for 10000",
-        large.as_secs_f64() / small.as_secs_f64()
+        queued * 3 < scan,
+        "{COUNT} syncs took {queued:?}, and a scan of the queue takes {scan:?}"
     );
 }

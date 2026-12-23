@@ -122,6 +122,17 @@ impl HostEntity for PluginHostState {
         Ok(entity.get_entity().head_yaw.load())
     }
 
+    fn get_body_yaw(&mut self, entity: Resource<Entity>) -> wasmtime::Result<f32> {
+        let entity = self.get(&entity)?;
+        let base = entity.get_entity();
+        // Like vanilla `getVisualRotationYInDegrees`: only living entities have a body rotation.
+        Ok(if entity.get_living_entity().is_some() {
+            base.body_yaw.load()
+        } else {
+            base.yaw.load()
+        })
+    }
+
     fn is_on_ground(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
         let entity = self.get(&entity)?;
         Ok(entity
@@ -897,7 +908,16 @@ async fn teleport_entity(
         ));
     }
     let pos = Vector3::new(pos.0, pos.1, pos.2);
-    run_blocking(accessor, move || entity.teleport(pos, yaw, pitch, world)).await
+    run_blocking(accessor, move || {
+        entity.teleport_with_cause(
+            pos,
+            yaw,
+            pitch,
+            world,
+            pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+        );
+    })
+    .await
 }
 
 impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {

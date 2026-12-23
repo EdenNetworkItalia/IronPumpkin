@@ -30,8 +30,9 @@
 //!         duration % 20 == 0
 //!     }
 //!
-//!     fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) {
+//!     fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) -> bool {
 //!         let _ = living;
+//!         true
 //!     }
 //! }
 //!

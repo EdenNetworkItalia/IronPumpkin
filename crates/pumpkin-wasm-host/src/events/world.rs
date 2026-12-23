@@ -73,7 +73,7 @@ fn empty_chunk_data(x: i32, z: i32) -> pumpkin_world::chunk::ChunkData {
         attachments: pumpkin_world::attachments::Attachments::default(),
         structures: pumpkin_nbt::compound::NbtCompound::new(),
         preserved_tags: std::sync::Mutex::new(pumpkin_nbt::compound::NbtCompound::new()),
-        structure_spawn_bounds: std::sync::OnceLock::new(),
+        structure_spawn_bounds: pumpkin_world::chunk::StructureSpawnCache::empty(),
         post_processing: std::sync::Mutex::default(),
     }
 }

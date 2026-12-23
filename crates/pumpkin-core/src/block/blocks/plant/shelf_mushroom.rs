@@ -10,9 +10,8 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
 use crate::block::{
-    BlockBehaviour, BlockIsReplacing, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    OnPlaceArgs, PathComputationType, UpdateEntityMovementAfterFallOnArgs,
-    bounce_entity_after_fall,
+    BlockBehaviour, BlockIsReplacing, BonemealArgs, BounceOnArgs, CanPlaceAtArgs,
+    GetStateForNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
 
@@ -111,23 +110,15 @@ impl BlockBehaviour for ShelfMushroomBlock {
         }
     }
 
-    fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
-        // `ShelfMushroomBlock.bounceOn`: items and primed TNT bounce silently.
-        let entity = args.entity.get_entity();
-        bounce_entity_after_fall(
-            args.entity,
-            f64::from(args.block.bounce_restitution),
-            || {
-                if entity.entity_type != &EntityType::ITEM && entity.entity_type != &EntityType::TNT
-                {
-                    entity.world.load().play_sound(
-                        Sound::BlockShelfMushroomBounce,
-                        SoundCategory::Blocks,
-                        &entity.pos.load(),
-                    );
-                }
-            },
-        );
+    fn bounce_on(&self, args: BounceOnArgs<'_>) {
+        let entity_type = args.entity.get_entity().entity_type;
+        if entity_type != &EntityType::ITEM && entity_type != &EntityType::TNT {
+            args.world.play_sound(
+                Sound::BlockShelfMushroomBounce,
+                SoundCategory::Blocks,
+                &args.position.to_centered_f64(),
+            );
+        }
     }
 
     fn rotate(

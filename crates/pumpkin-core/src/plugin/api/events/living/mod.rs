@@ -393,6 +393,9 @@ pub struct ItemDrop {
     pub stack: ItemStack,
     pub position: Vector3<f64>,
     pub velocity: Vector3<f64>,
+    /// The item entity never despawns, as vanilla `ItemEntity.setExtendedLifetime` sets it for
+    /// the nether star of a wither.
+    pub extended_lifetime: bool,
 }
 
 /// Fires once per death of a living entity, with the items that the death drops, before they join

@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -270,7 +271,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
             let drop = &drops[0];
             let item = drop.item;
             let display_comp = TextComponent::text("[")
-                .add_child(item.translated_name())
+                .add_child(drop.translated_name())
                 .add_child(TextComponent::text("]"))
                 .hover_event(item.show_item_hover(Some(drop.item_count as i32)));
             TextComponent::translate_cross(
@@ -287,7 +288,7 @@ fn send_callback(context: &CommandContext, drops: &[ItemStack], table_id: Option
             let drop = &drops[0];
             let item = drop.item;
             let display_comp = TextComponent::text("[")
-                .add_child(item.translated_name())
+                .add_child(drop.translated_name())
                 .add_child(TextComponent::text("]"))
                 .hover_event(item.show_item_hover(Some(drop.item_count as i32)));
             TextComponent::translate_cross(
@@ -616,7 +617,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("fish").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::FISHING,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .then(
@@ -652,7 +658,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("loot").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::CHEST,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .executes(LootExecutor {

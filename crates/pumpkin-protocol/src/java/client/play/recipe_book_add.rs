@@ -886,7 +886,7 @@ mod tests {
             count: 1,
             components: &[],
         };
-        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_3] {
+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
             let mut bytes = Vec::new();
             write_result_slot_display(&mut bytes, &result, version.into()).unwrap();
             assert_eq!(bytes, [SLOT_DISPLAY_EMPTY as u8]);
@@ -932,7 +932,7 @@ mod tests {
     fn body(packet: &impl ClientPacket) -> Vec<u8> {
         let mut body = Vec::new();
         packet
-            .write_packet_data(&mut body, &JavaMinecraftVersion::V_26_3.into())
+            .write_packet_data(&mut body, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         body
     }
@@ -949,7 +949,7 @@ mod tests {
     fn vanilla_recipes_serialize_for_every_recipe_book_version() {
         let book = RecipeBook::new(&[]);
         let packet = CRecipeBookEntries::all(true, &book, &[]);
-        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_3] {
+        for version in [JavaMinecraftVersion::V_1_21_2, JavaMinecraftVersion::V_26_4] {
             packet
                 .write_packet_data(Vec::new(), &version.into())
                 .unwrap();

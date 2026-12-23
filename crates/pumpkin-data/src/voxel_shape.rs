@@ -396,9 +396,11 @@ fn vanilla_support_shape(state: &BlockState) -> Option<VoxelShape> {
             }
         });
     }
+    // `HoneyBlock.getBlockSupportShape` returns `Shapes.block()` (26.4).
     if block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES)
         || block == &Block::SOUL_SAND
         || block == &Block::MUD
+        || block == &Block::HONEY_BLOCK
     {
         return Some(VoxelShape::block());
     }
@@ -563,6 +565,8 @@ mod tests {
             |state: &BlockState| state.is_face_sturdy(BlockDirection::Up, SupportType::Rigid);
         assert!(up_rigid(Block::SOUL_SAND.default_state));
         assert!(up_rigid(Block::MUD.default_state));
+        // 26.4 `HoneyBlock.getBlockSupportShape`: the collision shape is a 14 pixel column.
+        assert!(up_rigid(Block::HONEY_BLOCK.default_state));
         let snow8 = Block::SNOW
             .states
             .iter()

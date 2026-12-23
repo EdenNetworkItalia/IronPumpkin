@@ -177,8 +177,9 @@ fn block_state_level_events_carry_the_display_state() {
 fn block_particles_carry_the_display_state() {
     let lit = var_int(raw(lit_lamp()));
     let shown = var_int(raw(display()));
-    let particle = |particle: Particle, data: &[u8]| {
-        let packet = CParticle::new(
+    let write = |particle: Particle, data: &[u8]| {
+        let mut buf = Vec::new();
+        CParticle::new(
             false,
             false,
             Vector3::new(0.5, 65.0, 0.5),
@@ -187,9 +188,11 @@ fn block_particles_carry_the_display_state() {
             4,
             VarInt(i32::from(particle.to_id())),
             data,
-        );
-        bytes(&packet, VERSION)
+        )
+        .write_packet_data(&mut buf, &VERSION.into())
+        .map(|()| buf)
     };
+    let particle = |particle, data: &[u8]| write(particle, data).expect("packet writes");
     for block_particle in [
         Particle::Block,
         Particle::BlockMarker,
@@ -202,15 +205,10 @@ fn block_particles_carry_the_display_state() {
             particle(block_particle, &shown)
         );
     }
-    assert_ne!(
-        particle(Particle::Flame, &lit),
-        particle(Particle::Flame, &shown)
-    );
-    // Data that is no block state id passes as it is.
-    assert_eq!(
-        particle(Particle::Block, &[]).len(),
-        particle(Particle::Flame, &[]).len()
-    );
+    // The options have no length prefix, so the writer refuses data that does not fit the particle.
+    assert!(write(Particle::Flame, &[]).is_ok());
+    assert!(write(Particle::Flame, &lit).is_err());
+    assert!(write(Particle::Block, &[]).is_err());
 
     let mut block_particle = var_int(i32::from(Particle::Block.to_id()));
     block_particle.extend(&lit);

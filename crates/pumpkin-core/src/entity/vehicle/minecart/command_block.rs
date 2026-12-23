@@ -182,7 +182,7 @@ impl CommandBlockMinecart {
                     false,
                 ));
                 let output = if track_output {
-                    CommandSender::CommandBlock(proxy.clone(), world.clone())
+                    CommandSender::command_block(proxy.clone(), world.clone())
                 } else {
                     CommandSender::Dummy
                 };
@@ -208,19 +208,13 @@ impl CommandBlockMinecart {
                     .command_dispatcher
                     .load()
                     .handle_command(&source, &command);
+                source.output.close_command_block_output();
 
                 self.success_count
                     .store(counter.load(Ordering::Relaxed), Ordering::Relaxed);
-                if track_output {
-                    let captured = proxy
-                        .last_output
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
-                    if !captured.is_empty() {
-                        self.set_last_output(Some(TextComponent::text(captured)));
-                        self.on_updated(entity);
-                    }
+                if track_output && let Some(captured) = proxy.get_last_output() {
+                    self.set_last_output(Some(captured));
+                    self.on_updated(entity);
                 }
             }
         }
@@ -251,7 +245,7 @@ impl CommandBlockMinecart {
                     text.lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .as_ref()
-                        .map(|text| text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3))
+                        .map(|text| text.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4))
                 })
         };
         if let Some(custom_name) = saved(&self.custom_name, &self.kept_custom_name) {

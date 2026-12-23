@@ -16,7 +16,7 @@ impl ProtoChunk {
             {
                 starts.put_compound(
                     &format!("minecraft:{}", structure.to_name()),
-                    start::create_tag(*structure, chunk_pos, position),
+                    start::create_tag(chunk_pos, position),
                 );
             }
         }

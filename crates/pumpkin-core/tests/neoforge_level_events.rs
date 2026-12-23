@@ -21,8 +21,8 @@ use std::{
 
 use pumpkin_core::{
     block::{
-        BlockBehaviour, BlockHitResult, BrokenArgs, OnNeighborUpdateArgs, OnProjectileHitArgs,
-        OnScheduledTickArgs, RandomTickArgs, UseWithItemArgs,
+        BlockBehaviour, BlockHitResult, BlockPlaceContext, BrokenArgs, OnNeighborUpdateArgs,
+        OnProjectileHitArgs, OnScheduledTickArgs, RandomTickArgs, UseWithItemArgs,
         blocks::{fire::fire::FireBlock, redstone::dispenser::DispenserBlock, tnt::TNTBlock},
         entities::dispenser::DispenserBlockEntity,
         registry::BlockActionResult,
@@ -79,7 +79,6 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
 };
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 use pumpkin_util::{
     GameMode,
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
@@ -278,34 +277,21 @@ fn change_a_settable_field_break_block_event() {
     assert_eq!(entries(&dropped), ["7"]);
 }
 
-/// The use of a block item on the top of `clicked`.
-const fn use_on_top(clicked: BlockPos) -> SUseItemOn {
-    SUseItemOn {
-        hand: VarInt(0),
-        position: clicked,
-        face: VarInt(1),
-        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-        inside_block: false,
-        is_against_world_border: false,
-        sequence: VarInt(1),
-    }
-}
-
 /// Places `block` with `player` on the top of `clicked`, as `BlockItem.place` does.
 fn place_on_top(player: &Arc<Player>, block: &'static Block, clicked: BlockPos) -> bool {
     let server = support::server();
-    server
-        .block_registry
-        .place_block(
-            player,
-            block,
-            server,
-            &use_on_top(clicked),
-            clicked,
-            BlockDirection::Up,
-        )
-        .unwrap()
-        .is_some()
+    let placed = server.block_registry.place_block(
+        player,
+        block,
+        server,
+        &BlockPlaceContext {
+            clicked_pos: clicked,
+            clicked_face: BlockDirection::Up,
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        },
+        &player.inventory().held_item(),
+    );
+    matches!(placed, Ok(Some(_)))
 }
 
 /// Moves `player` next to `pos`, where it does not block the placement.
@@ -1053,6 +1039,7 @@ fn one_event_per_fire_site_crop_grow_event_post() {
         wheat.random_tick(RandomTickArgs {
             world: &world,
             block: &Block::WHEAT,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
         if !entries(&seen).is_empty() {
@@ -1094,6 +1081,7 @@ fn tick_until_logged(pos: BlockPos, seen: &Log) {
         behaviour.random_tick(RandomTickArgs {
             world: &world,
             block,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
         if !entries(seen).is_empty() {
@@ -1271,6 +1259,7 @@ fn random_tick_at(pos: BlockPos) {
         .random_tick(RandomTickArgs {
             world: &world,
             block,
+            state_id: world.get_block_state_id(&pos),
             position: &pos,
         });
 }
@@ -2198,9 +2187,9 @@ fn tick_water(pos: BlockPos) {
     let world = support::world();
     support::server()
         .block_registry
-        .get_pumpkin_fluid(Fluid::FLOWING_WATER.id)
+        .get_pumpkin_fluid(Fluid::WATER.id)
         .unwrap()
-        .on_scheduled_tick(&world, &Fluid::FLOWING_WATER, &pos);
+        .on_scheduled_tick(&world, &Fluid::WATER, &pos);
 }
 
 /// `CreateFluidSourceEvent` fires for each source next to a flowing water, with the vanilla
@@ -2379,6 +2368,7 @@ fn dispense(pos: BlockPos) {
     DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
         world: &world,
         block: &Block::DISPENSER,
+        state_id: world.get_block_state_id(&pos),
         position: &pos,
     });
 }
@@ -2834,6 +2824,7 @@ fn a_burning_tnt_primes_with_the_cause_fire() {
         FireBlock.on_scheduled_tick(OnScheduledTickArgs {
             world: &support::world(),
             block: &Block::FIRE,
+            state_id: support::world().get_block_state_id(&fire),
             position: &fire,
         });
     }

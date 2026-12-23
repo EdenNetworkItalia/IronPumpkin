@@ -17,7 +17,7 @@ use pumpkin_command::argument_types::argument_type::ArgumentType;
 use pumpkin_command::argument_types::block::BlockArgumentType;
 use pumpkin_command::source::DummySource;
 use pumpkin_command::string_reader::StringReader;
-use pumpkin_core::block::{BlockBehaviour, OnPlaceArgs};
+use pumpkin_core::block::{BlockBehaviour, BlockPlaceContext, OnPlaceArgs};
 use pumpkin_core::content::behaviour;
 use pumpkin_core::entity::player::Player;
 use pumpkin_core::item::ItemBehaviour;
@@ -27,7 +27,6 @@ use pumpkin_data::dynamic::{BlockDefinition, BlockPropertyDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{Block, BlockDirection, BlockStateId};
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::permission::PermissionLvl;
@@ -142,17 +141,12 @@ fn block_state_component_placement_keeps_the_custom_properties() {
             &player,
             sprout,
             server,
-            &SUseItemOn {
-                hand: VarInt(0),
-                position: floor,
-                face: VarInt(1),
+            &BlockPlaceContext {
+                clicked_pos: floor,
+                clicked_face: BlockDirection::Up,
                 cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-                inside_block: false,
-                is_against_world_border: false,
-                sequence: VarInt(1),
             },
-            floor,
-            BlockDirection::Up,
+            &player.inventory().held_item(),
         )
         .unwrap();
 

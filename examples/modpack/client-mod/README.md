@@ -1,6 +1,6 @@
-# Hello Mod client (NeoForge 26.3)
+# Hello Mod client (NeoForge 26.4.1)
 
-A NeoForge 26.3 Java mod that registers the content of the native mod `mods/hello-mod` under the
+A NeoForge 26.4.1 Java mod that registers the content of the native mod `mods/hello-mod` under the
 same registry names. A NeoForge client with this mod joins an IronPumpkin server that loads
 `hello-mod`, passes the registry sync and renders the custom content. A NeoForge client without it
 is disconnected by its own registry check.
@@ -14,11 +14,11 @@ match the server exactly.
 
 | Server (`hello-mod`)        | Client mod registry        | Client class              | Synced id |
 | --------------------------- | -------------------------- | ------------------------- | --------- |
-| block `hello-mod:greeter_lamp` | `minecraft:block`       | `RedstoneLampBlock` (`lit`, default `false`) | 1286 |
-| item `hello-mod:greeter_lamp`  | `minecraft:item`        | `BlockItem` of the lamp, redstone creative tab | 1658 |
-| entity type `hello-mod:greeter` | `minecraft:entity_type` | `Pig`, `PigRenderer`, pig attributes | 161 |
+| block `hello-mod:greeter_lamp` | `minecraft:block`       | `RedstoneLampBlock` (`lit`, default `false`) | 1311 |
+| item `hello-mod:greeter_lamp`  | `minecraft:item`        | `BlockItem` of the lamp, redstone creative tab | 1686 |
+| entity type `hello-mod:greeter` | `minecraft:entity_type` | `Pig`, `PigRenderer`, pig attributes | 163 |
 
-The ids are the first id after the vanilla entries of each registry, in NeoForge 26.3.0.64-beta
+The ids are the first id after the vanilla entries of each registry, in NeoForge 26.4.1.5-beta
 and in IronPumpkin. The block has the two states of a redstone lamp, like the server block. The
 models use the vanilla redstone lamp textures. The mod registers nothing else, so the registry
 snapshots of the client and of the server have the same entries.
@@ -42,11 +42,11 @@ off and the entry order is fixed.
 
 ## Install in the client
 
-1. Install NeoForge `26.3.0.64-beta` for Minecraft 26.3 with the NeoForge installer ("Install
+1. Install NeoForge `26.4.1.5-beta` for Minecraft 26.4.1 with the NeoForge installer ("Install
    client").
 2. Copy `hello-mod-client-1.0.0.jar` to the `mods/` directory of the game directory
    (`~/.minecraft/mods/` for the vanilla launcher).
-3. Start the `neoforge-26.3.0.64-beta` profile. The mod list shows "Hello Mod (IronPumpkin
+3. Start the `neoforge-26.4.1.5-beta` profile. The mod list shows "Hello Mod (IronPumpkin
    client)".
 4. Join the IronPumpkin example modpack server. Then `/setblock ~ ~ ~ hello-mod:greeter_lamp`,
    the lamp in the redstone creative tab, and `/summon hello-mod:greeter`.

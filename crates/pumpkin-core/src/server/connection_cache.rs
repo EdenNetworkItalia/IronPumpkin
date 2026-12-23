@@ -221,6 +221,8 @@ impl CachedStatus {
             // It prevents the annoying popup when joining the server.
             enforce_secure_chat: true,
             is_modded: config.advertise_modded,
+            contact: (!config.status_contact_details.is_empty())
+                .then(|| config.status_contact_details.clone()),
         }
     }
 }

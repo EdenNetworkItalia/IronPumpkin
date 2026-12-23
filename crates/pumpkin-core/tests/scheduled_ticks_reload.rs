@@ -37,7 +37,7 @@ const LAMP_DELAY: u8 = 10;
 fn world_in(folder: PathBuf, level_info: Arc<ArcSwap<LevelData>>) -> Arc<World> {
     let dimension = Dimension::OVERWORLD.clone();
     let world = Arc::new(World::load(
-        Level::from_root_folder(&LevelConfig::default(), folder, 0, dimension.clone()),
+        Level::from_root_folder(&LevelConfig::default(), folder, 0, dimension.clone()).unwrap(),
         level_info,
         dimension,
         default_registry(),
@@ -95,6 +95,10 @@ async fn the_ticks_of_a_saved_chunk_run_after_it_loads_again() {
         loaded.is_fluid_tick_scheduled(&water, &Fluid::WATER),
         "the water tick is not in the loaded chunk"
     );
+    // Vanilla runs the ticks of a chunk only after its entities load
+    // (`ServerLevel.isPositionTickingWithEntitiesLoaded`).
+    let entities = loaded.level.get_entity_chunk(CHUNK).await;
+    loaded.activate_entity_chunk(&entities);
     let below_water = |world: &Arc<World>| world.get_block(&water.down()).id == Block::WATER.id;
 
     // As in vanilla, a tick with delay `d` runs on the `d`-th step, counting from 1.

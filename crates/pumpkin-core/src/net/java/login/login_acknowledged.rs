@@ -18,6 +18,9 @@ impl PendingConnection {
                 .await;
             return Some(PacketHandlerResult::Stop);
         }
+        if let Some(compression) = self.requested_compression.take() {
+            self.set_compression(&compression);
+        }
         self.connection_state.store(ConnectionState::Config);
         if neoforge::detects_neoforge_clients(&server.basic_config) {
             self.send_neoforge_probe(server).await;

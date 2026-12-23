@@ -137,6 +137,26 @@ pub fn put_idor(nbt: &mut NbtCompound, key: &str, val: &IdOr<basic::SoundEvent>)
     }
 }
 
+pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::SoundEvent>> {
+    if let Some(sound) = nbt.get_string(key) {
+        let id = sound.strip_prefix("minecraft:").unwrap_or(sound);
+        return Some(Sound::from_name(id).map_or_else(
+            || {
+                IdOr::Value(basic::SoundEvent {
+                    sound_name: sound.to_string(),
+                    range: None,
+                })
+            },
+            IdOr::Id,
+        ));
+    }
+    let sound_compound = nbt.get_compound(key)?;
+    Some(IdOr::Value(basic::SoundEvent {
+        sound_name: sound_compound.get_string("sound_id")?.to_string(),
+        range: sound_compound.get_numeric_float("range"),
+    }))
+}
+
 pub fn get_idor(nbt: &NbtCompound, key: &str, default: Sound) -> IdOr<basic::SoundEvent> {
     if let Some(sound) = nbt.get_string(key) {
         let sound = sound.strip_prefix("minecraft:").unwrap_or(sound);
@@ -619,6 +639,7 @@ pub mod combat;
 pub mod entity_variant;
 pub mod food;
 pub mod hash_ops;
+mod item_predicate;
 pub mod utility;
 
 // Re-export all component implementations
@@ -753,6 +774,7 @@ pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataCompone
         DataComponent::Waxed => boxed(WaxedImpl::read_data, data),
         DataComponent::InteractAnimation => boxed(InteractAnimationImpl::read_data, data),
         DataComponent::BlockTransformer => boxed(BlockTransformerImpl::read_data, data),
+        DataComponent::DispenseBehavior => boxed(DispenseBehaviorImpl::read_data, data),
         DataComponent::VillagerFood => boxed(VillagerFoodImpl::read_data, data),
         DataComponent::MobVisibility => boxed(MobVisibilityImpl::read_data, data),
         DataComponent::ProvidesPotteryPattern => boxed(ProvidesPotteryPatternImpl::read_data, data),
@@ -1024,6 +1046,7 @@ mod tests {
         );
         assert_round_trip(
             TooltipDisplayImpl {
+                split_lines: false,
                 hide_tooltip: true,
                 hidden_components: Cow::Owned(vec![DataComponent::Enchantments]),
             },

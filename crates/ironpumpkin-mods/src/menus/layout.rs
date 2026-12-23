@@ -26,7 +26,7 @@ const fn with_player(container_slots: usize, data_slots: usize) -> VanillaLayout
     }
 }
 
-/// The client layout of `window_type`, from the vanilla 26.3 menu classes.
+/// The client layout of `window_type`, from the vanilla 26.4 menu classes.
 #[must_use]
 pub const fn vanilla_layout(window_type: WindowType) -> VanillaLayout {
     match window_type {
@@ -48,6 +48,8 @@ pub const fn vanilla_layout(window_type: WindowType) -> VanillaLayout {
             with_player(3, 0)
         }
         WindowType::Hopper => with_player(5, 0),
+        // `JukeboxMenu`: a three-row `ChestMenu` with the playlist position as its data slot.
+        WindowType::Jukebox => with_player(27, 1),
         // `LecternMenu` has no player inventory slots.
         WindowType::Lectern => VanillaLayout {
             slots: 1,

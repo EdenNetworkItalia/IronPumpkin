@@ -183,7 +183,11 @@ fn a_block_entity_event_has_the_block_state() {
 
     jukebox.set_stack(0, ItemStack::new(1, &Item::MUSIC_DISC_13));
 
-    let with_record = JukeboxLikeProperties { has_record: true }.to_state_id(&Block::JUKEBOX);
+    let with_record = JukeboxLikeProperties {
+        has_record: true,
+        playlist_mode: false,
+    }
+    .to_state_id(&Block::JUKEBOX);
     assert_eq!(
         taken(&seen),
         [("block_change".to_owned(), None, Some(with_record))]
@@ -205,6 +209,7 @@ fn a_dispenser_event_has_the_block_state() {
     DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
         world: &world,
         block: &Block::DISPENSER,
+        state_id: world.get_block_state_id(&pos),
         position: &pos,
     });
 
@@ -250,6 +255,57 @@ fn a_cauldron_event_has_the_new_state() {
         taken(&seen),
         [("block_change".to_owned(), None, Some(level(2)))]
     );
+}
+
+/// A burning mob in a level 2 water or powder snow cauldron lowers it to a level 1 water
+/// cauldron: `LayeredCauldronBlock.lowerFillLevel` emits `Context.of(newState)`, and
+/// `handleEntityOnFireInside` lowers a powder snow cauldron through a water cauldron state.
+#[test]
+fn a_cauldron_that_extinguishes_a_mob_has_the_lowered_state() {
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 31_450;
+    let pos = BlockPos::new(x, 100, 0);
+    let level = |block: &Block, level: u8| {
+        let mut props = WaterCauldronLikeProperties::from_state_id(block.default_state.id);
+        props.level = level;
+        props.to_state_id(block)
+    };
+    place(&world, pos, &Block::WATER_CAULDRON);
+    let seen = watch(f64::from(x) + 0.5);
+
+    for block in [&Block::WATER_CAULDRON, &Block::POWDER_SNOW_CAULDRON] {
+        world.set_block_state(&pos, level(block, 2), BlockFlags::NOTIFY_ALL);
+        taken(&seen);
+        let zombie = from_type(
+            &EntityType::ZOMBIE,
+            Vector3::new(f64::from(x) + 0.5, 100.3, 0.5),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        world.spawn_entity(zombie.clone());
+        zombie.set_on_fire_for(5.0);
+        assert!(zombie.get_entity().is_on_fire());
+
+        world.block_registry.on_entity_collision(
+            block,
+            &world,
+            zombie.as_ref(),
+            &pos,
+            world.get_block_state(&pos),
+            support::server(),
+        );
+
+        let lowered = level(&Block::WATER_CAULDRON, 1);
+        assert_eq!(world.get_block_state_id(&pos), lowered, "{}", block.name);
+        assert_eq!(
+            taken(&seen),
+            [("block_change".to_owned(), None, Some(lowered))],
+            "{}",
+            block.name
+        );
+        zombie.get_entity().remove();
+    }
 }
 
 /// A shulker bullet emits `entity_damage` after the world removed it, as

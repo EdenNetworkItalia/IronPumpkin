@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::block::blocks::weathering_copper;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
+use crate::block::entities::jukebox::JukeboxBlockEntity;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
@@ -15,11 +16,14 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockId, translation};
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::double::DoubleInventory;
-use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_generic_9x6};
+use pumpkin_inventory::generic_container_screen_handler::{
+    create_generic_9x3, create_generic_9x6, create_jukebox,
+};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
     InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
 };
+use pumpkin_inventory::window_property::PropertyDelegate;
 use pumpkin_macros::{pumpkin_block, pumpkin_block_from_tag};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -50,6 +54,7 @@ use pumpkin_data::BlockState;
 struct ChestScreenFactory {
     inventory: Arc<dyn Inventory>,
     loot_pending: bool,
+    jukebox_data: Option<Arc<dyn PropertyDelegate>>,
 }
 
 impl ScreenHandlerFactory for ChestScreenFactory {
@@ -65,6 +70,14 @@ impl ScreenHandlerFactory for ChestScreenFactory {
 
         let concrete_handler = if self.inventory.size() > 27 {
             create_generic_9x6(sync_id, player_inventory, self.inventory.clone(), player)
+        } else if let Some(jukebox_data) = &self.jukebox_data {
+            create_jukebox(
+                sync_id,
+                player_inventory,
+                self.inventory.clone(),
+                player,
+                jukebox_data.clone(),
+            )
         } else {
             create_generic_9x3(sync_id, player_inventory, self.inventory.clone(), player)
         };
@@ -109,15 +122,7 @@ fn on_place_chest_impl(args: &OnPlaceArgs<'_>) -> BlockStateId {
     chest_props.to_state_id(args.block)
 }
 
-fn placed_chest_impl<E: BlockEntity + 'static>(
-    args: &PlacedArgs<'_>,
-    create_entity: impl FnOnce(BlockPos) -> E,
-) {
-    if args.world.get_block_entity(args.position).is_none() {
-        let chest = create_entity(*args.position);
-        args.world.add_block_entity(Arc::new(chest));
-    }
-
+fn placed_chest_impl(args: &PlacedArgs<'_>) {
     let chest_props = ChestLikeProperties::from_state_id(args.state_id);
     let connected_towards = match chest_props.r#type {
         ChestType::Single => return,
@@ -375,10 +380,16 @@ fn get_chest_screen_handler_factory(
         None => first_inventory,
     };
 
+    let jukebox_data = other_pos
+        .is_none()
+        .then(|| JukeboxBlockEntity::menu_data_below(args.world, args.position))
+        .flatten();
+
     Some(with_block_entities(
         Box::new(ChestScreenFactory {
             inventory,
             loot_pending,
+            jukebox_data,
         }),
         &halves,
     ))
@@ -392,9 +403,11 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
         block: args.block,
         position: args.position,
         player: args.player,
-    }) {
-        args.player
-            .open_handled_screen(factory.as_ref(), Some(*args.position));
+    }) && args
+        .player
+        .open_handled_screen(factory.as_ref(), Some(*args.position))
+        .is_some()
+    {
         let stat = if args.block.id == Block::TRAPPED_CHEST.id {
             pumpkin_data::statistic::CustomStatistic::TriggerTrappedChest
         } else {
@@ -405,7 +418,11 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
             stat as i32,
             1,
         );
-        // TODO vanilla `PiglinAi.angerNearbyPiglins(level, player, true)`.
+        crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+            args.world,
+            args.player,
+            true,
+        );
     }
 
     BlockActionResult::Success
@@ -456,7 +473,7 @@ impl BlockBehaviour for ChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        placed_chest_impl(&args, ChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
@@ -661,6 +678,10 @@ impl
 impl crate::block::blocks::weathering_copper::WeatheringCopper for CopperChestBlock {}
 
 impl BlockBehaviour for CopperChestBlock {
+    fn should_changed_state_keep_block_entity(&self, old_block: &Block) -> bool {
+        old_block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS)
+    }
+
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         Self::least_oxidized_of_connected(args.world, args.position, on_place_chest_impl(&args))
     }
@@ -691,7 +712,7 @@ impl BlockBehaviour for CopperChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        placed_chest_impl(&args, ChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
@@ -756,8 +777,7 @@ impl BlockBehaviour for TrappedChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        use crate::block::entities::trapped_chest::TrappedChestBlockEntity;
-        placed_chest_impl(&args, TrappedChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

@@ -170,7 +170,7 @@ pub(crate) fn read_custom_component(
     if let Some(raw) = &entry.raw {
         return (raw.decode)(&mut NetworkReader(read)).map_err(ReadingError::Message);
     }
-    read.get_nbt_with_version(&JavaMinecraftVersion::V_26_3)?
+    read.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?
         .ok_or_else(|| ReadingError::Message("Missing mod component value".into()))
 }
 
@@ -588,15 +588,37 @@ impl ItemStackSerializer<'_> {
         read: &mut impl NetworkReadExt,
         _version: &JavaMinecraftVersion,
     ) -> Result<ItemStackSerializer<'static>, ReadingError> {
+        let (item, count, patch) = Self::read_template_parts(read)?;
+        let count =
+            u8::try_from(count).map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
+        Ok(ItemStackSerializer(Cow::Owned(
+            patch.into_stack(count, item),
+        )))
+    }
+
+    /// Consume a template without narrowing its `VarInt` count to an inventory stack count.
+    pub(crate) fn skip_template(read: &mut impl NetworkReadExt) -> Result<(), ReadingError> {
+        Self::read_template_parts(read).map(|_| ())
+    }
+
+    fn read_template_parts(
+        read: &mut impl NetworkReadExt,
+    ) -> Result<(&'static Item, i32, DecodedPatch), ReadingError> {
         let _nesting = enter_item_nesting()?;
         let raw_item_id = read.get_var_int()?;
-        let item_count = read.get_var_int()?;
+        let item_count = read.get_var_int()?.0;
 
         let item_id_u16: u16 = raw_item_id
             .0
             .try_into()
             .map_err(|_| ReadingError::Message("Invalid item id!".into()))?;
         let item = Item::from_id(item_id_u16).unwrap_or(&Item::AIR);
+
+        if item_count == 0 || item == &Item::AIR {
+            return Err(ReadingError::Message(
+                "Can't read empty item stack template".into(),
+            ));
+        }
 
         let num_to_add = read.get_var_int()?.0;
         let num_to_remove = read.get_var_int()?.0;
@@ -642,23 +664,11 @@ impl ItemStackSerializer<'_> {
             patch.put(id, None);
         }
 
-        let item_count_u8: u8 = item_count
-            .0
-            .try_into()
-            .map_err(|_| ReadingError::Message("Invalid item count!".into()))?;
-
-        let stack = patch.into_stack(item_count_u8, item);
-        if stack.is_empty() {
-            return Err(ReadingError::Message(
-                "Can't read empty item stack template".into(),
-            ));
-        }
-
-        Ok(ItemStackSerializer(Cow::Owned(stack)))
+        Ok((item, item_count, patch))
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_3.into())
+        self.write_with_version(write, &JavaMinecraftVersion::V_26_4.into())
     }
 
     pub fn read_length_prefixed_optional(
@@ -1005,7 +1015,7 @@ impl ItemStackTemplateSerializer<'_> {
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_3.into())
+        self.write_with_version(write, &JavaMinecraftVersion::V_26_4.into())
     }
 }
 
@@ -1028,7 +1038,7 @@ impl ItemStackOptionalTemplateSerializer<'_> {
     }
 
     pub fn write(&self, write: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        self.write_with_version(write, &JavaMinecraftVersion::V_26_3.into())
+        self.write_with_version(write, &JavaMinecraftVersion::V_26_4.into())
     }
 }
 
@@ -1227,7 +1237,7 @@ mod tests {
     fn write_creative_stack(stack: &ItemStack) -> Vec<u8> {
         let mut bytes = Vec::new();
         ItemStackSerializer(Cow::Borrowed(stack))
-            .write_untrusted_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
+            .write_untrusted_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         bytes
     }
@@ -1371,7 +1381,7 @@ mod tests {
 
         let mut written = Vec::new();
         ItemStackSerializer::from(stack)
-            .write_length_prefixed_with_version(&mut written, &JavaMinecraftVersion::V_26_3.into())
+            .write_length_prefixed_with_version(&mut written, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
         assert_eq!(
             written,
@@ -1721,9 +1731,9 @@ mod tests {
         let consumable = ConsumableImpl {
             consume_seconds: 1.6,
             animation: ConsumeAnimation::Eat,
-            sound_event: pumpkin_data::data_component_impl::IdOr::Id(
+            sound_event: Some(pumpkin_data::data_component_impl::IdOr::Id(
                 pumpkin_data::sound::Sound::EntityGenericEat,
-            ),
+            )),
             consume_particles: true,
             effects: std::borrow::Cow::Owned(vec![ConsumeEffect::TeleportRandomly {
                 diameter: 8.0,
@@ -1740,12 +1750,13 @@ mod tests {
     }
 
     /// The versions whose item stack encoding carries a component patch.
-    const COMPONENT_VERSIONS: [JavaMinecraftVersion; 5] = [
+    const COMPONENT_VERSIONS: [JavaMinecraftVersion; 6] = [
         JavaMinecraftVersion::V_1_20_5,
         JavaMinecraftVersion::V_1_21_4,
         JavaMinecraftVersion::V_1_21_5,
         JavaMinecraftVersion::V_26_1,
         JavaMinecraftVersion::V_26_3,
+        JavaMinecraftVersion::V_26_4,
     ];
 
     fn component_body(id: DataComponent, value: &dyn DataComponentImpl) -> Vec<u8> {
@@ -1917,7 +1928,7 @@ mod tests {
         assert!(
             ItemStackSerializer::read_template0(
                 &mut bytes.as_slice(),
-                &JavaMinecraftVersion::V_26_3
+                &JavaMinecraftVersion::V_26_4
             )
             .is_err(),
             "component id {wire_id} must not decode as a template"
@@ -2010,7 +2021,7 @@ mod tests {
         assert_last_wins(
             &ItemStackSerializer::read_template0(
                 &mut bytes.as_slice(),
-                &JavaMinecraftVersion::V_26_3,
+                &JavaMinecraftVersion::V_26_4,
             )
             .unwrap()
             .to_stack(),
@@ -2200,7 +2211,7 @@ mod tests {
 
         let mut bytes = Vec::new();
         serializer
-            .write_with_version(&mut bytes, &JavaMinecraftVersion::V_26_3.into())
+            .write_with_version(&mut bytes, &JavaMinecraftVersion::V_26_4.into())
             .unwrap();
 
         let stack = ItemStackSerializer::read(&mut bytes.as_slice())

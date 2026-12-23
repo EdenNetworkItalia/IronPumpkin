@@ -1,0 +1,53 @@
+# The neoforge:frozen_registry payloads that IronPumpkin (Minecraft 26.4) with the native mod
+# ironpumpkin-test-mod sends to a NeoForge client, in order. The generated entries are the vanilla
+# 26.4 registries in protocol id order (`--reports` registries.json of the 26.4 server jar). They
+# keep their ids, and each custom entry takes the first free id. `at` names more entries by id.
+# The boot test of crates/ironpumpkin-test-mod reads this file. The file without the 26.4 suffix
+# holds the 26.3 numbers that tests/capture.rs checks against the 26.3.0.64-beta capture.
+
+[[registry]]
+name = "minecraft:block"
+ids = 1313
+first = "minecraft:air"
+last = "test-mod:test_stairs"
+at = { 1310 = "minecraft:firefly_bush", 1311 = "test-mod:test_block" }
+
+[[registry]]
+name = "minecraft:item"
+ids = 1687
+first = "minecraft:air"
+last = "test-mod:test_item"
+at = { 1685 = "minecraft:ominous_bottle" }
+
+[[registry]]
+name = "minecraft:entity_type"
+ids = 164
+first = "minecraft:acacia_boat"
+last = "test-mod:test_entity"
+at = { 162 = "minecraft:fishing_bobber" }
+
+[[registry]]
+name = "minecraft:mob_effect"
+ids = 42
+first = "minecraft:speed"
+last = "test-mod:test_effect"
+at = { 40 = "minecraft:freezing" }
+
+[[registry]]
+name = "minecraft:attribute"
+ids = 44
+first = "minecraft:air_drag_modifier"
+last = "test-mod:test_attribute"
+at = { 40 = "neoforge:swim_speed", 41 = "neoforge:creative_flight", 42 = "neoforge:gliding_flight" }
+
+[[registry]]
+name = "minecraft:data_component_type"
+ids = 124
+first = "minecraft:custom_data"
+last = "test-mod:test_component"
+at = { 122 = "minecraft:cushion/color" }
+
+# No mod registers a synced attachment type.
+[[registry]]
+name = "neoforge:synced_attachment_types"
+ids = 0

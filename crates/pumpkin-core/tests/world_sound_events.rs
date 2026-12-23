@@ -570,10 +570,6 @@ fn a_cancel_stops_the_vanilla_game_event_listeners() {
 /// sends it: a player far from the dragon gets it, with the global flag.
 #[test]
 fn the_dragon_death_sound_is_a_global_level_event() {
-    use pumpkin_core::entity::boss::ender_dragon::{
-        EnderDragonEntity,
-        phase::{DyingPhase, Phase},
-    };
     use pumpkin_protocol::java::client::play::CWorldEvent;
 
     let _serial = support::serial();
@@ -585,13 +581,9 @@ fn the_dragon_death_sound_is_a_global_level_event() {
         &world,
         uuid::Uuid::new_v4(),
     );
-    let dragon = dragon
-        .cast_any()
-        .downcast_ref::<EnderDragonEntity>()
-        .unwrap();
-
-    DyingPhase.begin(dragon);
-    DyingPhase.tick(dragon);
+    // The first tick of the death sequence (`dragonDeathTime` 1) sends the sound.
+    dragon.get_living_entity().unwrap().set_health(0.0);
+    dragon.tick(dragon.as_ref(), support::server());
 
     let found = support::RUNTIME.block_on(async {
         loop {

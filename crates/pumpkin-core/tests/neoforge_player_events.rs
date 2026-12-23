@@ -1610,7 +1610,6 @@ fn one_event_per_fire_site_tracking_events() {
     let tracked = TrackedEntity::new(target_entity, 10, 3, true);
     let id = target.living_entity.entity.entity_id;
 
-    tracked.mark_seen_by(&viewer);
     tracked.add_pairing(&viewer);
     tracked.remove_player(&viewer);
     tracked.mark_seen_by(&viewer);
@@ -2251,8 +2250,10 @@ fn player_event_clone_fires_on_a_death_respawn_before_the_respawn_event() {
     assert_eq!(entries(&seen), ["clone death true same true", "respawn"]);
 }
 
-/// The exit of the End fires it with `was_death` false: `PlayerList.respawn(player, true)`. The
-/// test leaves the End through the portal code that a player in the exit portal runs.
+/// The exit of the End fires it with `was_death` false when the credits end: vanilla 26.4
+/// `ServerGamePacketListenerImpl.handleClientCommand(PERFORM_RESPAWN)` with `wonGame` calls
+/// `PlayerList.respawn(player, true)`. The portal teleport of a player who has seen the credits
+/// (`EndPortalBlock.entityInside` with `seenCredits`) keeps the player and fires none.
 #[test]
 fn player_event_clone_fires_on_the_end_exit_without_a_death() {
     let _serial = support::serial();
@@ -2273,14 +2274,19 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
         players
     });
 
-    let transition = support::RUNTIME.block_on(PortalType::End.get_portal_destination(
+    let transition = support::RUNTIME.block_on(PortalType::end_destination(
         &end,
         support::world(),
         player.as_ref(),
-        None,
     ));
-
     assert!(transition.is_some());
+    assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));
+
+    // The credits roll: the client ends them.
+    player
+        .won_game
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(player.finish_end_credits());
     assert_eq!(entries(&seen), ["clone death false"]);
 }
 
@@ -3095,6 +3101,7 @@ fn a_player_death_fires_the_drops_event_once_with_every_stack() {
             stack: ItemStack::new(3, &Item::EMERALD),
             position: Vector3::new(6300.0, 100.0, 0.0),
             velocity: Vector3::new(0.0, 0.2, 0.0),
+            extended_lifetime: false,
         });
     });
 

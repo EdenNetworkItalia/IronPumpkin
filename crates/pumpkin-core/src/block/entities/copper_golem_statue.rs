@@ -96,7 +96,7 @@ impl CopperGolemStatueBlockEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
-                .map(|name| name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3))
+                .map(|name| name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4))
         })?;
         let mut components = NbtCompound::new();
         components.put(CUSTOM_NAME_COMPONENT, name);

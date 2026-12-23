@@ -180,7 +180,9 @@ impl ItemBehaviour for BoatItem {
             boat_entity.as_ref(),
             Some(player),
         );
-        world.spawn_entity(boat_entity);
+        if !world.spawn_entity(boat_entity) {
+            return;
+        }
         world.emit_game_event_by(
             GameEvent::EntityPlace.name(),
             hit_vec,

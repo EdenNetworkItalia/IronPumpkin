@@ -95,7 +95,7 @@ fn handler() -> Arc<dyn DynEventHandler> {
         item_hook_event: false,
         plugin: Arc::new(WasmPlugin {
             plugin_instance: Arc::new(()),
-            api_version: "0.2.0".to_owned(),
+            api_version: "0.2.1".to_owned(),
             binding_language: None,
             store,
             task_scheduler: Arc::new(TaskScheduler::new()),

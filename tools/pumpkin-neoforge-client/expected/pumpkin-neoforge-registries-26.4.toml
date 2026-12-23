@@ -1,0 +1,48 @@
+# The neoforge:frozen_registry payloads that IronPumpkin (Minecraft 26.4.1) without native mods
+# sends to a NeoForge client, in order. The ids are 0..ids without gaps: `first` is the name at id
+# 0, `last` the name at id ids - 1. The entries are the vanilla 26.4.1 registries in protocol id
+# order, and the three attributes of NeoForgeMod after the vanilla ones. tests/live_server.rs reads
+# this file. The file without the 26.4 suffix holds the 26.3 numbers that tests/capture.rs checks
+# against the 26.3.0.64-beta capture.
+
+[[registry]]
+name = "minecraft:block"
+ids = 1311
+first = "minecraft:air"
+last = "minecraft:firefly_bush"
+
+[[registry]]
+name = "minecraft:item"
+ids = 1686
+first = "minecraft:air"
+last = "minecraft:ominous_bottle"
+
+[[registry]]
+name = "minecraft:entity_type"
+ids = 163
+first = "minecraft:acacia_boat"
+last = "minecraft:fishing_bobber"
+
+[[registry]]
+name = "minecraft:mob_effect"
+ids = 41
+first = "minecraft:speed"
+last = "minecraft:freezing"
+
+[[registry]]
+name = "minecraft:attribute"
+ids = 43
+first = "minecraft:air_drag_modifier"
+last = "neoforge:gliding_flight"
+at = { 40 = "neoforge:swim_speed", 41 = "neoforge:creative_flight" }
+
+[[registry]]
+name = "minecraft:data_component_type"
+ids = 123
+first = "minecraft:custom_data"
+last = "minecraft:cushion/color"
+
+# No mod registers a synced attachment type.
+[[registry]]
+name = "neoforge:synced_attachment_types"
+ids = 0

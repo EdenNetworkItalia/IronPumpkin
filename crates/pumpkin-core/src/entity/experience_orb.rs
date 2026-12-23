@@ -39,6 +39,12 @@ pub struct ExperienceOrbEntity {
 }
 
 impl ExperienceOrbEntity {
+    /// The experience of the orb and the orbs merged into it: `value` times `count`.
+    #[cfg(test)]
+    pub(crate) fn experience_amount(&self) -> u32 {
+        u32::try_from(self.value().saturating_mul(self.count())).unwrap_or(0)
+    }
+
     const AIR_DRAG: f32 = 0.98;
     const DEFAULT_HEALTH: i32 = 5;
     const DEFAULT_COUNT: i32 = 1;
@@ -82,6 +88,20 @@ impl ExperienceOrbEntity {
 
     pub fn spawn(world: &Arc<World>, position: Vector3<f64>, amount: u32) {
         Self::spawn_with_direction(world, position, Vector3::new(0.0, 0.0, 0.0), amount);
+    }
+
+    /// Spawns a single orb with `amount`, like vanilla `new ExperienceOrb(level, pos, Vec3.ZERO, amount)`.
+    pub fn spawn_single(world: &Arc<World>, position: Vector3<f64>, amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        let orb = Arc::new(Self::new_with_direction(
+            world,
+            position,
+            Vector3::new(0.0, 0.0, 0.0),
+            amount,
+        ));
+        world.spawn_entity(orb);
     }
 
     fn new_with_direction(
@@ -265,7 +285,8 @@ impl ExperienceOrbEntity {
         let entity = &self.entity;
         let pos = entity.pos.load();
         let lost = self.following_player.get().is_none_or(|player| {
-            player.is_spectator()
+            player.get_entity().is_removed()
+                || player.is_spectator()
                 || player.get_entity().pos.load().squared_distance_to_vec(&pos) > 64.0
         });
         if lost {
@@ -465,12 +486,12 @@ impl EntityBase for ExperienceOrbEntity {
 
         entity.move_entity(caller, velo);
 
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         let on_ground = entity.on_ground.load(Ordering::Relaxed);
         let mut friction = Self::AIR_DRAG;
         if on_ground {
-            let pos = entity.get_pos_with_y_offset(f64::from(0.999_999f32)).0;
+            let pos = entity.get_on_pos_with_offset(0.999_999);
             let block = entity.world.load().get_block(&pos);
             friction *= block.slipperiness;
         }

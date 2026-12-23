@@ -15,17 +15,10 @@ impl JavaClient {
             return;
         };
         // `NeoForge` fires `PlayerSwitchHotbarSlotEvent.Pre` only when the slot changes.
-        if previous_slot != slot {
-            let mut event = PlayerItemHeldEvent::new(player_arc, previous_slot, slot);
-            event = server.plugin_manager.fire_blocking(server, event);
-            if event.cancelled {
-                player.try_send_client_packet(&CSetSelectedSlot::new(previous_slot as i8));
-                return;
-            }
+        if previous_slot != slot && !player_arc.change_selected_slot(server, slot) {
+            player.try_send_client_packet(&CSetSelectedSlot::new(previous_slot as i8));
+            return;
         }
-
-        let inv = player.inventory();
-        inv.set_selected_slot(slot);
         crate::plugin::player_events::hotbar_post(player, previous_slot, slot);
     }
 }

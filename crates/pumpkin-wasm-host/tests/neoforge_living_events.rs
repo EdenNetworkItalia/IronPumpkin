@@ -354,11 +354,13 @@ fn a_plugin_edits_the_drops_of_a_death() {
                 stack: ItemStack::new(1, &Item::DIAMOND),
                 position: Vector3::new(1.0, 2.0, 3.0),
                 velocity: Vector3::new(0.0, 0.2, 0.0),
+                extended_lifetime: false,
             },
             ItemDrop {
                 stack: ItemStack::new(2, &Item::GOLD_INGOT),
                 position: Vector3::new(4.0, 5.0, 6.0),
                 velocity: Vector3::new(0.0, 0.2, 0.0),
+                extended_lifetime: false,
             },
         ],
         true,
@@ -409,6 +411,7 @@ fn a_plugin_cannot_hand_back_a_drop_at_a_position_or_velocity_that_is_not_finite
             stack: ItemStack::new(1, &Item::DIAMOND),
             position: Vector3::new(1.0, 2.0, 3.0),
             velocity: Vector3::new(0.0, 0.2, 0.0),
+            extended_lifetime: false,
         }],
         false,
     );

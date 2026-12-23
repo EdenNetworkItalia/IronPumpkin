@@ -258,6 +258,9 @@ pub struct StatusResponse {
     /// Omitted from the JSON when false, so the output matches the vanilla status.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_modded: bool,
+    /// Contact details for the server operator. (Optional)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
 }
 #[derive(Clone, serde::Serialize)]
 pub struct Version {

@@ -167,7 +167,7 @@ fn perform_ram_impact(
         let speed_factor =
             (mob_living.get_speed() * RAM_SPEED_FORCE_FACTOR).clamp(0.2, 3.0) + speed_boost_power;
 
-        let (blocked_damage, _) = target_living.apply_item_blocking(
+        let blocked_damage = target_living.apply_item_blocking(
             target,
             world,
             &DamageType::MOB_ATTACK,
@@ -177,7 +177,7 @@ fn perform_ram_impact(
             Some(mob),
         );
         if both_present() {
-            let blocking_factor = if blocked_damage > 0.0 { 0.5 } else { 1.0 };
+            let blocking_factor = if blocked_damage.is_some() { 0.5 } else { 1.0 };
             let knockback_force =
                 f64::from(blocking_factor * speed_factor) * get_knockback_force(mob);
             target_living.knockback(

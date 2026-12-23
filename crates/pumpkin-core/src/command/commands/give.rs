@@ -53,7 +53,7 @@ impl CommandExecutor for GiveExecutor {
                 [
                     TextComponent::text(item_count.to_string()),
                     TextComponent::text("[")
-                        .add_child(item.translated_name())
+                        .add_child(parsed_stack.translated_name())
                         .add_child(TextComponent::text("]"))
                         .hover_event(item.show_item_hover(Some(item_count.min(99)))),
                     targets[0].as_ref().get_display_name(),
@@ -66,7 +66,7 @@ impl CommandExecutor for GiveExecutor {
                 [
                     TextComponent::text(item_count.to_string()),
                     TextComponent::text("[")
-                        .add_child(item.translated_name())
+                        .add_child(parsed_stack.translated_name())
                         .add_child(TextComponent::text("]"))
                         .hover_event(item.show_item_hover(Some(item_count.min(99)))),
                     TextComponent::text(targets.len().to_string()),
