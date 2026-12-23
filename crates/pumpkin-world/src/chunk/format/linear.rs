@@ -1,10 +1,11 @@
 use rustc_hash::FxHashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::chunk::io::{RegionFile, sync_file, write_file_atomically};
-use crate::chunk::{ChunkReadingError, ChunkWritingError};
+use crate::chunk::io::{RegionFile, RegionGuard, sync_file, write_file_atomically};
+use crate::chunk::{ChunkReadingError, ChunkWritingError, CompressionError};
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
 use tracing::{error, warn};
@@ -67,8 +68,7 @@ impl LinearV2Superblock {
 
         let version = b.get_u8();
         if version != 0x02 {
-            error!("Linear v2: unexpected version byte {version:#x} in superblock");
-            return Err(ChunkReadingError::InvalidHeader);
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version.into()));
         }
 
         let newest_timestamp = b.get_u64();
@@ -266,9 +266,7 @@ impl BucketChunkEntry {
 
     fn read_from(buf: &mut Bytes) -> Result<Self, ChunkReadingError> {
         if buf.remaining() < Self::FIXED_SIZE {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
+            return Err(ChunkReadingError::RegionIsInvalid);
         }
         let size = buf.get_u32() as usize;
         let timestamp = buf.get_u64();
@@ -283,9 +281,7 @@ impl BucketChunkEntry {
                 "Linear v2: not enough bytes for chunk (need {size}, have {})",
                 buf.remaining()
             );
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
+            return Err(ChunkReadingError::RegionIsInvalid);
         }
         let data = buf.split_to(size);
         Ok(Self {
@@ -321,6 +317,7 @@ pub struct LinearV2File {
     staged: bool,
     /// The file was written without a sync since the last sync.
     unsynced: bool,
+    guard: Arc<RegionGuard>,
 }
 
 impl LinearV2File {
@@ -335,6 +332,7 @@ impl LinearV2File {
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
             unsynced: false,
+            guard: Arc::new(RegionGuard::new(path)),
         }
     }
 
@@ -384,119 +382,121 @@ impl LinearV2File {
         (cz / stride) * grid_size as usize + (cx / stride)
     }
 
-    fn parse(raw_file: Bytes, path: &Path) -> Result<Self, ChunkReadingError> {
+    /// Reads the chunks that the file still holds. The guard has the first damage.
+    fn parse(
+        raw_file: Bytes,
+        path: &Path,
+        region: Vector2<i32>,
+    ) -> Result<Self, ChunkReadingError> {
+        let mut this = Self::empty(path, region);
         let mut buf = raw_file;
 
-        if buf.remaining() < LinearV2Superblock::SIZE {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
+        if buf.remaining() < LinearV2Superblock::SIZE + ChunkBitmap::SIZE {
+            this.guard.report(|| "its header is cut".to_string());
+            return Ok(this);
         }
-        let superblock_bytes = buf.split_to(LinearV2Superblock::SIZE);
-        let superblock = LinearV2Superblock::from_bytes(&superblock_bytes)?;
+        let mut superblock = buf.split_to(LinearV2Superblock::SIZE).to_vec();
+        if superblock[..SIGNATURE.len()] != SIGNATURE {
+            this.guard.report(|| "its signature is wrong".to_string());
+            // The version means nothing without the signature. The bucket hashes protect the data.
+            superblock[..SIGNATURE.len()].copy_from_slice(&SIGNATURE);
+            superblock[SIGNATURE.len()] = 0x02;
+        }
+        let superblock = match LinearV2Superblock::from_bytes(&superblock) {
+            Ok(superblock) => superblock,
+            Err(err @ ChunkReadingError::UnsupportedRegionVersion(_)) => return Err(err),
+            Err(err) => {
+                this.guard.report(|| err.to_string());
+                return Ok(this);
+            }
+        };
         let grid_size = superblock.grid_size;
         let bucket_count = Self::bucket_count(grid_size);
+        this.region_x = superblock.region_x;
+        this.region_z = superblock.region_z;
+        this.grid_size = grid_size;
+        this.buckets = vec![None; bucket_count];
 
-        if buf.remaining() < ChunkBitmap::SIZE {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
-        }
-        // We read the bitmap but per the spec it is not yet reliable, so we
-        // do not use it to short-circuit — actual presence is determined by
-        // the per-chunk size field inside each bucket.
-        let mut bitmap_raw = [0u8; ChunkBitmap::SIZE];
-        bitmap_raw.copy_from_slice(&buf.split_to(ChunkBitmap::SIZE));
-        //let _bitmap = ChunkBitmap(bitmap_raw);
+        // Per the spec the bitmap is not yet reliable. The size field of each chunk inside its
+        // bucket says whether the chunk exists.
+        buf.advance(ChunkBitmap::SIZE);
 
-        let _features = NbtFeatures::from_bytes(&mut buf)?;
-
-        let total_bucket_meta = bucket_count * BucketSizeEntry::SIZE;
-        if buf.remaining() < total_bucket_meta {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
+        let features = NbtFeatures::from_bytes(&mut buf);
+        if features.is_err() || buf.remaining() < bucket_count * BucketSizeEntry::SIZE {
+            this.guard
+                .report(|| "its features or its bucket table do not read".to_string());
+            return Ok(this);
         }
         let mut bucket_entries: Vec<BucketSizeEntry> = Vec::with_capacity(bucket_count);
         for _ in 0..bucket_count {
             bucket_entries.push(BucketSizeEntry::from_bytes(&mut buf)?);
         }
 
-        // Work out where the footer starts so we can validate it without
-        // consuming the bucket data bytes yet.
-        let total_compressed: usize = bucket_entries.iter().map(|e| e.size as usize).sum();
-        if buf.remaining() < total_compressed + SIGNATURE.len() {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                ErrorKind::UnexpectedEof,
-            )));
-        }
-        let footer_offset = total_compressed;
-        {
-            let footer = &buf[footer_offset..footer_offset + SIGNATURE.len()];
-            if footer != SIGNATURE {
-                error!("Linear v2: invalid footer signature");
-                return Err(ChunkReadingError::InvalidHeader);
-            }
-        }
-
-        let mut timestamps = vec![0u64; CHUNK_COUNT].into_boxed_slice();
-        let mut chunks_data: Box<[Option<Bytes>]> = vec![None; CHUNK_COUNT].into_boxed_slice();
-        let mut buckets = vec![None; bucket_count];
         let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
-
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
-            let compressed_size = entry.size as usize;
-
-            let compressed_slice = &buf[..compressed_size];
-            // A corrupt bucket keeps its bytes and stored hash, so a flush writes it back
-            // unchanged until one of its chunks is saved.
-            buckets[bucket_idx] = Some(CompressedBucket {
-                data: Box::from(compressed_slice),
-                compression_level: entry.compression_level,
-                xxhash: entry.xxhash,
-            });
-
-            // xxhash64 integrity check.
-            let actual_hash = xxh64(compressed_slice, 0);
-            if actual_hash != entry.xxhash {
-                error!(
-                    "Linear v2: xxhash mismatch for bucket {bucket_idx} \
-                     (expected {:#x}, got {:#x})",
-                    entry.xxhash, actual_hash
-                );
-                // Skip the corrupted bucket rather than aborting the whole
-                // file — the remaining buckets may be intact.
-                buf.advance(compressed_size);
+            let data = buf.split_to(buf.remaining().min(entry.size as usize));
+            if data.len() < entry.size as usize {
+                this.guard
+                    .report(|| format!("it ends inside bucket {bucket_idx}"));
                 continue;
             }
-
-            let decompressed = zrip::decompress_with_limit(compressed_slice, decompressed_budget)
-                .map_err(|_| ChunkReadingError::RegionIsInvalid)?;
-            decompressed_budget -= decompressed.len();
-            buf.advance(compressed_size);
-
-            let mut bucket_buf: Bytes = decompressed.into();
-            let cpb = Self::chunks_per_bucket(grid_size);
-
-            for local in 0..cpb {
-                let chunk_index = Self::global_chunk_index(bucket_idx, local, grid_size);
-                let record = BucketChunkEntry::read_from(&mut bucket_buf)?;
-                timestamps[chunk_index] = record.timestamp;
-                chunks_data[chunk_index] = record.data;
+            let actual_hash = xxh64(&data, 0);
+            if actual_hash != entry.xxhash {
+                this.guard.report(|| {
+                    format!(
+                        "bucket {bucket_idx} has the hash {actual_hash:#x}, not {:#x}",
+                        entry.xxhash
+                    )
+                });
+                continue;
+            }
+            match this.parse_bucket(bucket_idx, &data, decompressed_budget) {
+                Ok(decompressed) => {
+                    decompressed_budget -= decompressed;
+                    this.buckets[bucket_idx] = Some(CompressedBucket {
+                        data: Box::from(&data[..]),
+                        compression_level: entry.compression_level,
+                        xxhash: entry.xxhash,
+                    });
+                }
+                // The hash is right, so the bucket is not damaged: it is only too large.
+                Err(err @ ChunkReadingError::IoError(_)) => return Err(err),
+                Err(err) => this
+                    .guard
+                    .report(|| format!("bucket {bucket_idx} does not read: {err}")),
             }
         }
+        if !buf.starts_with(&SIGNATURE) {
+            this.guard.report(|| "its footer is wrong".to_string());
+        }
+        Ok(this)
+    }
 
-        Ok(Self {
-            path: path.to_path_buf(),
-            region_x: superblock.region_x,
-            region_z: superblock.region_z,
-            grid_size,
-            timestamps,
-            chunks_data,
-            buckets,
-            staged: false,
-            unsynced: false,
-        })
+    /// Takes the chunks of a bucket. Returns its decompressed size.
+    fn parse_bucket(
+        &mut self,
+        bucket_idx: usize,
+        compressed: &[u8],
+        budget: usize,
+    ) -> Result<usize, ChunkReadingError> {
+        let decompressed =
+            zrip::decompress_with_limit(compressed, budget).map_err(|err| match err {
+                zrip::DecompressError::OutputTooSmall => ChunkReadingError::IoError(
+                    std::io::Error::other("the region is larger than the limit of an open region"),
+                ),
+                err => ChunkReadingError::Compression(CompressionError::ZstdError(
+                    std::io::Error::other(err),
+                )),
+            })?;
+        let len = decompressed.len();
+        let mut buf: Bytes = decompressed.into();
+        for local in 0..Self::chunks_per_bucket(self.grid_size) {
+            let chunk_index = Self::global_chunk_index(bucket_idx, local, self.grid_size);
+            let record = BucketChunkEntry::read_from(&mut buf)?;
+            self.timestamps[chunk_index] = record.timestamp;
+            self.chunks_data[chunk_index] = record.data;
+        }
+        Ok(len)
     }
 }
 
@@ -517,10 +517,14 @@ impl RegionFile for LinearV2File {
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
         match std::fs::read(path) {
             Ok(bytes) if bytes.is_empty() => Ok(Self::empty(path, region)),
-            Ok(bytes) => Self::parse(bytes.into(), path),
+            Ok(bytes) => Self::parse(bytes.into(), path, region),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::empty(path, region)),
             Err(err) => Err(ChunkReadingError::IoError(err)),
         }
+    }
+
+    fn guard(&self) -> &Arc<RegionGuard> {
+        &self.guard
     }
 
     fn has_chunk(&self, index: usize) -> bool {
@@ -538,11 +542,19 @@ impl RegionFile for LinearV2File {
     }
 
     fn read_chunk(&self, index: usize) -> Result<Option<Bytes>, ChunkReadingError> {
-        Ok(self.chunks_data[index].clone())
+        let chunk = self.chunks_data[index].clone();
+        if chunk.is_none() && self.guard.needs_copy() {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
+        Ok(chunk)
     }
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
         Ok(raw)
+    }
+
+    fn stored_parts(raw: &Bytes) -> Vec<(&'static str, Bytes)> {
+        vec![("bin", raw.clone())]
     }
 
     fn encode_chunk(nbt: Bytes, _config: &()) -> Result<Bytes, ChunkWritingError> {
@@ -570,6 +582,7 @@ impl RegionFile for LinearV2File {
             }
             return Ok(());
         }
+        self.guard.keep()?;
         for bucket_idx in 0..self.buckets.len() {
             if self.buckets[bucket_idx].is_none() {
                 let raw = self.serialise_bucket(bucket_idx);
@@ -680,8 +693,9 @@ mod tests {
         assert_eq!(reopened.read_chunk(0).unwrap().unwrap(), fake_nbt(2));
     }
 
+    /// The flush writes the bucket without the chunks it lost, so the copy has to hold them.
     #[test]
-    fn corrupt_bucket_survives_flushes() {
+    fn a_corrupt_bucket_survives_in_the_copy_of_the_region() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("r.0.0.linear");
         let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
@@ -693,25 +707,31 @@ mod tests {
         // features dictionary (1 byte) and the bucket's size and compression level (5 bytes).
         let hash_offset = LinearV2Superblock::SIZE + ChunkBitmap::SIZE + 1 + 5;
         let mut bytes = std::fs::read(&path).unwrap();
-        let hash_bytes = &mut bytes[hash_offset..hash_offset + 8];
-        let stored_hash: [u8; 8] = hash_bytes.try_into().unwrap();
-        hash_bytes.copy_from_slice(&0u64.to_be_bytes());
+        bytes[hash_offset] ^= 0xFF;
         std::fs::write(&path, &bytes).unwrap();
 
         let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
-        assert!(file.read_chunk(0).unwrap().is_none());
+        assert!(file.read_chunk(0).is_err());
         assert!(!file.has_staged());
         file.flush(true).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
 
         file.stage_chunk(CHUNK_COUNT - 1, fake_nbt(3));
         file.flush(true).unwrap();
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes[hash_offset..hash_offset + 8].copy_from_slice(&stored_hash);
-        std::fs::write(&path, &bytes).unwrap();
+        assert!(file.read_chunk(0).unwrap().is_none());
+        let kept = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|kept| *kept != path)
+            .unwrap();
+        let mut bytes = std::fs::read(&kept).unwrap();
+        bytes[hash_offset] ^= 0xFF;
+        std::fs::write(&kept, &bytes).unwrap();
 
+        let restored = LinearV2File::open(&kept, Vector2::new(0, 0)).unwrap();
+        assert_eq!(restored.read_chunk(0).unwrap().unwrap(), fake_nbt(1));
         let file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
-        assert_eq!(file.read_chunk(0).unwrap().unwrap(), fake_nbt(1));
+        assert!(!file.guard().is_damaged());
         assert_eq!(
             file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
             fake_nbt(3)

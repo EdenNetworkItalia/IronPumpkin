@@ -30,6 +30,8 @@ const DEPENDENCY_GC_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Time between the passes that unload chunks and retry the blocked stages.
 const UNLOAD_INTERVAL: Duration = Duration::from_secs(1);
+/// Time until a refused chunk is read again without a new request, when its error can pass.
+const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TaskPriority {
@@ -66,6 +68,11 @@ impl Ord for TaskHeapNode {
 enum BlockedStage {
     MissingBiome(Box<str>),
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
+    /// The stored chunk does not load and stays as it is. Without a time, it stays refused until
+    /// its ticket goes.
+    Refused {
+        retry_at: Option<Instant>,
+    },
 }
 
 impl BlockedStage {
@@ -75,7 +82,13 @@ impl BlockedStage {
             Self::FailedNoise(generator) => {
                 std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
             }
+            Self::Refused { retry_at } => retry_at.is_none_or(|at| Instant::now() < at),
         }
+    }
+
+    /// Whether a new request is a reason to read the chunk again.
+    const fn retries_on_request(&self) -> bool {
+        matches!(self, Self::Refused { retry_at: Some(_) })
     }
 }
 
@@ -688,25 +701,6 @@ impl GenerationSchedule {
                 self.dependency_gc_pending = true;
             }
             holder.target_stage = new_stage;
-            if holder.refused {
-                if new_stage == StagedChunkEnum::None {
-                    if holder.dependency_stage != StagedChunkEnum::None {
-                        let has_valid_task = self.graph.prune_edge_chain(&mut holder.occupied_by);
-                        if !has_valid_task {
-                            holder.dependency_stage = StagedChunkEnum::None;
-                        }
-                    }
-                    if holder.dependency_stage != StagedChunkEnum::None {
-                        self.chunk_map.insert(pos, holder);
-                    }
-                } else {
-                    self.listener
-                        .fail_single_chunk_listeners(pos, "Chunk has an unsupported DataVersion");
-                    self.chunk_map.insert(pos, holder);
-                }
-                continue;
-            }
-
             // Effective target is what we actually need to schedule tasks up to.
             let effective_old = old_stage.max(holder.dependency_stage);
             let effective_new = new_stage.max(holder.dependency_stage);
@@ -1187,6 +1181,7 @@ impl GenerationSchedule {
     }
 
     fn retry_blocked_stages(&mut self, level: &Level) {
+        self.retry_requested_chunks();
         self.blocked_stages.retain(|&task, reason| {
             let Some(node) = self.graph.nodes.get_mut(task) else {
                 return false;
@@ -1213,28 +1208,107 @@ impl GenerationSchedule {
             return;
         }
         // Release requests for blocked chunks and their dependants without generating replacements.
-        let mut pending: Vec<_> = self.blocked_stages.keys().copied().collect();
+        let blocked: Vec<_> = self
+            .blocked_stages
+            .iter()
+            .filter(|(_, reason)| !reason.retries_on_request())
+            .map(|(&task, _)| task)
+            .collect();
+        let blocked = self.positions_behind(&blocked);
+        self.listener.cancel_blocked(&blocked, || {
+            self.blocked_stages
+                .values()
+                .filter(|reason| !reason.retries_on_request())
+                .all(|reason| reason.holds(level))
+        });
+    }
+
+    /// Lets the refused chunks go that a request waits for: they are read again at once.
+    fn retry_requested_chunks(&mut self) {
+        let refused: Vec<_> = self
+            .blocked_stages
+            .iter()
+            .filter(|(_, reason)| matches!(reason, BlockedStage::Refused { .. }))
+            .map(|(&task, reason)| (task, reason.retries_on_request()))
+            .collect();
+        for (task, retries) in refused {
+            self.release_full_steps(task);
+            if retries
+                && self.listener.has_pending_requests()
+                && self
+                    .listener
+                    .has_request_for(&self.positions_behind(&[task]))
+            {
+                self.blocked_stages.insert(
+                    task,
+                    BlockedStage::Refused {
+                        retry_at: Some(Instant::now()),
+                    },
+                );
+            }
+        }
+    }
+
+    /// The chunks that cannot complete before `tasks` run. A chunk whose own read has not ended, or
+    /// can run again, is not among them, because it can be complete on the disk.
+    fn positions_behind(&self, blocked: &[NodeKey]) -> HashSetType<ChunkPos> {
+        let mut tasks = blocked.to_vec();
         let mut seen = HashSetType::default();
-        let mut blocked = HashSetType::default();
-        while let Some(task) = pending.pop() {
+        let mut positions = HashSetType::default();
+        while let Some(task) = tasks.pop() {
             let Some(node) = self.graph.nodes.get(task) else {
                 continue;
             };
             if !seen.insert(task) {
                 continue;
             }
-            blocked.insert(node.pos);
+            let read = self.chunk_map.get(&node.pos).is_some_and(|holder| {
+                let read = holder.tasks[StagedChunkEnum::Empty as usize];
+                read.is_null()
+                    || blocked.contains(&read)
+                    || self
+                        .blocked_stages
+                        .get(&read)
+                        .is_some_and(|reason| !reason.retries_on_request())
+            });
+            if read {
+                positions.insert(node.pos);
+            }
             let mut edge = node.edge;
             while let Some(next) = self.graph.edges.get(edge) {
-                pending.push(next.to);
+                tasks.push(next.to);
                 edge = next.next;
             }
         }
-        self.listener.cancel_blocked(&blocked, || {
-            self.blocked_stages
-                .values()
-                .all(|reason| reason.holds(level))
-        });
+        positions
+    }
+
+    /// A full step does not need a refused neighbour: see [`Self::is_task_ready`].
+    fn release_full_steps(&mut self, refused: NodeKey) {
+        let Some(pos) = self.graph.nodes.get(refused).map(|node| node.pos) else {
+            return;
+        };
+        let Some(tasks) = self.chunk_map.get(&pos).map(|holder| holder.tasks) else {
+            return;
+        };
+        for task in tasks {
+            let ready = self.graph.release_edges(task, |node| {
+                node.stage == StagedChunkEnum::Full && node.pos != pos
+            });
+            for key in ready {
+                let node = &mut self.graph.nodes[key];
+                if !node.in_queue && !self.blocked_stages.contains_key(&key) {
+                    node.in_queue = true;
+                    let priority = Self::calc_priority(
+                        &self.last_level,
+                        &self.last_high_priority,
+                        node.pos,
+                        node.stage,
+                    );
+                    self.queue.push(TaskHeapNode(priority, key));
+                }
+            }
+        }
     }
 
     fn drop_node(&mut self, node: NodeKey) {
@@ -1540,39 +1614,26 @@ impl GenerationSchedule {
                     error!("Failed to find holder for failed chunk {:?}", pos);
                 }
             }
-            RecvChunk::UnsupportedVersion {
-                pos: fail_pos,
-                error,
-            } => {
-                error!(
-                    "Refusing to load chunk {:?} (leaving stored chunk untouched): {}",
-                    fail_pos, error
+            RecvChunk::Refused { retry } => {
+                let task = self
+                    .chunk_map
+                    .get(&pos)
+                    .map(|holder| holder.tasks[StagedChunkEnum::Empty as usize]);
+                let retry_at = retry.then(|| Instant::now() + REFUSED_RETRY_DELAY);
+                self.park_stage(
+                    pos,
+                    StagedChunkEnum::Empty,
+                    BlockedStage::Refused { retry_at },
+                    None,
                 );
-                self.listener.fail_single_chunk_listeners(fail_pos, &error);
-                if let Some(mut holder) = self.chunk_map.remove(&pos) {
-                    if !holder.occupied.is_null() {
-                        if self.graph.nodes.contains_key(holder.occupied) {
-                            self.drop_node(holder.occupied);
-                        }
-                        holder.occupied = NodeKey::null();
-                    }
-                    for i in 0..holder.tasks.len() {
-                        if !holder.tasks[i].is_null() {
-                            self.waiting_for_chunks.remove(&holder.tasks[i]);
-                            self.drop_node(holder.tasks[i]);
-                            holder.tasks[i] = NodeKey::null();
-                        }
-                    }
-                    holder.current_stage = StagedChunkEnum::None;
-                    holder.chunk = None;
-                    holder.refused = true;
-                    // Keep the holder while ticket bookkeeping still tracks a non-None stage.
-                    if holder.target_stage != StagedChunkEnum::None
-                        || holder.dependency_stage != StagedChunkEnum::None
-                    {
-                        self.chunk_map.insert(pos, holder);
-                    }
+                self.listener
+                    .fail_single_chunk_listeners(pos, "the stored chunk does not load");
+                if let Some(task) = task {
+                    self.release_full_steps(task);
+                    let refused = self.positions_behind(&[task]);
+                    self.listener.cancel_blocked(&refused, || true);
                 }
+                self.check_waiting_tasks();
             }
         }
         self.running_task_count -= 1;

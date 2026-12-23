@@ -1,6 +1,7 @@
 use std::{
     fs::{File, OpenOptions},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -11,16 +12,21 @@ use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
 
 use crate::chunk::{
-    ChunkReadingError, ChunkSerializingError, ChunkWritingError,
+    ChunkParsingError, ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     format::{
         anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
         zstd,
     },
-    io::{RegionFile, read_exact_at, write_all_at},
+    io::{RegionFile, RegionGuard, read_exact_at, write_all_at},
 };
 
 /// Magic signature and format version (`"PUMP"` + version 1).
 const SIGNATURE: [u8; 8] = *b"PUMP\x00\x00\x00\x01";
+const MAGIC_LEN: usize = 4;
+
+/// Where the superblock holds the `XXH64` hash of the offset/length table, after the signature and
+/// the region position. Zero means that the writer stored no hash, as Pumpkin does.
+const TABLE_HASH_AT: usize = 16;
 
 /// Magic prefix for a native `.pump` binary chunk payload.
 pub const PUMP_CHUNK_MAGIC: [u8; 4] = *b"PCHK";
@@ -44,6 +50,14 @@ const fn sector_count(byte_len: u32) -> u32 {
     byte_len.div_ceil(SECTOR_BYTES as u32)
 }
 
+fn table_hash(table: &[u8]) -> u64 {
+    xxh64(table, 0).max(1)
+}
+
+const fn corrupt(what: String) -> ChunkReadingError {
+    ChunkReadingError::ParsingError(ChunkParsingError::ErrorDeserializingChunk(what))
+}
+
 /// A `.pump` region file.
 ///
 /// Only the 8 KiB offset/length table and sector bitmap live in memory. Staged chunks are
@@ -60,6 +74,7 @@ pub struct PumpFile {
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
     unsynced: bool,
+    guard: Arc<RegionGuard>,
 }
 
 impl PumpFile {
@@ -78,6 +93,9 @@ impl PumpFile {
             }
             return Ok(());
         }
+
+        self.guard.keep()?;
+        self.repair()?;
 
         let mut used_sectors = self.used_sectors.clone();
         let mut free_runs = self.used_sectors.free_runs();
@@ -159,6 +177,36 @@ impl PumpFile {
         Ok(())
     }
 
+    /// Moves each chunk that shares its sectors with another one, because either of the two can
+    /// be right. Without this, the table still looks damaged after the write, and each run of the
+    /// server copies the whole file again. Only valid once the file has a copy.
+    fn repair(&mut self) -> std::io::Result<()> {
+        if !self.guard.is_damaged() {
+            return Ok(());
+        }
+        let mut used_sectors = SectorBitmap::default();
+        used_sectors.set(0, HEADER_SECTORS, true);
+        for index in 0..CHUNK_COUNT {
+            let offset = self.offsets[index];
+            let count = sector_count(self.lengths[index]);
+            if !(offset..offset + count).any(|sector| used_sectors.is_used(sector)) {
+                used_sectors.set(offset, count, true);
+                continue;
+            }
+            match self.read_chunk(index) {
+                Ok(Some(raw)) => {
+                    self.staged.insert(index, raw);
+                }
+                Err(ChunkReadingError::IoError(err)) => return Err(err),
+                _ => {}
+            }
+            self.offsets[index] = 0;
+            self.lengths[index] = 0;
+        }
+        self.used_sectors = used_sectors;
+        Ok(())
+    }
+
     fn truncate_unused_tail(&mut self) {
         let used_len = u64::from(self.used_sectors.end()) * SECTOR_BYTES as u64;
         if used_len >= self.file_len {
@@ -183,6 +231,8 @@ impl PumpFile {
             header.put_u32(self.offsets[index]);
             header.put_u32(self.lengths[index]);
         }
+        let hash = table_hash(&header[SECTOR_BYTES..]);
+        header[TABLE_HASH_AT..TABLE_HASH_AT + 8].copy_from_slice(&hash.to_be_bytes());
         header
     }
 
@@ -230,6 +280,7 @@ impl RegionFile for PumpFile {
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
             unsynced: false,
+            guard: Arc::new(RegionGuard::new(path)),
         };
         this.used_sectors.set(0, HEADER_SECTORS, true);
 
@@ -243,17 +294,29 @@ impl RegionFile for PumpFile {
             this.file = Some(file);
             return Ok(this);
         }
-        if file_len < HEADER_BYTES as u64 {
-            return Err(ChunkReadingError::InvalidHeader);
-        }
 
         let mut header = vec![0; HEADER_BYTES];
-        read_exact_at(&file, &mut header, 0).map_err(ChunkReadingError::IoError)?;
-        if header[..SIGNATURE.len()] != SIGNATURE {
-            return Err(ChunkReadingError::InvalidHeader);
+        let header_len = HEADER_BYTES.min(file_len as usize);
+        read_exact_at(&file, &mut header[..header_len], 0).map_err(ChunkReadingError::IoError)?;
+        if header_len < HEADER_BYTES {
+            this.guard
+                .report(|| format!("its header stops after {header_len} bytes"));
+        }
+        let mut superblock = &header[MAGIC_LEN..SECTOR_BYTES];
+        let version = superblock.get_u32();
+        if header[..MAGIC_LEN] != SIGNATURE[..MAGIC_LEN] {
+            this.guard.report(|| "its signature is wrong".to_string());
+        } else if header[..SIGNATURE.len()] != SIGNATURE && header_len >= SIGNATURE.len() {
+            return Err(ChunkReadingError::UnsupportedRegionVersion(version));
         }
 
         let mut table = &header[SECTOR_BYTES..];
+        let mut stored_hash = &header[TABLE_HASH_AT..];
+        let stored_hash = stored_hash.get_u64();
+        if stored_hash != 0 && stored_hash != table_hash(table) {
+            this.guard
+                .report(|| "its table does not have the stored hash".to_string());
+        }
         for index in 0..CHUNK_COUNT {
             let offset = table.get_u32();
             let len = table.get_u32();
@@ -263,20 +326,35 @@ impl RegionFile for PumpFile {
             let count = sector_count(len);
             let end_byte = u64::from(offset) * SECTOR_BYTES as u64 + u64::from(len);
             if offset < HEADER_SECTORS || len == 0 || end_byte > file_len {
-                warn!(
-                    "Pump region {} has an invalid entry at index {index}: offset {offset}, len {len}",
-                    path.display()
-                );
+                this.guard.report(|| {
+                    format!(
+                        "the chunk at index {index} has an invalid entry: offset {offset}, len {len}"
+                    )
+                });
                 continue;
+            }
+            if (offset..offset + count).any(|sector| this.used_sectors.is_used(sector)) {
+                this.guard.report(|| {
+                    format!("the chunk at index {index} shares its sectors with another chunk")
+                });
             }
             this.offsets[index] = offset;
             this.lengths[index] = len;
             this.used_sectors.set(offset, count, true);
         }
 
+        if file_len > HEADER_BYTES as u64 && this.offsets.iter().all(|offset| *offset == 0) {
+            this.guard
+                .report(|| "its table names no chunk, but data follows it".to_string());
+        }
+
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
+    }
+
+    fn guard(&self) -> &Arc<RegionGuard> {
+        &self.guard
     }
 
     fn has_chunk(&self, index: usize) -> bool {
@@ -291,6 +369,12 @@ impl RegionFile for PumpFile {
             return Ok(was_staged);
         }
 
+        self.guard.keep()?;
+        self.repair()?;
+        // The repair can move the chunk.
+        self.staged.remove(&index);
+        let offset = self.offsets[index];
+        let len = self.lengths[index];
         self.offsets[index] = 0;
         self.lengths[index] = 0;
 
@@ -322,7 +406,11 @@ impl RegionFile for PumpFile {
             return Ok(None);
         };
         if offset == 0 || len == 0 {
-            return Ok(None);
+            return if self.guard.needs_copy() {
+                Err(ChunkReadingError::RegionIsInvalid)
+            } else {
+                Ok(None)
+            };
         }
 
         let start = u64::from(offset) * SECTOR_BYTES as u64;
@@ -333,30 +421,30 @@ impl RegionFile for PumpFile {
 
     fn decode_chunk(raw: Bytes) -> Result<Bytes, ChunkReadingError> {
         if raw.len() < CHUNK_FRAME_HEADER_BYTES {
-            return Err(ChunkReadingError::IoError(std::io::Error::from(
-                std::io::ErrorKind::UnexpectedEof,
-            )));
+            return Err(corrupt(format!("pump chunk of {} bytes", raw.len())));
         }
         let mut header = &raw[..CHUNK_FRAME_HEADER_BYTES];
         let uncompressed_len = header.get_u32() as usize;
         let expected_checksum = header.get_u64();
         if uncompressed_len > MAX_DECOMPRESSED_CHUNK_BYTES {
-            return Err(ChunkReadingError::IoError(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("pump chunk uncompressed length {uncompressed_len} exceeds limit"),
+            return Err(corrupt(format!(
+                "pump chunk uncompressed length {uncompressed_len} exceeds limit"
             )));
         }
 
         let decompressed =
             zrip::decompress_with_limit(&raw[CHUNK_FRAME_HEADER_BYTES..], uncompressed_len)
-                .map_err(|e| ChunkReadingError::IoError(std::io::Error::other(e)))?;
+                .map_err(|err| corrupt(format!("pump chunk does not decompress: {err}")))?;
         if decompressed.len() != uncompressed_len || xxh64(&decompressed, 0) != expected_checksum {
-            return Err(ChunkReadingError::IoError(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "pump chunk checksum or length mismatch",
-            )));
+            return Err(corrupt(
+                "pump chunk checksum or length mismatch".to_string(),
+            ));
         }
         Ok(decompressed.into())
+    }
+
+    fn stored_parts(raw: &Bytes) -> Vec<(&'static str, Bytes)> {
+        vec![("bin", raw.clone())]
     }
 
     fn encode_chunk(nbt: Bytes, _config: &()) -> Result<Bytes, ChunkWritingError> {
@@ -493,6 +581,8 @@ mod tests {
         std::fs::write(&file_path, header).unwrap();
 
         let region = PumpFile::open(&file_path, Vector2::new(0, 0)).unwrap();
+        assert!(region.read_chunk(0).is_err());
+        region.guard().keep().unwrap();
         assert!(region.read_chunk(0).unwrap().is_none());
     }
 

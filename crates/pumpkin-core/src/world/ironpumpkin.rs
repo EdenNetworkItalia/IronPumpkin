@@ -1,18 +1,79 @@
 use super::{
     Arc, Block, BlockBreakEvent, BlockFlags, BlockPos, BlockState, BlockStateId, CLevelEvent,
-    CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Player, StructureKeys,
-    StructureStart, VarInt, Vector2, Vector3, World, WorldEvent, cause_id, load_entity_from_nbt,
-    self_and_passengers,
+    CWorldEvent, Entity, EntityBase, FxHashMap, FxHashSet, ItemStack, LevelEvent, NbtCompound,
+    Ordering, Player, RemovalReason, SaveScope, StructureKeys, StructureStart, Uuid, VarInt,
+    Vector2, Vector3, World, WorldEvent, cause_id, has_exactly_one_player_passenger,
+    is_saved_as_passenger, load_entity_from_nbt, saved_chunk_pos, self_and_passengers,
 };
 
 use std::cell::{Cell, RefCell};
 
 use pumpkin_data::entity::EntityType;
+use pumpkin_world::chunk::entity_record_uuids;
+use tracing::error;
 
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::living::ItemDrop;
 
 use super::sound::is_closer_than;
+
+/// Collects `entity` and its passengers, without the players and what rides them.
+fn collect_ride(entity: &Arc<dyn EntityBase>, ride: &mut Vec<Arc<dyn EntityBase>>) {
+    if entity.get_player().is_some() {
+        return;
+    }
+    ride.push(entity.clone());
+    let passengers = entity
+        .get_entity()
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for passenger in &passengers {
+        collect_ride(passenger, ride);
+    }
+}
+
+/// Whether the entity is removed, or its ride leaves the world with its player.
+pub(super) fn left_the_world(entity: &dyn EntityBase) -> bool {
+    let mut vehicle = entity.get_entity().get_vehicle();
+    // An entity on a player is not part of the ride: it stays when the player leaves.
+    while let Some(current) = vehicle.filter(|vehicle| vehicle.get_player().is_none()) {
+        if current.get_entity().removal_reason.load() == Some(RemovalReason::UnloadedWithPlayer) {
+            return true;
+        }
+        vehicle = current.get_entity().get_vehicle();
+    }
+    // After the vehicles: a passenger is claimed before its vehicle lets it go.
+    entity.get_entity().is_removed()
+}
+
+/// Drops each record whose entity is also a passenger in another record: it entered a vehicle
+/// between the write of both.
+pub(super) fn drop_repeated_roots(records: &mut Vec<(Vector2<i32>, NbtCompound)>) {
+    let mut holders: FxHashMap<Uuid, Vec<usize>> = FxHashMap::default();
+    for (index, (_, record)) in records.iter().enumerate() {
+        let mut uuids = Vec::new();
+        entity_record_uuids(record, &mut uuids);
+        let own = usize::from(record.get_uuid("UUID").is_some());
+        for passenger in uuids.into_iter().skip(own) {
+            holders.entry(passenger).or_default().push(index);
+        }
+    }
+    if holders.is_empty() {
+        return;
+    }
+    let mut kept = vec![true; records.len()];
+    for (index, (_, record)) in records.iter().enumerate() {
+        // Two entities that hold each other keep one record.
+        kept[index] = !record
+            .get_uuid("UUID")
+            .and_then(|uuid| holders.get(&uuid))
+            .is_some_and(|holders| holders.iter().any(|&other| other != index && kept[other]));
+    }
+    let mut kept = kept.into_iter();
+    records.retain(|_| kept.next().unwrap_or(true));
+}
 
 impl World {
     /// Runs what `set_block_state` held back for the blocks of a capture, after no handler
@@ -62,6 +123,18 @@ impl World {
                 f(player);
             }
         }
+    }
+
+    /// Vanilla `ServerLevel.isPositionEntityTicking`: the loading level of the chunk is entity
+    /// ticking, and the chunk is in the simulation distance.
+    pub fn is_position_entity_ticking(&self, pos: &BlockPos) -> bool {
+        let chunk = pos.chunk_position();
+        self.can_position_tick(chunk)
+            && self
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&chunk)
     }
 
     /// Calls `f` for each player whose client holds the chunk at `pos`: the chunk is in their
@@ -129,6 +202,235 @@ impl World {
             }
         }
         loaded
+    }
+
+    /// Whether the ride with the root `root` is saved with its player and not in the chunk, as
+    /// `Entity.shouldBeSaved` decides. The player file holds the ride when this returns `true`: a
+    /// crash after the save of the chunk does not lose it. A ride that the file cannot hold stays
+    /// in the chunk. With `all_chunks`, the caller writes all entity chunks after this.
+    fn is_saved_with_player(&self, root: &Arc<dyn EntityBase>, all_chunks: bool) -> bool {
+        has_exactly_one_player_passenger(root)
+            && self.server.upgrade().is_some_and(|server| {
+                self_and_passengers(root)
+                    .iter()
+                    .find_map(|rider| rider.get_player())
+                    .is_some_and(|player| {
+                        server.player_data_storage.save_ride(
+                            player,
+                            root.get_entity().entity_uuid,
+                            all_chunks,
+                        )
+                    })
+            })
+    }
+
+    /// The record of `entity` with the chunk that holds it, or `None` when it left the world: a
+    /// ride that left with its player is in the player file.
+    fn entity_record(
+        entity: &dyn EntityBase,
+        scope: SaveScope<'_>,
+    ) -> Option<(Vector2<i32>, NbtCompound)> {
+        let mut record = NbtCompound::new();
+        entity.write_nbt(&mut record);
+        // After the write: a ride that leaves later rewrites its chunk itself.
+        if !matches!(scope, SaveScope::Unload) && left_the_world(entity) {
+            return None;
+        }
+        Some((entity.get_entity().chunk_pos.load(), record))
+    }
+
+    /// One record for each of `entities`, as a root or inside the record of its vehicle. The world
+    /// ticks meanwhile: an entity can enter or leave a vehicle between its own check and the write
+    /// of the vehicle.
+    pub(super) fn entity_records(
+        &self,
+        entities: &[Arc<dyn EntityBase>],
+        scope: SaveScope<'_>,
+    ) -> Vec<(Vector2<i32>, NbtCompound)> {
+        let all_chunks = matches!(scope, SaveScope::World);
+        let mut records = Vec::new();
+        let mut in_player_files = FxHashSet::default();
+        for entity in entities {
+            if entity.get_entity().is_removed() || is_saved_as_passenger(entity.as_ref()) {
+                continue;
+            }
+            if !matches!(scope, SaveScope::Unload) && self.is_saved_with_player(entity, all_chunks)
+            {
+                let ride = self_and_passengers(entity);
+                in_player_files.extend(ride.iter().map(|entity| entity.get_entity().entity_uuid));
+                continue;
+            }
+            records.extend(Self::entity_record(entity.as_ref(), scope));
+        }
+        drop_repeated_roots(&mut records);
+
+        let mut saved = Vec::new();
+        for (_, record) in &records {
+            entity_record_uuids(record, &mut saved);
+        }
+        let mut saved: FxHashSet<_> = saved.into_iter().collect();
+        saved.extend(in_player_files);
+        let roots = records.len();
+        for entity in entities {
+            let base = entity.get_entity();
+            if base.is_removed() || saved.contains(&base.entity_uuid) {
+                continue;
+            }
+            // The save of the chunk of its vehicle writes this passenger.
+            if let SaveScope::Chunks(chunks) = scope
+                && is_saved_as_passenger(entity.as_ref())
+                && !chunks.contains(&saved_chunk_pos(entity.as_ref()))
+            {
+                continue;
+            }
+            if let Some(record) = Self::entity_record(entity.as_ref(), scope) {
+                let mut uuids = Vec::new();
+                entity_record_uuids(&record.1, &mut uuids);
+                saved.extend(uuids);
+                records.push(record);
+            }
+        }
+        if records.len() > roots {
+            drop_repeated_roots(&mut records);
+        }
+        records
+    }
+
+    /// The periodic save of the world data and of the live entities, as `ServerLevel.save` with
+    /// `PersistentEntitySectionManager.autoSave`.
+    pub(super) async fn autosave(self: &Arc<Self>) {
+        if let Err(error) = self.write_dimension_data(false).await {
+            error!("Failed to autosave dimension: {error}");
+        }
+        if let Err(error) = self.save_live_entities().await {
+            error!("Failed to autosave the entities: {error}");
+        }
+    }
+
+    /// Writes the live entities of all loaded chunks to the region files.
+    pub(crate) async fn save_live_entities(self: &Arc<Self>) -> Result<(), String> {
+        let world = self.clone();
+        let runtime = tokio::runtime::Handle::current();
+        // The snapshot of many entities would block an async worker.
+        tokio::task::spawn_blocking(move || runtime.block_on(world.write_live_entities()))
+            .await
+            .map_err(|err| format!("Entity save task failed: {err}"))?
+    }
+
+    async fn write_live_entities(&self) -> Result<(), String> {
+        // Held until the write ends: an activation meanwhile then keeps the records that the write
+        // reads.
+        let _save_guard = self.dimension_data_save_lock.lock().await;
+        // The final save of the world has every entity.
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.snapshot_entities(true, &[]).await?;
+        self.level
+            .save_dirty_entity_chunks(false)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// Writes the chunks that hold these entities, in their region file or in the world.
+    pub(crate) async fn save_chunks_of(&self, uuids: &FxHashSet<Uuid>) -> Result<(), String> {
+        let _save_guard = self.dimension_data_save_lock.lock().await;
+        // The final save of the world has every entity.
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut chunks = self.level.entity_chunks_holding(uuids);
+        for entity in self.entities.load().iter() {
+            if uuids.contains(&entity.get_entity().entity_uuid) {
+                chunks.push(saved_chunk_pos(entity.as_ref()));
+            }
+        }
+        let chunks = self.snapshot_entities(false, &chunks).await?;
+        self.level
+            .save_entity_chunks(&chunks)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// Makes the saved entities of the chunk live, and returns whether no activation runs. Another
+    /// loader that fires the spawn events holds the activation, and its entities are live only
+    /// once it lets go: then call this again. With `only_full`, a chunk that is not full keeps its
+    /// saved entities.
+    pub(crate) fn settle_entity_chunk(
+        self: &Arc<Self>,
+        chunk: &pumpkin_world::level::SyncEntityChunk,
+        only_full: bool,
+    ) -> bool {
+        let held = chunk.activation.load(Ordering::Acquire) != 0;
+        self.activate_saved_entities(chunk, only_full);
+        !held && chunk.activation.load(Ordering::Acquire) == 0
+    }
+
+    /// Takes a ride and its only player apart and the ride out of the world, as
+    /// `PlayerList.remove` does. An entity that rides the player stays in the world. Returns
+    /// `false` when something else removed the root before.
+    pub(crate) fn remove_ride(&self, root: &Arc<dyn EntityBase>, player: &Player) -> bool {
+        // The claim comes before the dismount: until then a chunk unload leaves the ride to its
+        // player, and after it a save skips the ride, so no chunk gets a second copy.
+        let claim = |entity: &Arc<dyn EntityBase>| {
+            entity
+                .get_entity()
+                .removal_reason
+                .compare_exchange(None, Some(RemovalReason::UnloadedWithPlayer))
+                .is_ok()
+        };
+        let mut ride = Vec::new();
+        collect_ride(root, &mut ride);
+        if !claim(root) {
+            return root.get_entity().removal_reason.load()
+                == Some(RemovalReason::UnloadedWithPlayer);
+        }
+        ride.retain(|entity| Arc::ptr_eq(entity, root) || claim(entity));
+        if let Some(vehicle) = player.get_entity().get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_on_disconnect(player.entity_id());
+        }
+        for entity in ride.iter().rev() {
+            self.finish_entity_removal(entity.as_ref(), RemovalReason::UnloadedWithPlayer);
+        }
+        true
+    }
+
+    /// Loads a ride from player data and returns its root, as `EntityType.loadEntityRecursive`
+    /// with `ServerLevel.addWithUUID`: an entity that does not join leaves out its passengers.
+    pub(crate) fn load_ride(
+        self: &Arc<Self>,
+        entity_nbt: &NbtCompound,
+    ) -> Option<Arc<dyn EntityBase>> {
+        // Pos is zero since it will be read from nbt.
+        let root = load_entity_from_nbt(entity_nbt, Vector3::default(), self)?;
+        self.add_ride_entity(&root).then_some(root)
+    }
+
+    fn add_ride_entity(self: &Arc<Self>, entity: &Arc<dyn EntityBase>) -> bool {
+        match entity.get_mob() {
+            Some(mob) => mob.mob_init_data_tracker(),
+            None => entity.init_data_tracker(),
+        }
+        // NeoForge fires `EntityJoinLevelEvent` with `loadedFromDisk` false for `addWithUUID`.
+        if self.spawn_cancelled(entity.as_ref(), false) || !self.add_restored_entity(entity) {
+            return false;
+        }
+        let riders = || {
+            entity
+                .get_entity()
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let passengers = riders().clone();
+        for passenger in passengers {
+            if !self.add_ride_entity(&passenger) {
+                riders().retain(|rider| !Arc::ptr_eq(rider, &passenger));
+            }
+        }
+        true
     }
 
     /// Fires [`EntitySpawnEvent`] for `entity` and returns whether a handler cancelled it.

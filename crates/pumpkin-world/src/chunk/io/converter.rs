@@ -4,18 +4,22 @@ use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 use thiserror::Error;
-use tracing::warn;
+use tracing::{error, warn};
 
-use crate::chunk::{
-    ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkWritingError,
-    format::{
-        PUMP_CHUNK_VERSION,
-        anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE, SingleChunkDataSerializer},
-        linear::LinearV2File,
-        pump::{PUMP_CHUNK_MAGIC, PumpFile},
+use crate::{
+    chunk::{
+        ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkWritingError,
+        format::{
+            PUMP_CHUNK_VERSION,
+            anvil::{AnvilRegion, CHUNK_COUNT, SingleChunkDataSerializer},
+            linear::LinearV2File,
+            pump::{PUMP_CHUNK_MAGIC, PumpFile},
+        },
+        io::{RegionFile, chunk_of, quarantine::keep_record},
     },
-    io::RegionFile,
+    data::safe_file::move_unreadable,
 };
 
 #[derive(Error, Debug)]
@@ -134,46 +138,97 @@ fn transcode_payload(
     Ok(payload)
 }
 
+/// The stored chunks of a region file. A chunk that a damaged file lost is not among them.
+fn stored_chunks<R: RegionFile>(file: &R) -> Result<Vec<(usize, R::Raw)>, ChunkReadingError> {
+    (0..CHUNK_COUNT)
+        .filter_map(|index| match file.read_chunk(index) {
+            Ok(raw) => Some(Ok((index, raw?))),
+            Err(err) if err.may_replace() => None,
+            Err(err) => Some(Err(err)),
+        })
+        .collect()
+}
+
+struct Transcoded {
+    count: usize,
+    /// The source held data that did not reach the target.
+    source_damaged: bool,
+}
+
 fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
-    src: &Src,
-    dst: &mut Dst,
+    (src, src_path): (&Src, &Path),
+    (dst, dst_path): (&mut Dst, &Path),
     region: Vector2<i32>,
     dst_format: RegionFormat,
     dst_config: &Dst::Config,
     src_overwrites_dst: bool,
-) -> Result<usize, ChunkConversionError> {
-    let mut raw_chunks = Vec::new();
-    for index in 0..CHUNK_COUNT {
-        if !src_overwrites_dst && dst.read_chunk(index)?.is_some() {
-            continue;
-        }
-        if let Some(raw) = src.read_chunk(index)? {
-            raw_chunks.push((index, raw));
+) -> Result<Transcoded, ChunkConversionError> {
+    let source = stored_chunks(src)?;
+    let mut readable = FxHashSet::default();
+    let mut broken = FxHashMap::default();
+    for (index, raw) in stored_chunks(dst)? {
+        if Dst::decode_chunk(raw.clone()).is_ok() {
+            readable.insert(index);
+        } else {
+            broken.insert(index, raw);
         }
     }
 
-    let encoded: Result<Vec<(usize, Dst::Encoded)>, ChunkConversionError> = raw_chunks
+    let transcoded = source
         .into_par_iter()
         .map(|(index, raw)| {
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
-            let decoded = Src::decode_chunk(raw)?;
-            let payload = transcode_payload(decoded, chunk_pos, dst_format)?;
-            let encoded = Dst::encode_chunk(payload, dst_config)?;
-            Ok((index, encoded))
+            let kept = !src_overwrites_dst && readable.contains(&index);
+            let chunk_pos = chunk_of(region, index);
+            let payload = Src::decode_chunk(raw)
+                .map_err(ChunkConversionError::from)
+                .and_then(|decoded| {
+                    if kept {
+                        return Ok(None);
+                    }
+                    transcode_payload(decoded, chunk_pos, dst_format).map(Some)
+                });
+            match payload {
+                Ok(None) => Ok((None, false)),
+                Ok(Some(payload)) => {
+                    let encoded = Dst::encode_chunk(payload, dst_config)?;
+                    Ok((Some((index, encoded)), false))
+                }
+                Err(ChunkConversionError::Read(err)) if err.may_replace() => {
+                    error!(
+                        "Chunk ({}, {}) of {} does not read, so {} does not get it: {err}",
+                        chunk_pos.x,
+                        chunk_pos.y,
+                        src_path.display(),
+                        dst_path.display()
+                    );
+                    Ok((None, true))
+                }
+                Err(err) => Err(err),
+            }
         })
-        .collect();
-    let encoded = encoded?;
-    let count = encoded.len();
-    for (index, chunk) in encoded {
+        .collect::<Result<Vec<_>, ChunkConversionError>>()?;
+
+    let mut source_damaged = src.guard().is_damaged();
+    let mut count = 0;
+    for (chunk, damaged) in transcoded {
+        source_damaged |= damaged;
+        let Some((index, chunk)) = chunk else {
+            continue;
+        };
+        if let Some(raw) = broken.get(&index) {
+            let chunk_pos = chunk_of(region, index);
+            keep_record(dst_path, chunk_pos, &Dst::stored_parts(raw))?;
+        }
         dst.stage_chunk(index, chunk);
+        count += 1;
     }
     if dst.has_staged() {
         dst.flush(true).map_err(ChunkWritingError::IoError)?;
     }
-    Ok(count)
+    Ok(Transcoded {
+        count,
+        source_damaged,
+    })
 }
 
 fn convert_into_dst<Dst: RegionFile>(
@@ -198,15 +253,16 @@ fn convert_into_dst<Dst: RegionFile>(
 
     let mut dst = Dst::open(dst_path, region)?;
     let mut external_files = Vec::new();
-    let count = match src_format {
+    let transcoded = match src_format {
         RegionFormat::Anvil => {
             let src = AnvilRegion::open(src_path, region)?;
+            src.check_before_write()?;
             if remove_source {
                 external_files = src.external_chunk_paths();
             }
             transcode_chunks(
-                &src,
-                &mut dst,
+                (&src, src_path),
+                (&mut dst, dst_path),
                 region,
                 dst_format,
                 dst_config,
@@ -216,8 +272,8 @@ fn convert_into_dst<Dst: RegionFile>(
         RegionFormat::Linear => {
             let src = LinearV2File::open(src_path, region)?;
             transcode_chunks(
-                &src,
-                &mut dst,
+                (&src, src_path),
+                (&mut dst, dst_path),
                 region,
                 dst_format,
                 dst_config,
@@ -227,8 +283,8 @@ fn convert_into_dst<Dst: RegionFile>(
         RegionFormat::Pump => {
             let src = PumpFile::open(src_path, region)?;
             transcode_chunks(
-                &src,
-                &mut dst,
+                (&src, src_path),
+                (&mut dst, dst_path),
                 region,
                 dst_format,
                 dst_config,
@@ -238,7 +294,16 @@ fn convert_into_dst<Dst: RegionFile>(
     };
     drop(dst);
 
-    if remove_source {
+    if remove_source && transcoded.source_damaged {
+        // Its `.mcc` files stay too, because the damage can hide which of them it needs.
+        let kept = move_unreadable(src_path)?;
+        error!(
+            "Region file {} is damaged. {} has the chunks that read, and the file is kept as {}",
+            src_path.display(),
+            dst_path.display(),
+            kept.display()
+        );
+    } else if remove_source {
         std::fs::remove_file(src_path)?;
         for external in external_files {
             if let Err(err) = std::fs::remove_file(&external)
@@ -252,7 +317,7 @@ fn convert_into_dst<Dst: RegionFile>(
         }
     }
 
-    Ok(count)
+    Ok(transcoded.count)
 }
 
 /// Converts a single region file at `src_path` into the format configured by `target`.
@@ -313,37 +378,38 @@ fn skip_unreadable<T>(
 ) -> Result<Option<T>, ChunkReadingError> {
     match upgraded {
         Ok(upgraded) => Ok(Some(upgraded)),
-        Err(ChunkReadingError::ParsingError(err)) => {
+        Err(err @ ChunkReadingError::IoError(_)) => Err(err),
+        Err(err) => {
             warn!(
                 "Chunk {}, {} stays as it is stored: {err}",
                 chunk_pos.x, chunk_pos.y
             );
             Ok(None)
         }
-        Err(err) => Err(err),
     }
 }
 
 fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
-    let mut file = PumpFile::open(path, region)?;
-    let mut raw_chunks = Vec::new();
-    for index in 0..CHUNK_COUNT {
-        if let Some(raw) = file.read_chunk(index)? {
-            raw_chunks.push((index, raw));
+    let mut file = match PumpFile::open(path, region) {
+        // The level refuses the chunks of this region.
+        Err(err) if err.is_unsupported_version() => {
+            warn!("Region file {} stays as it is: {err}", path.display());
+            return Ok(0);
         }
-    }
+        file => file?,
+    };
+    let raw_chunks = stored_chunks(&file)?;
 
     let upgraded: Result<Vec<Option<(usize, Bytes)>>, ChunkConversionError> = raw_chunks
         .into_par_iter()
         .map(|(index, raw)| {
-            let payload = PumpFile::decode_chunk(raw)?;
+            let chunk_pos = chunk_of(region, index);
+            let Some(payload) = skip_unreadable(PumpFile::decode_chunk(raw), chunk_pos)? else {
+                return Ok(None);
+            };
             if !is_legacy_pump_chunk(&payload) {
                 return Ok(None);
             }
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
             let Some(pump_bytes) = skip_unreadable(
                 ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
                     .map_err(ChunkReadingError::ParsingError),
@@ -431,21 +497,15 @@ fn force_upgrade_region_file<R: RegionFile>(
     is_pump: bool,
 ) -> Result<usize, ChunkConversionError> {
     let mut file = R::open(path, region)?;
-    let mut raw_chunks = Vec::new();
-    for index in 0..CHUNK_COUNT {
-        if let Some(raw) = file.read_chunk(index)? {
-            raw_chunks.push((index, raw));
-        }
-    }
+    let raw_chunks = stored_chunks(&file)?;
 
     let upgraded = raw_chunks
         .into_par_iter()
         .map(|(index, raw)| {
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
-            let payload = R::decode_chunk(raw)?;
+            let chunk_pos = chunk_of(region, index);
+            let Some(payload) = skip_unreadable(R::decode_chunk(raw), chunk_pos)? else {
+                return Ok(None);
+            };
             let out_payload = if is_entities {
                 let Some(entity_chunk) =
                     skip_unreadable(ChunkEntityData::from_bytes(&payload, chunk_pos), chunk_pos)?
@@ -684,6 +744,7 @@ pub fn parse_chunk_config(format: &str, anvil_default: AnvilChunkConfig) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk::format::anvil::REGION_SIZE;
     use bytes::Bytes;
     use tempfile::TempDir;
 

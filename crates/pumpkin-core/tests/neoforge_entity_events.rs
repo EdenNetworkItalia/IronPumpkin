@@ -17,7 +17,7 @@ use std::{
     marker::PhantomData,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+        atomic::{AtomicI32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -257,16 +257,7 @@ fn one_event_per_fire_site_entity_join_level_event_on_load() {
 
 /// An entity chunk at `pos` that is not in the level yet, with `records` saved.
 fn entity_chunk(pos: BlockPos, records: Vec<NbtCompound>) -> Arc<ChunkEntityData> {
-    let chunk = pos.chunk_position();
-    Arc::new(ChunkEntityData {
-        x: chunk.x,
-        z: chunk.y,
-        data: Mutex::new(records),
-        live: AtomicBool::new(false),
-        evicted: AtomicBool::new(false),
-        activation: AtomicU64::new(0),
-        dirty: AtomicBool::new(false),
-    })
+    Arc::new(ChunkEntityData::new(pos.chunk_position(), records))
 }
 
 /// Counts the `EntitySpawnEvent`s of loaded entities at each of `positions`, and runs
