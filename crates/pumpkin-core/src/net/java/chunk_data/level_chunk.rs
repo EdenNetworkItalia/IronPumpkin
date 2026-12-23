@@ -501,6 +501,37 @@ mod tests {
     }
 
     #[test]
+    fn trial_spawner_chunk_only_exposes_display_data_and_active_timer() {
+        use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
+        let pos = BlockPos::new(1, 64, 1);
+        let mut spawn_data = NbtCompound::new();
+        spawn_data.put_compound("entity", NbtCompound::new());
+        let mut nbt = saved("minecraft:trial_spawner", pos);
+        nbt.put_string("normal_config", "test:private".to_owned());
+        nbt.put_compound("spawn_data", spawn_data);
+        nbt.put_long("next_mob_spawns_at", 42);
+        let chunk = chunk_with(vec![nbt]);
+        let block = &pumpkin_data::Block::TRIAL_SPAWNER;
+        let mut props = TrialSpawnerLikeProperties::default(block);
+        for state in [
+            TrialSpawnerState::WaitingForPlayers,
+            TrialSpawnerState::Active,
+        ] {
+            props.trial_spawner_state = state;
+            chunk
+                .section
+                .set_block_absolute_y(1, 64, 1, props.to_state_id(block));
+            let buf = encode(&packet_of(&chunk, &[]));
+            assert!(contains(&buf, b"spawn_data"));
+            assert!(!contains(&buf, b"normal_config"));
+            assert_eq!(
+                contains(&buf, b"next_mob_spawns_at"),
+                state == TrialSpawnerState::Active
+            );
+        }
+    }
+
+    #[test]
     fn trial_spawner_update_tag_is_complete_while_the_tick_holds_the_spawner() {
         let pos = BlockPos::new(6, 64, 6);
         let mut entity = NbtCompound::new();

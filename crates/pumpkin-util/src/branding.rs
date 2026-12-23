@@ -1,6 +1,7 @@
 //! The `IronPumpkin` name and links. Every crate that shows one reads it from here.
 
 pub const NAME: &str = "IronPumpkin";
+pub const DEVELOPMENT_NOTICE: &str = "IronPumpkin is currently under heavy development!";
 pub const REPO_URL: &str = "https://github.com/EdenNetworkItalia/IronPumpkin";
 pub const ISSUES_URL: &str = "https://github.com/EdenNetworkItalia/IronPumpkin/issues";
 pub const CONTRIBUTORS_URL: &str =
