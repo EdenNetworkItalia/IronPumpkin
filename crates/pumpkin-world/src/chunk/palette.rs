@@ -1657,13 +1657,14 @@ pub(crate) const VANILLA_BIOME_BITS: u8 = 7;
 
 pub type SectionBiomePalette = PalettedContainer<u8, 16>;
 
-/// The block of a noise biome cell that always has the biome of the cell. `BiomeManager.getBiome`
-/// gives it fraction 0 on each axis, and `getFiddle` moves a corner by less than 0.45, so no other
-/// corner is nearer.
+/// The block of a noise biome cell that has the biome of the cell most often.
+/// `BiomeManager.getBiome` gives it fraction 0 on each axis. `getFiddle` moves each corner by up to
+/// 0.45 per axis, so in about 0.6 % of the cells another corner is still nearer.
 pub(crate) const NOISE_BIOME_SAMPLE_OFFSET: usize = 2;
 
 impl SectionBiomePalette {
-    /// The noise biomes that these block biomes were computed from.
+    /// The noise biomes that these block biomes were computed from, as far as they show them. See
+    /// [`NOISE_BIOME_SAMPLE_OFFSET`].
     #[must_use]
     pub fn noise_biomes(&self) -> BiomePalette {
         let block = |quart| quart * (Self::SIZE / BiomePalette::SIZE) + NOISE_BIOME_SAMPLE_OFFSET;

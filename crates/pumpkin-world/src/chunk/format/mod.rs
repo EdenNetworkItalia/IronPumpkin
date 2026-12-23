@@ -1123,7 +1123,12 @@ impl ChunkData {
             .cloned()
             .unwrap_or_default();
         let mut post_processing = PostProcessing::read(&root_tag);
-        post_processing.take_legacy_sculk_veins(&mut custom_data, section.min_y, section.count);
+        post_processing.take_legacy_sculk_veins(
+            &mut custom_data,
+            position,
+            section.min_y,
+            section.count,
+        );
         let structures = root_tag
             .get_compound("structures")
             .cloned()
@@ -2153,7 +2158,12 @@ impl ChunkData {
         }
         let mut post_processing = PostProcessing::read(&preserved_tags);
         preserved_tags.child_tags.remove(POST_PROCESSING_TAG);
-        post_processing.take_legacy_sculk_veins(&mut custom_data, section.min_y, section.count);
+        post_processing.take_legacy_sculk_veins(
+            &mut custom_data,
+            position,
+            section.min_y,
+            section.count,
+        );
         let mut block_entities = FxHashMap::default();
         for nbt in block_entities_nbt {
             if let Some(x) = nbt.get_int("x")
