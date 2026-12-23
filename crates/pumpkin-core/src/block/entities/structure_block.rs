@@ -12,6 +12,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
+use pumpkin_util::resource_location::ToResourceLocation;
 use pumpkin_world::generation::structure::template::{
     BlockPlacer, BlockStateResolver, Palette, PaletteEntry, StructureBlockInfo, StructureTemplate,
     global_cache,
@@ -243,7 +244,7 @@ pub fn capture_structure_template_from_world(
                     continue;
                 }
 
-                let block_name = format!("minecraft:{}", block.name);
+                let block_name = block.to_resource_location();
                 let props = block
                     .properties(state.id)
                     .map(|p| p.to_props())
