@@ -10,6 +10,9 @@ The two programs run on the classes of the Minecraft 26.3 server jar (sha1
   for a trail ruins template with its processor list, and the suspicious blocks that the two
   `capped` processors place.
 
+`tools/vanilla-oracle` writes `ocean_ruin_oracle.jsonl` from the 26.4.1 jar: its README has the
+command.
+
 `CappedProcessor.finalizeProcessing` reads the seed from `ServerLevel`, which the programs cannot
 make. They run its few lines on the vanilla random, limit, shuffle and delegate instead.
 
