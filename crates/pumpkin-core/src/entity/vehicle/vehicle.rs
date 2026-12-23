@@ -141,7 +141,7 @@ impl VehicleEntity {
 
     /// Vanilla `Entity.kill`: removes the vehicle and lets listeners know it died.
     pub fn kill(&self) {
-        self.entity.kill_and_emit_die(None);
+        self.entity.kill_and_emit_die();
     }
 
     pub fn kill_and_drop_self(&self) {
