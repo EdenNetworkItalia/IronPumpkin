@@ -1499,9 +1499,13 @@ impl World {
                 if !live && records.is_empty() {
                     break;
                 }
+                // Vanilla `EntityStorage.storeEntities` writes an empty chunk only once.
+                let stays_empty = !unloading && data.is_empty() && records.is_empty();
                 // Activation during the snapshot can publish entities absent from this list.
                 merge_entity_records(&mut data, live && was_live, records);
-                chunk.mark_dirty(true);
+                if !stays_empty {
+                    chunk.mark_dirty(true);
+                }
                 if unloading {
                     // The records are now authoritative, even while the chunk stays cached for
                     // I/O.
@@ -3501,14 +3505,8 @@ impl World {
             self.save_live_block_entities();
             self.level.should_save.store(true, Relaxed);
             self.level.level_channel.notify();
-            if self.dragon_fight.is_some() {
-                let world = self.clone();
-                self.level.spawn_task(async move {
-                    if let Err(error) = world.save_dimension_data(false).await {
-                        error!("Failed to autosave dimension: {error}");
-                    }
-                });
-            }
+            let world = self.clone();
+            self.level.spawn_task(async move { world.autosave().await });
             // The random sequences belong to the server: the overworld saves them for all worlds.
             if self.dimension == Dimension::OVERWORLD
                 && let Some(server) = self.server.upgrade()
@@ -11055,6 +11053,14 @@ impl World {
                 .to_save_data()
         };
         let snapshot = self.snapshot_dragon_fight(save_all_entities).await;
+        let entities = if save_all_entities {
+            self.level
+                .save_dirty_entity_chunks(true)
+                .await
+                .map_err(|err| format!("Failed to save the entities: {err}"))
+        } else {
+            Ok(())
+        };
         let folder = self.level.level_folder.dim_folder.clone();
         tokio::task::spawn_blocking(move || {
             let raids = pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
@@ -11071,6 +11077,7 @@ impl World {
         })
         .await
         .map_err(|err| format!("Dimension save task failed: {err}"))?
+        .and(entities)
     }
 
     pub async fn save(&self) -> Result<(), String> {

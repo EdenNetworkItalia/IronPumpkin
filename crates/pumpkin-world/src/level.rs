@@ -1532,6 +1532,28 @@ impl Level {
         self.entity_saver.sync_regions(positions).await
     }
 
+    /// Writes the changed entity chunks to their region files. With `sync`, the region files of all
+    /// loaded entity chunks are on the disk when it returns. A chunk that fails stays queued for
+    /// the next save.
+    pub async fn save_dirty_entity_chunks(
+        &self,
+        sync: bool,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let chunks: Vec<_> = self
+            .loaded_entity_chunks
+            .iter()
+            .map(|chunk| (*chunk.key(), chunk.value().clone()))
+            .collect();
+        let positions: Vec<_> = chunks.iter().map(|(pos, _)| *pos).collect();
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await?;
+        if sync {
+            self.entity_saver.sync_regions(&positions).await?;
+        }
+        Ok(())
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;

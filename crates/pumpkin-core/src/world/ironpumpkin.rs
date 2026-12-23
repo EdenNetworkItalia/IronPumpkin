@@ -10,6 +10,8 @@ use std::cell::{Cell, RefCell};
 
 use pumpkin_data::entity::EntityType;
 
+use tracing::error;
+
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::living::ItemDrop;
 
@@ -184,6 +186,42 @@ impl World {
         self.snapshot_entities(false, &chunks).await?;
         self.level
             .save_chunk_snapshot(&chunks)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// The periodic save of the world data and of the live entities, as `ServerLevel.save` with
+    /// `PersistentEntitySectionManager.autoSave`.
+    pub(super) async fn autosave(self: &Arc<Self>) {
+        if let Err(error) = self.write_dimension_data(false).await {
+            error!("Failed to autosave dimension: {error}");
+        }
+        if let Err(error) = self.save_live_entities().await {
+            error!("Failed to autosave the entities: {error}");
+        }
+    }
+
+    /// Writes the live entities of all loaded chunks to the region files.
+    pub(crate) async fn save_live_entities(self: &Arc<Self>) -> Result<(), String> {
+        let world = self.clone();
+        let runtime = tokio::runtime::Handle::current();
+        // The snapshot of many entities would block an async worker.
+        tokio::task::spawn_blocking(move || runtime.block_on(world.write_live_entities()))
+            .await
+            .map_err(|err| format!("Entity save task failed: {err}"))?
+    }
+
+    async fn write_live_entities(&self) -> Result<(), String> {
+        // Held until the write ends: an activation meanwhile then keeps the records that the write
+        // reads.
+        let _save_guard = self.dimension_data_save_lock.lock().await;
+        // The final save of the world has every entity.
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.snapshot_entities(true, &[]).await?;
+        self.level
+            .save_dirty_entity_chunks(false)
             .await
             .map_err(|err| err.to_string())
     }

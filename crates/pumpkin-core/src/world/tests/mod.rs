@@ -1,4 +1,5 @@
 mod late_peaceful_tests;
+mod ride_save_tests;
 mod tnt_bench;
 
 #[tokio::test]
