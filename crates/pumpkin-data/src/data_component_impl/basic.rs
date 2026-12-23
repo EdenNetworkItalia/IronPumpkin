@@ -4,7 +4,7 @@ use crate::data_component_impl::{
     DataComponentImpl, IDSet, IdOr, get_i32_hash, get_str_hash, hash_ops, int_range,
     non_negative_int, positive_int, read_bool,
 };
-use crate::item_stack::partial::{entries, field, left_out};
+use crate::item_stack::partial::{at_most, entries, field, left_out, text};
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -128,13 +128,9 @@ pub struct CustomNameImpl {
 }
 impl CustomNameImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        match data {
-            // Vanilla accepts a string, a component compound, or list of components
-            NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => Some(Self {
-                name: TextComponent::try_from_nbt(data)?,
-            }),
-            _ => None,
-        }
+        Some(Self {
+            name: text(data)?,
+        })
     }
 }
 impl DataComponentImpl for CustomNameImpl {
@@ -217,18 +213,10 @@ impl LoreImpl {
         let NbtTag::List(lines) = data else {
             return None;
         };
-        if lines.len() > Self::MAX_LINES {
-            return None;
-        }
-
-        // Each line is a string, compound, or a list
-        let lines = entries(lines, "line", |line| match line {
-            NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => {
-                TextComponent::try_from_nbt(line)
-            }
-            _ => None,
-        });
-        Some(Self { lines })
+        let lines = at_most(lines, Self::MAX_LINES, "line");
+        Some(Self {
+            lines: entries(lines, "line", text),
+        })
     }
 }
 impl DataComponentImpl for LoreImpl {

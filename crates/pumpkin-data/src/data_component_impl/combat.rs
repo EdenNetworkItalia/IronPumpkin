@@ -13,7 +13,7 @@ use crate::dynamic::DynamicTaggable;
 use crate::entity_type::EntityType;
 use crate::item::Item;
 use crate::item_stack::ItemStack;
-use crate::item_stack::partial::{entries, field, left_out};
+use crate::item_stack::partial::{entries, field, left_out, text};
 use crate::sound::Sound;
 use crate::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -186,7 +186,7 @@ impl AttributeModifiersImpl {
             match display.get_string("type")? {
                 "hidden" | "minecraft:hidden" => Some(ModifierDisplay::Hidden),
                 "override" | "minecraft:override" => Some(ModifierDisplay::Override(
-                    pumpkin_util::text::TextComponent::try_from_nbt(display.get("value")?)?,
+                    text(display.get("value")?)?,
                 )),
                 "default" | "minecraft:default" => Some(ModifierDisplay::Default),
                 _ => None,

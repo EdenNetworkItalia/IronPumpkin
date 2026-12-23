@@ -9,6 +9,10 @@ use std::thread::LocalKey;
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::text::TextComponent;
+
+use super::ItemStack;
+use crate::entity_type::EntityType;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -114,6 +118,36 @@ pub fn entries<T>(
             entry
         })
         .collect()
+}
+
+/// Reads a saved text. One that does not decode in full gives the text that does.
+#[must_use]
+pub fn text(tag: &NbtTag) -> Option<TextComponent> {
+    // `ComponentSerialization.CODEC` takes a string, a compound or a list of components.
+    if !matches!(
+        tag,
+        NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_)
+    ) {
+        return None;
+    }
+    let (text, unread) = TextComponent::from_saved_nbt_with(tag, &is_known_hover);
+    if unread.is_some() {
+        left_out(|| "leaving out a part of a text".to_owned());
+    }
+    Some(text)
+}
+
+/// Whether the item or the entity type of a hover event loads.
+fn is_known_hover(event: &NbtCompound) -> bool {
+    match event.get_string("action") {
+        Some("show_item") => {
+            ItemStack::read_whole_item_stack(event).is_some_and(|stack| !stack.is_empty())
+        }
+        Some("show_entity") => event
+            .get_string("id")
+            .is_some_and(|id| EntityType::from_name(id).is_some()),
+        _ => true,
+    }
 }
 
 /// The first `max` items of a list. The others are left out.

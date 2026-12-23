@@ -1,5 +1,5 @@
 use crate::data_component_impl::{DataComponentImpl, hash_ops, int_range, read_bool};
-use crate::item_stack::partial::{entries, field};
+use crate::item_stack::partial::{entries, field, text};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
@@ -65,7 +65,7 @@ fn read_text(tag: &NbtTag) -> Option<String> {
 }
 
 pub(super) fn read_component(tag: &NbtTag) -> Option<Filterable<TextComponent>> {
-    Filterable::read(tag, TextComponent::try_from_nbt)
+    Filterable::read(tag, text)
 }
 
 fn write_text(text: &String) -> NbtTag {
