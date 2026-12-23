@@ -139,11 +139,13 @@ fn run(case: &serde_json::Value) -> (Vec<Loot>, Vec<Loot>) {
         }
     }
 
+    // Pumpkin starts a mansion one block higher than vanilla `Structure.getLowestY`.
+    let y_offset = i64::from(key == StructureKeys::Mansion);
     let mut loot = Vec::new();
     let mut add = |x: i64, y: i64, z: i64, nbt: &NbtCompound| {
         if let Some(table) = nbt.get_string("LootTable") {
             let seed = nbt.get_long("LootTableSeed").unwrap_or(0);
-            loot.push((x, y, z, table.to_string(), seed));
+            loot.push((x, y - y_offset, z, table.to_string(), seed));
         }
     };
     for chunk in cache.chunks.values_mut() {
@@ -228,5 +230,6 @@ loot_tests! {
     ruined_portal_loot_matches_vanilla: "ruined_portal";
     buried_treasure_loot_matches_vanilla: "buried_treasure";
     desert_pyramid_loot_matches_vanilla: "desert_pyramid";
+    mansion_loot_matches_vanilla: "mansion";
     end_city_loot_matches_vanilla: "end_city";
 }
