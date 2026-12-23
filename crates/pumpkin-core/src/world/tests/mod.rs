@@ -2161,7 +2161,7 @@ async fn moving_block_keeps_its_entity_when_the_chunk_unloads()
             stone.id
         })
     );
-    world.sync_block_entities_to_chunk(&chunk, true);
+    let _ = world.sync_block_entities_to_chunk(&chunk, true);
     assert!(is_saved(), "the saved moving block lost its entity");
 
     world.level.insert_loaded_chunk(chunk_pos, chunk.clone());
@@ -3571,13 +3571,13 @@ async fn block_entity_save_refreshes_hopper_and_spawner_countdowns()
     spawner.delay.store(200, Relaxed);
     world.add_block_entity(spawner.clone());
 
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     chunk.mark_dirty(false);
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert!(!chunk.is_dirty(), "unchanged countdowns should stay clean");
 
     hopper.cooldown_time.store(7, Relaxed);
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert_eq!(
         chunk
             .pending_block_entities
@@ -3590,7 +3590,7 @@ async fn block_entity_save_refreshes_hopper_and_spawner_countdowns()
     chunk.mark_dirty(false);
 
     spawner.delay.store(100, Relaxed);
-    world.sync_block_entities_to_chunk(&chunk, true);
+    let _ = world.sync_block_entities_to_chunk(&chunk, true);
     assert_eq!(
         chunk
             .pending_block_entities
@@ -3631,13 +3631,13 @@ async fn block_entity_save_refreshes_moving_block_progress()
     ));
     world.add_block_entity(moving.clone());
 
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     chunk.mark_dirty(false);
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert!(!chunk.is_dirty(), "unchanged progress should stay clean");
 
     moving.last_progress.store(0.5);
-    world.sync_block_entities_to_chunk(&chunk, true);
+    let _ = world.sync_block_entities_to_chunk(&chunk, true);
     assert_eq!(
         chunk
             .pending_block_entities
@@ -3696,9 +3696,9 @@ async fn block_entity_save_refreshes_changed_timers_and_custom_data()
         |_| true,
     );
 
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     chunk.mark_dirty(false);
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert!(!chunk.is_dirty(), "unchanged entities should stay clean");
 
     let saved = |pos: BlockPos| {
@@ -3712,7 +3712,7 @@ async fn block_entity_save_refreshes_changed_timers_and_custom_data()
     };
 
     furnace.tick(&world);
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert_eq!(
         saved(furnace_pos)?.get_short("lit_time_remaining"),
         Some(29)
@@ -3721,7 +3721,7 @@ async fn block_entity_save_refreshes_changed_timers_and_custom_data()
     chunk.mark_dirty(false);
 
     jukebox.tick(&world);
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert_eq!(
         saved(jukebox_pos)?.get_long("ticks_since_song_started"),
         Some(2)
@@ -3729,7 +3729,7 @@ async fn block_entity_save_refreshes_changed_timers_and_custom_data()
     chunk.mark_dirty(false);
 
     world.set_block_entity_custom_data(&furnace_pos, "test", "value", NbtTag::Int(42));
-    world.sync_block_entities_to_chunk(&chunk, false);
+    let _ = world.sync_block_entities_to_chunk(&chunk, false);
     assert_eq!(
         saved(furnace_pos)?
             .get_compound("PumpkinCustomData")
@@ -3740,7 +3740,7 @@ async fn block_entity_save_refreshes_changed_timers_and_custom_data()
     chunk.mark_dirty(false);
 
     world.remove_block_entity_custom_data(&furnace_pos, "test", "value");
-    world.sync_block_entities_to_chunk(&chunk, true);
+    let _ = world.sync_block_entities_to_chunk(&chunk, true);
     assert!(
         saved(furnace_pos)?
             .get_compound("PumpkinCustomData")
@@ -4575,5 +4575,103 @@ async fn world_info_keeps_the_health_and_the_client_gets_it_again()
         [5.0]
     );
     server.shutdown().await;
+    Ok(())
+}
+
+/// Vanilla `LevelChunk.clearAllBlockEntities` calls `BeaconBlockEntity.setRemoved`, which plays
+/// the deactivate sound. The sound runs mod handlers, so the chunk map must be unlocked then: a
+/// handler that loads or writes a chunk takes the same shard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_beacon_sound_on_unload_fires_outside_the_chunk_map_guard()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::block::entities::beacon::BeaconBlockEntity;
+    use crate::plugin::api::events::{EventPriority, world::PlayLevelSoundEventAtPosition};
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    /// Records whether the shard of the chunk of the sound is locked during the event.
+    struct Probe(Arc<Mutex<Vec<bool>>>);
+
+    impl EventRwHandler<PlayLevelSoundEventAtPosition> for Probe {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayLevelSoundEventAtPosition,
+        ) -> BoxFuture<'a, ()> {
+            let chunk = BlockPos::floored_v(event.position).chunk_position();
+            let level = &event.world.level;
+            // Another thread can hold the shard for a moment, the fire site holds it throughout.
+            let locked = (0..50).all(|_| {
+                let locked = level.loaded_chunks.try_get_mut(&chunk).is_locked();
+                if locked {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                locked
+            });
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(locked);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let server = crate::entity::ai::test_support::server(&folder).await?;
+    let world = server
+        .worlds
+        .load()
+        .first()
+        .cloned()
+        .ok_or("missing overworld")?;
+    let locked = Arc::new(Mutex::new(Vec::new()));
+    server.plugin_manager.register_blocking(
+        Arc::new(Probe(locked.clone())),
+        EventPriority::Normal,
+        None,
+    );
+    let take = || {
+        std::mem::take(
+            &mut *locked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    };
+    let pos = BlockPos::new(1601, 64, 1601);
+    let chunk = pos.chunk_position();
+    world
+        .level
+        .insert_loaded_chunk(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+    let place = || {
+        world.set_block_state(&pos, Block::BEACON.default_state.id, BlockFlags::empty());
+        world.add_block_entity(Arc::new(BeaconBlockEntity::new(pos)));
+        take();
+    };
+
+    // Control: the break of the beacon plays the same sound with no guard.
+    place();
+    world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+    let broken = take();
+
+    place();
+    world.remove_entities_in_chunks([chunk]).await;
+    let unloaded = take();
+
+    // The chunk scheduler unloads on its own thread: the sound waits for the world tick.
+    place();
+    let data = world
+        .level
+        .read_chunk_sync(&chunk, Arc::clone)
+        .ok_or("missing chunk")?;
+    pumpkin_world::level::ChunkSaveHook::before_chunk_save(world.as_ref(), &data, true);
+    let on_scheduler = take();
+    world.finish_unloaded_block_entities();
+    let in_tick = take();
+
+    server.shutdown().await;
+    assert_eq!(
+        (broken, unloaded, on_scheduler, in_tick),
+        (vec![false], vec![false], vec![], vec![false]),
+        "one entry per sound, true when the shard was locked"
+    );
     Ok(())
 }

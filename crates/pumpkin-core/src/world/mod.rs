@@ -529,6 +529,8 @@ pub struct World {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
+    /// Block entities that left the world on the chunk scheduler thread.
+    unloaded_block_entities: std::sync::Mutex<Vec<Arc<dyn BlockEntity>>>,
     /// The saved block entities that `get_block_entity` is loading, with the loading thread.
     promoting_block_entities: (
         std::sync::Mutex<FxHashMap<BlockPos, std::thread::ThreadId>>,
@@ -752,6 +754,7 @@ impl World {
             wet_vein_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::default(),
+            unloaded_block_entities: Default::default(),
             promoting_block_entities: Default::default(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
@@ -1847,16 +1850,23 @@ impl World {
         }
     }
 
-    fn sync_block_entities_to_chunk(&self, chunk: &ChunkData, remove_from_world: bool) {
+    /// Writes the live block entities of `chunk` into it. With `remove_from_world` it also takes
+    /// them out of the world and returns them: the caller owes each one its `set_removed`.
+    #[must_use]
+    fn sync_block_entities_to_chunk(
+        &self,
+        chunk: &ChunkData,
+        remove_from_world: bool,
+    ) -> Vec<Arc<dyn BlockEntity>> {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = {
             let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
-                return;
+                return Vec::new();
             };
             chunk_block_entities.values().cloned().collect()
         };
         if block_entities.is_empty() {
-            return;
+            return Vec::new();
         }
 
         let needs_sync = chunk.is_dirty() || {
@@ -1901,13 +1911,26 @@ impl World {
                     }
                     true
                 });
-                drop(live);
-                for entity in block_entities {
-                    entity.set_removed(self);
-                }
+            } else {
+                block_entities.clear();
             }
             self.block_entities
                 .remove_if(&chunk_pos, |_, entities| entities.is_empty());
+            return block_entities;
+        }
+        Vec::new()
+    }
+
+    /// Calls `set_removed` of the block entities that the chunk scheduler unloaded.
+    fn finish_unloaded_block_entities(&self) {
+        let removed = std::mem::take(
+            &mut *self
+                .unloaded_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for entity in removed {
+            entity.set_removed(self);
         }
     }
 
@@ -1930,7 +1953,7 @@ impl World {
     fn save_block_entities(&self, chunk_pos: Vector2<i32>) {
         // Mod attachment writers run in the sync: not under the shard guard of `loaded_chunks`.
         if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
-            self.sync_block_entities_to_chunk(&chunk, false);
+            let _ = self.sync_block_entities_to_chunk(&chunk, false);
         }
     }
 
@@ -3116,6 +3139,7 @@ impl World {
 
         self.flush_block_updates();
         crate::plugin::attachments::flush_block_entities(self);
+        self.finish_unloaded_block_entities();
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
@@ -8034,9 +8058,12 @@ impl World {
         crate::plugin::entity_events::entities_left(self, &entities_to_remove).await;
 
         for chunk_pos in &chunks_set {
-            self.level.read_chunk_sync(chunk_pos, |chunk| {
-                self.sync_block_entities_to_chunk(chunk, true);
-            });
+            // `set_removed` runs mod handlers: not under the shard guard of `loaded_chunks`.
+            if let Some(chunk) = self.level.read_chunk_sync(chunk_pos, Arc::clone) {
+                for entity in self.sync_block_entities_to_chunk(&chunk, true) {
+                    entity.set_removed(self);
+                }
+            }
             self.attachments.unload_chunk(chunk_pos);
         }
         // The loader of a chunk that became full again found it unloading and left it.
@@ -11750,7 +11777,15 @@ impl Drop for PromotionClaim<'_> {
 
 impl ChunkSaveHook for World {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) {
-        self.sync_block_entities_to_chunk(chunk, unloading);
+        // This runs on the chunk scheduler thread. A handler that waits for a chunk load there
+        // blocks the thread that loads chunks, so `World::tick` calls `set_removed`.
+        let removed = self.sync_block_entities_to_chunk(chunk, unloading);
+        if !removed.is_empty() {
+            self.unloaded_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend(removed);
+        }
     }
 }
 
