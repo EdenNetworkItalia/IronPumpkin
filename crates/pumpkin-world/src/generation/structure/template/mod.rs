@@ -220,7 +220,7 @@ struct ProcessedBlock {
 
 /// Vanilla `RandomizableContainer` block entities: their template NBT gets a new
 /// `LootTableSeed` from the placement random.
-fn is_randomizable_container(block: &pumpkin_data::Block) -> bool {
+pub(crate) fn is_randomizable_container(block: &pumpkin_data::Block) -> bool {
     use pumpkin_data::BlockId;
     matches!(
         block.id,
