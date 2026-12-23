@@ -2,7 +2,7 @@
 //!
 //! They are the bodies that the `NeoForge` [`EMULATED_NEOFORGE_VERSION`] server sends. The tables
 //! come from run (b) of
-//! `tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/` and change only with the
+//! `tools/pumpkin-neoforge-client/captures/neoforge-26.4.1.5-beta/` and change only with the
 //! emulated version.
 //!
 //! `neoforge-synced.toml`, `NeoForge`'s own synced config, is the file
@@ -32,16 +32,23 @@ pub const SUPPORTED_COMMON_NETWORKING_VERSIONS: [i32; 1] = [1];
 
 /// The data maps of `RegistryManager.getDataMaps()` that have a network codec, per registry, in
 /// the `HashMap` order of run (b). None is `mandatorySync`.
-const KNOWN_DATA_MAPS: [(&str, &[&str]); 7] = [
+const KNOWN_DATA_MAPS: [(&str, &[&str]); 8] = [
+    ("minecraft:game_event", &["neoforge:vibration_frequencies"]),
     (
         "minecraft:block",
         &[
             "neoforge:transformables",
             "neoforge:oxidizables",
             "neoforge:waxables",
+            "neoforge:flammable",
         ],
     ),
     ("minecraft:item", &[]),
+    (
+        "minecraft:block_transformer",
+        &["neoforge:block_transform_appenders"],
+    ),
+    ("minecraft:fluid", &["neoforge:fluid_temperatures"]),
     (
         "minecraft:entity_type",
         &[
@@ -50,21 +57,16 @@ const KNOWN_DATA_MAPS: [(&str, &[&str]); 7] = [
             "neoforge:parrot_imitations",
         ],
     ),
-    ("minecraft:worldgen/biome", &["neoforge:villager_types"]),
-    ("minecraft:game_event", &["neoforge:vibration_frequencies"]),
     (
         "minecraft:villager_profession",
         &["neoforge:raid_hero_gifts"],
     ),
-    (
-        "minecraft:block_transformer",
-        &["neoforge:block_transform_appenders"],
-    ),
+    ("minecraft:worldgen/biome", &["neoforge:villager_types"]),
 ];
 
 /// The networked extensible enums of `CheckExtensibleEnums`, in the `HashMap` order of run (b).
 /// No mod extends them, so no entry has extension data.
-const EXTENSIBLE_ENUMS: [(&str, NetworkCheck); 9] = [
+const EXTENSIBLE_ENUMS: [(&str, NetworkCheck); 10] = [
     (
         "net.minecraft.world.item.ItemUseAnimation",
         NetworkCheck::Bidirectional,
@@ -91,6 +93,10 @@ const EXTENSIBLE_ENUMS: [(&str, NetworkCheck); 9] = [
     ),
     (
         "net.minecraft.world.inventory.RecipeBookType",
+        NetworkCheck::Clientbound,
+    ),
+    (
+        "net.minecraft.world.level.biome.Biome$TemperatureModifier",
         NetworkCheck::Clientbound,
     ),
     (
@@ -190,8 +196,8 @@ mod tests {
         ));
         assert_eq!(bytes, captured);
         let payload = known_registry_data_maps();
-        assert_eq!(payload.data_maps.len(), 7);
-        assert_eq!(payload.data_maps.values().map(Vec::len).sum::<usize>(), 10);
+        assert_eq!(payload.data_maps.len(), 8);
+        assert_eq!(payload.data_maps.values().map(Vec::len).sum::<usize>(), 12);
         assert!(
             payload
                 .data_maps
@@ -210,7 +216,7 @@ mod tests {
         ));
         assert_eq!(bytes, captured);
         let payload = extensible_enum_data();
-        assert_eq!(payload.enum_entries.len(), 9);
+        assert_eq!(payload.enum_entries.len(), 10);
         assert!(
             payload
                 .enum_entries

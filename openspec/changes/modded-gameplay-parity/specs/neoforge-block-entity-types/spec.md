@@ -65,7 +65,7 @@ A mod block entity that overrides `tick` SHALL tick in the phase of the vanilla 
 - **THEN** the count grows by 1 each game tick while its chunk is loaded
 
 ### Requirement: Client sync on a Real connection
-A `Real` connection SHALL receive a mod block entity in the chunk packet and in the block entity data packet. Both packets SHALL carry the type id of the synced block entity type row. The data packet SHALL carry the vanilla update tag. The freeze SHALL build the `minecraft:block_entity_type` row when a mod type exists. Status: planned (wave 1); the update tag: M4 wave 10 (#192).
+A `Real` connection SHALL receive a mod block entity in the chunk packet and in the block entity data packet. Both packets SHALL carry the type id of the synced block entity type row. The data packet SHALL carry the vanilla update tag. The `minecraft:block_entity_type` row SHALL list the mod types after the vanilla types. Status: planned (wave 1); the update tag: M4 wave 10 (#192).
 
 #### Scenario: Chunk packet
 - **WHEN** a `Real` connection loads a chunk with a grinder
@@ -77,7 +77,7 @@ A `Real` connection SHALL receive a mod block entity in the chunk packet and in 
 
 #### Scenario: The sync row
 - **WHEN** a mod registers a type
-- **THEN** the sync sends the `minecraft:block_entity_type` row with the vanilla names first
+- **THEN** the `minecraft:block_entity_type` row has the vanilla names first
 
 ### Requirement: Policy for Display connections
 For a `Display` connection, the chunk packet, the block entity data packet and the `block_entity_data` item component SHALL leave out a mod block entity type. Status: planned (task 6.4).

@@ -2,7 +2,7 @@
 
 A headless Minecraft Java client for the configuration phase and a scripted play state. It
 connects to a server, logs in in offline mode and answers the configuration phase like the vanilla
-client. With a channel map it also answers like a NeoForge 26.3 client. It records every
+client. With a channel map it also answers like a NeoForge 26.4 client. It records every
 clientbound configuration packet and decodes each custom payload with the codecs in
 `pumpkin-protocol/src/java/neoforge`. The `play` mode then enters the play state and runs a script
 of player actions (see [Play state](#play-state)).
@@ -15,19 +15,19 @@ the session server join, because Pumpkin asks for encryption in offline mode too
 ```bash
 cargo run -p pumpkin-neoforge-client -- record --port 25565 --out recording.jsonl
 cargo run -p pumpkin-neoforge-client -- record --port 25565 \
-    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml --out modded.jsonl
+    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.4.toml --out modded.jsonl
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 \
     --expected-file tools/pumpkin-neoforge-client/expected/pumpkin-vanilla.txt
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 \
-    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml \
+    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.4.toml \
     --expected-file tools/pumpkin-neoforge-client/expected/pumpkin-neoforge.txt \
-    --registries tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-registries-26.4.toml
+    --registries tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-registries.toml
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 --expect minecraft:brand
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 \
     --channels tools/pumpkin-neoforge-client/channels/required-unknown.toml \
     --expect-disconnect multiplayer.disconnect.incompatible
 cargo run -p pumpkin-neoforge-client -- compare \
-    --reference tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/run-b-neoforge.jsonl.gz \
+    --reference tools/pumpkin-neoforge-client/captures/neoforge-26.4.1.5-beta/run-b-neoforge.jsonl.gz \
     modded.jsonl
 ```
 
@@ -91,17 +91,17 @@ summary, and the body bytes in hex. The client also records the custom payloads 
 
 ```bash
 cargo run -p pumpkin-neoforge-client -- play --port 25565 \
-    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml \
+    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.4.toml \
     --script tools/pumpkin-neoforge-client/scripts/slice2.toml --out play.jsonl
 cargo run -p pumpkin-neoforge-client -- play --port 25565 \
-    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml \
+    --channels tools/pumpkin-neoforge-client/channels/neoforge-26.4.toml \
     --script tools/pumpkin-neoforge-client/scripts/boot.toml \
     --expected-file tools/pumpkin-neoforge-client/expected/pumpkin-play.txt
 ```
 
 In the play state the client answers these packets:
 
-- `login`: it sends nothing, as the vanilla 26.3 client. `ClientPacketListener.handleLogin` sends
+- `login`: it sends nothing, as the vanilla 26.4 client. `ClientPacketListener.handleLogin` sends
   no client information. In play, only `ClientPacketListener.broadcastClientInformation` sends it,
   through `Options.broadcastOptions`, which every `Options.save` calls. The field
   `remoteClientInformation` starts empty for each play connection. So the first save in play sends
@@ -232,10 +232,10 @@ back unchanged, in the same phase. In configuration the channel must be negotiat
 throws there. In play the client does not check the channel. A mod configuration task that waits
 for an answer finishes on the echo.
 
-`channels/neoforge-26.3.toml` has the channels of a NeoForge 26.3 client without mods, plus the
+`channels/neoforge-26.4.toml` has the channels of a NeoForge 26.4 client without mods, plus the
 fake mod channel `probe:fake`. `channels/required-unknown.toml` has one required channel that no
 server has, so the negotiation fails. `channels/test-mod.toml` has the channels of
-`ironpumpkin-test-mod`, to append to `neoforge-26.3.toml`; the boot test `neoforge_network` of that
+`ironpumpkin-test-mod`, to append to `neoforge-26.4.toml`; the boot test `neoforge_network` of that
 crate uses it.
 
 ## Registry expectations
@@ -257,28 +257,18 @@ at = { 1285 = "minecraft:firefly_bush" }  # optional: more names by id
 
 - `expected/pumpkin-vanilla.txt`: a vanilla client against IronPumpkin with
   `detect_neoforge_clients = false`.
-- `expected/pumpkin-neoforge.txt`: `channels/neoforge-26.3.toml` against IronPumpkin with
+- `expected/pumpkin-neoforge.txt`: `channels/neoforge-26.4.toml` against IronPumpkin with
   `detect_neoforge_clients = true`.
 - `expected/pumpkin-neoforge-test-mod.txt`: the same against IronPumpkin with the native mod
   `ironpumpkin-test-mod`, which adds its synced config. The boot test of that crate reads it.
 - `expected/pumpkin-neoforge-registries.toml`: the synced registries of IronPumpkin without
-  native mods. Their counts and first and last names equal run (b) of the capture: block 1286 ids
-  from `minecraft:air` to `minecraft:firefly_bush`, item 1658 ids from `minecraft:air` to
-  `minecraft:ominous_bottle`, entity type 161 ids from `minecraft:acacia_boat` to
-  `minecraft:fishing_bobber`, mob effect 40 ids from `minecraft:speed` to
-  `minecraft:breath_of_the_nautilus`, attribute 43 ids from `minecraft:air_drag_modifier` to
-  `neoforge:gliding_flight` (the three `NeoForgeMod` attributes at 40 to 42), data component type
-  122 ids from `minecraft:custom_data` to `minecraft:cushion/color`. `tests/capture.rs` checks it
-  against the 26.3 capture.
-- `expected/pumpkin-neoforge-registries-26.4.toml`: the same for the vanilla 26.4.1 registries:
-  1311 blocks, 1686 items, 163 entity types, 41 mob effects (the last is `minecraft:freezing`), 43
-  attributes and 123 data component types. `tests/live_server.rs` reads it.
+  native mods. Their counts and first and last names equal run (b) of the capture: 1311 blocks,
+  1686 items, 163 entity types, 41 mob effects, 43 attributes (the three `NeoForgeMod` attributes
+  at 40 to 42), 123 data component types and no synced attachment type. `tests/live_server.rs`
+  checks the server against it, and `tests/capture.rs` checks it against the capture.
 - `expected/pumpkin-neoforge-test-mod-registries.toml`: the same registries with the content of
-  `ironpumpkin-test-mod` at the first free ids, 1286, 1658, 161, 40, 43 and 122. `tests/capture.rs`
-  checks it against the 26.3 capture.
-- `expected/pumpkin-neoforge-test-mod-registries-26.4.toml`: the same for the vanilla 26.4
-  registries, with the first free ids 1311, 1686, 163, 41, 43 and 123. The boot test of
-  `ironpumpkin-test-mod` reads it.
+  `ironpumpkin-test-mod` at the first free ids, 1311, 1686, 163, 41, 43 and 123. The boot test of
+  `ironpumpkin-test-mod` checks the server against it, and `tests/capture.rs` reads it.
 - `expected/pumpkin-play.txt`: the play expectation of `scripts/boot.toml` against IronPumpkin in
   creative mode without spawn protection. The play boot test of `ironpumpkin-test-mod`
   (`tests/neoforge_play.rs`) reads it, and checks the join, the chat message and the leave in the
@@ -287,7 +277,7 @@ at = { 1285 = "minecraft:firefly_bush" }  # optional: more names by id
 ## NeoForge behaviour
 
 With a channel map the client does what `ClientConfigurationPacketListenerImpl`,
-`ClientCommonPacketListenerImpl` and `ClientNetworkRegistry` do in NeoForge 26.3:
+`ClientCommonPacketListenerImpl` and `ClientNetworkRegistry` do in NeoForge 26.4:
 
 - It answers `minecraft:register` before the negotiation with its listening channels. It keeps
   the channels of every `minecraft:register` and `minecraft:unregister` from the server as ad hoc
@@ -311,9 +301,10 @@ With a channel map the client does what `ClientConfigurationPacketListenerImpl`,
 - Before it acknowledges `finish_configuration`, it sends `minecraft:unregister` and
   `minecraft:register` for the play phase.
 
-As a vanilla client it sends `minecraft:brand` and the client information in the configuration
-phase, after `login_finished`. It answers ping, keep-alive, cookie requests and the code of conduct. To `select_known_packs` it
-replies with the offered packs in the `minecraft` namespace.
+As a vanilla client it sends `minecraft:brand`, an empty `minecraft:mod_list` and the client
+information in the configuration phase, after `login_finished`. It answers ping, keep-alive,
+cookie requests and the code of conduct. To `select_known_packs` it replies with the offered packs
+in the `minecraft` namespace.
 
 ## Test against a live server
 
@@ -323,7 +314,7 @@ replies with the offered packs in the `minecraft` namespace.
   `detect_neoforge_clients = true`, the three payloads of the `NeoForge` probe and the
   `minecraft:register` of the vanilla connection come first, as in run (a) of the capture.
 - The `NeoForge` configuration phase against `expected/pumpkin-neoforge.txt` and
-  `expected/pumpkin-neoforge-registries-26.4.toml`, and the `compare` checks against run (b) of the
+  `expected/pumpkin-neoforge-registries.toml`, and the `compare` checks against run (b) of the
   capture. This case needs `detect_neoforge_clients = true`.
 
 The tests do nothing unless `PUMPKIN_NEOFORGE_CLIENT_SERVER` is set:

@@ -44,4 +44,4 @@ This repository contains data files, protocol mappings, and game assets necessar
 * **Files**: `assets/neoforge/neoforge-synced.toml`.
 * **Copyright**: © NeoForged project and contributors (https://neoforged.net).
 * **License**: GNU Lesser General Public License v2.1 (LGPL-2.1), the license of NeoForge.
-* **Source**: The `neoforge-synced.toml` that a NeoForge 26.3.0.64-beta server sends in its `neoforge:config_file` payload, captured from run (b) in `tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/`. IronPumpkin sends it unchanged to NeoForge clients.
+* **Source**: The `neoforge-synced.toml` that a NeoForge 26.4.1.5-beta server sends in its `neoforge:config_file` payload, captured from run (b) in `tools/pumpkin-neoforge-client/captures/neoforge-26.4.1.5-beta/`. IronPumpkin sends it unchanged to NeoForge clients.

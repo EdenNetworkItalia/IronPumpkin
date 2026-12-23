@@ -48,7 +48,7 @@ python3 -I tools/modpack-scan/extension_scan.py "$P/instances/FTB StoneBlock 4/.
 The first jar gives the vanilla class hierarchy (Mojang names), the second the patched classes and
 the third the extension interfaces. A later jar replaces a class of an earlier one. The output has one row per method name: the mods that call it and the mods that override it, as
 `;` separated jar names. `tools/openspec-sync/extension_table.py` reads it, with
-`extension_moves.tsv` for the methods that 26.3 moved or renamed.
+`extension_moves.tsv` for the methods that a later NeoForge moved or renamed.
 
 ## Safety
 
