@@ -95,6 +95,10 @@ fn component_to_json(component: &TextComponent) -> Box<str> {
 
 /// Whether the server can hold the saved line as JSON and write it back.
 fn is_readable_line(tag: &NbtTag) -> bool {
+    // `read_sign_line` reads a line past this depth as empty.
+    if tag.nesting_depth() > pumpkin_util::text::MAX_TEXT_NBT_DEPTH {
+        return false;
+    }
     read_sign_line(tag).is_some_and(|line| {
         // `write_sign_line` returns the line itself when it cannot parse it.
         line.is_empty() || !matches!(write_sign_line(&line), NbtTag::String(raw) if *raw == *line)
