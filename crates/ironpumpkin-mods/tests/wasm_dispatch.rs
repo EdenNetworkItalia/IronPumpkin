@@ -2712,7 +2712,8 @@ fn a_plugin_clears_a_playing_jukebox_while_a_wasm_handler_listens_to_the_game_ev
 
 /// `player.get-mining-speed` returns inside a guest call while a Wasm handler listens to
 /// `GetEnchantmentLevelEvent`, and a native handler still changes the result: Efficiency 5 on
-/// the held pickaxe makes the player mine faster.
+/// the held pickaxe makes the player mine faster. As in vanilla, the attribute modifiers of the
+/// enchantments apply when the equipment changes (`LivingEntity.collectEquipmentChanges`).
 #[test]
 fn a_plugin_reads_the_mining_speed_while_a_wasm_handler_listens_to_the_enchantment_level() {
     let _serial = setup();
@@ -2734,6 +2735,18 @@ fn a_plugin_reads_the_mining_speed_while_a_wasm_handler_listens_to_the_enchantme
             event.set_level(&pumpkin_data::Enchantment::EFFICIENCY, 5);
         }
     });
+
+    for stack in [
+        ItemStack::EMPTY.clone(),
+        ItemStack::new(1, &Item::GOLDEN_PICKAXE),
+    ] {
+        player
+            .inventory()
+            .set_stack_in_hand(pumpkin_util::Hand::Right, stack);
+        player
+            .living_entity
+            .detect_equipment_updates(player.as_ref());
+    }
 
     let enchanted: f32 = ipc_returns(&command).parse().unwrap();
 
