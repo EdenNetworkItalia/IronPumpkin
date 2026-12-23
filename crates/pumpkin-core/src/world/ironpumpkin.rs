@@ -1,7 +1,8 @@
 use super::{
     Arc, Block, BlockBreakEvent, BlockFlags, BlockPos, BlockState, BlockStateId, CLevelEvent,
-    CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Player, StructureKeys,
-    StructureStart, VarInt, Vector2, Vector3, World, WorldEvent, cause_id, load_entity_from_nbt,
+    CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Ordering, Player,
+    RemovalReason, StructureKeys, StructureStart, Uuid, VarInt, Vector2, Vector3, World,
+    WorldEvent, cause_id, has_exactly_one_player_passenger, load_entity_from_nbt, saved_chunk_pos,
     self_and_passengers,
 };
 
@@ -141,6 +142,115 @@ impl World {
             }
         }
         loaded
+    }
+
+    /// Whether the ride with the root `root` is saved with its player and not in the chunk, as
+    /// `Entity.shouldBeSaved` decides. The player file holds the ride when this returns `true`: a
+    /// crash after the save of the chunk does not lose it. A ride that the file cannot hold stays
+    /// in the chunk.
+    pub(super) fn is_saved_with_player(&self, root: &Arc<dyn EntityBase>) -> bool {
+        has_exactly_one_player_passenger(root)
+            && self.server.upgrade().is_some_and(|server| {
+                self_and_passengers(root)
+                    .iter()
+                    .find_map(|rider| rider.get_player())
+                    .is_some_and(|player| {
+                        server
+                            .player_data_storage
+                            .save_ride(player, root.get_entity().entity_uuid)
+                    })
+            })
+    }
+
+    /// Writes the chunks of the live entities with these UUIDs to the disk.
+    pub(crate) async fn save_chunks_of(&self, uuids: &[Uuid]) -> Result<(), String> {
+        let _save_guard = self.dimension_data_save_lock.lock().await;
+        // The final save of the world has every entity.
+        if self.closing.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut chunks: Vec<_> = self
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| uuids.contains(&entity.get_entity().entity_uuid))
+            .map(|entity| saved_chunk_pos(entity.as_ref()))
+            .collect();
+        chunks.sort_unstable_by_key(|pos| (pos.x, pos.y));
+        chunks.dedup();
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        self.snapshot_entities(false, &chunks).await?;
+        self.level
+            .save_chunk_snapshot(&chunks)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    /// Takes a ride and its only player apart and the ride out of the world, as
+    /// `PlayerList.remove` does. Returns `false` when something else removed the root before.
+    pub(crate) fn remove_ride(&self, root: &Arc<dyn EntityBase>, player: &Player) -> bool {
+        // The claim comes before the dismount: until then a chunk unload leaves the ride to its
+        // player, and after it a save skips the ride, so no chunk gets a second copy.
+        let claim = |entity: &Arc<dyn EntityBase>| {
+            entity
+                .get_entity()
+                .removal_reason
+                .compare_exchange(None, Some(RemovalReason::UnloadedWithPlayer))
+                .is_ok()
+        };
+        let mut ride = self_and_passengers(root);
+        ride.retain(|entity| entity.get_player().is_none());
+        if !claim(root) {
+            return false;
+        }
+        ride.retain(|entity| Arc::ptr_eq(entity, root) || claim(entity));
+        if let Some(vehicle) = player.get_entity().get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_on_disconnect(player.entity_id());
+        }
+        for entity in ride.iter().rev() {
+            self.finish_entity_removal(entity.as_ref(), RemovalReason::UnloadedWithPlayer);
+        }
+        true
+    }
+
+    /// Loads a ride from player data and returns its root, as `EntityType.loadEntityRecursive`
+    /// with `ServerLevel.addWithUUID`: an entity that does not join leaves out its passengers.
+    pub(crate) fn load_ride(
+        self: &Arc<Self>,
+        entity_nbt: &NbtCompound,
+    ) -> Option<Arc<dyn EntityBase>> {
+        // Pos is zero since it will be read from nbt.
+        let root = load_entity_from_nbt(entity_nbt, Vector3::default(), self)?;
+        self.add_ride_entity(&root).then_some(root)
+    }
+
+    fn add_ride_entity(self: &Arc<Self>, entity: &Arc<dyn EntityBase>) -> bool {
+        match entity.get_mob() {
+            Some(mob) => mob.mob_init_data_tracker(),
+            None => entity.init_data_tracker(),
+        }
+        // NeoForge fires `EntityJoinLevelEvent` with `loadedFromDisk` false for `addWithUUID`.
+        if self.spawn_cancelled(entity.as_ref(), false) || !self.add_restored_entity(entity) {
+            return false;
+        }
+        let riders = || {
+            entity
+                .get_entity()
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let passengers = riders().clone();
+        for passenger in passengers {
+            if !self.add_ride_entity(&passenger) {
+                riders().retain(|rider| !Arc::ptr_eq(rider, &passenger));
+            }
+        }
+        true
     }
 
     /// Fires [`EntitySpawnEvent`] for `entity` and returns whether a handler cancelled it.

@@ -1722,6 +1722,10 @@ impl World {
             if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
                 continue;
             }
+            // An unload already took `entities` out of the world: the chunk is their only copy.
+            if !unloading && self.is_saved_with_player(entity) {
+                continue;
+            }
             let mut nbt = NbtCompound::new();
             entity.write_nbt(&mut nbt);
             groups
@@ -5490,6 +5494,8 @@ impl World {
             info!("{}", event.join_message.to_pretty_console());
         }
         server.notify_update_if_op(player);
+        // Vanilla `PrepareSpawnTask.spawn` loads the ride after `PlayerList.placeNewPlayer`.
+        player.load_and_spawn_parent_vehicle();
     }
 
     /// `false` when the connection closed while the spawn waited for chunks: like vanilla
@@ -6716,10 +6722,6 @@ impl World {
     /// [`Self::activate_entity_chunk`]. With `only_full`, the activation leaves the records of
     /// a chunk that is not full: the check runs under the data lock, so an unload of a FULL exit
     /// that starts after it waits for the activation and saves its entities.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the claim, the fire and the activation share one lock protocol"
-    )]
     fn activate_saved_entities(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,
@@ -6801,27 +6803,10 @@ impl World {
                     .collect()
             };
 
-            let mut entities = Vec::new();
-            for entity in loaded {
-                let is_restored_raider = entity
-                    .get_mob()
-                    .and_then(|mob| mob.as_raider())
-                    .is_some_and(|raider| raider.get_raider_data().raid_id.load().is_some());
-                if is_restored_raider {
-                    let _raids_tick = self
-                        .raids_tick_lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if self.add_entity_silent(entity.clone()) {
-                        if let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) {
-                            raider.register_restored_raid_membership();
-                        }
-                        entities.push(entity);
-                    }
-                } else if self.add_entity_silent(entity.clone()) {
-                    entities.push(entity);
-                }
-            }
+            let entities: Vec<_> = loaded
+                .into_iter()
+                .filter(|entity| self.add_restored_entity(entity))
+                .collect();
             #[cfg(test)]
             tests::activation_window(chunk);
             chunk.live.store(true, Ordering::Release);
@@ -6834,6 +6819,26 @@ impl World {
             drop(data);
             return Some(entities);
         }
+    }
+
+    /// Adds an entity that was read from saved data and returns whether it joined.
+    fn add_restored_entity(&self, entity: &Arc<dyn EntityBase>) -> bool {
+        let raider = entity
+            .get_mob()
+            .and_then(|mob| mob.as_raider())
+            .filter(|raider| raider.get_raider_data().raid_id.load().is_some());
+        let Some(raider) = raider else {
+            return self.add_entity_silent(entity.clone());
+        };
+        let _raids_tick = self
+            .raids_tick_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let added = self.add_entity_silent(entity.clone());
+        if added {
+            raider.register_restored_raid_membership();
+        }
+        added
     }
 
     /// The entities of a saved chunk record, the root with its passengers, ready to add. With
@@ -7905,6 +7910,13 @@ impl World {
         {
             return false;
         }
+        self.finish_entity_removal(entity, reason);
+        true
+    }
+
+    /// Takes an entity whose `removal_reason` the caller claimed out of the world.
+    fn finish_entity_removal(&self, entity: &dyn EntityBase, reason: RemovalReason) {
+        let base_entity = entity.get_entity();
         entity.on_remove(reason);
         base_entity.removed.store(true, Ordering::Release);
         let leaving = crate::plugin::entity_events::leaving(self, base_entity);
@@ -7934,7 +7946,6 @@ impl World {
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
-        true
     }
 
     /// The chunks whose entities the memory cleanup unloads: the entity chunks that the level
@@ -11891,6 +11902,16 @@ fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
         .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
 }
 
+/// Vanilla `Entity.hasExactlyOnePlayerPassenger` for the root of a ride that is no player itself.
+pub(crate) fn has_exactly_one_player_passenger(root: &Arc<dyn EntityBase>) -> bool {
+    root.get_player().is_none()
+        && self_and_passengers(root)
+            .iter()
+            .filter(|rider| rider.get_player().is_some())
+            .count()
+            == 1
+}
+
 /// Vanilla `Entity.shouldBeSaved` for a ride: no passenger of a player, and no ride whose root
 /// vehicle has exactly one player passenger (`hasExactlyOnePlayerPassenger`).
 fn rides_with_player(entity: &Arc<dyn EntityBase>) -> bool {
@@ -11901,11 +11922,7 @@ fn rides_with_player(entity: &Arc<dyn EntityBase>) -> bool {
         }
         root = vehicle;
     }
-    self_and_passengers(&root)
-        .iter()
-        .filter(|rider| rider.get_player().is_some())
-        .count()
-        == 1
+    has_exactly_one_player_passenger(&root)
 }
 
 fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {

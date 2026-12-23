@@ -1,17 +1,124 @@
 use crate::{
     entity::{NBTStorage, player::Player},
     server::Server,
+    world::World,
 };
 use crossbeam::atomic::AtomicCell;
+use dashmap::DashMap;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 use tracing::{debug, error};
+use uuid::Uuid;
+
+/// The UUIDs of the entities in `RootVehicle.Entity`, the root with its passengers.
+fn saved_ride_uuids(nbt: &NbtCompound) -> Vec<Uuid> {
+    fn collect(entity: &NbtCompound, uuids: &mut Vec<Uuid>) {
+        uuids.extend(entity.get_uuid("UUID"));
+        for passenger in entity.get_list("Passengers").into_iter().flatten() {
+            if let Some(passenger) = passenger.extract_compound() {
+                collect(passenger, uuids);
+            }
+        }
+    }
+    let mut uuids = Vec::new();
+    if let Some(root) = nbt
+        .get_compound("RootVehicle")
+        .and_then(|root_vehicle| root_vehicle.get_compound("Entity"))
+    {
+        collect(root, &mut uuids);
+    }
+    uuids
+}
+
+/// What the file of a player holds.
+#[derive(Default)]
+struct SavedFile {
+    order: u64,
+    /// The entities of `RootVehicle.Entity`.
+    ride: Vec<Uuid>,
+    /// Entities that left `ride` and that no chunk saved since.
+    dropped: Vec<Uuid>,
+}
+
+/// Orders the writes of the player files: they run on several threads, and an older snapshot must
+/// not replace a newer one.
+#[derive(Default)]
+struct SaveOrder {
+    last: AtomicU64,
+    files: DashMap<Uuid, SavedFile>,
+}
+
+impl SaveOrder {
+    /// The order of a snapshot that starts now.
+    fn next(&self) -> u64 {
+        self.last.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Writes the snapshot unless the file holds a newer one. Returns whether it wrote.
+    fn write(
+        &self,
+        storage: &PlayerDataStorage,
+        uuid: &Uuid,
+        order: u64,
+        nbt: NbtCompound,
+    ) -> Result<bool, PlayerDataError> {
+        let mut file = self.files.entry(*uuid).or_default();
+        if file.order > order {
+            return Ok(false);
+        }
+        let ride = saved_ride_uuids(&nbt);
+        storage.save_player_data(uuid, nbt)?;
+        file.order = order;
+        let old = std::mem::replace(&mut file.ride, ride);
+        file.dropped.extend(old);
+        let SavedFile { ride, dropped, .. } = &mut *file;
+        dropped.retain(|entity| !ride.contains(entity));
+        Ok(true)
+    }
+
+    /// Notes the ride of a file that was read from the disk.
+    fn note_loaded(&self, uuid: &Uuid, nbt: &NbtCompound) {
+        let ride = saved_ride_uuids(nbt);
+        if !ride.is_empty() {
+            let mut file = self.files.entry(*uuid).or_default();
+            if file.order == 0 {
+                file.ride = ride;
+            }
+        }
+    }
+
+    /// Writes the chunks of the entities that the file of the player no longer holds. Vanilla
+    /// `MinecraftServer.saveEverything` saves the chunks right after the players. The autosave does
+    /// not write live entities, so without this a crash loses a vehicle that the player left.
+    async fn save_dropped(&self, worlds: &[Arc<World>], uuid: &Uuid) {
+        let dropped = self
+            .files
+            .get_mut(uuid)
+            .map(|mut file| std::mem::take(&mut file.dropped))
+            .unwrap_or_default();
+        if dropped.is_empty() {
+            return;
+        }
+        for world in worlds {
+            if let Err(error) = world.save_chunks_of(&dropped).await {
+                error!("Failed to save the vehicle that player {uuid} left: {error}");
+                // The next save of the player tries again.
+                if let Some(mut file) = self.files.get_mut(uuid) {
+                    file.dropped.extend(&dropped);
+                }
+            }
+        }
+    }
+}
 
 /// Helper for managing player data in the server context.
 ///
@@ -19,6 +126,7 @@ use tracing::{debug, error};
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
+    order: Arc<SaveOrder>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
 }
@@ -28,6 +136,7 @@ impl ServerPlayerData {
     pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
         Self {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
+            order: Arc::default(),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
         }
@@ -87,9 +196,10 @@ impl ServerPlayerData {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    let order = self.order.next();
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, nbt));
+                    snapshots.push((player.gameprofile.id, order, nbt));
                     self.fire_save_to_file(player);
                 }
             }
@@ -99,13 +209,17 @@ impl ServerPlayerData {
             }
 
             let storage = self.storage.clone();
+            let save_order = self.order.clone();
+            let worlds = server.worlds.load_full();
+            let runtime = server.runtime.clone();
             // The tick runs on a simulation thread with no Tokio context, so use the
             // server's runtime handle instead of `tokio::task::spawn_blocking`.
             server.runtime.spawn_blocking(move || {
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
+                for (uuid, order, nbt) in snapshots {
+                    if let Err(e) = save_order.write(&storage, &uuid, order, nbt) {
                         error!("Failed to save player data for {uuid}: {e}");
                     }
+                    runtime.block_on(save_order.save_dropped(&worlds, &uuid));
                 }
                 debug!("Periodic player data save completed");
             });
@@ -151,6 +265,7 @@ impl ServerPlayerData {
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         if let Ok((should_load, data)) = self.storage.load_player_data(uuid) {
             // No data to load means a new player with default data
+            self.order.note_loaded(uuid, &data);
             return Ok(should_load.then_some(data));
         }
         // The storage logged the path and the error and kept a copy of the unreadable file, as
@@ -181,18 +296,54 @@ impl ServerPlayerData {
         }
 
         let uuid = player.gameprofile.id;
+        let order = self.order.next();
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
 
-        self.storage.save_player_data(&uuid, nbt)?;
+        self.order.write(&self.storage, &uuid, order, nbt)?;
         self.fire_save_to_file(player);
         Ok(())
+    }
+
+    /// Writes the chunks of the vehicles that the last save of the player took out of its file.
+    pub(crate) async fn save_dropped_rides(&self, server: &Server, uuid: &Uuid) {
+        self.order.save_dropped(&server.worlds.load(), uuid).await;
+    }
+
+    /// Writes the player file so that it holds the ride of the player with the root `root`, without
+    /// the save event. Returns `false` when the file does not hold the ride: the player rides
+    /// something else, its data is not saved, or the write failed.
+    pub(crate) fn save_ride(&self, player: &Player, root: Uuid) -> bool {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+            return false;
+        }
+        loop {
+            let order = self.order.next();
+            let mut nbt = NbtCompound::new();
+            player.write_nbt(&mut nbt);
+            let holds_ride = nbt
+                .get_compound("RootVehicle")
+                .and_then(|root_vehicle| root_vehicle.get_compound("Entity"))
+                .is_some_and(|entity| entity.get_uuid("UUID") == Some(root));
+            if !holds_ride {
+                return false;
+            }
+            match self
+                .order
+                .write(&self.storage, &player.gameprofile.id, order, nbt)
+            {
+                Ok(true) => return true,
+                Ok(false) => {}
+                // The storage logged the error.
+                Err(_) => return false,
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod test {
-    use crate::data::player_server::ServerPlayerData;
+    use crate::data::player_server::{SaveOrder, ServerPlayerData};
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_world::data::player_data::PlayerDataStorage;
     use std::time::Duration;
@@ -248,6 +399,29 @@ mod test {
         assert!(load_success);
         assert_eq!(loaded_nbt.get_string("TestKey").unwrap(), "TestValue");
         assert_eq!(loaded_nbt.get_int("TestInt").unwrap(), 42);
+    }
+
+    /// The periodic save writes its snapshots on a blocking thread, so the save of a player that
+    /// leaves meanwhile can finish first.
+    #[test]
+    fn an_older_snapshot_does_not_replace_a_newer_one() {
+        let temp_dir = tempdir().unwrap();
+        let storage = PlayerDataStorage::new(temp_dir.path(), true);
+        let order = SaveOrder::default();
+        let uuid = Uuid::new_v4();
+        let snapshot = |value| {
+            let mut nbt = NbtCompound::new();
+            nbt.put_int("Snapshot", value);
+            nbt
+        };
+
+        let periodic = order.next();
+        let leave = order.next();
+        assert!(order.write(&storage, &uuid, leave, snapshot(2)).unwrap());
+        assert!(!order.write(&storage, &uuid, periodic, snapshot(1)).unwrap());
+
+        let (_, data) = storage.load_player_data(&uuid).unwrap();
+        assert_eq!(data.get_int("Snapshot"), Some(2));
     }
 
     #[tokio::test]
