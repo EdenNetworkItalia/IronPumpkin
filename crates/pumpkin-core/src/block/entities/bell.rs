@@ -320,7 +320,10 @@ mod tests {
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
-        *world.active_chunks.write().map_err(|_| "active chunks")? =
+        *world
+            .block_ticking_chunks
+            .write()
+            .map_err(|_| "ticking chunks")? =
             Arc::new(std::iter::once(pos.chunk_position()).collect());
         world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::empty());
         let bell = Arc::new(BellBlockEntity::new(pos));
@@ -376,7 +379,10 @@ mod tests {
                 );
             }
         }
-        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::new(
+        *world
+            .block_ticking_chunks
+            .write()
+            .map_err(|_| "ticking chunks")? = Arc::new(
             (-3..=3)
                 .flat_map(|x| (-3..=3).map(move |z| Vector2::new(x, z)))
                 .collect(),

@@ -2396,7 +2396,16 @@ mod tests {
         };
         let folder = TempDir::new().unwrap();
         let pos = Vector2::new(0, 0);
-        let level = tick_test_level(&folder, &[]);
+        let level = Level::from_root_folder(
+            &LevelConfig {
+                chunk: ChunkConfig::Pump,
+                ..LevelConfig::default()
+            },
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        )
+        .unwrap();
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
         let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();

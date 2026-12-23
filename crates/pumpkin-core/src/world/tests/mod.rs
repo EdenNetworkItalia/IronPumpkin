@@ -3248,6 +3248,13 @@ async fn an_update_after_the_removal_does_not_bring_the_block_entity_back()
     Ok(())
 }
 
+/// Loads the entities of a test chunk. Vanilla runs its scheduled ticks only then
+/// (`ServerLevel.isPositionTickingWithEntitiesLoaded`).
+async fn load_entities(world: &Arc<crate::world::World>, pos: Vector2<i32>) {
+    let chunk = world.level.get_entity_chunk(pos).await;
+    world.activate_entity_chunk(&chunk);
+}
+
 #[tokio::test]
 async fn a_scheduled_tick_runs_only_on_its_own_block_or_fluid()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -3269,6 +3276,7 @@ async fn a_scheduled_tick_runs_only_on_its_own_block_or_fluid()
     }
     world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
     world.update_active_chunks();
+    load_entities(&world, Vector2::new(0, 0)).await;
 
     let lit_lamp = RedstoneOreLikeProperties { lit: true }.to_state_id(&Block::REDSTONE_LAMP);
     let foreign_lamp = BlockPos::new(2, 64, 2);
@@ -3328,6 +3336,7 @@ async fn a_water_source_on_soul_sand_becomes_a_bubble_column()
     }
     world.set_chunk_forced_for_test(Vector2::new(0, 0), true);
     world.update_active_chunks();
+    load_entities(&world, Vector2::new(0, 0)).await;
     let water = BlockPos::new(4, 64, 4);
     world.set_block_state(
         &water.down(),
@@ -3371,6 +3380,7 @@ async fn a_chunk_ticks_after_its_activation() -> Result<(), Box<dyn std::error::
     let center = Vector2::new(0, 0);
     world.set_chunk_forced_for_test(center, true);
     world.update_active_chunks();
+    load_entities(&world, center).await;
 
     world
         .level

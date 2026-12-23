@@ -1094,7 +1094,10 @@ mod tests {
                 .loaded_chunks
                 .insert(chunk, ChunkData::empty_sync(0, 0));
         }
-        *world.active_chunks.write().map_err(|_| "active chunks")? = Arc::new(
+        *world
+            .block_ticking_chunks
+            .write()
+            .map_err(|_| "ticking chunks")? = Arc::new(
             [Vector2::new(0, 0), Vector2::new(0, -1)]
                 .into_iter()
                 .collect(),

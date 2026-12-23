@@ -9,7 +9,10 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use pumpkin_core::block::blocks::command::CommandBlock;
 use pumpkin_core::block::entities::command_block::CommandBlockEntity;
@@ -73,6 +76,17 @@ fn only_a_game_master_in_creative_mode_edits_the_command_block() {
     let world = support::world();
     let player = support::player("cmd_block_editor");
     let pos = BlockPos::new(5, 100, 5);
+    let chunk = pos.chunk_position();
+    {
+        let mut loading = world.level.chunk_loading.lock().unwrap();
+        loading.add_force_ticket(chunk);
+        loading.send_change();
+    };
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     world.set_block_state(
         &pos,
         Block::COMMAND_BLOCK.default_state.id,

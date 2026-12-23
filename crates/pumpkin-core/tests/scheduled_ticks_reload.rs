@@ -95,6 +95,10 @@ async fn the_ticks_of_a_saved_chunk_run_after_it_loads_again() {
         loaded.is_fluid_tick_scheduled(&water, &Fluid::WATER),
         "the water tick is not in the loaded chunk"
     );
+    // Vanilla runs the ticks of a chunk only after its entities load
+    // (`ServerLevel.isPositionTickingWithEntitiesLoaded`).
+    let entities = loaded.level.get_entity_chunk(CHUNK).await;
+    loaded.activate_entity_chunk(&entities);
     let below_water = |world: &Arc<World>| world.get_block(&water.down()).id == Block::WATER.id;
 
     // As in vanilla, a tick with delay `d` runs on the `d`-th step, counting from 1.
