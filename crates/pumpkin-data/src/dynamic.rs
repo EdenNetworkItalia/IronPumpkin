@@ -2223,19 +2223,33 @@ fn tag_tables_of(key: RegistryKey) -> Option<&'static TagTables> {
     }
 }
 
+type DataPackTags = LazyLock<RwLock<HashMap<String, Arc<[u16]>>>>;
+
 /// The item tags that a data pack of the world defines or changes, by namespaced name, with
 /// their members as recipes see them. A world data pack loads at runtime, after the tag tables
 /// freeze, so these tags live in their own table. A tag here replaces the generated or mod tag
 /// with that name.
-static DATA_PACK_ITEM_TAGS: LazyLock<RwLock<HashMap<String, Arc<[u16]>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
+static DATA_PACK_ITEM_TAGS: DataPackTags = LazyLock::new(|| RwLock::new(HashMap::new()));
 
-/// Replaces the data pack item tags. Vanilla loads the tags before the recipes, so a data pack
-/// load calls this before it installs its recipes.
-pub fn set_data_pack_item_tags(tags: HashMap<String, Vec<u16>>) {
-    *DATA_PACK_ITEM_TAGS
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = tags
+/// The block tags of the data packs, as [`DATA_PACK_ITEM_TAGS`]. Item components see them;
+/// [`DynamicTaggable`] and the world code do not.
+static DATA_PACK_BLOCK_TAGS: DataPackTags = LazyLock::new(|| RwLock::new(HashMap::new()));
+
+fn data_pack_tags(key: RegistryKey) -> Option<&'static DataPackTags> {
+    match key {
+        RegistryKey::Item => Some(&DATA_PACK_ITEM_TAGS),
+        RegistryKey::Block => Some(&DATA_PACK_BLOCK_TAGS),
+        _ => None,
+    }
+}
+
+/// Replaces the data pack tags of the item or the block registry. Vanilla loads the tags before
+/// the recipes, so a data pack load calls this before it installs its recipes.
+pub fn set_data_pack_tags(key: RegistryKey, tags: HashMap<String, Vec<u16>>) {
+    let Some(table) = data_pack_tags(key) else {
+        return;
+    };
+    *table.write().unwrap_or_else(PoisonError::into_inner) = tags
         .into_iter()
         .map(|(name, ids)| (name, Arc::from(ids)))
         .collect();
@@ -2246,7 +2260,13 @@ pub fn set_data_pack_item_tags(tags: HashMap<String, Vec<u16>>) {
 /// is optional and a name without a namespace uses `minecraft`.
 #[must_use]
 pub fn data_pack_item_tag(tag: &str) -> Option<Arc<[u16]>> {
-    let tags = DATA_PACK_ITEM_TAGS
+    data_pack_tag(RegistryKey::Item, tag)
+}
+
+/// [`data_pack_item_tag`] for a registry with data pack tags.
+#[must_use]
+pub fn data_pack_tag(key: RegistryKey, tag: &str) -> Option<Arc<[u16]>> {
+    let tags = data_pack_tags(key)?
         .read()
         .unwrap_or_else(PoisonError::into_inner);
     if tags.is_empty() {
@@ -2280,6 +2300,20 @@ fn resolve_any_tag(key: RegistryKey, tag: &str) -> Option<(&'static str, &'stati
 pub fn tag_ids(key: RegistryKey, tag: &str) -> Option<(&'static [u16], &'static [u16])> {
     let (name, generated) = resolve_any_tag(key, tag)?;
     Some((generated, custom_tag_ids(key, name)))
+}
+
+/// Whether the registry has the tag, from any source.
+#[must_use]
+pub fn has_tag(key: RegistryKey, tag: &str) -> bool {
+    data_pack_tag(key, tag).is_some() || resolve_any_tag(key, tag).is_some()
+}
+
+/// Whether a client in this mode gets the tag in `update_tags`. The packet has no data pack tags,
+/// and only a `Real` client gets the mod tags.
+#[must_use]
+pub fn is_network_tag(key: RegistryKey, tag: &str, ids: ContentIds) -> bool {
+    resolve_tag(key, tag).is_some()
+        || (ids == ContentIds::Real && resolve_any_tag(key, tag).is_some())
 }
 
 /// The members of a generated tag as a client in this mode gets them in `update_tags`. A

@@ -7,11 +7,11 @@ pub mod dynamic_registry_loader;
 pub mod dynamic_registry_manager;
 pub mod function_loader;
 pub mod item_modifier_loader;
-mod item_tags;
 mod load_error;
 pub mod loot_modifier_loader;
 pub mod loot_table_loader;
 pub mod mod_packs;
+mod pack_tags;
 pub mod predicate_loader;
 pub mod recipe_loader;
 pub mod slot_source_loader;
@@ -419,7 +419,14 @@ impl DatapackManager {
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
         // Vanilla loads the tags before the recipes, so a recipe can use a tag of the pack.
-        pumpkin_data::dynamic::set_data_pack_item_tags(item_tags::data_pack_item_tags(&all_tags));
+        pumpkin_data::dynamic::set_data_pack_tags(
+            pumpkin_data::tag::RegistryKey::Item,
+            pack_tags::data_pack_item_tags(&all_tags),
+        );
+        pumpkin_data::dynamic::set_data_pack_tags(
+            pumpkin_data::tag::RegistryKey::Block,
+            pack_tags::data_pack_block_tags(&all_tags),
+        );
         recipe_manager.set_recipes(all_recipes);
         *self
             .loaded_packs
