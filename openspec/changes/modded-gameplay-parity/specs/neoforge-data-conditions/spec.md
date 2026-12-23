@@ -112,3 +112,18 @@ A `Display` connection and a `Real` connection SHALL receive no data of a condit
 #### Scenario: A client joins
 - **WHEN** a client joins a modpack whose data files use conditions
 - **THEN** the join succeeds and no packet holds a condition
+
+### Requirement: Files that do not decode
+A data pack file that does not decode, or that names an unknown type or a missing entry, SHALL be skipped. The server SHALL log the vanilla text `Failed to parse <id> from pack <pack>` with the cause. The start and `/reload` SHALL NOT fail, and the other files SHALL load. This is a deliberate difference from vanilla, which refuses the whole load (owner, 2026-11-24, issue #201). It applies to each loader of the scenario "Each covered loader". Status: planned (task 6.9).
+
+#### Scenario: One broken file at the start
+- **WHEN** a pack has one enchantment that does not decode and one that does
+- **THEN** the server starts, logs the first one with that text, and loads the second one
+
+#### Scenario: One broken file at a reload
+- **WHEN** a `/reload` finds one loot table that does not decode
+- **THEN** the reload completes, logs the table, and loads the other tables
+
+#### Scenario: A reference to a skipped file
+- **WHEN** a placed feature names a feature that the server skipped
+- **THEN** the server skips and logs the placed feature too
