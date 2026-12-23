@@ -21,6 +21,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
+use pumpkin_world::data::safe_file::keep_unreadable;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
@@ -499,7 +500,15 @@ impl PlayerAdvancement {
             Err(error) => return Err(AdvancementDataError::Io(error)),
         };
 
-        let loaded_data = disk::decode(&json)?;
+        let loaded_data = match disk::decode(&json) {
+            Ok(loaded_data) => loaded_data,
+            Err(error) => {
+                if let AdvancementDataError::Json(cause) = &error {
+                    keep_unreadable(&self.path, cause);
+                }
+                return Err(error);
+            }
+        };
         self.load_failed = false;
 
         self.progress.clear();
@@ -977,6 +986,14 @@ mod tests {
         pa.save().await.unwrap();
 
         assert_eq!(std::fs::read(&pa.path).unwrap(), unreadable.as_bytes());
+        let kept: Vec<_> = std::fs::read_dir(pa.path.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|kept| *kept != pa.path)
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(kept[0].to_string_lossy().contains("_corrupted_"));
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), unreadable.as_bytes());
 
         std::fs::write(&pa.path, b"{}").unwrap();
         pa.reload().unwrap();
