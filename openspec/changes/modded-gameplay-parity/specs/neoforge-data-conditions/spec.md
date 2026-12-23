@@ -72,7 +72,20 @@ The loaders SHALL run in two passes: tags first, then the other loaders. `neofor
 - **THEN** the recipe loads
 
 ### Requirement: Covered loaders
-The condition evaluation SHALL apply to the recipe, advancement, loot table, loot predicate, data map and loot modifier loaders. It SHALL apply to every other JSON loader that NeoForge patches. It SHALL NOT apply to tag files. One shared function SHALL do the evaluation. Status: planned (task 6.9).
+The condition evaluation SHALL apply to the loaders that the scenario "Each covered loader" lists. It SHALL NOT apply to tag files, functions, structure templates and the pack overlays of `pack.mcmeta`. One shared function SHALL do the evaluation. Status: planned (task 6.9).
+
+#### Scenario: Each covered loader
+- **WHEN** a file of a loader of the table has the condition `neoforge:never`
+- **THEN** the server does not load the file
+
+| Loader | Files |
+|:--|:--|
+| Dynamic registries at startup | each registry that Pumpkin loads from packs, for example enchantments, trades and dispense behaviours |
+| World generation of mods | features, placed features and biome modifiers |
+| Mod datapack registries | each registry that a mod defines |
+| Reloadable registries | recipes, advancements, loot tables, predicates, item modifiers, slot sources and context number providers |
+| Data maps | each file, and each entry of a file |
+| Global loot modifiers | each modifier file |
 
 #### Scenario: A data map entry
 - **WHEN** a data map file has an entry with a failing condition
@@ -99,3 +112,18 @@ A `Display` connection and a `Real` connection SHALL receive no data of a condit
 #### Scenario: A client joins
 - **WHEN** a client joins a modpack whose data files use conditions
 - **THEN** the join succeeds and no packet holds a condition
+
+### Requirement: Files that do not decode
+A data pack file that does not decode, or that names an unknown type or a missing entry, SHALL be skipped. The server SHALL log the vanilla text `Failed to parse <id> from pack <pack>` with the cause. The start and `/reload` SHALL NOT fail, and the other files SHALL load. This is a deliberate difference from vanilla, which refuses the whole load (owner, 2026-11-24, issue #201). It applies to each loader of the scenario "Each covered loader". Status: planned (task 6.9).
+
+#### Scenario: One broken file at the start
+- **WHEN** a pack has one enchantment that does not decode and one that does
+- **THEN** the server starts, logs the first one with that text, and loads the second one
+
+#### Scenario: One broken file at a reload
+- **WHEN** a `/reload` finds one loot table that does not decode
+- **THEN** the reload completes, logs the table, and loads the other tables
+
+#### Scenario: A reference to a skipped file
+- **WHEN** a placed feature names a feature that the server skipped
+- **THEN** the server skips and logs the placed feature too

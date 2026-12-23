@@ -33,7 +33,7 @@ The `/gamerule` command SHALL list, read and set a mod rule with its qualified i
 - **THEN** the server reports the current value
 
 ### Requirement: Save and load
-The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. Status: planned (task 6.15).
+The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. A world of another root folder SHALL have its own values, as it has its own vanilla rules. Status: planned (task 6.15).
 
 #### Scenario: Persist a value
 - **WHEN** a rule has the value true, the server stops, and the server starts again
@@ -55,7 +55,7 @@ The game rule values packet SHALL include the mod rules for a `Real` connection.
 - **THEN** the answer holds the vanilla rules only
 
 ### Requirement: Set a rule from the client
-The freeze SHALL build the `minecraft:game_rule` row when a mod rule exists, because the packet that sets a rule carries the registry id. The row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. It SHALL ignore an entry with an id that no rule has, and log it. For a `Display` connection it SHALL treat a mod id as an unknown id. Status: planned (task 6.15).
+The packet that sets a rule carries the registry id, so the `minecraft:game_rule` row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. It SHALL ignore an entry with an id that no rule has, and log it. For a `Display` connection it SHALL treat a mod id as an unknown id. Status: planned (task 6.15).
 
 #### Scenario: An operator sets a mod rule
 - **WHEN** an operator on a `Real` connection sends the packet with the id of `examplemod:machines_explode` and the value true
