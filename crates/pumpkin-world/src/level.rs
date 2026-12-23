@@ -1901,16 +1901,15 @@ mod tests {
             Dimension::OVERWORLD,
         )
         .unwrap();
-        let pos = Vector2::new(3, -2);
-        assert!(!level.unload_gate().defers(pos));
+        assert!(!level.unload_gate().defers());
         let outer = level.hold_unloads();
         let inner = level.hold_unloads();
         assert!(level.unloads_held());
-        assert!(level.unload_gate().defers(pos));
+        assert!(level.unload_gate().defers());
         drop(inner);
-        assert!(level.unload_gate().defers(pos));
+        assert!(level.unload_gate().defers());
         drop(outer);
-        assert!(!level.unload_gate().defers(pos));
+        assert!(!level.unload_gate().defers());
         level.shutdown().await;
     }
 
