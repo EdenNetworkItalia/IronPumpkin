@@ -1167,7 +1167,7 @@ fn review_builtin_network_forms_decode_as_the_neoforge_network_codecs() {
 }
 
 #[test]
-fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads() {
+fn review_a_neoforge_client_with_only_the_builtin_maps_gets_seven_empty_payloads() {
     // The built-in types hold their values in statics: no load of another test runs now.
     let _serial = super::consumers_tests::SERIAL
         .lock()
@@ -1176,7 +1176,7 @@ fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads()
     post_with(&[], target, true).unwrap();
     let registered = read(target);
     // `ClientRegistryManager.handleKnownDataMaps` replies with every map of the client, synced or
-    // not: here the eleven built-in types.
+    // not: here the 13 built-in types.
     let client: BTreeMap<Identifier, BTreeSet<Identifier>> = registered
         .by_registry
         .iter()
@@ -1200,6 +1200,7 @@ fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads()
             "minecraft:block",
             "minecraft:block_transformer",
             "minecraft:entity_type",
+            "minecraft:fluid",
             "minecraft:game_event",
             "minecraft:villager_profession",
             "minecraft:worldgen/biome"
@@ -1213,10 +1214,10 @@ fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads()
     );
     assert_eq!(
         decoded.iter().map(|(_, maps)| maps.len()).sum::<usize>(),
-        10
+        12
     );
     let bytes: usize = payloads.iter().map(Vec::len).sum();
-    assert_eq!(bytes, 429);
+    assert_eq!(bytes, 495);
 }
 
 #[test]

@@ -196,8 +196,8 @@ mod tests {
         ));
         assert_eq!(bytes, captured);
         let payload = known_registry_data_maps();
-        assert_eq!(payload.data_maps.len(), 7);
-        assert_eq!(payload.data_maps.values().map(Vec::len).sum::<usize>(), 10);
+        assert_eq!(payload.data_maps.len(), 8);
+        assert_eq!(payload.data_maps.values().map(Vec::len).sum::<usize>(), 12);
         assert!(
             payload
                 .data_maps
@@ -216,7 +216,7 @@ mod tests {
         ));
         assert_eq!(bytes, captured);
         let payload = extensible_enum_data();
-        assert_eq!(payload.enum_entries.len(), 9);
+        assert_eq!(payload.enum_entries.len(), 10);
         assert!(
             payload
                 .enum_entries
