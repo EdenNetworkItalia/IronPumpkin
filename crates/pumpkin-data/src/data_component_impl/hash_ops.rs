@@ -276,7 +276,7 @@ pub fn text(component: &TextComponent) -> u32 {
 
 /// The text encoding that the component codecs send and hash. A component codec does not know
 /// the version of the client, so both use the current protocol.
-pub const TEXT_VERSION: JavaMinecraftVersion = JavaMinecraftVersion::V_26_3;
+pub const TEXT_VERSION: JavaMinecraftVersion = crate::packet::CURRENT_MC_VERSION;
 
 /// The hash of `ItemPredicate.CODEC` or `BlockPredicate.CODEC` in its saved form. The expected
 /// components hash with the codec of each component, and `items` and `blocks` as holder sets.
@@ -1453,6 +1453,85 @@ mod tests {
                     .unwrap()
                     .get("filtered_messages")
                     .is_none()
+            );
+        }
+
+        /// `SignText.CODEC` encodes each line with `ComponentSerialization.CODEC`: a styled line is
+        /// a map, a plain line a string.
+        #[test]
+        fn sign_text_hashes_a_styled_line_as_a_component() {
+            use crate::data_component_impl::SignTextFrontImpl;
+            let sign = SignTextFrontImpl {
+                messages: [
+                    Cow::Borrowed(r#"{"text":"red","color":"red","italic":true}"#),
+                    Cow::Borrowed(r#""plain""#),
+                    Cow::Borrowed(r#""""#),
+                    Cow::Borrowed(r#""""#),
+                ],
+                filtered_messages: None,
+                color: crate::dye_color::DyeColor::Black,
+                has_glowing_text: true,
+            };
+            assert_eq!(
+                hash(&sign),
+                vanilla::map(&[
+                    (
+                        "messages",
+                        vanilla::list(&[
+                            vanilla::map(&[
+                                ("text", vanilla::string("red")),
+                                ("color", vanilla::string("red")),
+                                ("italic", vanilla::boolean(true)),
+                            ]),
+                            vanilla::string("plain"),
+                            vanilla::string(""),
+                            vanilla::string(""),
+                        ]),
+                    ),
+                    ("color", vanilla::string("black")),
+                    ("has_glowing_text", vanilla::boolean(true)),
+                ])
+            );
+        }
+
+        /// `BannerPatternLayers.CODEC` with `BannerPattern.CODEC`: a registry pattern is its id, an
+        /// inline pattern the map of `BannerPattern.DIRECT_CODEC`.
+        #[test]
+        fn banner_patterns_hash_references_as_ids_and_inline_patterns_as_maps() {
+            use crate::data_component_impl::BannerPatternsImpl;
+            use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+            let layer = |pattern: NbtTag, color: &str| {
+                let mut layer = NbtCompound::new();
+                layer.put("pattern", pattern);
+                layer.put_string("color", color.to_owned());
+                NbtTag::Compound(layer)
+            };
+            let mut inline = NbtCompound::new();
+            inline.put_string("asset_id", "example:star".to_owned());
+            inline.put_string("translation_key", "block.example.star".to_owned());
+            let banner = BannerPatternsImpl::read_data(&NbtTag::List(vec![
+                layer(NbtTag::String("minecraft:creeper".into()), "red"),
+                layer(NbtTag::Compound(inline), "white"),
+            ]))
+            .unwrap();
+            assert_eq!(
+                hash(&banner),
+                vanilla::list(&[
+                    vanilla::map(&[
+                        ("pattern", vanilla::string("minecraft:creeper")),
+                        ("color", vanilla::string("red")),
+                    ]),
+                    vanilla::map(&[
+                        (
+                            "pattern",
+                            vanilla::map(&[
+                                ("asset_id", vanilla::string("example:star")),
+                                ("translation_key", vanilla::string("block.example.star")),
+                            ]),
+                        ),
+                        ("color", vanilla::string("white")),
+                    ]),
+                ])
             );
         }
 
