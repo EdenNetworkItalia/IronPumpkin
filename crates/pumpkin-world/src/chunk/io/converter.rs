@@ -438,7 +438,7 @@ fn force_upgrade_region_file<R: RegionFile>(
         }
     }
 
-    let upgraded: Result<Vec<Option<(usize, R::Encoded)>>, ChunkConversionError> = raw_chunks
+    let upgraded = raw_chunks
         .into_par_iter()
         .map(|(index, raw)| {
             let chunk_pos = Vector2::new(
@@ -494,8 +494,8 @@ fn force_upgrade_region_file<R: RegionFile>(
             let encoded = R::encode_chunk(out_payload, config)?;
             Ok(Some((index, encoded)))
         })
-        .collect();
-    let upgraded: Vec<(usize, R::Encoded)> = upgraded?.into_iter().flatten().collect();
+        .collect::<Result<Vec<_>, ChunkConversionError>>()?;
+    let upgraded: Vec<(usize, R::Encoded)> = upgraded.into_iter().flatten().collect();
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);

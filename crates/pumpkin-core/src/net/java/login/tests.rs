@@ -10,6 +10,7 @@ use pumpkin_protocol::{
 use pumpkin_util::version::JavaMinecraftVersion;
 use rsa::{Pkcs1v15Encrypt, RsaPublicKey, pkcs8::DecodePublicKey};
 use tokio::io::DuplexStream;
+use uuid::Uuid;
 
 use super::*;
 use crate::{data::VanillaData, net::PacketRateLimiter};
@@ -74,7 +75,7 @@ fn serverbound<P: ClientPacket + MultiVersionJavaPacket>(
     layout: JavaMinecraftVersion,
 ) -> Result<RawPacket, Box<dyn std::error::Error>> {
     let mut payload = Vec::new();
-    packet.write_packet_data(&mut payload, &layout)?;
+    packet.write_packet_data(&mut payload, &layout.into())?;
     Ok(RawPacket {
         id: P::to_id(layout),
         payload: Bytes::from(payload),

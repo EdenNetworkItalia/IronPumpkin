@@ -4325,6 +4325,7 @@ impl Entity {
         // A plugin can protect part of the platform without blocking the landing.
         crate::world::portal::end::EndPortal::create_platform(world)
             || world.no_block_collision(
+                None,
                 self.current_bounding_box(position, &self.entity_dimension.load()),
             )
     }

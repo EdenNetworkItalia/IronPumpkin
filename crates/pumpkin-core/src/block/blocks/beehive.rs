@@ -107,7 +107,6 @@ impl BeehiveBlock {
     }
 
     fn shear_honeycomb(args: &UseWithItemArgs<'_>, state_id: BlockStateId) -> bool {
-        let drop_pos = args.position.to_centered_f64();
         let mut drops = args
             .world
             .get_loot_table("minecraft:harvest/beehive")

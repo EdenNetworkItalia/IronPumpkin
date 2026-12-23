@@ -277,7 +277,7 @@ impl BaseSpawner {
         let min = spawn_box.min_block_pos().0;
         let max = spawn_box.max_block_pos().0;
         if !world.has_chunks_at(min.x - 1, min.z - 1, max.x + 1, max.z + 1)
-            || !world.no_block_collision(spawn_box)
+            || !world.no_block_collision(None, spawn_box)
             || !world.no_entity_collision(None, spawn_box)
         {
             return false;

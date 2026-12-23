@@ -104,7 +104,6 @@ impl JavaClient {
         let inventory = player.inventory();
         let mut item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
-        let item_id = item.item.id;
         let held_item_empty = inventory.held_item().is_empty();
         let off_hand_item_empty = inventory.off_hand_item().is_empty();
 

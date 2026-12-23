@@ -209,6 +209,7 @@ fn a_dispenser_event_has_the_block_state() {
     DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
         world: &world,
         block: &Block::DISPENSER,
+        state_id: world.get_block_state_id(&pos),
         position: &pos,
     });
 

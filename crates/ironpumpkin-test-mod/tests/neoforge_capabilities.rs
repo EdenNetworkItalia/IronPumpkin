@@ -242,6 +242,7 @@ fn check(world: &Arc<World>) {
     behaviour.on_scheduled_tick(OnScheduledTickArgs {
         world,
         block: &Block::DROPPER,
+        state_id: world.get_block_state_id(&dropper_pos),
         position: &dropper_pos,
     });
     assert_eq!(block_storage(world, target).get_amount_as_long(0), 1);

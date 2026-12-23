@@ -428,7 +428,7 @@ mod tests {
         let mut bytes = Vec::new();
         assert!(
             packet
-                .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)
+                .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4.into())
                 .is_err()
         );
         assert!(bytes.is_empty());
@@ -521,7 +521,9 @@ mod tests {
         );
         let version = JavaMinecraftVersion::V_26_4;
         let mut bytes = Vec::new();
-        packet.write_packet_data(&mut bytes, &version).unwrap();
+        packet
+            .write_packet_data(&mut bytes, &version.into())
+            .unwrap();
         assert_eq!(&bytes[1 + options.len()..][..2], &[1, 0]);
         *bytes.last_mut().unwrap() = 33;
         assert_eq!(
@@ -555,7 +557,9 @@ mod tests {
             super::ParticleRandomization::AlternativeWithSpeed
         );
         let mut encoded = Vec::new();
-        packet.write_packet_data(&mut encoded, &version).unwrap();
+        packet
+            .write_packet_data(&mut encoded, &version.into())
+            .unwrap();
         assert_eq!(encoded, bytes);
         for end in 0..bytes.len() {
             assert!(CParticle::read(&mut &bytes[..end], &version).is_err());

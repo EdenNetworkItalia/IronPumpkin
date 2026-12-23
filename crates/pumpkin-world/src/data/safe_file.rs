@@ -114,7 +114,7 @@ pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
 /// Reads an NBT file, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
 fn read_compound(mut file: File) -> Result<NbtCompound, ReadError> {
     let mut header = Vec::new();
-    file.by_ref().take(2).read_to_end(&mut header)?;
+    Read::by_ref(&mut file).take(2).read_to_end(&mut header)?;
     file.rewind()?;
     if header == GZIP_MAGIC {
         return Ok(read_gzip_compound_tag(file)?);

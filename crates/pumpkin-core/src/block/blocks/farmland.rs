@@ -123,7 +123,7 @@ impl BlockBehaviour for FarmlandBlock {
                 turn_to_dirt(
                     args.world,
                     args.position,
-                    BlockState::from_id(state_id),
+                    BlockState::from_id(args.state_id),
                     None,
                 );
             }

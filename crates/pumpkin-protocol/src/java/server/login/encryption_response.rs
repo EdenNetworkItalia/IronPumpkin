@@ -179,7 +179,8 @@ mod tests {
             );
             assert!(read.is_empty(), "{version:?}");
             let mut written = Vec::new();
-            crate::ClientPacket::write_packet_data(&expected, &mut written, &version).unwrap();
+            crate::ClientPacket::write_packet_data(&expected, &mut written, &version.into())
+                .unwrap();
             assert_eq!(written, bytes, "{version:?}");
         }
     }

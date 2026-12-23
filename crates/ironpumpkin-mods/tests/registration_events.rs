@@ -27,8 +27,8 @@ use ironpumpkin_mods::{
     entity_attributes::AttributeBuilder,
     math::{position::BlockPos, vector3::Vector3},
     pumpkin_core::{
-        block::PathComputationType,
         block::entities::barrel::BarrelBlockEntity,
+        block::{BlockPlaceContext, PathComputationType},
         content::attributes::default_attributes,
         content::poi::profession_for_block,
         content::spawn_placements::spawn_restriction,
@@ -62,7 +62,6 @@ use ironpumpkin_mods::{
     },
     registry,
 };
-use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SUseItemOn};
 
 const GOLEM: &str = "regmod:golem";
 const MANA: &str = "regmod:mana";
@@ -580,15 +579,6 @@ fn place_facing_north(placed: &'static Block, pos: BlockPos) -> BlockStateId {
         .entity
         .set_pos(Vector3::new(1610.5, 200.0, 8.5));
     player.get_entity().set_rotation(180.0, 0.0);
-    let use_item_on = SUseItemOn {
-        hand: VarInt(0),
-        position: below,
-        face: VarInt(1),
-        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-        inside_block: false,
-        is_against_world_border: false,
-        sequence: VarInt(0),
-    };
     let server = support::server();
     let (placed_at, state) = server
         .block_registry
@@ -596,9 +586,11 @@ fn place_facing_north(placed: &'static Block, pos: BlockPos) -> BlockStateId {
             &player,
             placed,
             server,
-            &use_item_on,
-            below,
-            ironpumpkin_mods::pumpkin_data::BlockDirection::Up,
+            &BlockPlaceContext {
+                clicked_pos: below,
+                clicked_face: ironpumpkin_mods::pumpkin_data::BlockDirection::Up,
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            },
             &player.inventory().held_item(),
         )
         .unwrap()

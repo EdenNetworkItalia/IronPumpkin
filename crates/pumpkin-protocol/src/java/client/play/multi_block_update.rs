@@ -242,7 +242,7 @@ mod tests {
             let packet = CMultiBlockUpdate::new(&updates);
             assert!(matches!(packet.updates, Cow::Borrowed(_)));
             let mut buf = Vec::new();
-            packet.write_packet_data(&mut buf, &version).unwrap();
+            packet.write_packet_data(&mut buf, &version.into()).unwrap();
 
             let read = CMultiBlockUpdate::read(&mut buf.as_slice(), &version).unwrap();
             assert!(matches!(read.updates, Cow::Owned(_)));
@@ -257,11 +257,11 @@ mod tests {
         let version = JavaMinecraftVersion::V_26_4;
         let mut borrowed = Vec::new();
         CMultiBlockUpdate::new(&updates)
-            .write_packet_data(&mut borrowed, &version)
+            .write_packet_data(&mut borrowed, &version.into())
             .unwrap();
         let mut owned = Vec::new();
         CMultiBlockUpdate::new_with_section(Vector3::new(1, 4, -2), false, updates.clone())
-            .write_packet_data(&mut owned, &version)
+            .write_packet_data(&mut owned, &version.into())
             .unwrap();
         assert_eq!(borrowed, owned);
     }

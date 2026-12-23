@@ -1260,7 +1260,7 @@ mod tests {
             particle_id: i32::from(Particle::Trail.to_id()),
             data: Vec::new(),
         });
-        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4).is_none());
+        assert!(serialize_java_packet(&packet, JavaMinecraftVersion::V_26_4.into()).is_none());
     }
 
     #[test]

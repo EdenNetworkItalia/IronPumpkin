@@ -32,7 +32,7 @@ const BLOCK_TICKING_LEVEL: i8 = ChunkLoading::FULL_CHUNK_LEVEL - 1;
 
 /// The ticking sets that the tracker writes, the chunks that became block ticking, and the
 /// loading level of a chunk.
-pub(super) struct TickingSets<'a> {
+pub(in crate::world) struct TickingSets<'a> {
     pub entity: &'a mut FxHashSet<Vector2<i32>>,
     pub block: &'a mut FxHashSet<Vector2<i32>>,
     pub newly_block_ticking: &'a mut Vec<Vector2<i32>>,

@@ -114,6 +114,7 @@ impl World {
                     pumpkin_block.on_scheduled_tick(OnScheduledTickArgs {
                         world: self,
                         block,
+                        state_id,
                         position: pos,
                     });
                 }

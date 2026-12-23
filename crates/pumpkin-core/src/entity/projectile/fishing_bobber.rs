@@ -65,7 +65,7 @@ pub struct FishingBobberEntity {
     state: AtomicCell<HookState>,
     life: AtomicI32,
     wait_countdown: AtomicI32,
-    bite_countdown: AtomicI32,
+    pub bite_countdown: AtomicI32,
     hook_countdown: AtomicI32,
     fish_angle: AtomicCell<f32>,
     open_water: AtomicBool,

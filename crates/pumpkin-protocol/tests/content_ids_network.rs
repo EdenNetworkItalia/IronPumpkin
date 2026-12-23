@@ -180,7 +180,10 @@ fn block_state_packets_follow_the_mode() {
     assert_follows_mode(&update(lit), &update(shown), &update(ghost));
     assert!(bytes(&update(lit), REAL).ends_with(&real_state(lit)));
 
-    let multi = |state: BlockStateId| CMultiBlockUpdate::new(&[(pos, state)]);
+    let section = Vector3::new(0, 4, -1);
+    let multi = |state: BlockStateId| {
+        CMultiBlockUpdate::new_with_section(section, false, vec![(pos, state)])
+    };
     assert_follows_mode(&multi(lit), &multi(shown), &multi(ghost));
 
     let destroy = WorldEvent::ParticlesAndSoundDestroyBlock as i32;

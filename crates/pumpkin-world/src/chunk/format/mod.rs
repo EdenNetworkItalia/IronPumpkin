@@ -681,7 +681,7 @@ fn read_chunk_status(root_tag: &NbtCompound) -> ChunkStatus {
 }
 
 /// The heightmaps this server models, by their NBT name.
-fn heightmap_slots(
+const fn heightmap_slots(
     heightmaps: &mut ChunkHeightmaps,
 ) -> [(&'static str, &mut Option<Box<[i64]>>); 3] {
     [

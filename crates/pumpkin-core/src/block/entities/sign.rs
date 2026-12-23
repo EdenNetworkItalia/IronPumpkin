@@ -1026,7 +1026,7 @@ fn resolve_nbt(
                 };
                 text
             } else {
-                let text = snbt_colorful_display(&value, 0);
+                let text = snbt_colorful_display(&value);
                 if data.get_bool("plain") == Some(true) {
                     TextComponent::text(text.get_text())
                 } else {

@@ -2784,7 +2784,7 @@ impl World {
     ) {
         let mut data = Vec::new();
         if ItemStackSerializer::from(stack.clone())
-            .write_template_with_version(&mut data, &CURRENT_MC_VERSION)
+            .write_template_with_version(&mut data, &CURRENT_MC_VERSION.into())
             .is_err()
         {
             return;
@@ -6715,6 +6715,10 @@ impl World {
     /// [`Self::activate_entity_chunk`]. With `only_full`, the activation leaves the records of
     /// a chunk that is not full: the check runs under the data lock, so an unload of a FULL exit
     /// that starts after it waits for the activation and saves its entities.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the claim, the fire and the activation share one lock protocol"
+    )]
     fn activate_saved_entities(
         self: &Arc<Self>,
         chunk: &pumpkin_world::level::SyncEntityChunk,

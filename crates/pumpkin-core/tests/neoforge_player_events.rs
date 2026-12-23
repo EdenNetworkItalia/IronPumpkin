@@ -2274,12 +2274,10 @@ fn player_event_clone_fires_on_the_end_exit_without_a_death() {
         players
     });
 
-    let transition = support::RUNTIME.block_on(PortalType::End.get_portal_destination(
+    let transition = support::RUNTIME.block_on(PortalType::end_destination(
         &end,
         support::world(),
         player.as_ref(),
-        BlockPos::new(0, 64, 0),
-        None,
     ));
     assert!(transition.is_some());
     assert!(entries(&seen).is_empty(), "{:?}", entries(&seen));

@@ -74,7 +74,7 @@ impl PortalType {
         }
     }
 
-    pub(crate) async fn end_destination(
+    pub async fn end_destination(
         current_level: &World,
         dest_world: Arc<World>,
         caller: &dyn crate::entity::EntityBase,
