@@ -341,8 +341,9 @@ mod tests {
             r#"{{"uuid":"{}","expires":"2000-01-01 00:00:00+00:00"}}"#,
             Uuid::from_u128(3)
         );
-        let keyless = r#"{"uuid":"nobody","name":"c"}"#;
-        fs::write(&path, format!("[{good},{keyed},{expired},{keyless},17]")).unwrap();
+        // It bans nobody: no key, but expired.
+        let keyless = r#"{"uuid":"nobody","expires":"2000-01-01 00:00:00+00:00"}"#;
+        fs::write(&path, format!("[{good},{keyed},{expired},{keyless}]")).unwrap();
         let banned = |list: &BannedPlayerList| -> Vec<Uuid> {
             list.banned_players.iter().map(|ban| ban.uuid).collect()
         };
@@ -354,7 +355,7 @@ mod tests {
         list.banned_players.push(player_ban(4));
         list.save_to(&path);
         let saved = fs::read_to_string(&path).unwrap();
-        for raw in [keyed.as_str(), &expired, keyless, "17"] {
+        for raw in [keyed.as_str(), &expired, keyless] {
             assert!(saved.contains(raw), "{raw} is not in {saved}");
         }
         let mut list = BannedPlayerList::read(&path).unwrap().unwrap();
@@ -373,11 +374,69 @@ mod tests {
     fn a_bad_ip_ban_with_an_address_stays_active() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("banned-ips.json");
-        fs::write(&path, r#"[{"ip":"192.0.2.1"},{"ip":"not an address"}]"#).unwrap();
+        fs::write(
+            &path,
+            r#"[{"ip":"192.0.2.1"},{"ip":"not an address","expires":"2000-01-01 00:00:00+00:00"}]"#,
+        )
+        .unwrap();
 
         let list = BannedIpList::read(&path).unwrap().unwrap();
 
         assert_eq!(list.banned_ips.len(), 1);
         assert_eq!(list.banned_ips[0].ip.to_string(), "192.0.2.1");
+    }
+
+    /// The server cannot tell who such an entry bans, so it must not start without that ban.
+    #[test]
+    fn a_ban_without_a_readable_key_fails_closed() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-players.json");
+        let mut list = BannedPlayerList::default();
+        list.banned_players = vec![player_ban(1), player_ban(2)];
+        list.save_to(&path);
+        let written = fs::read_to_string(&path).unwrap();
+        let uuid = Uuid::from_u128(2).to_string();
+        let key_at = written.find(&uuid).unwrap();
+        // The line of the `{` that opens the second entry.
+        let line = written[..written[..key_at].rfind('{').unwrap()]
+            .matches('\n')
+            .count()
+            + 1;
+        let mut broken = written.clone();
+        broken.replace_range(key_at..=key_at, "x");
+
+        fs::write(&path, &broken).unwrap();
+        let Err(error) = BannedPlayerList::read(&path) else {
+            panic!("{broken}");
+        };
+        assert!(error.contains("banned-players.json"), "{error}");
+        assert!(error.contains(&format!("line {line}:")), "{error}");
+        assert!(error.contains("`uuid`"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+
+        for entry in [
+            r#"{"name":"c"}"#,
+            r#"{"uuid":5,"name":"c"}"#,
+            r#"{"uuid":"nobody","expires":"soon"}"#,
+            r#"{"uuid":"nobody","expires":"2999-01-01 00:00:00+00:00"}"#,
+            "17",
+            "null",
+        ] {
+            fs::write(&path, format!("[\n{entry}\n]")).unwrap();
+            let Err(error) = BannedPlayerList::read(&path) else {
+                panic!("{entry}");
+            };
+            assert!(error.contains("line 2:"), "{entry}: {error}");
+        }
+
+        let path = dir.path().join("banned-ips.json");
+        for entry in [r#"{"ip":"not an address"}"#, r#"{"reason":"grief"}"#] {
+            fs::write(&path, format!("[\n{entry}\n]")).unwrap();
+            let Err(error) = BannedIpList::read(&path) else {
+                panic!("{entry}");
+            };
+            assert!(error.contains("line 2:"), "{entry}: {error}");
+            assert!(error.contains("`ip`"), "{entry}: {error}");
+        }
     }
 }

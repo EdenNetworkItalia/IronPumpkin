@@ -99,6 +99,23 @@ fn a_broken_ban_list_fails_closed() {
 }
 
 #[test]
+fn a_ban_without_a_readable_key_fails_closed() {
+    for (name, key) in [("banned-players.json", "uuid"), ("banned-ips.json", "ip")] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("pumpkin.toml"), CONFIG).unwrap();
+        fs::create_dir(dir.path().join("data")).unwrap();
+        fs::write(dir.path().join("data/whitelist.json"), "[{").unwrap();
+        fs::write(
+            dir.path().join("data").join(name),
+            format!("[\n  {{\n    \"{key}\": \"not a key\"\n  }}\n]\n"),
+        )
+        .unwrap();
+
+        assert_start_refused(dir.path(), &[name, "line 2", key]);
+    }
+}
+
+#[test]
 fn a_broken_config_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let config = format!("white_list = \"true\"\n{CONFIG}");

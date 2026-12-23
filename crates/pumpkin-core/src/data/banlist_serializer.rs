@@ -70,21 +70,21 @@ impl BannedIpEntry {
 
 /// An entry of a ban list file.
 pub(super) trait BanEntry: Serialize + DeserializeOwned + Clone + PartialEq {
-    /// The ban that an entry imposes when its key reads and another part of it does not, as vanilla
-    /// `BanListEntry(user, JsonObject)` reads it: an expiry that does not read is forever. `None`:
-    /// the key does not read, or the ban has expired.
-    fn from_key(entry: &Value) -> Option<Self>;
+    /// The field that says who is banned.
+    const KEY: &'static str;
+
+    /// The ban of an entry whose key reads, when another part of it does not. The other fields are
+    /// read as vanilla `BanListEntry(user, JsonObject)` reads them. `None`: the key does not read.
+    fn from_key(entry: &Value, expires: Option<OffsetDateTime>) -> Option<Self>;
 }
 
 impl BanEntry for BannedPlayerEntry {
-    fn from_key(entry: &Value) -> Option<Self> {
+    const KEY: &'static str = "uuid";
+
+    fn from_key(entry: &Value, expires: Option<OffsetDateTime>) -> Option<Self> {
         let field = |name| entry.get(name).and_then(Value::as_str);
-        let expires = field("expires").and_then(format::parse);
-        if has_expired(expires) {
-            return None;
-        }
         Some(Self {
-            uuid: field("uuid")?.parse().ok()?,
+            uuid: field(Self::KEY)?.parse().ok()?,
             name: field("name").unwrap_or_default().to_string(),
             created: created_or_epoch(field("created")),
             source: field("source").unwrap_or(UNKNOWN_SOURCE).to_string(),
@@ -95,14 +95,12 @@ impl BanEntry for BannedPlayerEntry {
 }
 
 impl BanEntry for BannedIpEntry {
-    fn from_key(entry: &Value) -> Option<Self> {
+    const KEY: &'static str = "ip";
+
+    fn from_key(entry: &Value, expires: Option<OffsetDateTime>) -> Option<Self> {
         let field = |name| entry.get(name).and_then(Value::as_str);
-        let expires = field("expires").and_then(format::parse);
-        if has_expired(expires) {
-            return None;
-        }
         Some(Self {
-            ip: field("ip")?.parse().ok()?,
+            ip: field(Self::KEY)?.parse().ok()?,
             created: created_or_epoch(field("created")),
             source: field("source").unwrap_or(UNKNOWN_SOURCE).to_string(),
             expires,
@@ -118,10 +116,6 @@ const DEFAULT_REASON: &str = "Banned by an operator.";
 fn created_or_epoch(date: Option<&str>) -> OffsetDateTime {
     date.and_then(format::parse)
         .unwrap_or(OffsetDateTime::UNIX_EPOCH)
-}
-
-fn has_expired(expires: Option<OffsetDateTime>) -> bool {
-    expires.is_some_and(|expires| expires < OffsetDateTime::now_utc())
 }
 
 /// An entry of a ban list file that does not read. A save writes it back as it is.
@@ -140,11 +134,12 @@ fn line_at(content: &[u8], offset: usize) -> usize {
 
 /// Reads a ban list and writes nothing. `Ok(None)`: there is no file.
 ///
-/// An element of the array that is no ban entry is a bad entry: the other bans stay.
+/// An element of the array that is no ban entry is a bad entry, if its key reads or it has expired:
+/// the other bans stay.
 ///
 /// # Errors
-/// The file cannot be read or is no JSON array. The server must not start then, because banned
-/// players could join.
+/// The file cannot be read, is no JSON array, or holds a ban whose key does not read. The server
+/// must not start then, because banned players could join.
 pub(super) fn read_ban_list<E: BanEntry>(path: &Path) -> Result<Option<BanFile<E>>, String> {
     let name = path.display();
     let bytes = match fs::read(path) {
@@ -175,9 +170,21 @@ pub(super) fn read_ban_list<E: BanEntry>(path: &Path) -> Result<Option<BanFile<E
             content.as_bytes(),
             text.as_ptr().addr() - content.as_ptr().addr(),
         );
-        let ban = serde_json::from_str(text)
-            .ok()
-            .and_then(|value| E::from_key(&value));
+        let value: Option<Value> = serde_json::from_str(text).ok();
+        let expires = value
+            .as_ref()
+            .and_then(|value| value.get("expires")?.as_str())
+            .and_then(format::parse);
+        let expired = expires.is_some_and(|expires| expires < OffsetDateTime::now_utc());
+        let ban = value.and_then(|value| E::from_key(&value, expires));
+        if ban.is_none() && !expired {
+            let key = E::KEY;
+            return Err(broken(
+                line,
+                &format!("the `{key}` of a ban does not read: {err}"),
+            ));
+        }
+        let ban = ban.filter(|_| !expired);
         let effect = if ban.is_some() {
             "Its ban stays active"
         } else {
