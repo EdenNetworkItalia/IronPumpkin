@@ -113,4 +113,7 @@ fn nested_template_patch_has_no_length_prefix() {
     let mut encoded = Vec::new();
     bundle.serialize(&mut encoded).unwrap();
     assert_eq!(encoded, bytes);
+    // `HashOps` of the harness on vanilla 26.3 for these bytes: the removal of a component that
+    // the sword lacks stays in the template, as `ItemStackTemplate.STREAM_CODEC` decodes it.
+    assert_eq!(bundle.get_hash(), -2_097_488_550);
 }

@@ -78,7 +78,7 @@ impl RecipeOutput {
         };
         let mut stack = ItemStack::new(self.count, item);
         for (component, value) in self.components {
-            stack.patch.push((*component, Some(value.clone_dyn())));
+            stack.set_data_component_dyn(*component, value.clone_dyn());
         }
         stack
     }
@@ -93,8 +93,10 @@ impl RecipeOutput {
         };
         let mut stack = base.transmute_copy(item, self.count);
         for (component, value) in self.assemble().patch {
-            stack.patch.retain(|(id, _)| *id != component);
-            stack.patch.push((component, value));
+            match value {
+                Some(value) => stack.set_data_component_dyn(component, value),
+                None => stack.remove_data_component(component),
+            }
         }
         stack
     }

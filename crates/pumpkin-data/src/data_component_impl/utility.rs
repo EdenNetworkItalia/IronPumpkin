@@ -882,7 +882,8 @@ impl BundleContentsImpl {
         };
         let removed = self.items.remove(remove_index);
         self.toggle_selected_item(Self::NO_SELECTED_ITEM_INDEX);
-        Some(removed)
+        // `BundleContents.Mutable.removeOne` builds the stack with `ItemStackTemplate.create`.
+        Some(removed.create())
     }
 }
 impl DataComponentImpl for BundleContentsImpl {

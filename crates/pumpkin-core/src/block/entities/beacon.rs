@@ -434,7 +434,7 @@ impl BlockEntity for BeaconBlockEntity {
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.metadata.collect_item_components(stack);
-        if let Some(data) =
+        if let Some(mut data) =
             stack.get_data_component_mut::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
         {
             data.nbt.child_tags.remove("CustomName");

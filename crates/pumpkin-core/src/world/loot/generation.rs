@@ -258,15 +258,19 @@ pub(super) fn generate_with_rng(
         let mut count = stack.count;
         while count > 0 {
             let split = count.min(max_count);
-            let mut item_stack = ItemStack::new(split as u8, stack.item);
-            item_stack.patch = stack
+            // `LootItemFunction` results go through `ItemStack.applyComponents`, which cleans.
+            let patch = stack
                 .patch
                 .iter()
                 .map(|(component, value)| {
                     (*component, value.as_ref().map(|value| value.clone_dyn()))
                 })
                 .collect();
-            result.push(item_stack);
+            result.push(ItemStack::new_with_component(
+                split as u8,
+                stack.item,
+                patch,
+            ));
             count -= split;
         }
     }
