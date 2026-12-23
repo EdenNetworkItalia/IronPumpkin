@@ -1697,7 +1697,7 @@ impl Player {
             .map_err(|e| format!("Failed to save player data: {e}"));
         server
             .player_data_storage
-            .save_entities_after_ride_change(server, &self.gameprofile.id)
+            .save_moved_entities(server, &self.gameprofile.id)
             .await;
         let advancements = server
             .advancement_manager
@@ -1831,7 +1831,7 @@ impl Player {
             let uuid = root.get_entity().entity_uuid;
             let saved = server
                 .runtime
-                .spawn_blocking(move || storage.player_data_storage.save_ride(&player, uuid))
+                .spawn_blocking(move || storage.player_data_storage.save_ride(&player, uuid, false))
                 .await
                 .unwrap_or(false);
             // The world ticked during the write, so the ride can have changed or ended.

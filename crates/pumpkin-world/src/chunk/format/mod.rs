@@ -2317,6 +2317,14 @@ impl SingleChunkDataSerializer for ChunkEntityData {
     fn position(&self) -> (i32, i32) {
         (self.x, self.z)
     }
+
+    fn write_started(&self) {
+        self.stored.write_started();
+    }
+
+    fn write_finished(&self, written: bool) {
+        self.stored.write_finished(written);
+    }
 }
 
 impl ChunkEntityData {
@@ -2391,15 +2399,9 @@ impl ChunkEntityData {
             _ => Vec::new(),
         };
 
-        Ok(Self {
-            x: position.x,
-            z: position.y,
-            data: std::sync::Mutex::new(entities),
-            live: AtomicBool::new(false),
-            evicted: AtomicBool::new(false),
-            activation: std::sync::atomic::AtomicU64::new(0),
-            dirty: AtomicBool::new(upgraded),
-        })
+        let chunk = Self::new(position, entities);
+        chunk.dirty.store(upgraded, Ordering::Relaxed);
+        Ok(chunk)
     }
 
     fn internal_to_bytes(&self) -> Bytes {
@@ -2409,13 +2411,16 @@ impl ChunkEntityData {
             "Position",
             pumpkin_nbt::tag::NbtTag::IntArray(vec![self.x, self.z]),
         );
-        let entities_tag: Vec<pumpkin_nbt::tag::NbtTag> = self
+        let data = self
             .data
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.stored.serialized(&data);
+        let entities_tag: Vec<pumpkin_nbt::tag::NbtTag> = data
             .iter()
             .map(|c| pumpkin_nbt::tag::NbtTag::Compound(c.clone()))
             .collect();
+        drop(data);
         root.put_list("Entities", entities_tag);
 
         let nbt = pumpkin_nbt::Nbt::from(root);

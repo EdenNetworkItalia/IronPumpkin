@@ -11,6 +11,7 @@ use pumpkin_data::tag::Block::MINECRAFT_LEAVES;
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::ops::RangeInclusive;
@@ -19,6 +20,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use thiserror::Error;
+use uuid::Uuid;
 
 pub mod format;
 pub mod io;
@@ -216,9 +218,160 @@ pub struct ChunkEntityData {
     pub activation: std::sync::atomic::AtomicU64,
 
     pub dirty: AtomicBool,
+    /// What the region file holds. An empty `data` does not say that the file is empty: an
+    /// activation takes the records out of `data`.
+    pub stored: StoredEntities,
+    /// The UUIDs of the records in `data` whose entities were live in the world when a save added
+    /// them, while the chunk was not live. Locked after `data`.
+    snapshot: std::sync::Mutex<FxHashSet<Uuid>>,
+}
+
+/// The UUIDs of the entities in a saved record, the root with its passengers.
+pub fn entity_record_uuids(record: &NbtCompound, uuids: &mut Vec<Uuid>) {
+    uuids.extend(record.get_uuid("UUID"));
+    for passenger in record.get_list("Passengers").into_iter().flatten() {
+        if let Some(passenger) = passenger.extract_compound() {
+            entity_record_uuids(passenger, uuids);
+        }
+    }
+}
+
+#[derive(Default)]
+struct StoredRecords {
+    count: usize,
+    uuids: Vec<Uuid>,
+}
+
+impl StoredRecords {
+    fn of(records: &[NbtCompound]) -> Self {
+        let mut uuids = Vec::new();
+        for record in records {
+            entity_record_uuids(record, &mut uuids);
+        }
+        Self {
+            count: records.len(),
+            uuids,
+        }
+    }
+}
+
+#[derive(Default)]
+struct StoredState {
+    file: StoredRecords,
+    /// The records of a write that has not ended.
+    writing: Option<StoredRecords>,
+}
+
+/// The records that the region file of an entity chunk holds. A file that does not read counts as
+/// empty, so an empty chunk is not written over it.
+#[derive(Default)]
+pub struct StoredEntities(std::sync::Mutex<StoredState>);
+
+impl StoredEntities {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StoredState> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the file holds no record, also after a write that has not ended.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let state = self.lock();
+        state.file.count == 0 && state.writing.as_ref().is_none_or(|new| new.count == 0)
+    }
+
+    /// Whether the file holds one of these entities, or can hold it after a write that has not
+    /// ended.
+    #[must_use]
+    pub fn holds_any(&self, uuids: &FxHashSet<Uuid>) -> bool {
+        let state = self.lock();
+        state
+            .writing
+            .iter()
+            .chain([&state.file])
+            .any(|records| records.uuids.iter().any(|uuid| uuids.contains(uuid)))
+    }
+
+    #[must_use]
+    pub fn is_writing(&self) -> bool {
+        self.lock().writing.is_some()
+    }
+
+    pub(crate) fn write_started(&self) {
+        self.lock().writing = Some(StoredRecords::default());
+    }
+
+    pub(crate) fn serialized(&self, records: &[NbtCompound]) {
+        if let Some(writing) = &mut self.lock().writing {
+            *writing = StoredRecords::of(records);
+        }
+    }
+
+    pub(crate) fn write_finished(&self, written: bool) {
+        let mut state = self.lock();
+        let new = state.writing.take();
+        if let Some(new) = new.filter(|_| written) {
+            state.file = new;
+        }
+    }
 }
 
 impl ChunkEntityData {
+    /// An entity chunk as its region file holds it. A chunk without a file has no records.
+    #[must_use]
+    pub fn new(pos: Vector2<i32>, records: Vec<NbtCompound>) -> Self {
+        Self {
+            x: pos.x,
+            z: pos.y,
+            stored: StoredEntities(std::sync::Mutex::new(StoredState {
+                file: StoredRecords::of(&records),
+                writing: None,
+            })),
+            data: std::sync::Mutex::new(records),
+            live: AtomicBool::new(false),
+            evicted: AtomicBool::new(false),
+            activation: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
+            snapshot: std::sync::Mutex::default(),
+        }
+    }
+
+    fn snapshot(&self) -> std::sync::MutexGuard<'_, FxHashSet<Uuid>> {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether a save added records of entities that are in the world, and not since the chunk
+    /// is live or was unloaded.
+    #[must_use]
+    pub fn has_snapshot(&self) -> bool {
+        !self.snapshot().is_empty()
+    }
+
+    /// Marks the records with these UUIDs as copies of entities that are in the world. The caller
+    /// holds `data`.
+    pub fn mark_snapshot(&self, uuids: impl IntoIterator<Item = Uuid>) {
+        self.snapshot().extend(uuids);
+    }
+
+    /// Takes the copies of entities that are in the world out of `data`, the content of
+    /// [`Self::data`].
+    pub fn take_snapshot(&self, data: &mut Vec<NbtCompound>) -> Vec<NbtCompound> {
+        let uuids = std::mem::take(&mut *self.snapshot());
+        if uuids.is_empty() {
+            return Vec::new();
+        }
+        let (snapshot, saved) = std::mem::take(data).into_iter().partition(|record| {
+            record
+                .get_uuid("UUID")
+                .is_some_and(|uuid| uuids.contains(&uuid))
+        });
+        *data = saved;
+        snapshot
+    }
+
     /// Activation publishes entities under the data lock before setting the live flag.
     #[must_use]
     pub fn is_live_for_save(&self) -> bool {

@@ -360,7 +360,7 @@ async fn entity_save_merges_into_the_reloaded_chunk_after_an_eviction()
         let world = world.clone();
         tokio::spawn(async move {
             world
-                .save_entities_by_chunk(&[moved], std::iter::empty(), false)
+                .save_entities_by_chunk(&[moved], std::iter::empty(), super::SaveScope::World)
                 .await;
         })
     };

@@ -1439,40 +1439,25 @@ impl World {
         }
     }
 
-    /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
-    /// rebuilt from scratch, so `snapshot_chunks` lists the live chunks that must be rewritten
-    /// even when nothing is left in them; a chunk that never went live keeps its records.
+    /// Writes `entities` into the saved data of the chunks they are in, and returns these chunks.
+    /// `snapshot_chunks` lists the chunks that must be rewritten even when nothing is left in
+    /// them, and whether each was live. A live chunk is rebuilt from scratch. A chunk that never
+    /// went live keeps its saved records, and only the records of the last save are rebuilt.
     async fn save_entities_by_chunk(
         &self,
         entities: &[Arc<dyn EntityBase>],
-        snapshot_chunks: impl IntoIterator<Item = Vector2<i32>>,
-        unloading: bool,
-    ) {
+        snapshot_chunks: impl IntoIterator<Item = (Vector2<i32>, bool)>,
+        scope: SaveScope<'_>,
+    ) -> Vec<Vector2<i32>> {
+        let unloading = matches!(scope, SaveScope::Unload);
         let mut groups: FxHashMap<Vector2<i32>, (bool, Vec<NbtCompound>)> = FxHashMap::default();
-        for entity in entities {
-            let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
-                continue;
-            }
-            // An unload already took `entities` out of the world: the chunk is their only copy.
-            // A ride that left with its player during these checks is in the player file.
-            if !unloading
-                && (self.is_saved_with_player(entity)
-                    || ironpumpkin::left_the_world(entity.as_ref()))
-            {
-                continue;
-            }
-            let mut nbt = NbtCompound::new();
-            entity.write_nbt(&mut nbt);
-            groups
-                .entry(base_entity.chunk_pos.load())
-                .or_default()
-                .1
-                .push(nbt);
+        for (pos, record) in self.entity_records(entities, scope) {
+            groups.entry(pos).or_default().1.push(record);
         }
-        for pos in snapshot_chunks {
-            groups.entry(pos).or_default().0 = true;
+        for (pos, live) in snapshot_chunks {
+            groups.entry(pos).or_default().0 |= live;
         }
+        let positions = groups.keys().copied().collect();
 
         for (pos, (was_live, records)) in groups {
             loop {
@@ -1500,14 +1485,18 @@ impl World {
                     chunk.activation.store(0, Ordering::Release);
                 }
                 let live = chunk.live.load(Relaxed);
-                if !live && records.is_empty() {
+                // Activation during the snapshot can publish entities absent from this list.
+                let rebuild = live && was_live;
+                if !rebuild && records.is_empty() && !chunk.has_snapshot() {
                     break;
                 }
+                chunk.take_snapshot(&mut data);
+                if !live && !unloading {
+                    chunk.mark_snapshot(records.iter().filter_map(|nbt| nbt.get_uuid("UUID")));
+                }
+                merge_entity_records(&mut data, rebuild, records);
                 // Vanilla `EntityStorage.storeEntities` writes an empty chunk only once.
-                let stays_empty = !unloading && data.is_empty() && records.is_empty();
-                // Activation during the snapshot can publish entities absent from this list.
-                merge_entity_records(&mut data, live && was_live, records);
-                if !stays_empty {
+                if !data.is_empty() || !chunk.stored.is_empty() {
                     chunk.mark_dirty(true);
                 }
                 if unloading {
@@ -1519,6 +1508,7 @@ impl World {
                 break;
             }
         }
+        positions
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
@@ -6522,6 +6512,8 @@ impl World {
             } else if chunk.live.load(Ordering::Acquire) || activation != 0 {
                 return None;
             }
+            // These entities are in the world, or they left it since the save that added them.
+            let snapshot = chunk.take_snapshot(&mut data);
             let entity_nbts = crate::content::take_spawnable_records(&mut data);
             if listens {
                 let mut matched = vec![false; fired.len()];
@@ -6532,6 +6524,8 @@ impl World {
                     .collect();
                 if !unfired.is_empty() {
                     data.extend(entity_nbts);
+                    chunk.mark_snapshot(snapshot.iter().filter_map(|nbt| nbt.get_uuid("UUID")));
+                    data.extend(snapshot);
                     chunk.activation.store(claim.id, Ordering::Release);
                     claimed = true;
                     drop(data);
@@ -6567,9 +6561,14 @@ impl World {
             chunk.live.store(true, Ordering::Release);
             self.level
                 .queue_entity_tick_update(Vector2::new(chunk.x, chunk.z));
-            // An in-flight save may still need the dormant records or be flushing them.
-            if self.dimension_data_save_lock.try_lock().is_err() {
+            // An in-flight save may still need the dormant records or be flushing them. A write of
+            // a dirty chunk that comes before the next snapshot must not lose them.
+            if self.dimension_data_save_lock.try_lock().is_err()
+                || chunk.is_dirty()
+                || chunk.stored.is_writing()
+            {
                 data.extend(entity_nbts);
+                data.extend(snapshot);
             }
             drop(data);
             return Some(entities);
@@ -7777,8 +7776,12 @@ impl World {
 
         #[cfg(test)]
         tests::pause_unload(&self.level, &chunks_set).await;
-        self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)
-            .await;
+        self.save_entities_by_chunk(
+            &entities_to_remove,
+            chunks_set.iter().map(|pos| (*pos, true)),
+            SaveScope::Unload,
+        )
+        .await;
         drop(unloading);
         drop(save_guard);
 
@@ -10926,15 +10929,17 @@ impl World {
         }
     }
 
+    /// Writes the live entities of all chunks, or of the chunks at `positions`, into the saved
+    /// data of their chunks. Returns the chunks that it visited.
     async fn snapshot_entities(
         &self,
         save_all_entities: bool,
-        arena: &[Vector2<i32>],
-    ) -> Result<(), String> {
-        if !save_all_entities && arena.is_empty() {
-            return Ok(());
+        positions: &[Vector2<i32>],
+    ) -> Result<Vec<Vector2<i32>>, String> {
+        if !save_all_entities && positions.is_empty() {
+            return Ok(Vec::new());
         }
-        let positions: FxHashSet<_> = arena.iter().copied().collect();
+        let positions: FxHashSet<_> = positions.iter().copied().collect();
         let live_chunks = || -> FxHashSet<_> {
             if save_all_entities {
                 self.level
@@ -10963,8 +10968,8 @@ impl World {
             if current.is_subset(&live) {
                 break entities;
             }
-            // A full save may be the last one before storage closes. Only
-            // periodic arena saves can defer the snapshot to a later tick.
+            // A full save may be the last one before storage closes. Only a save of some
+            // chunks can defer the snapshot.
             if retried && !save_all_entities {
                 return Err("Entity chunks activated during both save attempts".into());
             }
@@ -10973,18 +10978,22 @@ impl World {
             tokio::task::yield_now().await;
         };
 
-        if save_all_entities {
-            self.save_entities_by_chunk(&entities, live, false).await;
+        let live = live.into_iter().map(|pos| (pos, true));
+        Ok(if save_all_entities {
+            let dormant = self.level.entity_chunks_with_snapshot();
+            let chunks = live.chain(dormant.into_iter().map(|pos| (pos, false)));
+            self.save_entities_by_chunk(&entities, chunks, SaveScope::World)
+                .await
         } else {
-            let arena_entities: Vec<_> = entities
+            let entities: Vec<_> = entities
                 .iter()
                 .filter(|e| positions.contains(&e.get_entity().chunk_pos.load()))
                 .cloned()
                 .collect();
-            self.save_entities_by_chunk(&arena_entities, live, false)
-                .await;
-        }
-        Ok(())
+            let chunks = live.chain(positions.iter().map(|pos| (*pos, false)));
+            self.save_entities_by_chunk(&entities, chunks, SaveScope::Chunks(&positions))
+                .await
+        })
     }
 
     async fn snapshot_dragon_fight(
@@ -11698,6 +11707,17 @@ fn rides_with_player(entity: &Arc<dyn EntityBase>) -> bool {
         root = vehicle;
     }
     has_exactly_one_player_passenger(&root)
+}
+
+/// The entities that a save writes.
+#[derive(Clone, Copy)]
+enum SaveScope<'a> {
+    /// All entities of the world.
+    World,
+    /// The entities of these chunks.
+    Chunks(&'a FxHashSet<Vector2<i32>>),
+    /// Entities that left the world with their chunks: the chunk is their only copy.
+    Unload,
 }
 
 fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {

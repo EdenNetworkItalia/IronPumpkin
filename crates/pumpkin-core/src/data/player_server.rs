@@ -7,7 +7,9 @@ use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_world::chunk::entity_record_uuids;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
+use rustc_hash::FxHashSet;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -21,20 +23,12 @@ use uuid::Uuid;
 
 /// The UUIDs of the entities in `RootVehicle.Entity`, the root with its passengers.
 fn saved_ride_uuids(nbt: &NbtCompound) -> Vec<Uuid> {
-    fn collect(entity: &NbtCompound, uuids: &mut Vec<Uuid>) {
-        uuids.extend(entity.get_uuid("UUID"));
-        for passenger in entity.get_list("Passengers").into_iter().flatten() {
-            if let Some(passenger) = passenger.extract_compound() {
-                collect(passenger, uuids);
-            }
-        }
-    }
     let mut uuids = Vec::new();
     if let Some(root) = nbt
         .get_compound("RootVehicle")
         .and_then(|root_vehicle| root_vehicle.get_compound("Entity"))
     {
-        collect(root, &mut uuids);
+        entity_record_uuids(root, &mut uuids);
     }
     uuids
 }
@@ -45,8 +39,8 @@ struct SavedFile {
     order: u64,
     /// The entities of `RootVehicle.Entity`.
     ride: Vec<Uuid>,
-    /// Whether `ride` changed and the entity chunks were not saved since.
-    ride_changed: bool,
+    /// The entities that entered or left `ride`, and whose chunks were not written since.
+    moved: FxHashSet<Uuid>,
 }
 
 /// Orders the writes of the player files: they run on several threads, and an older snapshot must
@@ -72,13 +66,15 @@ impl SaveOrder {
         f(&mut file)
     }
 
-    /// Writes the snapshot unless the file holds a newer one. Returns whether it wrote.
+    /// Writes the snapshot unless the file holds a newer one. Returns whether it wrote. With
+    /// `chunks_follow`, the caller writes the chunks of the entities that enter the file.
     fn write(
         &self,
         storage: &PlayerDataStorage,
         uuid: &Uuid,
         order: u64,
         nbt: NbtCompound,
+        chunks_follow: bool,
     ) -> Result<bool, PlayerDataError> {
         self.with_file(uuid, |file| {
             if file.order > order {
@@ -87,8 +83,12 @@ impl SaveOrder {
             let ride = saved_ride_uuids(&nbt);
             storage.save_player_data(uuid, nbt)?;
             file.order = order;
-            file.ride_changed |= file.ride != ride;
-            file.ride = ride;
+            let old = std::mem::replace(&mut file.ride, ride);
+            let SavedFile { ride, moved, .. } = file;
+            moved.extend(old.iter().filter(|entity| !ride.contains(entity)));
+            if !chunks_follow {
+                moved.extend(ride.iter().filter(|entity| !old.contains(entity)));
+            }
             Ok(true)
         })
     }
@@ -105,21 +105,37 @@ impl SaveOrder {
         }
     }
 
-    /// Whether a write changed the ride in the file since the last call.
-    fn take_ride_change(&self, uuid: &Uuid) -> bool {
-        self.with_file(uuid, |file| std::mem::take(&mut file.ride_changed))
+    fn take_moved(&self, uuid: &Uuid) -> FxHashSet<Uuid> {
+        self.with_file(uuid, |file| std::mem::take(&mut file.moved))
     }
-}
 
-/// Writes the entity chunks after an entity moved between them and a player file. Vanilla
-/// `MinecraftServer.saveEverything` saves the chunks right after the players. A crash before the
-/// next autosave would else lose the entity or leave two copies of it.
-async fn save_entities_after_ride_change(worlds: &[Arc<World>]) {
-    for world in worlds {
-        if world.level.save_enabled.load(Ordering::Relaxed)
-            && let Err(error) = world.save_live_entities().await
-        {
-            error!("Failed to save the entities after a player save: {error}");
+    /// Writes the chunks of the entities that moved between them and the files of these players.
+    /// Vanilla `MinecraftServer.saveEverything` saves the chunks right after the players. A crash
+    /// before the next autosave would else lose the entity or leave two copies of it.
+    async fn save_moved(&self, worlds: &[Arc<World>], players: &[Uuid]) {
+        let moved: Vec<_> = players
+            .iter()
+            .map(|player| (player, self.take_moved(player)))
+            .filter(|(_, moved)| !moved.is_empty())
+            .collect();
+        if moved.is_empty() {
+            return;
+        }
+        let uuids = moved.iter().flat_map(|(_, moved)| moved).copied().collect();
+        let mut failed = false;
+        for world in worlds {
+            if world.level.save_enabled.load(Ordering::Relaxed)
+                && let Err(error) = world.save_chunks_of(&uuids).await
+            {
+                error!("Failed to save the entity chunks after a player save: {error}");
+                failed = true;
+            }
+        }
+        if failed {
+            // The next save of the player tries again.
+            for (player, moved) in moved {
+                self.with_file(player, |file| file.moved.extend(moved));
+            }
         }
     }
 }
@@ -224,16 +240,14 @@ impl ServerPlayerData {
         // The tick runs on a simulation thread with no Tokio context, so use the
         // server's runtime handle instead of `tokio::task::spawn_blocking`.
         Some(server.runtime.spawn_blocking(move || {
-            let mut ride_changed = false;
+            let mut players = Vec::new();
             for (uuid, order, nbt) in snapshots {
-                if let Err(e) = save_order.write(&storage, &uuid, order, nbt) {
+                if let Err(e) = save_order.write(&storage, &uuid, order, nbt, false) {
                     error!("Failed to save player data for {uuid}: {e}");
                 }
-                ride_changed |= save_order.take_ride_change(&uuid);
+                players.push(uuid);
             }
-            if ride_changed {
-                runtime.block_on(save_entities_after_ride_change(&worlds));
-            }
+            runtime.block_on(save_order.save_moved(&worlds, &players));
             debug!("Periodic player data save completed");
         }))
     }
@@ -254,7 +268,7 @@ impl ServerPlayerData {
                 .filter(|player| player.client.should_persist_player_data())
             {
                 self.extract_data_and_save_player(player)?;
-                self.order.take_ride_change(&player.gameprofile.id);
+                self.order.take_moved(&player.gameprofile.id);
                 total_players += 1;
             }
         }
@@ -313,22 +327,24 @@ impl ServerPlayerData {
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
 
-        self.order.write(&self.storage, &uuid, order, nbt)?;
+        self.order.write(&self.storage, &uuid, order, nbt, false)?;
         self.fire_save_to_file(player);
         Ok(())
     }
 
-    /// Writes the entity chunks if a save changed the ride in the file of the player.
-    pub(crate) async fn save_entities_after_ride_change(&self, server: &Server, uuid: &Uuid) {
-        if self.order.take_ride_change(uuid) {
-            save_entities_after_ride_change(&server.worlds.load_full()).await;
-        }
+    /// Writes the chunks of the entities that the saves of the player moved into or out of its
+    /// file.
+    pub(crate) async fn save_moved_entities(&self, server: &Server, uuid: &Uuid) {
+        self.order
+            .save_moved(&server.worlds.load_full(), &[*uuid])
+            .await;
     }
 
     /// Writes the player file so that it holds the ride of the player with the root `root`, without
     /// the save event. Returns `false` when the file does not hold the ride: the player rides
-    /// something else, its data is not saved, it left, or the write failed.
-    pub(crate) fn save_ride(&self, player: &Player, root: Uuid) -> bool {
+    /// something else, its data is not saved, it left, or the write failed. With `chunks_follow`,
+    /// the caller writes the chunks of the ride after this.
+    pub(crate) fn save_ride(&self, player: &Player, root: Uuid, chunks_follow: bool) -> bool {
         // The next session of a player that left can already have newer data in the file.
         if !self.storage.is_save_enabled()
             || !player.client.should_persist_player_data()
@@ -347,9 +363,10 @@ impl ServerPlayerData {
             if !holds_ride {
                 return false;
             }
+            let uuid = &player.gameprofile.id;
             match self
                 .order
-                .write(&self.storage, &player.gameprofile.id, order, nbt)
+                .write(&self.storage, uuid, order, nbt, chunks_follow)
             {
                 Ok(true) => return true,
                 Ok(false) => {}
@@ -436,11 +453,50 @@ mod test {
 
         let periodic = order.next();
         let leave = order.next();
-        assert!(order.write(&storage, &uuid, leave, snapshot(2)).unwrap());
-        assert!(!order.write(&storage, &uuid, periodic, snapshot(1)).unwrap());
+        assert!(
+            order
+                .write(&storage, &uuid, leave, snapshot(2), false)
+                .unwrap()
+        );
+        assert!(
+            !order
+                .write(&storage, &uuid, periodic, snapshot(1), false)
+                .unwrap()
+        );
 
         let (_, data) = storage.load_player_data(&uuid).unwrap();
         assert_eq!(data.get_int("Snapshot"), Some(2));
+    }
+
+    /// A world save that writes the file of a rider writes all chunks after it, so the entities
+    /// that enter the file need no other save. The chunk of an entity that left the file does.
+    #[test]
+    fn a_world_save_does_not_ask_for_another_save_of_the_ride() {
+        let temp_dir = tempdir().unwrap();
+        let storage = PlayerDataStorage::new(temp_dir.path(), true);
+        let order = SaveOrder::default();
+        let player = Uuid::new_v4();
+        let [boat, horse] = [(); 2].map(|()| Uuid::new_v4());
+        let moved = |ride: Uuid, chunks_follow| {
+            let mut entity = NbtCompound::new();
+            entity.put_uuid("UUID", ride);
+            let mut root_vehicle = NbtCompound::new();
+            root_vehicle.put_compound("Entity", entity);
+            let mut nbt = NbtCompound::new();
+            nbt.put_compound("RootVehicle", root_vehicle);
+            assert!(
+                order
+                    .write(&storage, &player, order.next(), nbt, chunks_follow)
+                    .unwrap()
+            );
+            order.take_moved(&player)
+        };
+        let set = |uuids: &[Uuid]| uuids.iter().copied().collect::<rustc_hash::FxHashSet<_>>();
+
+        assert_eq!(moved(boat, true), set(&[]));
+        assert_eq!(moved(boat, false), set(&[]));
+        assert_eq!(moved(horse, true), set(&[boat]));
+        assert_eq!(moved(boat, false), set(&[boat, horse]));
     }
 
     #[tokio::test]
