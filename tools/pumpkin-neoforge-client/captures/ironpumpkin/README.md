@@ -8,7 +8,7 @@ gzipped.
 |:--|:--|:--|
 | `play-slice2.jsonl.gz` | `channels/neoforge-26.4.toml`, `play` mode with `scripts/slice2.toml` | runs join, chat, break, hold, place and leave |
 
-`play-slice2.jsonl.gz` was recorded on 2026-10-15 with `cargo run -p pumpkin` at commit `a2753a0ec`,
+`play-slice2.jsonl.gz` was recorded on 2026-12-23 with `cargo run -p pumpkin` at commit `5644b5b14`,
 on a new world, with this `pumpkin.toml`: `seed = "parity"`, `detect_neoforge_clients = true`,
 `default_gamemode = "Creative"`, `spawn_protection = 0`, and `online_mode = false` under
 `[networking.java]`. The player entered play at block 0 118 0. The NeoForge recording of the same
