@@ -98,7 +98,8 @@ fn player(
     (player, peer, seen)
 }
 
-/// Waits until a chat packet arrives at `peer`.
+/// Waits until a chat packet arrives at `peer`. The connection writer fires `PacketSentEvent`
+/// before it writes the packet, so the event ran when this returns.
 fn chat_arrives(peer: tokio::net::TcpStream) {
     let chat = CSystemChatMessage::to_id(pumpkin_data::packet::CURRENT_MC_VERSION);
     let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
@@ -127,8 +128,8 @@ fn a_send_in_a_guest_call_stays_direct_with_native_handlers_only() {
     });
 
     assert!(recorder.0.lock().unwrap().is_empty(), "the send deferred");
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
     chat_arrives(peer);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -152,6 +153,6 @@ fn a_send_in_a_guest_call_defers_while_a_wasm_handler_listens() {
     for run in work {
         run();
     }
-    assert_eq!(seen.load(Ordering::SeqCst), 1);
     chat_arrives(peer);
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
 }
