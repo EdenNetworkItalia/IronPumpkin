@@ -230,6 +230,7 @@ loot_tests! {
     ruined_portal_loot_matches_vanilla: "ruined_portal";
     buried_treasure_loot_matches_vanilla: "buried_treasure";
     desert_pyramid_loot_matches_vanilla: "desert_pyramid";
+    jungle_pyramid_loot_matches_vanilla: "jungle_pyramid";
     mansion_loot_matches_vanilla: "mansion";
     end_city_loot_matches_vanilla: "end_city";
 }
