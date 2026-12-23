@@ -109,7 +109,9 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
     fn get_block_light_level(&self, pos: &BlockPos) -> u8;
     /// Vanilla `ChunkAccess.setBlockState` on the chunk that holds `pos`, without the marks of
-    /// [`Self::set_block_state`]. Vanilla `OreFeature` writes this way (`BulkSectionAccess`).
+    /// [`Self::set_block_state`]. Vanilla `OreFeature` writes this way (`BulkSectionAccess`),
+    /// and so do the writers with flag 16 (`UPDATE_KNOWN_SHAPE`): `TreeFeature` and the
+    /// decorators of `FallenTreeFeature`.
     fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
     /// Vanilla `WorldGenRegion.setBlock` without flag 16: sets the block, then marks the
     /// position that the `postProcess` property of the block names.
@@ -1986,6 +1988,10 @@ impl ProtoChunk {
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);
+                        // Vanilla `ChunkTerrainBuilder.fillColumn`: a rule that sets a fluid.
+                        if Fluid::of_block_state(state.id).id != Fluid::EMPTY.id {
+                            self.mark_pos_for_post_processing(x, y, z);
+                        }
                     }
                 }
                 if let Some(this_biome) = this_biome
