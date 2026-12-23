@@ -3,6 +3,16 @@ use super::*;
 use crate::block::blocks::command::CommandBlock;
 use pumpkin_data::{block_properties::BlockProperties, translation};
 
+/// The fields of a [`SSetCommandBlock`] that an edit applies.
+struct CommandBlockEdit {
+    pos: BlockPos,
+    command: String,
+    mode: CommandBlockMode,
+    conditional: bool,
+    track_output: bool,
+    automatic: bool,
+}
+
 impl JavaClient {
     pub fn handle_set_command_block(&self, player: &Arc<Player>, packet: &SSetCommandBlock<'_>) {
         if !player.can_use_game_master_blocks() {
@@ -12,26 +22,36 @@ impl JavaClient {
             ));
             return;
         }
+        let Ok(mode) = CommandBlockMode::try_from(packet.mode) else {
+            self.try_kick(&TextComponent::text("Invalid command block mode"));
+            return;
+        };
+        let edit = CommandBlockEdit {
+            pos: packet.pos,
+            command: packet.command.to_owned(),
+            mode,
+            conditional: packet.is_conditional(),
+            track_output: packet.track_output(),
+            automatic: packet.is_automatic(),
+        };
         let world = player.world();
-        // The block change emits sounds and game events, and their handlers must not run under
-        // the edit lock.
-        let _fires = crate::world::fire_deferral::FireDeferral::start();
-        let edit = world
-            .command_block_edit_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pos = packet.pos;
+        let (edited, player) = (world.clone(), player.clone());
+        world
+            .command_block_edits
+            .run(move || edit.apply(&edited, &player));
+    }
+}
+
+impl CommandBlockEdit {
+    fn apply(self, world: &Arc<World>, player: &Player) {
+        let pos = self.pos;
         let Some(block_entity) = world.get_block_entity(&pos) else {
             return;
         };
         let Some(entity) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() else {
             return;
         };
-        let Ok(mode) = CommandBlockMode::try_from(packet.mode) else {
-            self.try_kick(&TextComponent::text("Invalid command block mode"));
-            return;
-        };
-        let block = match mode {
+        let block = match self.mode {
             CommandBlockMode::Chain => &Block::CHAIN_COMMAND_BLOCK,
             CommandBlockMode::Repeating => &Block::REPEATING_COMMAND_BLOCK,
             CommandBlockMode::Impulse => &Block::COMMAND_BLOCK,
@@ -41,7 +61,7 @@ impl JavaClient {
             return;
         }
         let mut props = CommandBlockLikeProperties::from_state_id(old_state);
-        props.conditional = packet.is_conditional();
+        props.conditional = self.conditional;
         let state = props.to_state_id(block);
         let mode_changed = block != old_block;
         if old_state != state {
@@ -60,29 +80,28 @@ impl JavaClient {
                 world.add_block_entity(block_entity.clone());
             }
         }
-        entity.set_command(packet.command);
+        entity.set_command(&self.command);
         entity
             .track_output
-            .store(packet.track_output(), Ordering::Relaxed);
-        if !packet.track_output() {
+            .store(self.track_output, Ordering::Relaxed);
+        if !self.track_output {
             entity.set_last_output(None);
         }
-        let was_auto = entity.auto.swap(packet.is_automatic(), Ordering::Relaxed);
-        CommandBlock::schedule_auto_if_needed(&world, entity, &pos, was_auto);
+        let was_auto = entity.auto.swap(self.automatic, Ordering::Relaxed);
+        CommandBlock::schedule_auto_if_needed(world, entity, &pos, was_auto);
         if mode_changed
             && block == &Block::REPEATING_COMMAND_BLOCK
-            && (packet.is_automatic() || entity.powered.load(Ordering::Relaxed))
+            && (self.automatic || entity.powered.load(Ordering::Relaxed))
         {
-            CommandBlock::schedule(&world, block, entity);
+            CommandBlock::schedule(world, block, entity);
         }
         world.update_block_entity(&block_entity);
         world.update_neighbour_for_output_signal(&pos, block);
         let enabled = world.level_info.load().game_rules.command_blocks_work;
         if enabled {
-            entity.on_updated(&world);
+            entity.on_updated(world);
         }
-        drop(edit);
-        if !packet.command.is_empty() {
+        if !self.command.is_empty() {
             let key = if enabled {
                 translation::java::ADVMODE_SETCOMMAND_SUCCESS
             } else {
@@ -90,7 +109,7 @@ impl JavaClient {
             };
             player.send_system_message(&TextComponent::translate(
                 key,
-                [TextComponent::text(packet.command.to_owned())],
+                [TextComponent::text(self.command)],
             ));
         }
     }

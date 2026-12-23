@@ -732,3 +732,71 @@ fn a_melee_attack_damage_handler_can_write_the_nbt_of_the_attacker() {
     let living = cod.get_living_entity().expect("a living entity");
     assert!((living.health.load() - living.get_max_health()).abs() < f32::EPSILON);
 }
+
+/// An edit of a command block updates the comparator next to it (vanilla
+/// `ServerGamePacketListenerImpl.handleSetCommandBlock` and `BlockEntity.setChanged`). A handler
+/// of that update can edit another command block: the edit runs after the first one.
+#[test]
+fn a_handler_of_a_command_block_edit_can_edit_another_command_block() {
+    use pumpkin_core::{
+        block::entities::command_block::CommandBlockEntity, entity::player::Player,
+        plugin::block::block_physics::BlockPhysicsEvent,
+    };
+    use pumpkin_protocol::{codec::var_int::VarInt, java::server::play::SSetCommandBlock};
+    use pumpkin_util::{GameMode, PermissionLvl};
+
+    fn edit(player: &Arc<Player>, pos: BlockPos, command: &str) {
+        player
+            .client
+            .java()
+            .expect("a Java player")
+            .handle_set_command_block(
+                player,
+                &SSetCommandBlock {
+                    pos,
+                    command,
+                    mode: VarInt(2),
+                    flags: 0,
+                },
+            );
+    }
+
+    let _serial = support::serial();
+    let world = support::world();
+    let x = 32_640;
+    let first = BlockPos::new(x, 100, 0);
+    let comparator = BlockPos::new(x + 1, 100, 0);
+    let second = BlockPos::new(x + 5, 100, 0);
+    place(&world, comparator.down(), &Block::STONE);
+    place(&world, comparator, &Block::COMPARATOR);
+    let [first_entity, second_entity] = [first, second].map(|pos| {
+        place(&world, pos, &Block::COMMAND_BLOCK);
+        let entity = Arc::new(CommandBlockEntity::new(pos, true, false));
+        world.add_block_entity(entity.clone());
+        entity
+    });
+    let player = support::player("cmd_edit_handler");
+    player.gamemode.store(GameMode::Creative);
+    player.permission_lvl.store(PermissionLvl::Two);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (record, other, editor) = (seen.clone(), second_entity.clone(), player.clone());
+    on::<BlockPhysicsEvent, _>(move |event| {
+        if event.block_pos == comparator && record.lock().unwrap().is_empty() {
+            edit(&editor, second, "say second");
+            record
+                .lock()
+                .unwrap()
+                .push(other.command.lock().unwrap().clone());
+        }
+    });
+
+    within_timeout(move || edit(&player, first, "say first"));
+
+    assert_eq!(*first_entity.command.lock().unwrap(), "say first");
+    assert_eq!(*second_entity.command.lock().unwrap(), "say second");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [""],
+        "the second edit waits for the first one"
+    );
+}

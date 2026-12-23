@@ -63,6 +63,7 @@ mod post_processing;
 pub mod raid;
 pub mod random_sequences;
 pub mod redstone;
+mod serial_edits;
 pub mod sound;
 pub mod spawner;
 pub use spawner::{
@@ -509,8 +510,8 @@ pub struct World {
     forced_chunks_write: std::sync::Mutex<()>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
-    /// Mode changes temporarily replace the block entity, so the edit lock must outlive it.
-    pub(crate) command_block_edit_lock: std::sync::Mutex<()>,
+    /// Mode changes temporarily replace the block entity, so the edits run one at a time.
+    pub(crate) command_block_edits: serial_edits::SerialEdits,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
@@ -742,7 +743,7 @@ impl World {
             forced_chunks_write: std::sync::Mutex::new(()),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
-            command_block_edit_lock: std::sync::Mutex::new(()),
+            command_block_edits: serial_edits::SerialEdits::default(),
             block_entities: DashMap::default(),
             ticking_block_entities: DashMap::default(),
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
