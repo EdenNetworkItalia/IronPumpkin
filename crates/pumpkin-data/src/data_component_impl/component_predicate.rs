@@ -102,7 +102,7 @@ pub enum ExactComponent {
 
 impl ExactComponent {
     /// The value of a saved `components` map under this id.
-    pub(super) fn read(name: &str, value: &NbtTag) -> Result<Self, String> {
+    fn read(name: &str, value: &NbtTag) -> Result<Self, String> {
         let name = &parse_identifier(name)
             .ok_or_else(|| format!("Not a valid resource location: {name}"))?;
         if let Some(id) = DataComponent::try_from_name(name) {
@@ -283,20 +283,12 @@ fn partial_map(value: &NbtTag) -> Decoded {
 
 /// `DataComponentType.VALUE_MAP_CODEC`: persistent component types with their values, in id
 /// order.
-fn exact_components(value: &NbtTag) -> Result<Vec<ExactComponent>, String> {
-    sort_exact_components(
-        map(value)?
-            .child_tags
-            .iter()
-            .map(|(name, value)| ExactComponent::read(name, value))
-            .collect::<Result<_, _>>()?,
-    )
-}
-
-/// Puts the components in id order. A component twice is an error.
-pub(super) fn sort_exact_components(
-    mut components: Vec<ExactComponent>,
-) -> Result<Vec<ExactComponent>, String> {
+pub(super) fn exact_components(value: &NbtTag) -> Result<Vec<ExactComponent>, String> {
+    let mut components = map(value)?
+        .child_tags
+        .iter()
+        .map(|(name, value)| ExactComponent::read(name, value))
+        .collect::<Result<Vec<_>, _>>()?;
     components.sort_by_key(ExactComponent::name);
     if components
         .windows(2)
@@ -624,7 +616,6 @@ pub(super) fn holder_set(value: &NbtTag, registry: Registry) -> Decoded {
         return if registry.has_tag(&tag) {
             Ok(Coded::plain(NbtTag::String(format!("#{tag}").into())))
         } else {
-            partial::report_missing_tag();
             Err(format!("Missing tag: '{tag}'"))
         };
     }

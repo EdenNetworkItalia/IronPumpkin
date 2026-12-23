@@ -7,6 +7,7 @@ use crate::data_component_impl::{
     ToolImpl, UnbreakableImpl, UseCooldownImpl, get, get_mut, read_data,
 };
 
+use crate::data_component_impl::partly_read::PartlyRead;
 use crate::dynamic::{DynamicTaggable, namespaced_name};
 use crate::item::Item;
 use crate::recipes::RecipeResultStruct;
@@ -891,7 +892,9 @@ impl ItemStack {
             'out: for (other_id, other_data) in &other.patch {
                 if id == other_id {
                     if let (Some(data), Some(other_data)) = (data, other_data) {
-                        if !data.equal(other_data.as_ref()) {
+                        if !data.equal(other_data.as_ref())
+                            || data.saved_form() != other_data.saved_form()
+                        {
                             return false;
                         }
                         not_found = false;
@@ -1054,10 +1057,17 @@ impl ItemStack {
             };
             for (name, data) in &tag.child_tags {
                 let read = |id: DataComponent| {
-                    let read = partial::in_component(item.registry_key, id.to_name(), || {
-                        read_data(id, data)
-                    });
-                    read.map(|value| (id, Some(value)))
+                    let (value, lost_a_part) =
+                        partial::in_component(item.registry_key, id.to_name(), || {
+                            read_data(id, data)
+                        });
+                    let value = value?;
+                    let value = if lost_a_part {
+                        PartlyRead::new(value, data.clone()).to_dyn()
+                    } else {
+                        value
+                    };
+                    Some((id, Some(value)))
                 };
                 let left_out = || {
                     partial::left_out(|| {

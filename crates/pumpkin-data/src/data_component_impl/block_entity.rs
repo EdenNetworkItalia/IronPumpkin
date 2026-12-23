@@ -369,8 +369,7 @@ impl std::fmt::Debug for SulfurCubeContentImpl {
 }
 impl SulfurCubeContentImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let compound = data.extract_compound()?;
-        let item = crate::item_stack::ItemStack::read_item_stack(compound)?;
+        let item = crate::item_stack::ItemStack::read_item_stack_template(data)?;
         Some(Self { item })
     }
 }

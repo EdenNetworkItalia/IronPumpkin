@@ -5,7 +5,7 @@ use crate::BlockId;
 use crate::data_component::DataComponent;
 use crate::dynamic::namespaced_name;
 use crate::entity_type::EntityType;
-use crate::item_stack::partial::{entries, field, is_whole, report_missing_tag};
+use crate::item_stack::partial::{entries, field, is_whole};
 use crate::sound::Sound;
 use crate::tag::{RegistryKey, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
@@ -29,8 +29,13 @@ pub trait DataComponentImpl: Send + Sync {
     fn get_self_enum(&self) -> DataComponent; // only for debugging
     fn to_dyn(self) -> Box<dyn DataComponentImpl>;
     fn clone_dyn(&self) -> Box<dyn DataComponentImpl>;
+    /// The value as its own type: [`get`] and [`get_mut`] cast to it.
     fn as_any(&self) -> &dyn Any;
     fn as_mut_any(&mut self) -> &mut dyn Any;
+    /// The saved form that a save writes back instead of the value, see `PartlyRead`.
+    fn saved_form(&self) -> Option<&NbtTag> {
+        None
+    }
 }
 
 impl Clone for Box<dyn DataComponentImpl> {
@@ -44,7 +49,7 @@ pub fn get<T: DataComponentImpl + 'static>(value: &dyn DataComponentImpl) -> &T 
     if value.get_self_enum() == T::get_enum() {
         // SAFETY: `DataComponent` variants have a 1-to-1 mapping to their `DataComponentImpl` type `T`.
         // Checking `get_self_enum()` instead of `TypeId` works across `cdylib` plugin boundaries.
-        unsafe { &*(std::ptr::from_ref::<dyn DataComponentImpl>(value).cast::<T>()) }
+        unsafe { &*(std::ptr::from_ref::<dyn Any>(value.as_any()).cast::<T>()) }
     } else {
         panic!(
             "you are trying to cast {} ({}) to {} ({})",
@@ -63,7 +68,7 @@ pub fn get_mut<T: DataComponentImpl + 'static>(value: &mut dyn DataComponentImpl
     if value.get_self_enum() == T::get_enum() {
         // SAFETY: `DataComponent` variants have a 1-to-1 mapping to their `DataComponentImpl` type `T`.
         // Checking `get_self_enum()` instead of `TypeId` works across `cdylib` plugin boundaries.
-        unsafe { &mut *(std::ptr::from_mut::<dyn DataComponentImpl>(value).cast::<T>()) }
+        unsafe { &mut *(std::ptr::from_mut::<dyn Any>(value.as_mut_any()).cast::<T>()) }
     } else {
         panic!(
             "you are trying to cast {name} ({val_type}) to {} ({})",
@@ -78,10 +83,7 @@ macro_rules! default_impl {
         fn equal(&self, other: &dyn crate::data_component_impl::DataComponentImpl) -> bool {
             if other.get_self_enum() == Self::get_enum() {
                 let other = unsafe {
-                    &*(std::ptr::from_ref::<dyn crate::data_component_impl::DataComponentImpl>(
-                        other,
-                    )
-                    .cast::<Self>())
+                    &*(std::ptr::from_ref::<dyn std::any::Any>(other.as_any()).cast::<Self>())
                 };
                 self == other
             } else {
@@ -431,7 +433,6 @@ impl<T: IDSetContent + 'static> IDSet<T> {
                     return Some(Self::IDs(Cow::Owned(vec![entry(data)?])));
                 };
                 if is_whole() && Self::known_tag(tag).is_none() {
-                    report_missing_tag();
                     return None;
                 }
                 Some(Self::Tag(Cow::Owned(tag.to_string())))
@@ -777,6 +778,7 @@ pub mod entity_variant;
 pub mod food;
 pub mod hash_ops;
 mod item_predicate;
+pub(crate) mod partly_read;
 pub mod utility;
 
 // Re-export all component implementations

@@ -4,8 +4,6 @@
 //! value with the codec of its type, and the encoder writes it back. The map fields are written
 //! in id order, where vanilla writes them in the order of its hash maps.
 
-use std::borrow::Cow;
-
 use pumpkin_data::Block;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::adventure_predicate::{
@@ -15,7 +13,7 @@ use pumpkin_data::data_component_impl::component_predicate::{
     DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey,
 };
 use pumpkin_data::data_component_impl::{
-    AdventureModePredicate, BlockPredicate, IDSet, PartialPredicate, ValueMatcher,
+    AdventureModePredicate, BlockPredicate, PartialPredicate, ValueMatcher,
 };
 use pumpkin_data::dynamic::{self, ContentIds};
 use pumpkin_data::dynamic_registries;
@@ -93,13 +91,9 @@ fn serialize_block_predicate(
         .predicates
         .iter()
         .map(|partial| knows_tags(partial.value(), ids));
-    if predicate.missing_tag.is_some() || !tags_known.all(|known| known) {
+    if !tags_known.all(|known| known) {
         // An empty set of blocks, which matches nothing, and no other field.
-        let nothing = BlockPredicate {
-            blocks: Some(IDSet::IDs(Cow::Borrowed(&[]))),
-            ..BlockPredicate::default()
-        };
-        return serialize_block_predicate(&nothing, seq, ids);
+        return serialize_block_predicate(&BlockPredicate::NOTHING, seq, ids);
     }
     match &predicate.blocks {
         Some(blocks) => {
@@ -671,8 +665,8 @@ mod tests {
         assert!(read(&partial_bytes(false, food, NbtTag::Int(1))).is_err());
     }
 
-    /// A saved form whose partial predicate the codec of its type rejects does not load in full:
-    /// the load of the item leaves out the check.
+    /// A saved form whose partial predicate the codec of its type rejects does not load in full.
+    /// Without the check the predicate would match more, so it matches nothing.
     #[test]
     fn a_saved_partial_predicate_value_is_checked_by_its_codec() {
         for saved in [
@@ -686,7 +680,7 @@ mod tests {
             let saved = parse_snbt(saved).unwrap();
             assert!(read_whole(&saved).is_none(), "{saved:?}");
             let loaded = CanPlaceOnImpl::read_data(&saved).unwrap().write_data();
-            assert_eq!(loaded, NbtTag::Compound(NbtCompound::new()), "{saved:?}");
+            assert_eq!(loaded, parse_snbt("{blocks:[]}").unwrap(), "{saved:?}");
         }
     }
 
@@ -724,10 +718,12 @@ mod tests {
         );
         let bytes = write_component(&given, ContentIds::Display);
         assert_eq!(read(&bytes).unwrap().write_data(), given.write_data());
-        // Vanilla rejects these `nbt` strings, so the component does not load.
+        // Vanilla rejects these `nbt` strings, so the predicate matches nothing.
         for nbt in ["{a:", "[1]", "{a:00012}"] {
             let saved = NbtTag::Compound(compound(&[("nbt", NbtTag::String(nbt.into()))]));
-            assert!(CanPlaceOnImpl::read_data(&saved).is_none(), "{nbt}");
+            assert!(read_whole(&saved).is_none(), "{nbt}");
+            let loaded = CanPlaceOnImpl::read_data(&saved).unwrap().write_data();
+            assert_eq!(loaded, parse_snbt("{blocks:[]}").unwrap(), "{nbt}");
         }
     }
 

@@ -1,7 +1,8 @@
 //! What a reader of saved data does with a part that does not load. A saved stack keeps its
 //! other parts, as `error.partialValue()` in vanilla `TagValueInput.read`, and the part that is
-//! left out is logged. A codec that has to decode the whole value, such as the one of a
-//! predicate, runs the same readers with [`whole`].
+//! left out is logged. The component keeps its saved form too, so a save loses nothing. A codec
+//! that has to decode the whole value, such as the one of a predicate, runs the same readers with
+//! [`whole`].
 
 use std::cell::Cell;
 use std::thread::LocalKey;
@@ -21,7 +22,8 @@ thread_local! {
     static MODE: Cell<Mode> = const { Cell::new(Mode::Partial) };
     /// The ids of the item and of the component that the reader is in.
     static PLACE: Cell<Option<(&'static str, &'static str)>> = const { Cell::new(None) };
-    static MISSING_TAG: Cell<bool> = const { Cell::new(false) };
+    /// Whether the component that the reader is in lost a part.
+    static LOST_PART: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Sets a cell and gives it the value of the caller back at the end, also after a panic.
@@ -51,21 +53,27 @@ pub fn is_whole() -> bool {
     MODE.get() != Mode::Partial
 }
 
-/// Runs the reader of a component of a saved item. The log lines name both.
+/// Runs the reader of a component of a saved item, and tells whether it left out a part. The log
+/// lines name both. A component of a nested item that keeps its own saved form is no loss here.
 pub(super) fn in_component<T>(
     item: &'static str,
     component: &'static str,
     read: impl FnOnce() -> T,
-) -> T {
+) -> (T, bool) {
     let _outer = Scope::new(&PLACE, Some((item, component)));
-    read()
+    let _outer = Scope::new(&LOST_PART, false);
+    let value = read();
+    (value, LOST_PART.get())
 }
 
 /// Reports a part that the current reader leaves out.
 pub fn left_out(part: impl FnOnce() -> String) {
     if is_whole() {
         MODE.set(Mode::Whole { left_out: true });
-    } else if !super::nesting::lost_the_next_level() {
+        return;
+    }
+    LOST_PART.set(true);
+    if !super::nesting::lost_the_next_level() {
         let part = part();
         match PLACE.get() {
             Some((item, component)) => {
@@ -108,22 +116,11 @@ pub fn entries<T>(
         .collect()
 }
 
-/// Reports a tag that its registry does not have.
-pub fn report_missing_tag() {
-    MISSING_TAG.set(true);
-}
-
-/// Whether the closest [`with_missing_tag`] met a missing tag up to now.
-#[must_use]
-pub fn met_missing_tag() -> bool {
-    MISSING_TAG.get()
-}
-
-/// Runs `read`, and tells whether it met a tag that its registry does not have.
-pub fn with_missing_tag<T>(read: impl FnOnce() -> T) -> (T, bool) {
-    let outer = MISSING_TAG.replace(false);
-    let value = read();
-    let missing = MISSING_TAG.get();
-    MISSING_TAG.set(outer || missing);
-    (value, missing)
+/// The first `max` items of a list. The others are left out.
+pub fn at_most<'a, T>(items: &'a [T], max: usize, kind: &str) -> &'a [T] {
+    if items.len() > max {
+        left_out(|| format!("leaving out {kind} {max} and later, of {}", items.len()));
+        return &items[..max];
+    }
+    items
 }
