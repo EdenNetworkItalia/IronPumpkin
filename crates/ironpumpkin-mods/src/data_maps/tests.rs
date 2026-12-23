@@ -171,7 +171,7 @@ fn builtin_types_match_the_known_data_maps_of_neoforge() {
     let target = target();
     post_with(&[], target, true).unwrap();
     let ours = sync::known_data_maps(&read(target));
-    // The list that `NeoForge` 26.3.0.64-beta sends, captured in run (b).
+    // The list that `NeoForge` 26.4.1.5-beta sends, captured in run (b).
     let neoforge = pumpkin_core::net::java::configuration_payloads::known_registry_data_maps();
     let as_sets = |payload: &pumpkin_protocol::java::neoforge::KnownRegistryDataMapsPayload| {
         payload
@@ -189,7 +189,7 @@ fn builtin_types_match_the_known_data_maps_of_neoforge() {
     assert_eq!(as_sets(&ours), as_sets(&neoforge));
     let registered = read(target);
     let count: usize = registered.by_registry.values().map(Vec::len).sum();
-    assert_eq!(count, 11);
+    assert_eq!(count, 13);
     // `villager_compostables` is not synced, so it is not listed.
     assert!(
         registered.by_registry[&id("minecraft:item")]

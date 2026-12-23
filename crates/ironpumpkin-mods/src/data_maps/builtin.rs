@@ -47,6 +47,8 @@ json_codec!(
     BiomeVillagerType,
     BlockTransformAppender,
     BlockTransformData,
+    Flammable,
+    FluidTemperature,
     MonsterRoomMob,
     Oxidizable,
     ParrotImitation,
@@ -203,6 +205,52 @@ impl JsonForm for BlockTransformAppender {
 
     fn to_json(&self) -> Value {
         Value::Array(self.entries.iter().map(JsonForm::to_json).collect())
+    }
+}
+
+/// `Flammable`: the odds that a block catches fire and that fire destroys it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flammable {
+    pub ignite_odds: i32,
+    pub burn_odds: i32,
+}
+
+impl JsonForm for Flammable {
+    fn from_json(json: &Value) -> Result<Self, String> {
+        let fields = object(json)?;
+        let odds = |field: &str| {
+            let value = fields
+                .get(field)
+                .ok_or_else(|| format!("No key {field} in MapLike"))?;
+            int_in(value, i32::MIN, i32::MAX)
+        };
+        Ok(Self {
+            ignite_odds: odds("ignite_odds")?,
+            burn_odds: odds("burn_odds")?,
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        json!({ "ignite_odds": self.ignite_odds, "burn_odds": self.burn_odds })
+    }
+}
+
+/// `FluidTemperature`: the temperature of a fluid in kelvin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FluidTemperature {
+    pub kelvin: i32,
+}
+
+impl JsonForm for FluidTemperature {
+    fn from_json(json: &Value) -> Result<Self, String> {
+        Ok(Self {
+            kelvin: int_in(one_field(json, "temperature"), 0, i32::MAX)?,
+        })
+    }
+
+    /// `KELVIN_CODEC`.
+    fn to_json(&self) -> Value {
+        json!(self.kelvin)
     }
 }
 
@@ -525,6 +573,20 @@ pub static BLOCK_TRANSFORM_APPENDERS: LazyLock<AdvancedDataMapType<BlockTransfor
         .build()
     });
 
+/// `NeoForgeDataMaps.FLAMMABLE`.
+pub static FLAMMABLE: LazyLock<DataMapType<Flammable>> = LazyLock::new(|| {
+    DataMapType::builder(neoforge("flammable"), vanilla("block"))
+        .synced(false)
+        .build()
+});
+
+/// `NeoForgeDataMaps.FLUID_TEMPERATURES`.
+pub static FLUID_TEMPERATURES: LazyLock<DataMapType<FluidTemperature>> = LazyLock::new(|| {
+    DataMapType::builder(neoforge("fluid_temperatures"), vanilla("fluid"))
+        .synced(false)
+        .build()
+});
+
 /// `NeoForgeDataMaps.MONSTER_ROOM_MOBS`.
 pub static MONSTER_ROOM_MOBS: LazyLock<DataMapType<MonsterRoomMob>> = LazyLock::new(|| {
     DataMapType::builder(neoforge("monster_room_mobs"), vanilla("entity_type"))
@@ -599,6 +661,8 @@ pub static WAXABLES: LazyLock<DataMapType<Waxable>> = LazyLock::new(|| {
 pub(super) fn register(event: &mut RegisterDataMapTypesEvent) {
     let _ = event.register(&*ACCEPTABLE_VILLAGER_DISTANCES);
     let _ = event.register(&*BLOCK_TRANSFORM_APPENDERS);
+    let _ = event.register(&*FLAMMABLE);
+    let _ = event.register(&*FLUID_TEMPERATURES);
     let _ = event.register(&*MONSTER_ROOM_MOBS);
     let _ = event.register(&*OXIDIZABLES);
     let _ = event.register(&*PARROT_IMITATIONS);
