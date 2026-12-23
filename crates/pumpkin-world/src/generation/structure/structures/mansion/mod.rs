@@ -7,11 +7,12 @@ use pumpkin_data::{Block, Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
-    random::{RandomGenerator, RandomImpl},
+    random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro},
 };
 
 use crate::{
     ProtoChunk,
+    generation::positions::chunk_pos::{start_block_x, start_block_z},
     generation::structure::{
         piece::StructurePieceType,
         start::{mirror_name, rotation_name},
@@ -21,7 +22,7 @@ use crate::{
         },
         template::{
             BlockStateResolver, PaletteEntry, StructureTemplate, add_template_save_data,
-            get_block_entity_id, get_template,
+            get_block_entity_id, get_template, is_randomizable_container,
         },
     },
     world::WorldPortalExt,
@@ -232,6 +233,18 @@ struct MansionTemplatePiece {
     mirror: TemplateMirror,
 }
 
+/// Vanilla draws the number of allays from `WorldGenRegion.getRandom`, not from the piece random.
+/// This is the first draw of that random for the chunk.
+fn allay_count(seed: i64, chunk: &ProtoChunk) -> i32 {
+    Xoroshiro::from_seed(seed as u64)
+        .next_splitter()
+        .split_string("minecraft:worldgen_region_random")
+        .next_splitter()
+        .split_pos(start_block_x(chunk.x), 0, start_block_z(chunk.z))
+        .next_bounded_i32(3)
+        + 1
+}
+
 impl MansionTemplatePiece {
     fn new(descriptor: &PieceDescriptor) -> Option<Self> {
         let template = get_template(&format!("woodland_mansion/{}", descriptor.template))?;
@@ -278,9 +291,12 @@ impl MansionTemplatePiece {
         &self,
         chunk: &mut ProtoChunk,
         random: &mut RandomGenerator,
+        seed: i64,
         chunk_box: &BlockBox,
     ) {
         let mut placed = Vec::new();
+        // Vanilla `TemplateStructurePiece.postProcess` handles the markers after `placeInWorld`.
+        let mut markers = Vec::new();
         for template_block in &self.template.blocks {
             let palette = &self.template.palette[template_block.state as usize];
             let position = self.world_position(template_block.pos);
@@ -296,7 +312,7 @@ impl MansionTemplatePiece {
                     .as_ref()
                     .and_then(|nbt| nbt.get_string("metadata"))
                 {
-                    self.handle_marker(chunk, random, marker, position);
+                    markers.push((marker, position));
                 }
                 continue;
             }
@@ -332,6 +348,10 @@ impl MansionTemplatePiece {
         }
         // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
         crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
+
+        for (marker, position) in markers {
+            self.handle_marker(chunk, random, seed, marker, position);
+        }
     }
 
     fn place_block_entity(
@@ -357,7 +377,9 @@ impl MansionTemplatePiece {
                 }
             }
         }
-        if nbt.get_string("LootTable").is_some() && nbt.get_long("LootTableSeed").is_none() {
+        if template_nbt.is_some()
+            && Block::from_name(&palette.name).is_some_and(is_randomizable_container)
+        {
             nbt.put_long("LootTableSeed", random.next_i64());
         }
         chunk.add_block_entity(nbt);
@@ -367,6 +389,7 @@ impl MansionTemplatePiece {
         &self,
         chunk: &mut ProtoChunk,
         random: &mut RandomGenerator,
+        seed: i64,
         marker: &str,
         position: Vector3<i32>,
     ) {
@@ -407,7 +430,7 @@ impl MansionTemplatePiece {
         let (entity, count) = match marker {
             "Mage" => ("minecraft:evoker", 1),
             "Warrior" => ("minecraft:vindicator", 1),
-            "Group of Allays" => ("minecraft:allay", random.next_bounded_i32(3) + 1),
+            "Group of Allays" => ("minecraft:allay", allay_count(seed, chunk)),
             _ => return,
         };
         chunk.set_block_state(position.x, position.y, position.z, Block::AIR.default_state);
@@ -458,10 +481,10 @@ impl StructurePieceBase for MansionTemplatePiece {
         chunk: &mut ProtoChunk,
         _block_registry: &dyn WorldPortalExt,
         random: &mut RandomGenerator,
-        _seed: i64,
+        seed: i64,
         chunk_box: &BlockBox,
     ) {
-        self.place_blocks(chunk, random, chunk_box);
+        self.place_blocks(chunk, random, seed, chunk_box);
     }
 }
 

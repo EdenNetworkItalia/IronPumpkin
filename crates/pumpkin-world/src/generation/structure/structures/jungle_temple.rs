@@ -22,8 +22,8 @@ use crate::{
         structure::{
             piece::StructurePieceType,
             structures::{
-                StructureGenerator, StructureGeneratorContext, StructurePiece, StructurePieceBase,
-                StructurePiecesCollector, StructurePosition, WorldPortalExt,
+                BlockRandomizer, StructureGenerator, StructureGeneratorContext, StructurePiece,
+                StructurePieceBase, StructurePiecesCollector, StructurePosition, WorldPortalExt,
             },
         },
     },
@@ -98,145 +98,24 @@ impl StructurePieceBase for JungleTemplePiece {
         _seed: i64,
         chunk_box: &BlockBox,
     ) {
-        if !self.adjust_height(chunk, random) {
+        if !self.adjust_height(chunk, chunk_box) {
             return;
         }
         let bb = chunk_box;
 
-        self.piece.fill(
-            chunk,
-            bb,
-            0,
-            -4,
-            0,
-            WIDTH - 1,
-            0,
-            DEPTH - 1,
-            MossStoneSelector::next(random),
-        );
-        self.piece
-            .fill(chunk, bb, 2, 1, 2, 9, 2, 2, MossStoneSelector::next(random));
-        self.piece.fill(
-            chunk,
-            bb,
-            2,
-            1,
-            12,
-            9,
-            2,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            2,
-            1,
-            3,
-            2,
-            2,
-            11,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            9,
-            1,
-            3,
-            9,
-            2,
-            11,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            1,
-            3,
-            1,
-            10,
-            6,
-            1,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            1,
-            3,
-            13,
-            10,
-            6,
-            13,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            1,
-            3,
-            2,
-            1,
-            6,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            10,
-            3,
-            2,
-            10,
-            6,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            2,
-            3,
-            2,
-            9,
-            3,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            2,
-            6,
-            2,
-            9,
-            6,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            3,
-            7,
-            3,
-            8,
-            7,
-            11,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            4,
-            8,
-            4,
-            7,
-            8,
-            10,
-            MossStoneSelector::next(random),
-        );
+        self.fill_stone(chunk, bb, random, 0, -4, 0, WIDTH - 1, 0, DEPTH - 1);
+        self.fill_stone(chunk, bb, random, 2, 1, 2, 9, 2, 2);
+        self.fill_stone(chunk, bb, random, 2, 1, 12, 9, 2, 12);
+        self.fill_stone(chunk, bb, random, 2, 1, 3, 2, 2, 11);
+        self.fill_stone(chunk, bb, random, 9, 1, 3, 9, 2, 11);
+        self.fill_stone(chunk, bb, random, 1, 3, 1, 10, 6, 1);
+        self.fill_stone(chunk, bb, random, 1, 3, 13, 10, 6, 13);
+        self.fill_stone(chunk, bb, random, 1, 3, 2, 1, 6, 12);
+        self.fill_stone(chunk, bb, random, 10, 3, 2, 10, 6, 12);
+        self.fill_stone(chunk, bb, random, 2, 3, 2, 9, 3, 12);
+        self.fill_stone(chunk, bb, random, 2, 6, 2, 9, 6, 12);
+        self.fill_stone(chunk, bb, random, 3, 7, 3, 8, 7, 11);
+        self.fill_stone(chunk, bb, random, 4, 8, 4, 7, 8, 10);
         let a = Block::AIR.default_state;
         self.piece.fill(chunk, bb, 3, 1, 3, 8, 2, 11, a);
         self.piece.fill(chunk, bb, 4, 3, 6, 7, 3, 9, a);
@@ -252,84 +131,31 @@ impl StructurePieceBase for JungleTemplePiece {
         self.piece.add_block(chunk, a, 1, 5, 9, bb);
         self.piece.add_block(chunk, a, 10, 5, 9, bb);
         for z in (0..=14).step_by(14) {
-            self.piece
-                .fill(chunk, bb, 2, 4, z, 2, 5, z, MossStoneSelector::next(random));
-            self.piece
-                .fill(chunk, bb, 4, 4, z, 4, 5, z, MossStoneSelector::next(random));
-            self.piece
-                .fill(chunk, bb, 7, 4, z, 7, 5, z, MossStoneSelector::next(random));
-            self.piece
-                .fill(chunk, bb, 9, 4, z, 9, 5, z, MossStoneSelector::next(random));
+            self.fill_stone(chunk, bb, random, 2, 4, z, 2, 5, z);
+            self.fill_stone(chunk, bb, random, 4, 4, z, 4, 5, z);
+            self.fill_stone(chunk, bb, random, 7, 4, z, 7, 5, z);
+            self.fill_stone(chunk, bb, random, 9, 4, z, 9, 5, z);
         }
-        self.piece
-            .fill(chunk, bb, 5, 6, 0, 6, 6, 0, MossStoneSelector::next(random));
+        self.fill_stone(chunk, bb, random, 5, 6, 0, 6, 6, 0);
 
         for x in (0..=11).step_by(11) {
             for z in (2..=12).step_by(2) {
-                self.piece
-                    .fill(chunk, bb, x, 4, z, x, 5, z, MossStoneSelector::next(random));
+                self.fill_stone(chunk, bb, random, x, 4, z, x, 5, z);
             }
 
-            self.piece
-                .fill(chunk, bb, x, 6, 5, x, 6, 5, MossStoneSelector::next(random));
-            self.piece
-                .fill(chunk, bb, x, 6, 9, x, 6, 9, MossStoneSelector::next(random));
+            self.fill_stone(chunk, bb, random, x, 6, 5, x, 6, 5);
+            self.fill_stone(chunk, bb, random, x, 6, 9, x, 6, 9);
         }
 
-        self.piece
-            .fill(chunk, bb, 2, 7, 2, 2, 9, 2, MossStoneSelector::next(random));
-        self.piece
-            .fill(chunk, bb, 9, 7, 2, 9, 9, 2, MossStoneSelector::next(random));
-        self.piece.fill(
-            chunk,
-            bb,
-            2,
-            7,
-            12,
-            2,
-            9,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            9,
-            7,
-            12,
-            9,
-            9,
-            12,
-            MossStoneSelector::next(random),
-        );
-        self.piece
-            .fill(chunk, bb, 4, 9, 4, 4, 9, 4, MossStoneSelector::next(random));
-        self.piece
-            .fill(chunk, bb, 7, 9, 4, 7, 9, 4, MossStoneSelector::next(random));
-        self.piece.fill(
-            chunk,
-            bb,
-            4,
-            9,
-            10,
-            4,
-            9,
-            10,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            7,
-            9,
-            10,
-            7,
-            9,
-            10,
-            MossStoneSelector::next(random),
-        );
-        self.piece
-            .fill(chunk, bb, 5, 9, 7, 6, 9, 7, MossStoneSelector::next(random));
+        self.fill_stone(chunk, bb, random, 2, 7, 2, 2, 9, 2);
+        self.fill_stone(chunk, bb, random, 9, 7, 2, 9, 9, 2);
+        self.fill_stone(chunk, bb, random, 2, 7, 12, 2, 9, 12);
+        self.fill_stone(chunk, bb, random, 9, 7, 12, 9, 9, 12);
+        self.fill_stone(chunk, bb, random, 4, 9, 4, 4, 9, 4);
+        self.fill_stone(chunk, bb, random, 7, 9, 4, 7, 9, 4);
+        self.fill_stone(chunk, bb, random, 4, 9, 10, 4, 9, 10);
+        self.fill_stone(chunk, bb, random, 7, 9, 10, 7, 9, 10);
+        self.fill_stone(chunk, bb, random, 5, 9, 7, 6, 9, 7);
         let east_stairs = Self::cobblestone_stairs(HorizontalFacing::East);
         let west_stairs = Self::cobblestone_stairs(HorizontalFacing::West);
         let south_stairs = Self::cobblestone_stairs(HorizontalFacing::South);
@@ -348,23 +174,10 @@ impl StructurePieceBase for JungleTemplePiece {
         self.piece.add_block(chunk, north_stairs, 7, 1, 8, bb);
         self.piece.add_block(chunk, north_stairs, 7, 2, 9, bb);
         self.piece.add_block(chunk, north_stairs, 7, 3, 10, bb);
-        self.piece
-            .fill(chunk, bb, 4, 1, 9, 4, 1, 9, MossStoneSelector::next(random));
-        self.piece
-            .fill(chunk, bb, 7, 1, 9, 7, 1, 9, MossStoneSelector::next(random));
-        self.piece.fill(
-            chunk,
-            bb,
-            4,
-            1,
-            10,
-            7,
-            2,
-            10,
-            MossStoneSelector::next(random),
-        );
-        self.piece
-            .fill(chunk, bb, 5, 4, 5, 6, 4, 5, MossStoneSelector::next(random));
+        self.fill_stone(chunk, bb, random, 4, 1, 9, 4, 1, 9);
+        self.fill_stone(chunk, bb, random, 7, 1, 9, 7, 1, 9);
+        self.fill_stone(chunk, bb, random, 4, 1, 10, 7, 2, 10);
+        self.fill_stone(chunk, bb, random, 5, 4, 5, 6, 4, 5);
         self.piece.add_block(chunk, east_stairs, 4, 4, 5, bb);
         self.piece.add_block(chunk, west_stairs, 7, 4, 5, bb);
         for i in 0..4 {
@@ -380,76 +193,16 @@ impl StructurePieceBase for JungleTemplePiece {
         self.piece.fill(chunk, bb, 1, -3, 1, 3, -1, 13, a);
         self.piece.fill(chunk, bb, 1, -3, 1, 9, -1, 5, a);
         for z in (1..=13).step_by(2) {
-            self.piece.fill(
-                chunk,
-                bb,
-                1,
-                -3,
-                z,
-                1,
-                -2,
-                z,
-                MossStoneSelector::next(random),
-            );
+            self.fill_stone(chunk, bb, random, 1, -3, z, 1, -2, z);
         }
         for z in (2..=12).step_by(2) {
-            self.piece.fill(
-                chunk,
-                bb,
-                1,
-                -1,
-                z,
-                3,
-                -1,
-                z,
-                MossStoneSelector::next(random),
-            );
+            self.fill_stone(chunk, bb, random, 1, -1, z, 3, -1, z);
         }
 
-        self.piece.fill(
-            chunk,
-            bb,
-            2,
-            -2,
-            1,
-            5,
-            -2,
-            1,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            7,
-            -2,
-            1,
-            9,
-            -2,
-            1,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            6,
-            -3,
-            1,
-            6,
-            -3,
-            1,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            6,
-            -1,
-            1,
-            6,
-            -1,
-            1,
-            MossStoneSelector::next(random),
-        );
+        self.fill_stone(chunk, bb, random, 2, -2, 1, 5, -2, 1);
+        self.fill_stone(chunk, bb, random, 7, -2, 1, 9, -2, 1);
+        self.fill_stone(chunk, bb, random, 6, -3, 1, 6, -3, 1);
+        self.fill_stone(chunk, bb, random, 6, -1, 1, 6, -1, 1);
         self.piece.add_block(
             chunk,
             Self::attached_tripwire_hook_facing(HorizontalFacing::East),
@@ -639,17 +392,7 @@ impl StructurePieceBase for JungleTemplePiece {
             .add_block(chunk, Block::MOSSY_COBBLESTONE.default_state, 7, -1, 5, bb);
         self.piece
             .add_block(chunk, Block::MOSSY_COBBLESTONE.default_state, 8, -3, 5, bb);
-        self.piece.fill(
-            chunk,
-            bb,
-            9,
-            -1,
-            1,
-            9,
-            -1,
-            5,
-            MossStoneSelector::next(random),
-        );
+        self.fill_stone(chunk, bb, random, 9, -1, 1, 9, -1, 5);
         self.piece.fill(chunk, bb, 8, -3, 8, 10, -1, 10, a);
         self.piece.add_block(
             chunk,
@@ -684,28 +427,8 @@ impl StructurePieceBase for JungleTemplePiece {
         self.piece.add_block(chunk, lever, 8, -2, 12, bb);
         self.piece.add_block(chunk, lever, 9, -2, 12, bb);
         self.piece.add_block(chunk, lever, 10, -2, 12, bb);
-        self.piece.fill(
-            chunk,
-            bb,
-            8,
-            -3,
-            8,
-            8,
-            -3,
-            10,
-            MossStoneSelector::next(random),
-        );
-        self.piece.fill(
-            chunk,
-            bb,
-            10,
-            -3,
-            8,
-            10,
-            -3,
-            10,
-            MossStoneSelector::next(random),
-        );
+        self.fill_stone(chunk, bb, random, 8, -3, 8, 8, -3, 10);
+        self.fill_stone(chunk, bb, random, 10, -3, 8, 10, -3, 10);
         self.piece
             .add_block(chunk, Block::MOSSY_COBBLESTONE.default_state, 10, -2, 9, bb);
         self.piece.add_block(chunk, redstone_wire_ns, 8, -2, 9, bb);
@@ -767,33 +490,64 @@ const fn set_side_dir(props: &mut RedstoneWireLikeProperties, facing: Horizontal
     }
 }
 impl JungleTemplePiece {
-    fn adjust_height(&mut self, chunk: &ProtoChunk, random: &mut RandomGenerator) -> bool {
+    /// Vanilla `ScatteredFeaturePiece.updateAverageGroundHeight`.
+    fn adjust_height(&mut self, chunk: &ProtoChunk, chunk_box: &BlockBox) -> bool {
         if self.height_adjusted {
             return true;
         }
 
-        let ground_offset = -(random.next_bounded_i32(3));
         let bb = self.piece.bounding_box;
-        let mut lowest = i32::MAX;
-
+        let mut total = 0;
+        let mut count = 0;
         for z in bb.min.z..=bb.max.z {
             for x in bb.min.x..=bb.max.x {
-                let y = chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
-                lowest = lowest.min(y);
+                if chunk_box.contains(x, 64, z) {
+                    total += chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
+                    count += 1;
+                }
             }
         }
-
-        if lowest == i32::MAX {
+        if count == 0 {
             return false;
         }
 
-        let shift_y = lowest - self.piece.bounding_box.min.y + ground_offset;
-        self.piece.bounding_box.move_pos(0, shift_y, 0);
+        self.piece
+            .bounding_box
+            .move_pos(0, total / count - bb.min.y, 0);
         self.height_adjusted = true;
         true
     }
-    // This allows you to call MossStoneSelector::next(random) SS is stoneselector
-    const SS: MossStoneSelector = MossStoneSelector;
+
+    /// Vanilla `generateBox` with `STONE_SELECTOR`: one draw for each block of the box, also
+    /// outside the chunk.
+    #[expect(clippy::too_many_arguments)]
+    fn fill_stone(
+        &self,
+        chunk: &mut ProtoChunk,
+        bb: &BlockBox,
+        random: &mut RandomGenerator,
+        min_x: i32,
+        min_y: i32,
+        min_z: i32,
+        max_x: i32,
+        max_y: i32,
+        max_z: i32,
+    ) {
+        self.piece.fill_outline_random(
+            min_x,
+            min_y,
+            min_z,
+            max_x,
+            max_y,
+            max_z,
+            &MossStoneSelector,
+            chunk,
+            false,
+            random,
+            bb,
+        );
+    }
+
     fn cobblestone_stairs(facing: HorizontalFacing) -> &'static BlockState {
         let mut props = WhiteWoolStairsLikeProperties::default(&Block::COBBLESTONE_STAIRS);
         props.facing = facing;
@@ -856,8 +610,8 @@ impl JungleTemplePiece {
 // Full implementation of the BlockSelector trait
 struct MossStoneSelector;
 
-impl MossStoneSelector {
-    fn next(random: &mut RandomGenerator) -> &BlockState {
+impl BlockRandomizer for MossStoneSelector {
+    fn get_block(&self, random: &mut RandomGenerator, _is_border: bool) -> &BlockState {
         if random.next_f32() < 0.4 {
             Block::COBBLESTONE.default_state
         } else {

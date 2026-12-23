@@ -54,7 +54,7 @@ public class FeatureOracle {
     static final int SEA_LEVEL = 63;
 
     enum World {
-        DESERT, CAVE, DEEP_DARK, OCEAN, WATER, RIVER;
+        DESERT, CAVE, DEEP_DARK, OCEAN, WATER, RIVER, BEACH;
 
         BlockState state(int y) {
             return switch (this) {
@@ -63,6 +63,7 @@ public class FeatureOracle {
                 case DEEP_DARK -> y >= -30 && y <= -20 ? Blocks.AIR.defaultBlockState() : Blocks.DEEPSLATE.defaultBlockState();
                 case OCEAN -> y <= 50 ? Blocks.SAND.defaultBlockState() : y <= 62 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
                 case RIVER -> y <= 50 ? Blocks.DIRT.defaultBlockState() : y <= 62 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
+                case BEACH -> y <= 60 ? Blocks.STONE.defaultBlockState() : y <= 63 ? Blocks.SAND.defaultBlockState() : Blocks.AIR.defaultBlockState();
                 case WATER -> y >= 50 && y < 80 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
             };
         }
@@ -71,6 +72,10 @@ public class FeatureOracle {
     static RegistryAccess.Frozen registries;
     static MultiPackResourceManager resources;
     static net.minecraft.server.level.ServerLevel serverLevel;
+    /// The random of `WorldGenLevel.getRandom` when a mode sets one.
+    static RandomSource regionRandom;
+    /// The entities that `addFreshEntity` received since the last `structureLoot`.
+    static final List<net.minecraft.world.entity.Entity> entities = new ArrayList<>();
 
     public static void main(String[] args) throws Exception {
         // Bootstrap sends System.out and System.err to the logger.
@@ -85,11 +90,12 @@ public class FeatureOracle {
     }
 
     static void run(String[] args, java.io.PrintStream out) throws Exception {
-        boolean ownMode = args.length > 2 && List.of("terrain-marks", "ocean-ruin").contains(args[0]);
+        boolean ownMode = args.length > 2 && List.of("terrain-marks", "ocean-ruin", "structure-loot").contains(args[0]);
         if (!ownMode && (args.length != 6 || !List.of("feature", "region", "positions", "marks", "region-marks").contains(args[0]))) {
             System.err.println("usage: FeatureOracle feature|region|positions|marks|region-marks <feature>[:<index>] <world> <seed> <x,y,z> <label>");
             System.err.println("       FeatureOracle terrain-marks overworld|nether <seed> <chunk x,z>...");
             System.err.println("       FeatureOracle ocean-ruin <template> warm|cold <integrity> <rotation> <seed> <x,y,z>");
+            System.err.println("       FeatureOracle structure-loot <structure> <world> <chunk x,z> <seed>...");
             System.exit(2);
         }
         SharedConstants.tryDetectVersion();
@@ -103,6 +109,12 @@ public class FeatureOracle {
         serverLevel = templateLevel(java.nio.file.Path.of(System.getProperty("oracle.work", ".")), levelSeed);
         if (args[0].equals("ocean-ruin")) {
             oceanRuin(args, out);
+            return;
+        }
+        if (args[0].equals("structure-loot")) {
+            for (int i = 4; i < args.length; i++) {
+                structureLoot(args[1], World.valueOf(args[2].toUpperCase()), args[3], Long.parseLong(args[i]), out);
+            }
             return;
         }
 
@@ -210,7 +222,11 @@ public class FeatureOracle {
         List<HolderLookup.RegistryLookup<?>> context = TagLoader.buildUpdatedLookups(layers.getAccessForLoading(RegistryLayer.WORLD), staticTags);
         RegistryAccess.Frozen world = RegistryDataLoader.load(resources, context, RegistryDataLoader.WORLD_REGISTRIES, Util.backgroundExecutor()).join();
         staticTags.forEach(Registry.PendingTags::apply);
-        return layers.replaceFrom(RegistryLayer.WORLD, world).compositeAccess();
+        RegistryAccess.Frozen access = layers.replaceFrom(RegistryLayer.WORLD, world).compositeAccess();
+        // The item components, as `ReloadableServerResources.updateComponentsAndStaticRegistryTags`.
+        net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(access)
+            .forEach(net.minecraft.core.component.DataComponentInitializers.PendingComponents::apply);
+        return access;
     }
 
     /// `TemplateFeature` reads its templates through `level.getLevel().getServer()`. This builds a
@@ -227,16 +243,77 @@ public class FeatureOracle {
         Object server = unsafe.allocateInstance(net.minecraft.server.dedicated.DedicatedServer.class);
         java.lang.reflect.Field managerField = net.minecraft.server.MinecraftServer.class.getDeclaredField("structureTemplateManager");
         unsafe.putObject(server, unsafe.objectFieldOffset(managerField), templates);
-        // `CappedProcessor` reads the world seed through `ServerLevel.getSeed`.
+        Object level = unsafe.allocateInstance(OracleLevel.class);
+        java.lang.reflect.Field serverField = net.minecraft.server.level.ServerLevel.class.getDeclaredField("server");
+        unsafe.putObject(level, unsafe.objectFieldOffset(serverField), server);
+        setSeed(unsafe, server, seed);
+        return (net.minecraft.server.level.ServerLevel) level;
+    }
+
+    /// `CappedProcessor` and `DesertPyramidStructure` read the world seed through
+    /// `ServerLevel.getSeed`.
+    static void setSeed(sun.misc.Unsafe unsafe, Object server, long seed) throws Exception {
         Object worldGenSettings = unsafe.allocateInstance(net.minecraft.world.level.levelgen.WorldGenSettings.class);
         java.lang.reflect.Field optionsField = net.minecraft.world.level.levelgen.WorldGenSettings.class.getDeclaredField("options");
         unsafe.putObject(worldGenSettings, unsafe.objectFieldOffset(optionsField), new net.minecraft.world.level.levelgen.WorldOptions(seed, false, false));
         java.lang.reflect.Field settingsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("worldGenSettings");
         unsafe.putObject(server, unsafe.objectFieldOffset(settingsField), worldGenSettings);
-        Object level = unsafe.allocateInstance(net.minecraft.server.level.ServerLevel.class);
-        java.lang.reflect.Field serverField = net.minecraft.server.level.ServerLevel.class.getDeclaredField("server");
-        unsafe.putObject(level, unsafe.objectFieldOffset(serverField), server);
-        return (net.minecraft.server.level.ServerLevel) level;
+    }
+
+    /// The level that a structure piece makes its entities with. No constructor runs: only the
+    /// methods below and the fields of `templateLevel` are usable.
+    static final class OracleLevel extends net.minecraft.server.level.ServerLevel {
+        private static int nextEntityId;
+
+        private OracleLevel() {
+            super(null, null, null, null, null, null, null, false);
+        }
+
+        @Override
+        public int getNextEntityId() {
+            return ++nextEntityId;
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            return registries;
+        }
+
+        @Override
+        public net.minecraft.world.flag.FeatureFlagSet enabledFeatures() {
+            return FeatureFlags.DEFAULT_FLAGS;
+        }
+
+        @Override
+        public net.minecraft.world.Difficulty getDifficulty() {
+            return net.minecraft.world.Difficulty.NORMAL;
+        }
+
+        @Override
+        public int getSeaLevel() {
+            return SEA_LEVEL;
+        }
+
+        @Override
+        public net.minecraft.world.level.StructureManager structureManager() {
+            return new net.minecraft.world.level.StructureManager(null, null, null) {
+                @Override
+                public net.minecraft.world.level.levelgen.structure.StructureStart getStructureWithPieceAt(
+                    BlockPos pos, java.util.function.Predicate<Holder<net.minecraft.world.level.levelgen.structure.Structure>> structures) {
+                    return null;
+                }
+            };
+        }
+
+        @Override
+        public void playSound(net.minecraft.world.entity.Entity except, double x, double y, double z,
+            net.minecraft.sounds.SoundEvent sound, net.minecraft.sounds.SoundSource source, float volume, float pitch) {
+        }
+
+        @Override
+        public RandomSource getRandom() {
+            return regionRandom;
+        }
     }
 
     /// The `PostProcessing` marks of a chunk, by section and then in mark order.
@@ -337,6 +414,97 @@ public class FeatureOracle {
             + "\",\"seed\":" + args[5] + ",\"pos\":[" + args[6] + "],\"processed\":" + processed.size() + ",\"suspicious\":[" + String.join(",", suspicious) + "]}");
     }
 
+    /// A structure start of `Structure.generate` in a flat world, placed chunk by chunk (x, then z)
+    /// with the random of `ChunkGenerator.applyBiomeDecoration`: every loot table with its seed in
+    /// the block entities and the chest minecarts, as one JSON line.
+    static void structureLoot(String name, World world, String chunkArg, long seed, java.io.PrintStream out) throws Exception {
+        java.lang.reflect.Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+        unsafeField.setAccessible(true);
+        setSeed((sun.misc.Unsafe) unsafeField.get(null), serverLevel.getServer(), seed);
+        Registry<net.minecraft.world.level.levelgen.structure.Structure> structures = registries.lookupOrThrow(Registries.STRUCTURE);
+        Holder<net.minecraft.world.level.levelgen.structure.Structure> holder =
+            structures.getOrThrow(ResourceKey.create(Registries.STRUCTURE, Identifier.parse(name)));
+        var structure = holder.value();
+        String[] xz = chunkArg.split(",");
+        ChunkPos startChunk = new ChunkPos(Integer.parseInt(xz[0]), Integer.parseInt(xz[1]));
+
+        Holder<Biome> plains = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
+        var settings = new net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings(java.util.Optional.empty(), plains, List.of());
+        for (int y = MIN_Y; y < MIN_Y + HEIGHT; y++) {
+            settings.getLayers().add(world.state(y));
+        }
+        ChunkGenerator generator = new net.minecraft.world.level.levelgen.FlatLevelSource(settings) {
+            @Override
+            public int getSeaLevel() {
+                return SEA_LEVEL;
+            }
+
+            // `FlatLevelSource` says 0, which moves the structures that a noise world puts deeper.
+            @Override
+            public int getMinY() {
+                return MIN_Y;
+            }
+        };
+        LevelHeightAccessor height = LevelHeightAccessor.create(MIN_Y, HEIGHT);
+        var randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+            registries.lookupOrThrow(Registries.NOISE), seed, generator, height);
+        var start = structure.generate(holder, net.minecraft.world.level.Level.OVERWORLD, registries, generator, generator.getBiomeSource(),
+            randomState.createClimateSampler(net.minecraft.world.level.levelgen.densityfunction.SamplerContext.EMPTY_UNCACHED), randomState,
+            serverLevel.getServer().getStructureTemplateManager(), seed, startChunk, height, biome -> true);
+
+        int step = structure.step().ordinal();
+        int index = structures.stream().filter(other -> other.step().ordinal() == step).toList().indexOf(structure);
+        java.util.Map<ChunkPos, ProtoChunk> chunks = new java.util.HashMap<>();
+        WorldGenLevel level = level((x, z) -> chunks.computeIfAbsent(new ChunkPos(x, z), pos -> {
+            ProtoChunk chunk = chunk(world, pos);
+            chunk.setPersistedStatus(net.minecraft.world.level.chunk.status.ChunkStatus.TERRAIN);
+            return chunk;
+        }), seed);
+        entities.clear();
+        var box = start.getBoundingBox();
+        for (int x = box.minX() >> 4; x <= box.maxX() >> 4; x++) {
+            for (int z = box.minZ() >> 4; z <= box.maxZ() >> 4; z++) {
+                ChunkPos pos = new ChunkPos(x, z);
+                regionRandom = randomState.getOrCreateRandomFactory(Identifier.withDefaultNamespace("worldgen_region_random")).at(pos.getWorldPosition());
+                var random = new net.minecraft.world.level.levelgen.WorldgenRandom(new XoroshiroRandomSource(0));
+                long decorationSeed = random.setDecorationSeed(seed, pos.getMinBlockX(), pos.getMinBlockZ());
+                random.setFeatureSeed(decorationSeed, index, step);
+                start.placeInChunk(level, null, generator, random, new net.minecraft.world.level.levelgen.structure.BoundingBox(
+                    pos.getMinBlockX(), MIN_Y + 1, pos.getMinBlockZ(), pos.getMaxBlockX(), MIN_Y + HEIGHT - 1, pos.getMaxBlockZ()), pos);
+            }
+        }
+        regionRandom = null;
+
+        record Loot(BlockPos pos, String table, long seed) {}
+        List<Loot> loot = new ArrayList<>();
+        for (ProtoChunk chunk : chunks.values()) {
+            for (var blockEntity : chunk.getBlockEntities().values()) {
+                var tag = blockEntity.saveWithFullMetadata(registries);
+                tag.getString("LootTable").ifPresent(table -> loot.add(new Loot(blockEntity.getBlockPos(), table, tag.getLongOr("LootTableSeed", 0))));
+            }
+        }
+        for (var entity : entities) {
+            if (entity instanceof net.minecraft.world.entity.vehicle.minecart.MinecartChest cart) {
+                loot.add(new Loot(cart.blockPosition(), cart.getContainerLootTable().identifier().toString(), cart.getContainerLootTableSeed()));
+            }
+        }
+        loot.sort(java.util.Comparator.comparing(Loot::pos).thenComparing(Loot::table));
+        // The template and the rotation of the first piece: they tell the variant of the start.
+        String first = "";
+        if (start.getPieces().get(0) instanceof net.minecraft.world.level.levelgen.structure.TemplateStructurePiece piece) {
+            java.lang.reflect.Field templateName = net.minecraft.world.level.levelgen.structure.TemplateStructurePiece.class.getDeclaredField("templateName");
+            templateName.setAccessible(true);
+            first = ",\"template\":\"" + templateName.get(piece) + "\",\"rotation\":\"" + piece.getRotation().getSerializedName() + "\"";
+        }
+        StringBuilder line = new StringBuilder("{\"structure\":\"" + name + "\",\"world\":\"" + world.name().toLowerCase() + "\",\"chunk\":["
+            + chunkArg + "],\"seed\":" + seed + first + ",\"pieces\":" + start.getPieces().size() + ",\"loot\":[");
+        for (int i = 0; i < loot.size(); i++) {
+            Loot l = loot.get(i);
+            line.append(i == 0 ? "" : ",").append("[" + l.pos.getX() + "," + l.pos.getY() + "," + l.pos.getZ() + ",\"" + l.table + "\"," + l.seed + "]");
+        }
+        out.println(line.append("]}"));
+    }
+
     interface ChunkSource {
         ProtoChunk at(int chunkX, int chunkZ);
     }
@@ -384,7 +552,16 @@ public class FeatureOracle {
                     return ((java.util.function.Predicate<net.minecraft.world.level.material.FluidState>) args[1]).test(chunk.getFluidState((BlockPos) args[0]));
                 case "getBlockEntity":
                     if (args.length == 1) {
-                        return chunk.getBlockEntity((BlockPos) args[0]);
+                        // `WorldGenRegion.getBlockEntity` makes the block entity of a new block.
+                        var blockEntity = chunk.getBlockEntity(at);
+                        BlockState state = chunk.getBlockState(at);
+                        if (blockEntity == null && state.getBlock() instanceof net.minecraft.world.level.block.EntityBlock block) {
+                            blockEntity = block.newBlockEntity(at.immutable(), state);
+                            if (blockEntity != null) {
+                                chunk.setBlockEntity(blockEntity);
+                            }
+                        }
+                        return blockEntity;
                     }
                     break;
                 case "setBlock":
@@ -422,13 +599,31 @@ public class FeatureOracle {
                     if (args == null || args.length == 0) {
                         return HEIGHT;
                     }
+                    if (args.length == 3) {
+                        int x = (Integer) args[1];
+                        int z = (Integer) args[2];
+                        return source.at(x >> 4, z >> 4).getHeight((net.minecraft.world.level.levelgen.Heightmap.Types) args[0], x & 15, z & 15) + 1;
+                    }
                     break;
                 case "getSeaLevel":
                     return SEA_LEVEL;
                 case "getSeed":
                     return seed;
                 case "getRandom":
-                    return levelRandom;
+                    return regionRandom != null ? regionRandom : levelRandom;
+                case "getCurrentDifficultyAt":
+                    return new net.minecraft.world.DifficultyInstance(net.minecraft.world.Difficulty.NORMAL, 0, 0, 0);
+                case "getEntities":
+                    return List.of();
+                case "getRawBrightness":
+                    return 0;
+                case "environmentAttributes":
+                    return net.minecraft.world.attribute.EnvironmentAttributeReader.EMPTY;
+                case "getDifficulty":
+                    return net.minecraft.world.Difficulty.NORMAL;
+                case "addFreshEntity":
+                    entities.add((net.minecraft.world.entity.Entity) args[0]);
+                    return true;
                 case "registryAccess":
                     return registries;
                 case "enabledFeatures":
