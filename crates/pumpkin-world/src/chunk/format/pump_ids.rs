@@ -11,6 +11,7 @@
 
 use pumpkin_data::{
     BlockId, BlockStateId,
+    dynamic::unknown_block,
     fluid::Fluid,
     legacy_ids::{LEGACY_IDS, LegacyIds},
 };
@@ -44,17 +45,21 @@ impl PumpIds {
     }
 
     pub(super) fn block_state(self, raw: u16) -> Option<BlockStateId> {
-        BlockStateId::new(match self {
+        let id = match self {
             Self::Current => raw,
             Self::Legacy(ids) => legacy_id(ids.block_states, raw, BlockStateId::COUNT),
-        })
+        };
+        let placeholder = unknown_block().map(|block| block.default_state.id.as_u16());
+        BlockStateId::new(skip_placeholder(id, placeholder))
     }
 
     pub(super) fn block(self, raw: u16) -> Option<BlockId> {
-        BlockId::new(match self {
+        let id = match self {
             Self::Current => raw,
             Self::Legacy(ids) => legacy_id(ids.blocks, raw, BlockId::COUNT),
-        })
+        };
+        let placeholder = unknown_block().map(|block| block.id.as_u16());
+        BlockId::new(skip_placeholder(id, placeholder))
     }
 
     pub(super) fn fluid(self, raw: u16) -> Option<&'static Fluid> {
@@ -89,9 +94,29 @@ fn legacy_id(table: &[u16], raw: u16, generated_count: u16) -> u16 {
     })
 }
 
+/// The placeholder for unknown blocks has one state and an id between the mod blocks, by its name.
+/// The numeric formats are older than it, so a stored id never means it.
+const fn skip_placeholder(id: u16, placeholder: Option<u16>) -> u16 {
+    match placeholder {
+        Some(placeholder) if id >= placeholder => id.saturating_add(1),
+        _ => id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::legacy_id;
+    use super::{legacy_id, skip_placeholder};
+
+    #[test]
+    fn a_stored_custom_id_never_means_the_placeholder() {
+        let with_placeholder_at_12 = |id| skip_placeholder(id, Some(12));
+        assert_eq!(
+            [10, 11, 12, 13].map(with_placeholder_at_12),
+            [10, 11, 13, 14]
+        );
+        assert_eq!(skip_placeholder(12, None), 12);
+        assert_eq!(with_placeholder_at_12(u16::MAX), u16::MAX);
+    }
 
     #[test]
     fn a_custom_id_keeps_its_offset_after_the_generated_ids() {
