@@ -33,6 +33,8 @@ pub mod serializer;
 pub mod snbt;
 /// The individual NBT tag types.
 pub mod tag;
+/// Saved data that this server cannot use, kept for the next save.
+pub mod unread;
 /// The UUID text of Java `UUID.fromString`.
 pub mod uuid;
 

@@ -8,6 +8,10 @@
 //!
 //! The manifest also keeps the explicit tags of each entry and the mod tags with their declared
 //! values, so a placeholder keeps its tags when the mod that defined them is missing.
+//!
+//! The reserved placeholders [`dynamic::unknown_block`] and [`dynamic::unknown_item`] stand in for
+//! saved content that the manifest does not list either. They are the same in every world, so the
+//! manifest does not hold them.
 
 pub mod attributes;
 pub mod behaviour;
@@ -17,6 +21,7 @@ pub mod spawn_placements;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use pumpkin_data::dynamic::{
     self, BlockDefinition, BlockPropertyDefinition, ContentKind, ContentTables,
@@ -26,6 +31,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::{Block, BlockId, BlockStateId, dynamic_types};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -43,12 +49,12 @@ pub enum ContentError {
     #[error("cannot read {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error(
-        "cannot parse {}: {message}. Fix the file or delete it while the server is stopped",
+        "cannot parse {}: {message}. Stop the server, then fix the file or restore it from a backup. Without it the server does not know the content of absent mods, and all of it loads as unknown content",
         path.display()
     )]
     Parse { path: PathBuf, message: String },
     #[error(
-        "cannot restore the {kind} \"{name}\" from {}: {source}. Fix the entry or delete it while the server is stopped",
+        "cannot restore the {kind} \"{name}\" from {}: {source}. Fix the entry while the server is stopped. Without the entry, the {kind} loads as unknown content in the whole world",
         path.display()
     )]
     Entry {
@@ -133,9 +139,13 @@ struct DisplayEntry {
 /// unchanged. An entry that cannot be restored stops the run before the freeze and leaves the
 /// manifest as it is, because rewriting it would lose that content. The same holds for an entry
 /// that a frozen registry lacks ([`ContentError::Missing`]).
+///
+/// An absent manifest gives a warning when the world has region files and a sign of mods.
 pub fn run(world_path: &Path) -> Result<Vec<(ContentKind, String)>, ContentError> {
     let path = manifest_path(world_path);
-    let manifest = read_manifest(&path)?;
+    let saved = read_manifest(&path)?;
+    let is_absent = saved.is_none();
+    let manifest = saved.unwrap_or_default();
     let (tables, placeholders) = if let Some(tables) = dynamic::tables() {
         check_frozen_covers(&path, &manifest, tables)?;
         (tables, Vec::new())
@@ -146,6 +156,9 @@ pub fn run(world_path: &Path) -> Result<Vec<(ContentKind, String)>, ContentError
         (tables, placeholders)
     };
     let current = manifest_of(tables);
+    if is_absent {
+        warn_lost_manifest(world_path, &path, &current);
+    }
     if !current.is_empty() {
         warn_changed(ContentKind::Block, &manifest.blocks, &current.blocks);
         warn_changed(ContentKind::Item, &manifest.items, &current.items);
@@ -157,6 +170,34 @@ pub fn run(world_path: &Path) -> Result<Vec<(ContentKind, String)>, ContentError
         write_manifest(&path, &current)?;
     }
     Ok(placeholders)
+}
+
+/// Warns that the world has chunks but no manifest.
+///
+/// A world that never had mods has no manifest either, and this phase writes none for it. So the
+/// warning needs a sign of mods: registered content, or the folder that only the manifest uses.
+fn warn_lost_manifest(world_path: &Path, path: &Path, current: &Manifest) {
+    let had_mods = !current.is_empty() || path.parent().is_some_and(Path::exists);
+    if had_mods && has_region_files(world_path) {
+        warn!(
+            "[ironpumpkin] {} is absent, but the world has region files. Content of a mod that is absent now loads as unknown content. If the file existed before, stop the server and restore it from a backup",
+            path.display()
+        );
+    }
+}
+
+/// Whether a dimension of the world, in the current or the pre-26.1 layout, has a region file.
+fn has_region_files(world_path: &Path) -> bool {
+    let children = |folder: PathBuf| {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    std::iter::once(world_path.to_path_buf())
+        .chain(children(world_path.join("dimensions")).flat_map(children))
+        .any(|dimension| children(dimension.join("region")).next().is_some())
 }
 
 fn warn_block_types_without_block_entity(tables: &'static ContentTables) {
@@ -232,10 +273,11 @@ fn warn_changed<T: PartialEq>(
     }
 }
 
-fn read_manifest(path: &Path) -> Result<Manifest, ContentError> {
+/// `None` when the file does not exist.
+fn read_manifest(path: &Path) -> Result<Option<Manifest>, ContentError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Manifest::default()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
             return Err(ContentError::Read {
                 path: path.to_path_buf(),
@@ -254,7 +296,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, ContentError> {
             manifest.format
         )));
     }
-    Ok(manifest)
+    Ok(Some(manifest))
 }
 
 /// Registers a placeholder for each manifest entry that no mod registered.
@@ -425,6 +467,7 @@ fn manifest_of(tables: &'static ContentTables) -> Manifest {
         .blocks()
         .iter()
         .zip(tables.block_properties())
+        .filter(|(block, _)| block.name != dynamic::UNKNOWN_BLOCK)
         .map(|(block, properties)| {
             let default = block
                 .string_properties(block.default_state.id)
@@ -453,6 +496,7 @@ fn manifest_of(tables: &'static ContentTables) -> Manifest {
     let items = tables
         .items()
         .iter()
+        .filter(|item| item.registry_key != dynamic::UNKNOWN_ITEM)
         .map(|item| {
             let display = Item::from_id(item.to_java_network_id(dynamic::ContentIds::Display))
                 .unwrap_or(&Item::AIR);
@@ -518,31 +562,59 @@ fn write_manifest(path: &Path, manifest: &Manifest) -> Result<(), ContentError> 
     std::fs::rename(&temporary, path).map_err(error)
 }
 
-/// Whether a saved entity record has a placeholder type. Such a record never spawns: it stays in
-/// its chunk's saved data and is written back unchanged.
+/// Whether this server cannot spawn a saved entity record.
+///
+/// Its type is a placeholder, is not registered, or is absent. Such a record stays in its chunk's
+/// saved data and is written back unchanged, so the entity works again when its mod returns.
 #[must_use]
-pub fn is_placeholder_record(record: &NbtCompound) -> bool {
+pub fn is_inactive_record(record: &NbtCompound) -> bool {
     record
         .get_string("id")
-        // Custom names always carry their own namespace, so vanilla records skip the lookup.
-        .filter(|id| id.contains(':') && !id.starts_with("minecraft:"))
         .and_then(EntityType::from_name)
-        .is_some_and(EntityType::is_placeholder)
+        .is_none_or(EntityType::is_placeholder)
+}
+
+/// The unregistered entity types that [`warn_unregistered_type`] has reported.
+static REPORTED_TYPES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Warns once per entity type. The start reports the placeholder types.
+fn warn_unregistered_type(record: &NbtCompound) {
+    let id = record.get_string("id").unwrap_or_default();
+    if EntityType::from_name(id).is_some()
+        || !REPORTED_TYPES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned())
+    {
+        return;
+    }
+    let position: Vec<f64> = record
+        .get_list("Pos")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(NbtTag::as_numeric_double)
+        .collect();
+    warn!(
+        "[ironpumpkin] entity type \"{id}\" is not registered: the entity at {position:?} stays in its chunk, inactive. Other entities of this type are not logged"
+    );
 }
 
 /// Takes the records to spawn out of an entity chunk's saved data when the chunk goes live. The
-/// records of placeholder types stay.
+/// inactive records stay: see [`is_inactive_record`].
 pub fn take_spawnable_records(data: &mut Vec<NbtCompound>) -> Vec<NbtCompound> {
-    let (placeholders, spawnable) = std::mem::take(data)
+    let (inactive, spawnable) = std::mem::take(data)
         .into_iter()
-        .partition(is_placeholder_record);
-    *data = placeholders;
+        .partition(is_inactive_record);
+    *data = inactive;
+    for record in data.iter() {
+        warn_unregistered_type(record);
+    }
     spawnable
 }
 
 /// Rebuilds the saved data of a live entity chunk from the records of its live entities. The
-/// records of placeholder types stay.
+/// inactive records stay.
 pub fn rebuild_live_records(data: &mut Vec<NbtCompound>, fresh: Vec<NbtCompound>) {
-    data.retain(is_placeholder_record);
+    data.retain(is_inactive_record);
     data.extend(fresh);
 }
