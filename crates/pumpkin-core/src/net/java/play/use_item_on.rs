@@ -220,7 +220,7 @@ impl JavaClient {
                     cursor_pos,
                 };
                 should_try_decrement =
-                    Self::run_is_block_place(player, block, server, &place_context, &item)?;
+                    Self::run_is_block_place(player, hand, block, server, &place_context, &item)?;
             }
         }
 
@@ -330,6 +330,7 @@ impl JavaClient {
 
     fn run_is_block_place(
         player: &Arc<Player>,
+        hand: Hand,
         block: &'static Block,
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
@@ -347,7 +348,10 @@ impl JavaClient {
                 ));
                 Ok(true)
             }
-            Ok(None) => {
+            result @ (Ok(None) | Err(crate::block::registry::BlockPlacingError::Cancelled)) => {
+                if result.is_err() {
+                    player.resync_hand_slot(hand);
+                }
                 resend_use_item_on(
                     player,
                     &placement_world,

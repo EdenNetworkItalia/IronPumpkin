@@ -9,10 +9,10 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId, translation};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::{TextComponent, color::NamedColor};
-use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::blocks::command::CommandBlock;
@@ -34,6 +34,9 @@ use crate::world::game_event::GameEventContext;
 pub enum BlockPlacingError {
     InvalidGamemode,
     BlockOutOfWorld,
+    /// A handler cancelled the placement. The client predicted that the stack shrinks, so the
+    /// caller sends the slot of the hand again.
+    Cancelled,
 }
 
 pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
@@ -323,11 +326,7 @@ impl BlockRegistry {
             final_block_pos,
             new_state,
         ) {
-            // The placement context has no hand, so both slots go back to the client.
-            for hand in Hand::all() {
-                player.resync_hand_slot(hand);
-            }
-            return Ok(None);
+            return Err(BlockPlacingError::Cancelled);
         }
         if !Arc::ptr_eq(&player.world(), &world) {
             return Ok(None);

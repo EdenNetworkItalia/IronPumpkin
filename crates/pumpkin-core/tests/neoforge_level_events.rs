@@ -280,21 +280,18 @@ fn change_a_settable_field_break_block_event() {
 /// Places `block` with `player` on the top of `clicked`, as `BlockItem.place` does.
 fn place_on_top(player: &Arc<Player>, block: &'static Block, clicked: BlockPos) -> bool {
     let server = support::server();
-    server
-        .block_registry
-        .place_block(
-            player,
-            block,
-            server,
-            &BlockPlaceContext {
-                clicked_pos: clicked,
-                clicked_face: BlockDirection::Up,
-                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-            },
-            &player.inventory().held_item(),
-        )
-        .unwrap()
-        .is_some()
+    let placed = server.block_registry.place_block(
+        player,
+        block,
+        server,
+        &BlockPlaceContext {
+            clicked_pos: clicked,
+            clicked_face: BlockDirection::Up,
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        },
+        &player.inventory().held_item(),
+    );
+    matches!(placed, Ok(Some(_)))
 }
 
 /// Moves `player` next to `pos`, where it does not block the placement.
