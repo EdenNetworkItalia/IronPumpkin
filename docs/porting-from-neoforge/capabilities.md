@@ -44,7 +44,7 @@ public static void registerCapabilities(RegisterCapabilitiesEvent event) {
 ResourceHandler<FluidResource> handler = level.getCapability(Capabilities.Fluid.BLOCK, pos.below(), Direction.UP);
 if (handler != null) {
     try (var tx = Transaction.openRoot()) {
-        if (handler.insert(FluidResource.of(Fluids.WATER), FluidType.BUCKET_VOLUME, tx) == FluidType.BUCKET_VOLUME) {
+        if (handler.insert(FluidResource.of(Fluids.WATER), FluidInstance.BUCKET_VOLUME, tx) == FluidInstance.BUCKET_VOLUME) {
             tx.commit();
         }
     }

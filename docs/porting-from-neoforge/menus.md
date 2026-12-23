@@ -11,7 +11,7 @@ In IronPumpkin, the `menus` module of `ironpumpkin-mods` has the same parts. A `
 | Feature | NeoForge | IronPumpkin |
 | :--- | :--- | :--- |
 | **Open** | `player.openMenu(provider)` | `menus::open_menu(&player, definition, logic)`. It closes the open menu, fires `InventoryOpenEvent` (`PlayerContainerEvent.Open`) and returns a `Menu`. A handler can cancel the open: this is a Pumpkin addition, because `PlayerContainerEvent.Open` of NeoForge cannot be cancelled. |
-| **Extra data** | `openMenu(provider, extraDataWriter)`, `openMenu(provider, pos)`, `IMenuProviderExtension#writeClientSideData` | Waits for M5: the client reads the extra data from `neoforge:advanced_open_screen`. |
+| **Extra data** | `IMenuProviderExtension#writeClientSideData`, read by an `ExtendedMenuSupplier` (21.1: `openMenu(provider, extraDataWriter)` and `IContainerFactory`) | Waits for M5: the client reads the extra data from `neoforge:advanced_open_screen`. |
 | **Menu type** | A vanilla `MenuType`, or a mod `MenuType` with `IMenuTypeExtension.create` | A vanilla `WindowType` only. Mod menu types need `neoforge:advanced_open_screen` and wait for M5. |
 | **Layout** | The client builds the slots of the vanilla menu class | The definition must have the slot and data slot counts of the vanilla type (`menus::layout::vanilla_layout`), or `open_menu` fails with `MenuError::Layout`. |
 | **Storage menus** | `ChestMenu.threeRows(id, inventory, container)`, `DispenserMenu`, `HopperMenu`, `ShulkerBoxMenu` | `MenuDefinition::vanilla(WindowType::Generic9x3, title, source)` with the vanilla slots and shift-click, and `VanillaMenuLogic` |
