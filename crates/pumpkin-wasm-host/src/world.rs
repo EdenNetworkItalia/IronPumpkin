@@ -84,14 +84,32 @@ use pumpkin_core::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
+/// Converts between the game rule enums. The WIT order is the ABI of the built plugins, and
+/// `GameRule` follows the vanilla registry order, so the rules that differ go by name.
+macro_rules! convert_game_rule {
+    ($rule:expr, $from:ident => $to:ident) => {
+        match $rule {
+            $from::CommandBlockOutput => $to::CommandBlockOutput,
+            $from::CommandBlocksWork => $to::CommandBlocksWork,
+            $from::SpawnMobs => $to::SpawnMobs,
+            $from::SpawnMonsters => $to::SpawnMonsters,
+            $from::SpawnPatrols => $to::SpawnPatrols,
+            $from::SpawnPhantoms => $to::SpawnPhantoms,
+            $from::SpawnWanderingTraders => $to::SpawnWanderingTraders,
+            $from::SpawnWardens => $to::SpawnWardens,
+            $from::SpawnerBlocksWork => $to::SpawnerBlocksWork,
+            // SAFETY: both enums have the same variants, and the other ones have the same index.
+            rule => unsafe { std::mem::transmute::<u8, $to>(rule as u8) },
+        }
+    };
+}
+
 pub(crate) fn from_wit_game_rule(rule: WitGameRule) -> GameRule {
-    // SAFETY: WIT GameRule and pumpkin_data::game_rules::GameRule have identical variant order
-    unsafe { std::mem::transmute::<u8, GameRule>(rule as u8) }
+    convert_game_rule!(rule, WitGameRule => GameRule)
 }
 
 pub(crate) fn to_wit_game_rule(rule: &GameRule) -> WitGameRule {
-    // SAFETY: WIT GameRule and pumpkin_data::game_rules::GameRule have identical variant order
-    unsafe { std::mem::transmute::<u8, WitGameRule>(rule.clone() as u8) }
+    convert_game_rule!(rule.clone(), GameRule => WitGameRule)
 }
 
 pub(crate) fn to_wit_game_rule_value(value: &GameRuleValue<i64, bool>) -> WitGameRuleValue {
