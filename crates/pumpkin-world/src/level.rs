@@ -10,6 +10,7 @@ use crate::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
+            run_cpu,
         },
         palette::has_random_ticking_fluid,
     },
@@ -25,11 +26,13 @@ use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::Duration;
@@ -1522,9 +1525,7 @@ impl Level {
                 entities.push((pos, chunk));
             }
         }
-        self.chunk_saver
-            .save_chunks(&self.level_folder, terrain)
-            .await?;
+        self.save_terrain(terrain).await?;
         self.chunk_saver.sync_regions(positions).await?;
         self.entity_saver
             .save_chunks(&self.level_folder, entities)
@@ -1532,19 +1533,46 @@ impl Level {
         self.entity_saver.sync_regions(positions).await
     }
 
+    /// Every save of terrain goes through here, because a full chunk needs its neighbours to
+    /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
+    /// left `loaded_chunks` already.
+    pub(crate) async fn save_terrain(
+        &self,
+        chunks: Vec<(Vector2<i32>, SyncChunk)>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if !matches!(*self.chunk_saver, ChunkSaver::Pump(_)) {
+            let saving: FxHashMap<_, _> = chunks.iter().cloned().collect();
+            let loaded_chunks = self.loaded_chunks.clone();
+            let biome_zoom_seed = self.biome_zoom_seed;
+            let filled = run_cpu(move || {
+                let neighbour = |pos| {
+                    saving
+                        .get(&pos)
+                        .cloned()
+                        .or_else(|| loaded_chunks.get(&pos).map(|entry| entry.value().clone()))
+                };
+                saving
+                    .par_iter()
+                    .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
+                    .for_each(|(_, chunk)| chunk.ensure_block_biomes(neighbour, biome_zoom_seed));
+            })
+            .await;
+            if let Err(err) = filled {
+                error!("Failed to compute the block biomes of saved chunks: {err}");
+            }
+        }
+        self.chunk_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
         }
 
-        let chunk_saver = self.chunk_saver.clone();
-        let level_folder = self.level_folder.clone();
-
         trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = chunk_saver
-            .save_chunks(&level_folder, chunks_to_write)
-            .await
-        {
+        if let Err(error) = self.save_terrain(chunks_to_write).await {
             error!("Failed writing Chunk to disk {error}");
         }
     }
@@ -1639,6 +1667,13 @@ impl Level {
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
+        if let Some(id) = chunk.section.get_block_biome(
+            (position.0.x & 15) as usize,
+            position.0.y,
+            (position.0.z & 15) as usize,
+        ) {
+            return Biome::from_id(id);
+        }
         let quart = crate::generation::biome::get_biome_blend_unclamped(
             self.biome_zoom_seed,
             position.0.x,

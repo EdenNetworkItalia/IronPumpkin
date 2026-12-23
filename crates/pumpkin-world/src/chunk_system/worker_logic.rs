@@ -322,11 +322,7 @@ pub async fn io_write_work(
         .await;
         let upgrade_failed = match upgrade_result {
             Ok(vec) => {
-                if let Err(e) = level
-                    .chunk_saver
-                    .save_chunks(&level.level_folder, vec)
-                    .await
-                {
+                if let Err(e) = level.save_terrain(vec).await {
                     error!("Failed to save chunks: {:?}", e);
                 }
                 false

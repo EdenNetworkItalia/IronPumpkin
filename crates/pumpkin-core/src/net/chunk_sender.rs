@@ -12,7 +12,6 @@ use pumpkin_protocol::EncodingKey;
 use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
-use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
@@ -530,12 +529,7 @@ impl ChunkSender {
 
                 let chunk = &candidate.chunk;
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
+                let biomes = chunk.block_biomes(&batch.loaded_chunks, batch.biome_zoom_seed);
                 let packet = CChunkData::new(world, chunk, &biomes, batch.has_skylight);
                 JavaClient::write_packet_for_version(&packet, *key, &mut chunk_buf).ok()?;
 
@@ -575,12 +569,7 @@ impl ChunkSender {
 
                 let chunk = &candidate.chunk;
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
-                let biomes = CachedChunkBiomeResolver::new(
-                    chunk,
-                    &batch.loaded_chunks,
-                    batch.biome_zoom_seed,
-                )
-                .fill_sections();
+                let biomes = chunk.block_biomes(&batch.loaded_chunks, batch.biome_zoom_seed);
                 let packet = CChunkData::new(world, chunk, &biomes, batch.has_skylight);
                 JavaClient::write_packet(&packet, &mut chunk_buf).ok()?;
 
