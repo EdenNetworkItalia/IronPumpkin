@@ -18,6 +18,7 @@ Rules for every task:
 - Run the performance guardrail when the task touches a tick, generation or lookup path.
 - Check the section "Migration" of design.md when the task adds save data.
 - Change only the files of the "Files" line. Report `question` when another file needs a change.
+- When two tasks name the same existing file and neither needs the other, start the task of the later wave after the other one lands. Tasks of one wave that share a file edit different functions, as the file table of design.md says.
 - Follow `openspec/config.yaml` for reviews.
 
 ## 6. Modded gameplay parity
@@ -118,7 +119,7 @@ Rules for every task:
   - Verify: byte tests of `advanced_open_screen` and `advanced_container_set_data` against the decompiled stream codecs.
 - [ ] 6.6 Item abilities
   - Needs: 6.1.
-  - Files: `core/item/abilities.rs` (new), `mods/abilities.rs` (new), and the call sites `core/world/loot/mod.rs`, `core/world/loot/generation.rs`, `core/entity/mod.rs`, `core/entity/player.rs`, `core/entity/passive/armadillo.rs`, `core/block/blocks/redstone/tripwire.rs`, `core/block/blocks/campfire.rs`, `core/block/blocks/beehive.rs`, `core/block/blocks/pumpkin.rs`, `core/item/items/ignite/ignition.rs`, `core/item/items/shears.rs`.
+  - Files: `core/item/abilities.rs` (new), `mods/abilities.rs` (new), and the call sites `core/world/loot/mod.rs`, `core/world/loot/generation.rs`, `core/entity/mod.rs`, `core/entity/player.rs`, `core/entity/passive/armadillo.rs`, `core/entity/decoration/leash_knot.rs`, `core/block/blocks/redstone/tripwire.rs`, `core/block/blocks/campfire.rs`, `core/block/blocks/beehive.rs`, `core/block/blocks/pumpkin.rs`, `core/item/items/ignite/ignition.rs`, `core/item/items/shears.rs`.
   - Add one `can_perform_action` function with the vanilla answers.
   - Replace the vanilla item checks at the call sites.
   - Keep `mooshroom.rs`, `copper_golem.rs`, `sheep.rs` and `snow_golem.rs` as they are.
@@ -171,7 +172,7 @@ Rules for every task:
 
 - [ ] 6.9 Data conditions
   - Needs: 6.3, 6.41.
-  - Files: `core/data/datapack/conditions.rs` (new), each loader in `core/data/datapack/`, `mods/data_maps/`, `core/data/datapack/loot_modifier_loader.rs`, `mods/conditions.rs` (new).
+  - Files: `core/data/datapack/conditions.rs` (new), each loader in `core/data/datapack/`, `mods/data_maps/loader.rs`, `mods/data_maps/tests.rs`, `mods/conditions.rs` (new).
   - Add one module that evaluates `neoforge:conditions` after the JSON parse of each covered loader.
   - Run the loaders in two passes, tags first.
   - Read the mod list from `core/plugin/startup.rs` (`native_mods`). Answer `registered` from the Pumpkin lookups, false with a warning when none exists.
@@ -196,7 +197,7 @@ Rules for every task:
   - Verify: the section "Migration" of design.md (tickets).
   - Close the open question: does a world with only a forced chunk tick with no player.
 - [ ] 6.18 Fluid content kind
-  - Needs: 6.2, 6.17, 6.41.
+  - Needs: 6.4 (the same file `data/dynamic.rs`), 6.17, 6.41.
   - Files: `data/dynamic_fluids.rs` (new), `data/dynamic.rs`, `data/fluid.rs`, `tools/pumpkin-codegen/src/fluid.rs`, `data/generated/fluid.rs` (by codegen), `mods/data_maps/registries.rs`, `mods/fluids/mod.rs` and `mods/fluids/properties.rs` (new).
   - Add `ContentKind::Fluid`, one fluid per liquid, and the property struct with the defaults of the spec.
   - Register the liquid block with the property `level` (0 to 15) in the same call. Take its display states from the display fluid.
@@ -207,7 +208,7 @@ Rules for every task:
   - Verify: requirements "Register a fluid", "Liquid block", "Fluid properties", "Registry sync", "Milk", "Policy for Display connections" and "Saves keep mod fluids" of `neoforge-fluids`.
   - Verify: the section "Migration" of design.md (fluids). Codegen on a clean checkout changes nothing.
 
-### Wave 4: recipes, use sites, fluid flow, overlay, dispensers, sounds, enchantments
+### Wave 4: recipes, use sites, fluid flow, overlay, dispensers, sounds
 
 - [ ] 6.10 Mod recipe types and the recipe snapshot
   - Needs: 6.2, 6.9.
@@ -262,13 +263,8 @@ Rules for every task:
   - Give each mod set an index after the generated table. Fill the table from the loaded registry before the first world loads.
   - Fail the freeze above 255 sets. Fail the start for a key that no pack defines.
   - Verify: requirement "Block sound sets" of `neoforge-static-registries`.
-- [ ] 6.36 Data pack enchantment effects
-  - Needs: 6.3, 6.9.
-  - Files: `core/data/datapack/dynamic_registry_loader.rs` (the enchantment entry), the enchantment effect code of `core/`.
-  - Make the effects of a data pack enchantment run, as vanilla does.
-  - Verify: scenario "A data pack enchantment" of requirement "Enchantment effect registries" of `neoforge-static-registries`.
 
-### Wave 5: recipe sync, buckets, entities in fluids, runtime reader
+### Wave 5: recipe sync, buckets, entities in fluids, runtime reader, enchantments
 
 - [ ] 6.11 Custom ingredients, recipe sync and recipe rows
   - Needs: 6.10.
@@ -300,6 +296,11 @@ Rules for every task:
   - Derive `PartialEq` and `Debug` on the feature structs, one line per struct.
   - Copy the 26.4.1 datapack to the gitignored `assets/datapack/` of the worktree before the differential test. Check that `assets/datapack/data/minecraft/worldgen/feature/crevasse.json` exists: the 26.3 pack does not have it.
   - Verify: requirements "Runtime JSON reader" and "Differential test" of `neoforge-worldgen`.
+- [ ] 6.36 Data pack enchantment effects
+  - Needs: 6.9 and 6.43 (the same file `dynamic_registry_loader.rs`).
+  - Files: `core/data/datapack/dynamic_registry_loader.rs` (the enchantment entry), `core/enchantment/`.
+  - Make the effects of a data pack enchantment run, as vanilla does.
+  - Verify: scenario "A data pack enchantment" of requirement "Enchantment effect registries" of `neoforge-static-registries`.
 
 ### Wave 6: cauldrons, boats and items, world generation types, first hooks
 
@@ -320,7 +321,7 @@ Rules for every task:
   - Verify: requirement "Boats, items, plants and paths" of `neoforge-fluids`.
 - [ ] 6.27 Mod world generation types
   - Needs: 6.3, 6.26.
-  - Files: `world/generation/mod_types.rs` (new), `world/generation/feature/`, `world/generation/rule/mod.rs`, the height, int and block state provider enums of `crates/pumpkin-util/src/math/` and `world/generation/`.
+  - Files: `world/generation/mod_types.rs` (new), `world/generation/feature/configured_features.rs`, `world/generation/feature/placed_features.rs`, `world/generation/feature/json_reader.rs`, `world/generation/feature/features/tree/`, `world/generation/rule/mod.rs`, the height, int and block state provider enums of `crates/pumpkin-util/src/math/` and `world/generation/`.
   - Add one enum arm that calls a trait object for each of the nine registries of the requirement. The registry of rule tests has the name `rule_test_type`.
   - Pass the world to the traits through an object-safe facade over `GenerationCache`.
   - Verify: requirement "Mod types with a trait object" of `neoforge-worldgen`.

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Makes the server evaluate the `neoforge:conditions` key of data pack files, with the NeoForge 26.3 condition types, once for every loader that NeoForge covers.
+Makes the server evaluate the `neoforge:conditions` key of data pack files, with the NeoForge 26.4.1 condition types, once for every loader that NeoForge covers.
 
 ## ADDED Requirements
 

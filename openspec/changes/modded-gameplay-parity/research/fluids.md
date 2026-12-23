@@ -1,4 +1,5 @@
 # Fluids: extension points for mod fluids
+This report describes the fluid model of Minecraft 26.3. The section "Fluids" of `design.md` gives the model of 26.4.1 and replaces this report where they differ. Sections 1 and 2, on the Pumpkin code, still help to find the functions.
 
 Scope: custom fluids (`FluidType`, `BaseFlowingFluid`, `FluidStack`, `FluidUtil`, cauldron content) for
 ported NeoForge mods. Paths are relative to the repository root. `NF:` is
