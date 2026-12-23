@@ -589,3 +589,133 @@ async fn a_save_computes_block_biomes_from_the_neighbours() {
     }
     level.shutdown().await;
 }
+
+/// While `loads_fail` is set, each chunk that loads from disk fails and starts again. The noise
+/// stage fails while `noise_fails` is set.
+struct FailingGenerator {
+    loads_fail: AtomicBool,
+    noise_fails: bool,
+}
+
+impl CustomChunkGenerator for FailingGenerator {
+    fn dimension(&self) -> &Dimension {
+        &Dimension::OVERWORLD
+    }
+
+    fn seed(&self) -> u64 {
+        0
+    }
+
+    /// Only the load of a saved chunk calls this in these tests.
+    fn global_structure_cache(
+        &self,
+    ) -> Option<&crate::generation::structure::placement::GlobalStructureCache> {
+        if self.loads_fail.load(Ordering::Relaxed) {
+            // Skips the panic hook, which would print thousands of backtraces.
+            std::panic::resume_unwind(Box::new("the load fails"));
+        }
+        None
+    }
+
+    fn step_to_noise_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        _vanilla: Option<&crate::generation::generator::VanillaGenerator>,
+        _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) -> bool {
+        if !self.noise_fails {
+            self.step_to_noise(chunk);
+        }
+        !self.noise_fails
+    }
+}
+
+/// The centre of the saved chunks whose loads fail, far from the chunk that parks.
+const BUSY: Vector2<i32> = Vector2::new(100, 0);
+
+/// Requests the chunk at `pos`, which parks, while the scheduler always has a task to dispatch.
+/// The scheduler must still release the request, `repair` removes the cause, and the chunk loads.
+/// `level` holds the chunks around [`BUSY`] on disk.
+///
+/// Failed loads fill the queue and stay below the limit of tasks in flight, so neither an empty
+/// queue nor that limit ends the dispatch loop.
+async fn a_parked_chunk_recovers_in_a_busy_level(
+    level: &Arc<Level>,
+    pos: Vector2<i32>,
+    noise_fails: bool,
+    repair: impl FnOnce(&Level),
+) {
+    let generator = Arc::new(FailingGenerator {
+        loads_fail: AtomicBool::new(true),
+        noise_fails,
+    });
+    level.set_world_gen(Arc::new(WorldGenerator::Custom(generator.clone())));
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+
+    // Surface is the lowest target that runs the noise stage of `pos`, and it generates only the
+    // biomes of the neighbours. A priority position goes ahead of the failed loads.
+    let surface_level = ChunkLoading::MAX_LEVEL - 1;
+    let parked = level.chunk_listener.add_single_chunk_listener(pos);
+    {
+        let mut loading = level.chunk_loading.lock().unwrap();
+        loading.high_priority.push(pos);
+        loading.is_priority_dirty = true;
+        loading.add_ticket(pos, surface_level);
+        loading.add_ticket(BUSY, ChunkLoading::FULL_CHUNK_LEVEL);
+        loading.send_change();
+    };
+    let released = timeout(Duration::from_secs(15), parked).await;
+
+    generator.loads_fail.store(false, Ordering::Relaxed);
+    repair(level);
+    let loaded = timeout(
+        Duration::from_secs(30),
+        level.try_get_or_fetch_chunk(pos, |_| ()),
+    )
+    .await;
+    level.shutdown().await;
+    assert!(
+        matches!(released, Ok(Err(_))),
+        "the request of the parked chunk was not released"
+    );
+    assert_eq!(
+        loaded,
+        Ok(Some(())),
+        "the chunk did not load after the repair"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_scheduler_retries_a_chunk_that_waits_for_its_biome() {
+    use crate::biome::custom;
+    use crate::chunk::palette::BiomePalette;
+
+    let (id, name) = (245, "pumpkin_test:busy_biome");
+    let pos = Vector2::new(0, 0);
+    let (_, saved) = saved_chunk(pos, None);
+    saved.section.biome_sections.write().unwrap()[0] = BiomePalette::Homogeneous(id);
+    custom::register(id, name);
+    let (_temp_dir, level) = level_with_saved_area(BUSY).await;
+    level.write_chunks(vec![(pos, saved)]).await;
+    level.chunk_saver.flush_all().await;
+    // The chunk on disk keeps the name, which no biome has now.
+    custom::register(id, "pumpkin_test:busy_reused_id");
+    a_parked_chunk_recovers_in_a_busy_level(&level, pos, false, |_| {
+        custom::register(id, name);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_scheduler_retries_a_chunk_whose_noise_failed() {
+    let (_temp_dir, level) = level_with_saved_area(BUSY).await;
+    a_parked_chunk_recovers_in_a_busy_level(&level, Vector2::new(0, 0), true, |level| {
+        level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(
+            FailingGenerator {
+                loads_fail: AtomicBool::new(false),
+                noise_fails: false,
+            },
+        ))));
+    })
+    .await;
+}
