@@ -889,3 +889,41 @@ async fn concurrent_saves_of_neighbours_end() {
         .expect("the saves deadlocked");
     level.shutdown().await;
 }
+
+/// The plugin setter changes the 64 blocks of a cell and nothing else, whether or not the chunk
+/// holds its block biomes already. A neighbour keeps its blocks too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_change_does_not_depend_on_an_earlier_save() {
+    let (_folder, level) = level_with_seed_270();
+    let changed = |saved: bool| {
+        level.loaded_chunks.clear();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let (pos, chunk) = chunk_of_one_biome(x, z, &Biome::PLAINS);
+                level.loaded_chunks.insert(pos, chunk);
+            }
+        }
+        if saved {
+            level.pin_block_biomes(Vector2::new(0, 0), Vector2::new(0, 0));
+        }
+        // The cell at the west border of the chunk, from its last block.
+        level.set_cell_biome(&BlockPos::new(3, 67, 11), Biome::OCEAN.id);
+        let mut blocks = Vec::new();
+        for x in -8..12 {
+            for y in 56..76 {
+                for z in 0..16 {
+                    if level.get_biome_id(&BlockPos::new(x, y, z)) == Some(Biome::OCEAN.id) {
+                        blocks.push((x, y, z));
+                    }
+                }
+            }
+        }
+        blocks
+    };
+    let cell: Vec<_> = (0..4)
+        .flat_map(|x| (64..68).flat_map(move |y| (8..12).map(move |z| (x, y, z))))
+        .collect();
+    assert_eq!(changed(false), cell);
+    assert_eq!(changed(true), cell);
+    level.shutdown().await;
+}
