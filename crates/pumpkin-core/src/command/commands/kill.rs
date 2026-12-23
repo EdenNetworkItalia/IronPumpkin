@@ -79,3 +79,34 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
             .executes(SelfExecutor),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_util::PermissionLvl;
+
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+    /// Vanilla `ServerPlayer.isInvulnerableTo` protects a player until
+    /// `ServerGamePacketListenerImpl.hasClientLoaded`, from `/kill` as well, and
+    /// `KillCommand.kill` counts the player either way.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn kill_spares_a_player_whose_client_has_not_loaded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (operator, _operator_peer) = java_sound_recipient(&server, &world, "Operator")?;
+        let (victim, _victim_peer) = java_sound_recipient(&server, &world, "Victim")?;
+        operator.permission_lvl.store(PermissionLvl::Two);
+        let source = operator.get_command_source(&server).with_silent();
+        let dispatcher = server.command_dispatcher.load();
+
+        for loaded in [false, true] {
+            victim.set_client_loaded(loaded);
+            let killed = dispatcher.execute_input("kill Victim", &source);
+            assert!(matches!(killed, Ok(1)), "loaded {loaded}: {killed:?}");
+            assert_eq!(victim.living_entity.is_dead_or_dying(), loaded);
+        }
+        Ok(())
+    }
+}
