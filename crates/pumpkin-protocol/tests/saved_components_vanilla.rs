@@ -18,15 +18,16 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 
-use pumpkin_data::Block;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    CanBreakImpl, CanPlaceOnImpl, DataComponentImpl, LockImpl, RepairableImpl,
+    CanBreakImpl, CanPlaceOnImpl, ContainerImpl, DataComponentImpl, LockImpl, PotionContentsImpl,
+    RepairableImpl,
 };
 use pumpkin_data::dynamic::{ContentIds, set_data_pack_tags};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{RegistryKey, Taggable};
+use pumpkin_data::{Block, Enchantment};
 use pumpkin_nbt::MAX_NBT_DEPTH;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
@@ -35,6 +36,7 @@ use pumpkin_protocol::codec::data_component::{deserialize, serialize};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::ser::NetworkWriteExt;
+use pumpkin_util::text::TextComponent;
 
 const VANILLA: &str = include_str!("saved_components_vanilla/vanilla.txt");
 
@@ -137,9 +139,13 @@ fn differences(actual: &ItemStack, expected: &ItemStack) -> Vec<&'static str> {
 /// list entry goes, in the component where it is.
 #[test]
 fn an_item_that_does_not_load_in_full_keeps_what_vanilla_keeps() {
-    const DIFFERENT: [&str; 3] = [
-        // Vanilla keeps `{}`, which matches every block, for a predicate without its blocks.
+    const DIFFERENT: [&str; 6] = [
+        // Vanilla drops a filter that does not load, and the predicate matches more blocks.
         "cpo_state64",
+        "cpo_dmg",
+        // The place of a text that does not load stays, with an empty text.
+        "name_bad",
+        "lore_bad",
         // Vanilla keeps a lock that opens for more items than the saved one.
         "lock_bad",
         "lock_bad2",
@@ -166,7 +172,7 @@ fn an_item_that_does_not_load_in_full_keeps_what_vanilla_keeps() {
 #[test]
 fn typed_components_in_a_predicate_have_the_hash_of_vanilla_and_can_be_sent() {
     // The fork does not hold the whole value of these components.
-    const DIFFERENT: [&str; 5] = ["bees", "mapdec", "bent", "iname_t", "iname_s"];
+    const DIFFERENT: [&str; 4] = ["bees", "bent", "iname_t", "iname_s"];
     let mut failures = Vec::new();
     for f in lines("encw") {
         if f[3].starts_with("ERROR") || DIFFERENT.contains(&f[1]) {
@@ -542,6 +548,410 @@ fn values_with_short_ids_and_unusual_forms_can_be_sent() {
         }
     }
     report(&failures);
+}
+
+/// The components of a saved item.
+fn components(item: &NbtCompound) -> &NbtCompound {
+    item.get_compound("components").unwrap()
+}
+
+/// A stone with one saved component.
+fn with_component(name: &str, value: &str) -> ItemStack {
+    read(&format!(r#"{{id:"stone",components:{{{name}:{value}}}}}"#))
+}
+
+/// Asserts that the next save has the component as it was saved.
+fn assert_saved(stack: &ItemStack, name: &str, value: &str) {
+    let saved = stack.to_nbt().unwrap();
+    assert_eq!(
+        components(&saved).get(&format!("minecraft:{name}")),
+        Some(&parse_snbt(value).unwrap()),
+        "{name}:{value}"
+    );
+}
+
+/// Filters that vanilla loads and the server does not, and filters that no server loads.
+#[test]
+fn a_filter_that_does_not_load_stays_and_does_not_widen_the_predicate() {
+    for (filter, active) in [
+        (
+            r#"components:{custom_name:{score:{name:"@s",objective:"o"}}}"#,
+            false,
+        ),
+        (r#"components:{"mymod:gone":1}"#, false),
+        ("components:{damage:{}}", false),
+        (r#"predicates:{damage:{damage:"x"}}"#, false),
+        (r#"predicates:{"mymod:gone":{}}"#, false),
+        ("state:{a:3}", false),
+        (r#"components:{sulfur_cube_content:"stone"}"#, true),
+        ("components:{damage:3}", true),
+    ] {
+        for name in ["can_break", "can_place_on"] {
+            let value =
+                format!(r#"[{{blocks:"minecraft:chest",{filter}}},{{blocks:"minecraft:dirt"}}]"#);
+            let stack = with_component(name, &value);
+            for stack in [&stack, &send(&stack).unwrap()] {
+                let matches = |block| {
+                    let place = stack.get_data_component::<CanPlaceOnImpl>();
+                    let destroy = stack.get_data_component::<CanBreakImpl>();
+                    place.is_some_and(|c| c.predicate.matches_block(block))
+                        || destroy.is_some_and(|c| c.predicate.matches_block(block))
+                };
+                assert_eq!(matches(&Block::CHEST), active, "{name} {filter}");
+                assert!(matches(&Block::DIRT), "{name} {filter}");
+            }
+            if !active {
+                assert_saved(&stack, name, &value);
+                assert_saved(&read(&save(&stack)), name, &value);
+            }
+        }
+    }
+}
+
+/// The saved form belongs to the value that was read with it.
+#[test]
+fn a_changed_component_replaces_the_saved_form_that_did_not_load_in_full() {
+    let value = r#"{"minecraft:sharpness":3,"mymod:gone":1}"#;
+    let mut stack = with_component("enchantments", value);
+    assert_saved(&stack, "enchantments", value);
+    assert!(!stack.are_equal(&with_component(
+        "enchantments",
+        r#"{"minecraft:sharpness":3}"#
+    )));
+    assert!(stack.are_equal(&with_component("enchantments", value)));
+    stack.add_enchantment(&Enchantment::UNBREAKING, 1);
+    assert_saved(
+        &stack,
+        "enchantments",
+        r#"{"minecraft:sharpness":3,"minecraft:unbreaking":1}"#,
+    );
+}
+
+/// A nested item keeps what it lost itself, and the item around it an item that is gone.
+#[test]
+fn nested_items_keep_what_does_not_load() {
+    let inner = r#"{id:"minecraft:stone",components:{"minecraft:enchantments":{"mymod:gone":1}}}"#;
+    let value = format!(r#"[{{slot:0,item:{inner}}},{{slot:1,item:{{id:"mymod:gone"}}}}]"#);
+    let stack = with_component("container", &value);
+    assert_saved(&stack, "container", &value);
+    let container = stack.get_data_component::<ContainerImpl>().unwrap();
+    assert_eq!(container.items.len(), 1);
+    assert_saved(&container.items[0].1, "enchantments", r#"{"mymod:gone":1}"#);
+}
+
+#[test]
+fn map_decorations_survive_a_load_a_save_and_a_client() {
+    let value = r#"{"+":{type:"minecraft:red_x",x:1.0d,z:-2.5d,rotation:180.0f}}"#;
+    let map = with_component("map_decorations", value);
+    assert_saved(&map, "map_decorations", value);
+    let sent = send(&map).unwrap();
+    assert_saved(&sent, "map_decorations", value);
+
+    // A mark of a mod that is gone stays in the save, and the client gets the others.
+    let with_mod = r#"{"+":{type:"minecraft:red_x",x:1.0d,z:-2.5d,rotation:180.0f},m:{type:"mymod:gone",x:0.0d,z:0.0d,rotation:0.0f}}"#;
+    let map = with_component("map_decorations", with_mod);
+    assert_saved(&map, "map_decorations", with_mod);
+    assert_saved(&send(&map).unwrap(), "map_decorations", value);
+}
+
+/// The creative slot packet of a stack that the client did not change must not replace the parts
+/// that the client does not get.
+#[test]
+fn a_creative_client_that_sends_back_what_it_got_does_not_change_the_stack() {
+    let tags = HashMap::from([(
+        "mypack:echo".to_owned(),
+        vec![Taggable::registry_id(&Block::STONE)],
+    )]);
+    set_data_pack_tags(RegistryKey::Block, tags);
+    for (name, value) in [
+        ("can_break", r##"{blocks:"#mypack:echo"}"##),
+        ("can_break", r##"{blocks:"#mypack:gone"}"##),
+        (
+            "enchantments",
+            r#"{"minecraft:sharpness":3,"mymod:gone":1}"#,
+        ),
+    ] {
+        let mut current = with_component(name, value);
+        current.item_count = 5;
+        for ids in [ContentIds::Real, ContentIds::Display] {
+            let mut incoming = send(&current).unwrap();
+            assert!(!incoming.are_equal(&current), "{value}");
+            for count in [5, 2] {
+                incoming.item_count = count;
+                let kept =
+                    ItemStackSerializer::restore_from_client(&current, &incoming, ids).unwrap();
+                assert_eq!(kept.item_count, count);
+                assert_saved(&kept, name, value);
+            }
+            incoming.set_lore(vec![TextComponent::text("changed")]);
+            assert!(ItemStackSerializer::restore_from_client(&current, &incoming, ids).is_none());
+        }
+    }
+}
+
+/// The value that the server reads and sends, and the saved form that stays.
+#[test]
+fn a_text_that_does_not_decode_in_full_keeps_its_text() {
+    for (text, shown) in [
+        (
+            r#"{text:"a",color:"nope",bold:1b}"#,
+            r#"{text:"a",bold:1b}"#,
+        ),
+        (r#"{text:"a",font:"Bad Id"}"#, r#""a""#),
+        (
+            r#"{text:"a",click_event:{action:"open_url",url:"nope:x"}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",click_event:{action:"open_url",url:"https://a b"}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",click_event:{action:"open_file",path:"x"}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",click_event:{action:"change_page",page:0}}"#,
+            r#""a""#,
+        ),
+        (r#"{text:"a",hover_event:{action:"nope"}}"#, r#""a""#),
+        (
+            r#"{text:"a",extra:[{text:"b",color:"nope"}]}"#,
+            r#"{text:"a",extra:["b"]}"#,
+        ),
+        (r#"{score:{name:"@s",objective:"o"}}"#, r#""""#),
+        (
+            r#"{text:"a",hover_event:{action:"show_text",value:[]}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",hover_event:{action:"show_item",id:"mymod:gone"}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",hover_event:{action:"show_item",id:"stone",count:300}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",hover_event:{action:"show_item",id:"stone",components:{damage:-1}}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",hover_event:{action:"show_entity",id:"mymod:gone",uuid:"00000001-0000-0002-0000-000300000004"}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",hover_event:{action:"show_entity",id:"pig",uuid:"nope"}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",click_event:{action:"show_dialog",dialog:-1}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{text:"a",hover_event:{action:"show_text",value:{text:"b",font:"Bad Id"}}}"#,
+            r#"{text:"a",hover_event:{action:"show_text",value:"b"}}"#,
+        ),
+    ] {
+        let page =
+            |text: &str| format!(r#"{{author:"x",title:"t",pages:[{{raw:{text}}},{{raw:"z"}}]}}"#);
+        for (name, value, expected) in [
+            ("custom_name", text.to_owned(), shown.to_owned()),
+            (
+                "lore",
+                format!(r#"["z",{text}]"#),
+                format!(r#"["z",{shown}]"#),
+            ),
+            ("written_book_content", page(text), page(shown)),
+        ] {
+            let stack = with_component(name, &value);
+            assert_saved(&stack, name, &value);
+            let expected = with_component(name, &expected);
+            assert!(differences(&stack, &expected).is_empty(), "{value}");
+            assert!(
+                differences(&send(&stack).unwrap(), &expected).is_empty(),
+                "{value}"
+            );
+        }
+    }
+    // A valid text has no second form.
+    for text in [
+        r#"{text:"a",click_event:{action:"open_url",url:"HTTPS://a.b/%20?c=d#e"}}"#,
+        r#"{text:"a",hover_event:{action:"show_item",id:"minecraft:stone",count:3}}"#,
+        r#"{text:"a",hover_event:{action:"show_entity",id:"minecraft:pig",uuid:"00000001-0000-0002-0000-000300000004"}}"#,
+        r#"{text:"a",click_event:{action:"show_dialog",dialog:"minecraft:server_links"}}"#,
+    ] {
+        let stack = with_component("custom_name", text);
+        assert_saved(&stack, "custom_name", text);
+        assert!(
+            stack.patch[0].1.as_ref().unwrap().saved_form().is_none(),
+            "{text}"
+        );
+    }
+}
+
+/// Asserts that a save keeps the value of each component, and that a client gets the other value,
+/// or no component for `None`.
+fn assert_kept_and_sent(cases: &[(&str, &str, Option<&str>)]) {
+    let mut failures = Vec::new();
+    for &(name, saved, sent) in cases {
+        let stack = with_component(name, saved);
+        assert_saved(&stack, name, saved);
+        let expected = sent.map_or_else(
+            || read(r#"{id:"stone"}"#),
+            |sent| with_component(name, sent),
+        );
+        match send(&stack) {
+            Ok(back) if differences(&back, &expected).is_empty() => {}
+            Ok(back) => failures.push(format!("{name}: sent {}", save(&back))),
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    report(&failures);
+}
+
+/// A vanilla client does not decode a longer text or list.
+#[test]
+fn sizes_over_the_vanilla_bounds_stay_in_the_save_and_do_not_reach_a_client() {
+    let list = |entry: &str, count: usize| format!("[{}]", vec![entry; count].join(","));
+    let book = |c: &str, count| format!(r#"{{author:"x",title:{{raw:"{}"}}}}"#, c.repeat(count));
+    let pages = |length: usize, count| {
+        let page = format!(r#"{{raw:"{}"}}"#, "x".repeat(length));
+        format!("{{pages:{}}}", list(&page, count))
+    };
+    let rockets = |count| format!("{{explosions:{}}}", list(r#"{shape:"star"}"#, count));
+    // Two UTF-16 units each.
+    let emoji = "\u{1f600}";
+    assert_kept_and_sent(&[
+        ("written_book_content", &book("x", 33), Some(&book("x", 32))),
+        (
+            "written_book_content",
+            &book(emoji, 17),
+            Some(&book(emoji, 16)),
+        ),
+        (
+            "writable_book_content",
+            &pages(1, 101),
+            Some(&pages(1, 100)),
+        ),
+        (
+            "writable_book_content",
+            &pages(1025, 1),
+            Some(&pages(1024, 1)),
+        ),
+        ("fireworks", &rockets(257), Some(&rockets(256))),
+    ]);
+}
+
+/// A vanilla client does not decode an unknown registry entry or an invalid identifier.
+#[test]
+fn ids_that_a_client_does_not_decode_stay_in_the_save_and_do_not_reach_it() {
+    let modifier = |id: &str| {
+        format!(r#"{{type:"minecraft:armor",id:"{id}",amount:1.0d,operation:"add_value"}}"#)
+    };
+    let (bad, good) = (modifier("Bad Id"), modifier("a:b"));
+    let item_break = Some(r#""entity.item.break""#);
+    assert_kept_and_sent(&[
+        (
+            "potion_contents",
+            "{custom_color:3,potion:-1}",
+            Some("{custom_color:3}"),
+        ),
+        (
+            "potion_contents",
+            "{custom_color:3,potion:300}",
+            Some("{custom_color:3}"),
+        ),
+        ("break_sound", r#""Bad Id""#, item_break),
+        ("break_sound", r#"{sound_id:"Bad Id"}"#, item_break),
+        (
+            "use_cooldown",
+            r#"{seconds:1.0f,cooldown_group:"Bad Id"}"#,
+            Some("{seconds:1.0f}"),
+        ),
+        (
+            "equippable",
+            r#"{slot:"head",asset_id:"Bad Id",camera_overlay:"Bad Id"}"#,
+            Some(r#"{slot:"head"}"#),
+        ),
+        (
+            "attribute_modifiers",
+            &format!("[{bad},{good}]"),
+            Some(&format!("[{good}]")),
+        ),
+        (
+            "lodestone_tracker",
+            r#"{target:{dimension:"Bad Id",pos:[I;1,2,3]}}"#,
+            Some("{}"),
+        ),
+        ("recipes", r#"["Bad Id","a:b"]"#, Some(r#"["a:b"]"#)),
+        (
+            "debug_stick_state",
+            r#"{"minecraft:oak_log":"nope","minecraft:oak_fence":"north"}"#,
+            Some(r#"{"minecraft:oak_fence":"north"}"#),
+        ),
+        (
+            "trim",
+            r#"{material:"nope:x",pattern:"minecraft:coast"}"#,
+            None,
+        ),
+        (
+            "trim",
+            r#"{material:"minecraft:iron",pattern:"nope:x"}"#,
+            None,
+        ),
+        ("block_entity_data", r#"{id:"mymod:gone",a:1}"#, None),
+        ("item_model", r#""Bad Id""#, None),
+        ("tooltip_style", r#""Bad Id""#, None),
+        ("container_loot", r#"{loot_table:"Bad Id"}"#, None),
+    ]);
+}
+
+/// `SwingAnimationType`: none 0, whack 1, stab 2.
+#[test]
+fn swing_animations_have_the_vanilla_ids() {
+    for name in ["attack_animation", "interact_animation"] {
+        for (animation, id) in [("none", 0), ("whack", 1), ("stab", 2)] {
+            let stack = with_component(name, &format!(r#"{{type:"{animation}",duration:3}}"#));
+            let (component, value) = &stack.patch[0];
+            let mut bytes = Vec::new();
+            let value = value.as_ref().unwrap().as_ref();
+            serialize(*component, value, &mut bytes, ContentIds::Display).unwrap();
+            assert_eq!(bytes, var_ints(&[id, 3]), "{name} {animation}");
+        }
+    }
+}
+
+/// A component of the wrong type is an error in every vanilla codec, not its default value.
+#[test]
+fn a_component_of_the_wrong_type_does_not_load() {
+    for name in [
+        "blocks_attacks",
+        "death_protection",
+        "tooltip_display",
+        "use_effects",
+        "attack_animation",
+        "interact_animation",
+    ] {
+        assert!(with_component(name, "-1").patch.is_empty(), "{name}");
+    }
+}
+
+/// `ExtraCodecs.UNSIGNED_BYTE` takes the low byte of a number.
+#[test]
+fn an_amplifier_is_an_unsigned_byte() {
+    let amplifier = |value: &str| {
+        let stack = with_component(
+            "potion_contents",
+            &format!(r#"{{custom_effects:[{{id:"speed",amplifier:{value}}}]}}"#),
+        );
+        let sent = send(&stack).unwrap();
+        sent.get_data_component::<PotionContentsImpl>()
+            .unwrap()
+            .custom_effects[0]
+            .amplifier
+    };
+    assert_eq!(["2b", "-1b", "300", "-1"].map(amplifier), [2, 255, 44, 255]);
 }
 
 /// `ByteBufCodecs.holderSet`: 0 and the name of a tag, or the count plus one and the ids.

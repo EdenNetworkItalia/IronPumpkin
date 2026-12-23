@@ -51,6 +51,7 @@ use ironpumpkin_mods::{
     server::Server,
     sound_events::{self, RegisterSoundEvent, SoundEvent, SoundEventBuilder},
 };
+use pumpkin_inventory::Inventory;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::{
     EncodingKey,
@@ -615,6 +616,11 @@ fn creative_charge(player: &Arc<Player>, charge: NbtTag) -> ItemStack {
         registry::id_of(ContentKind::DataComponentType, CHARGE.name()).unwrap(),
         charge,
     );
+    creative_slot(player, stack)
+}
+
+/// A creative client puts the stack in the first hotbar slot. Returns what the slot holds after.
+fn creative_slot(player: &Arc<Player>, stack: ItemStack) -> ItemStack {
     let ClientPlatform::Java(client) = player.client.as_ref() else {
         unreachable_client();
     };
@@ -655,4 +661,28 @@ fn a_creative_client_sets_only_mod_components_that_it_knows_and_that_decode() {
     let stack = creative_charge(&player, NbtTag::Int(5));
     assert_eq!(stack.item.id, Item::STICK.id);
     assert!(stack.custom_components.is_empty());
+}
+
+/// A client does not get the mod enchantment that is gone. It sends the stack back without it, and
+/// the slot keeps it.
+#[test]
+fn a_creative_client_does_not_remove_what_it_does_not_get() {
+    server();
+    let (player, _peer) = support::player_with_peer("CreativeKeeps", NegotiatedState::default());
+    player.gamemode.store(GameMode::Creative);
+    let read = |snbt: &str| {
+        let saved = pumpkin_nbt::snbt::parse_snbt(snbt).unwrap();
+        ItemStack::read_item_stack(saved.extract_compound().unwrap()).unwrap()
+    };
+    let saved =
+        r#"{id:"stick",components:{enchantments:{"minecraft:sharpness":3,"mymod:gone":1}}}"#;
+    player.inventory().set_stack(0, read(saved));
+    let shown = read(r#"{id:"stick",components:{enchantments:{"minecraft:sharpness":3}}}"#);
+
+    let kept = creative_slot(&player, shown.clone());
+    assert!(kept.are_equal(&read(saved)));
+
+    let mut changed = shown;
+    changed.set_lore(vec![pumpkin_util::text::TextComponent::text("new")]);
+    assert!(creative_slot(&player, changed.clone()).are_equal(&changed));
 }

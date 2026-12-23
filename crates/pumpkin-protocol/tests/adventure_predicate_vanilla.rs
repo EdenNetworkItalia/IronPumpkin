@@ -273,11 +273,11 @@ fn partial_predicate_values_equal_vanilla() {
     report(&failures);
 }
 
-/// `TagValueInput.read` keeps `error.partialValue()`: the item stays with its other components, and
-/// a predicate with its other checks. Vanilla keeps `{}`, which matches every block, for a predicate
-/// whose `blocks` or `nbt` do not load. Here that predicate is left out.
+/// `TagValueInput.read` keeps `error.partialValue()`: the item stays with its other components.
+/// The saved form of the predicate stays too. A block predicate with a filter that does not load
+/// matches nothing, where vanilla drops the filter and matches more blocks.
 #[test]
-fn an_item_keeps_its_other_components_when_a_predicate_does_not_load() {
+fn an_item_keeps_a_predicate_that_does_not_load() {
     let items = lines("item");
     assert!(!items.is_empty());
     for f in items {
@@ -286,31 +286,34 @@ fn an_item_keeps_its_other_components_when_a_predicate_does_not_load() {
         };
         let stack = ItemStack::read_item_stack(&item)
             .unwrap_or_else(|| panic!("{}: the item is gone, vanilla {}", f[1], f[3]));
-        if let Some(bundle) = stack.get_data_component::<BundleContentsImpl>() {
+        let saved = stack.to_nbt().unwrap();
+        let NbtTag::Compound(saved) = saved.get("components").unwrap() else {
+            panic!("{} has no components", f[1]);
+        };
+        let input = item.get_compound("components").unwrap();
+        let mut stack = stack;
+        if let Some(bundle) = stack.get_data_component::<BundleContentsImpl>().cloned() {
             let items: Vec<_> = bundle.items.iter().map(|item| item.item.id).collect();
             assert_eq!(items, [Item::STONE.id, Item::DIRT.id], "{}", f[1]);
-            continue;
-        }
-        assert_eq!(stack.get_damage(), 3, "{}", f[1]);
-        let predicates = |stack: &ItemStack| {
-            let place = stack.get_data_component::<CanPlaceOnImpl>();
-            let destroy = stack.get_data_component::<CanBreakImpl>();
-            place
-                .map(DataComponentImpl::write_data)
-                .or_else(|| destroy.map(DataComponentImpl::write_data))
-        };
-        let expected = match f[1] {
-            "blocks_unknown" | "nbt_bad" => None,
-            "one_of_two_bad" => Some(parse_snbt(r#"{blocks:"minecraft:stone"}"#).unwrap()),
-            _ => {
-                let vanilla = f[3].strip_prefix("PARTIAL ").unwrap();
-                let NbtTag::Compound(vanilla) = parse_snbt(vanilla).unwrap() else {
-                    panic!("{} is not a compound", f[3]);
-                };
-                predicates(&ItemStack::read_item_stack(&vanilla).unwrap())
+            stack = bundle.items[0].clone();
+        } else {
+            assert_eq!(stack.get_damage(), 3, "{}", f[1]);
+            for name in ["can_place_on", "can_break"] {
+                let written = saved.get(&format!("minecraft:{name}"));
+                assert_eq!(written, input.get(name), "{}", f[1]);
             }
+        }
+        let place = stack.get_data_component::<CanPlaceOnImpl>();
+        let destroy = stack.get_data_component::<CanBreakImpl>();
+        let matches = |block: &Block| {
+            place.map_or_else(
+                || destroy.unwrap().predicate.matches_block(block),
+                |place| place.predicate.matches_block(block),
+            )
         };
-        assert_eq!(predicates(&stack), expected, "{}", f[1]);
+        let one_block = matches!(f[1], "blocks_part_unknown" | "one_of_two_bad");
+        assert_eq!(matches(&Block::STONE), one_block, "{}", f[1]);
+        assert!(!matches(&Block::DIRT), "{}", f[1]);
     }
 }
 
