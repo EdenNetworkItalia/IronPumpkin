@@ -276,6 +276,11 @@ impl BlockRegistry {
             place_context,
         );
 
+        // Vanilla `TypedEntityData` does not exist without a type.
+        let block_entity_data = held_stack
+            .get_data_component::<BlockEntityDataImpl>()
+            .and_then(|data| Some((data.nbt.get_string("id")?, &data.nbt)));
+
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement (e.g. arrows/xp orbs/displays/markers should not).
         let state = BlockState::from_id(new_state);
@@ -352,25 +357,22 @@ impl BlockRegistry {
         );
 
         if !held_stack.is_empty() && placed_block.has_block_entity() {
-            let data = held_stack.get_data_component::<BlockEntityDataImpl>();
-            if let Some(block_entity_data) = data
+            if let Some((type_id, data)) = block_entity_data
                 && let Some(existing_be) = world.get_block_entity(&final_block_pos)
             {
                 let expected_id = existing_be
                     .resource_location()
                     .strip_prefix("minecraft:")
                     .unwrap_or(existing_be.resource_location());
-                let id_matches = block_entity_data
-                    .nbt
-                    .get_string("id")
-                    .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
+                let id_matches =
+                    type_id.strip_prefix("minecraft:").unwrap_or(type_id) == expected_id;
                 // Vanilla `BlockItem.updateCustomBlockEntityTag`.
                 let may_set_nbt =
                     !only_op_can_set_nbt(expected_id) || player.can_use_game_master_blocks();
                 if id_matches && may_set_nbt {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
-                    for (k, v) in &block_entity_data.nbt.child_tags {
+                    for (k, v) in &data.child_tags {
                         if !matches!(k.as_ref(), "x" | "y" | "z" | "id") {
                             nbt.child_tags.insert(k.clone(), v.clone());
                         }
@@ -383,7 +385,12 @@ impl BlockRegistry {
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
                 block_entity.apply_item_components(held_stack);
                 if let Some(command) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() {
-                    CommandBlock::set_placed_by(&world, placed_block, command, data.is_some());
+                    CommandBlock::set_placed_by(
+                        &world,
+                        placed_block,
+                        command,
+                        block_entity_data.is_some(),
+                    );
                 }
                 block_entity.set_changed(&world);
             }

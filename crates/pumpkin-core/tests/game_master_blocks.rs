@@ -331,3 +331,39 @@ fn a_command_block_placed_with_auto_runs_its_command() {
     assert!(!without_auto);
     assert!(with_auto);
 }
+
+/// Vanilla `BlockItem.updateCustomBlockEntityTag` loads the item data only when its type is the
+/// type of the placed block entity, and `TypedEntityData` has no form without a type.
+#[test]
+fn block_entity_data_needs_the_type_of_the_placed_block() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_untyped_data", PermissionLvl::Two);
+    let floor = spot(9);
+    let pos = floor.up();
+    set(floor, &Block::STONE);
+
+    let cooking_time_with = |id: Option<&str>| {
+        set(pos, &Block::AIR);
+        let mut nbt = NbtCompound::new();
+        if let Some(id) = id {
+            nbt.put_string("id", id.to_owned());
+        }
+        nbt.put_short("cooking_total_time", 123);
+        player
+            .inventory()
+            .set_held_item(with_block_entity_data(&Item::FURNACE, nbt));
+        assert!(place_on_top(&player, &Block::FURNACE, floor));
+        let value = saved_data(pos).get_short("cooking_total_time");
+        world.remove_block_entity(&pos);
+        value
+    };
+    let same_type = cooking_time_with(Some("minecraft:furnace"));
+    let other_type = cooking_time_with(Some("minecraft:smoker"));
+    let no_type = cooking_time_with(None);
+    set(pos, &Block::AIR);
+
+    assert_eq!(same_type, Some(123));
+    assert_ne!(other_type, Some(123));
+    assert_ne!(no_type, Some(123));
+}
