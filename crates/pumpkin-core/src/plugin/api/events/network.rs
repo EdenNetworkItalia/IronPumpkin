@@ -660,7 +660,7 @@ pub type NegotiationWork = Pin<Box<dyn Future<Output = ()> + Send>>;
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.entity.player.PlayerNegotiationEvent`, whose class
 /// says that it fires when a connection has started the handshake and that the login waits for
-/// the enqueued work. `NeoForge` 26.3.0.64-beta has no code that posts it. Here the work is a
+/// the enqueued work. `NeoForge` 26.4.1.5-beta has no code that posts it. Here the work is a
 /// `ConfigurationTask::Mod` task that comes before the tasks of
 /// [`RegisterConfigurationTasksEvent`]: the connection waits for it on its own task, without
 /// blocking the server, and a close of the connection stops the wait. The client sees no packet

@@ -24,7 +24,7 @@ An IronPumpkin mod is a Rust crate. A modpack is a repository that you create fr
 
 | `neoforge.mods.toml` | `NativeMod` | Notes |
 | :--- | :--- | :--- |
-| `modId` | `id()`, or the `modId` of `mods_toml()` | Without a `mods_toml()`, the id uses `a-z`, `0-9`, `_`, `.` and `-`. With one, the `modId` matches the FML 12.0.8 pattern `^(?=.{2,64}$)[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`. Two mods with the same id stop the server. |
+| `modId` | `id()`, or the `modId` of `mods_toml()` | Without a `mods_toml()`, the id uses `a-z`, `0-9`, `_`, `.` and `-`. With one, the `modId` matches the FML 13.0.5 pattern `^(?=.{2,64}$)[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`. Two mods with the same id stop the server. |
 | `namespace` | The `namespace` of `mods_toml()` | The registry namespace. The default is the mod id. |
 | `displayName` | `display_name()`, or the key of `mods_toml()` | |
 | `version` | `version()`, or the key of `mods_toml()` | `${file.jarVersion}` in the file becomes `version()`. |
@@ -51,7 +51,7 @@ displayName = "Hello Mod"
 [[dependencies.hello_mod]]
 modId = "neoforge"
 type = "required"
-versionRange = "[26.3.0.64-beta,)"
+versionRange = "[26.4.1.5-beta,)"
 ordering = "NONE"
 side = "BOTH"
 ```
@@ -202,12 +202,12 @@ cargo xtask build --debug
 The tool runs `cargo xtask check` first, then builds the pack binary. The first build compiles the whole server and takes several minutes. The build script of `pumpkin-data` also downloads the Minecraft server jar from Mojang and extracts the vanilla data pack into `.ironpumpkin/assets/datapack`. Cargo shows this as warnings. The build needs network access to `piston-meta.mojang.com` and `piston-data.mojang.com` for it.
 
 ```text
-warning: pumpkin-data@0.2.0+26.3-26.51: Vanilla datapack missing at /path/to/my-pack/.ironpumpkin/assets/datapack/data/minecraft. Downloading Minecraft 26.3 server jar...
-warning: pumpkin-data@0.2.0+26.3-26.51: Fetching version manifest from https://piston-meta.mojang.com/mc/game/version_manifest_v2.json...
-warning: pumpkin-data@0.2.0+26.3-26.51: Fetching version package metadata from https://piston-meta.mojang.com/v1/packages/11f1aefe473eefba0af62e3286c33b692807b2eb/26.3.json...
-warning: pumpkin-data@0.2.0+26.3-26.51: Downloading server jar from https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar...
-warning: pumpkin-data@0.2.0+26.3-26.51: Extracting datapack from server jar...
-warning: pumpkin-data@0.2.0+26.3-26.51: Datapack extraction complete.
+warning: pumpkin-data@0.3.0+26.4.1-26.70: Vanilla datapack missing at /path/to/my-pack/.ironpumpkin/assets/datapack/data/minecraft. Downloading Minecraft 26.4.1 server jar...
+warning: pumpkin-data@0.3.0+26.4.1-26.70: Fetching version manifest from https://piston-meta.mojang.com/mc/game/version_manifest_v2.json...
+warning: pumpkin-data@0.3.0+26.4.1-26.70: Fetching version package metadata from https://piston-meta.mojang.com/v1/packages/2e78ccd27d8b41f8450ba452a9d47689ee544578/26.4.1.json...
+warning: pumpkin-data@0.3.0+26.4.1-26.70: Downloading server jar from https://piston-data.mojang.com/v1/objects/20079a472e74225dc17f924ae69eb7710b372f58/server.jar...
+warning: pumpkin-data@0.3.0+26.4.1-26.70: Extracting datapack from server jar...
+warning: pumpkin-data@0.3.0+26.4.1-26.70: Datapack extraction complete.
     Finished `dev` profile [unoptimized] target(s) in 8m 11s
 [xtask] built /path/to/my-pack/target/debug/my-pack
 ```
@@ -240,7 +240,7 @@ cd ../my-pack-server
 The first start writes `pumpkin.toml`, `world/`, `plugins/`, `data/` and `logs/` in the server directory. The log shows the mod. Timestamps and colours are left out here:
 
 ```text
-INFO Starting IronPumpkin 0.2.0+26.3-26.51 Java Minecraft (Protocol 777) | 1.26.51 Bedrock (Protocol 2193)
+INFO Starting IronPumpkin 0.3.0+26.4.1-26.70 Java Minecraft (Protocol 779) | 1.26.70 Bedrock (Protocol 2259)
 INFO [greeter] init
 INFO [ironpumpkin] loaded 1 native mod: greeter (client_required = false)
 INFO Server is now running. Connect using port: Java Edition: 0.0.0.0:25565 | Bedrock Edition: 0.0.0.0:19132

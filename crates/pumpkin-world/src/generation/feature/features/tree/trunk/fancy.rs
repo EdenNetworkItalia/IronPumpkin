@@ -161,7 +161,7 @@ impl FancyTrunkPlacer {
                     let mut props = PaleOakWoodLikeProperties::from_state_id(trunk_provider.id);
                     props.axis = axis;
                     let state = props.to_state_id(block).to_state();
-                    chunk.set_block_state(&block_pos_2.0, state);
+                    chunk.set_block_state_in_chunk(&block_pos_2.0, state);
                     logs.push(block_pos_2);
                 }
             }

@@ -51,7 +51,7 @@ pub trait CustomChunkGenerator: Send + Sync {
         pumpkin_data::Block::AIR.default_state
     }
     fn biome_mixer_seed(&self) -> i64 {
-        0
+        crate::biome::hash_seed(self.seed())
     }
     fn global_structure_cache(
         &self,

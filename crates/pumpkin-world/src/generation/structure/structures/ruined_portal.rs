@@ -463,12 +463,9 @@ impl RuinedPortalPiece {
             self.template_position.y,
             self.template_position.z,
         ) as u64);
-        let mut context = ProcessorContext::new(
-            self.template_position,
-            self.place_settings.get_processors(),
-            &mut context_rng,
-        );
+        let mut context = ProcessorContext::new(self.template_position);
 
+        let mut placed = Vec::new();
         for block in &self.template.blocks {
             let palette_entry = &self.template.palette[block.state as usize];
 
@@ -489,7 +486,6 @@ impl RuinedPortalPiece {
             }
 
             let mut processed_state = Some(state);
-            let mut capped_idx = 0;
             for processor in self.place_settings.get_processors() {
                 let Some(current_state) = processed_state else {
                     break;
@@ -500,7 +496,6 @@ impl RuinedPortalPiece {
                     current_state,
                     &mut block_entity_nbt,
                     &mut context,
-                    &mut capped_idx,
                     &mut context_rng,
                 );
             }
@@ -525,7 +520,10 @@ impl RuinedPortalPiece {
                 state = final_state;
             }
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &world_pos, state,
+            );
+            placed.push(world_pos);
 
             let final_block = Block::from_id(state.id.to_block_id());
             let block_entity_id =
@@ -564,6 +562,8 @@ impl RuinedPortalPiece {
                 chunk.add_block_entity(placed_nbt);
             }
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
     }
 
     fn spread_netherrack(
@@ -642,11 +642,13 @@ impl RuinedPortalPiece {
         chunk: &mut ProtoChunk,
         pos: Vector3<i32>,
     ) {
-        if !self.properties.cold && random.next_f32() < 0.07 {
-            chunk.set_block_state(pos.x, pos.y, pos.z, Block::MAGMA_BLOCK.default_state);
+        // Vanilla `setBlockAndUpdate`: magma marks the block above.
+        let state = if !self.properties.cold && random.next_f32() < 0.07 {
+            Block::MAGMA_BLOCK.default_state
         } else {
-            chunk.set_block_state(pos.x, pos.y, pos.z, Block::NETHERRACK.default_state);
-        }
+            Block::NETHERRACK.default_state
+        };
+        crate::generation::proto_chunk::GenerationCache::set_block_state(chunk, &pos, state);
     }
 
     fn add_netherrack_drip_columns_below_portal(

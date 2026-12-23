@@ -1,7 +1,10 @@
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::{env, fs};
 
+use pumpkin_world::data::safe_file::{keep_unreadable, write_atomic};
 use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
@@ -45,7 +48,7 @@ impl UserCache {
     #[must_use]
     pub fn load() -> Self {
         let mut cache = Self::default();
-        let mut loaded = Self::load_entries();
+        let mut loaded = Self::load_entries(&Self::path());
         loaded.reverse();
         for entry in loaded {
             cache.safe_add(entry);
@@ -76,7 +79,7 @@ impl UserCache {
             return;
         };
 
-        if let Err(error) = fs::write(path, content) {
+        if let Err(error) = write_atomic(&path, content.as_bytes()) {
             warn!("Failed to save user cache: {error}");
         }
     }
@@ -158,22 +161,27 @@ impl UserCache {
         entries
     }
 
-    fn load_entries() -> Vec<UserCacheEntry> {
-        let path = Self::path();
-        let Ok(raw) = fs::read_to_string(path) else {
-            return Vec::new();
+    fn load_entries(path: &Path) -> Vec<UserCacheEntry> {
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(error) => {
+                if error.kind() != ErrorKind::NotFound {
+                    keep_unreadable(path, &error);
+                }
+                return Vec::new();
+            }
         };
 
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return Vec::new();
-        };
-
-        let Some(array) = json.as_array() else {
-            return Vec::new();
+        let array = match serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+            Ok(array) => array,
+            Err(error) => {
+                keep_unreadable(path, &error);
+                return Vec::new();
+            }
         };
 
         let mut entries = Vec::new();
-        for element in array {
+        for element in &array {
             let Some(object) = element.as_object() else {
                 continue;
             };
@@ -219,4 +227,29 @@ fn is_expired(expiration_date: OffsetDateTime) -> bool {
 
 fn one_month_from_now() -> OffsetDateTime {
     OffsetDateTime::now_utc() + Duration::days(30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn an_unreadable_cache_is_kept() {
+        for broken in ["[{", "{}"] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join(USER_CACHE_PATH);
+            fs::write(&path, broken).unwrap();
+
+            assert!(UserCache::load_entries(&path).is_empty());
+
+            let kept: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|kept| *kept != path)
+                .collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert_eq!(fs::read_to_string(&kept[0]).unwrap(), broken);
+        }
+    }
 }

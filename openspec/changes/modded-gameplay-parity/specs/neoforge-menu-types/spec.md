@@ -7,15 +7,15 @@ Lets a ported mod register menu types of its own, open them with extra data, and
 ## ADDED Requirements
 
 ### Requirement: Register a menu type
-A mod SHALL register a menu type by name before the freeze, as an entry of the id table. At the freeze, the type SHALL get an id after the vanilla menu types, in name order. The freeze SHALL build the `minecraft:menu` row when a mod menu type exists. Status: planned (task 6.5).
+A mod SHALL register a menu type by name before the freeze, as an entry of the id table. At the freeze, the type SHALL get an id after the vanilla menu types, in name order. The `minecraft:menu` row SHALL list it. Status: planned (task 6.5).
 
 #### Scenario: Register a menu type
 - **WHEN** a mod registers `examplemod:grinder_menu`
-- **THEN** the sync sends the `minecraft:menu` row with the 26 vanilla names first and `examplemod:grinder_menu` after them
+- **THEN** the `minecraft:menu` row has the 26 vanilla names first and `examplemod:grinder_menu` after them
 
 #### Scenario: No mod menu type
 - **WHEN** no mod registers a menu type
-- **THEN** the sync sends no `minecraft:menu` row
+- **THEN** the `minecraft:menu` row has the 26 vanilla names
 
 ### Requirement: Open a menu of a mod menu type
 This requirement replaces the requirement "Open a menu of a mod menu type" of the `neoforge-menus` spec of M4. `menus::open_menu` SHALL open a menu of a mod menu type for a `Real` connection. For a `Display` connection it SHALL fail with a `MenuError` variant that names the menu type. The open menu of the player SHALL NOT change. Status: planned (task 6.5).

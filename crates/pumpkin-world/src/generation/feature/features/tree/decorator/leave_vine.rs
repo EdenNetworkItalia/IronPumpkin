@@ -54,7 +54,7 @@ impl LeavesVineTreeDecorator {
         let mut vine = VineLikeProperties::default(&Block::VINE);
         configure_face(&mut vine);
         let state = BlockState::from_id(vine.to_state_id(&Block::VINE));
-        chunk.set_block_state(&start.0, state);
+        chunk.set_block_state_in_chunk(&start.0, state);
         decorations.push(start);
 
         let mut current = start.down();
@@ -62,7 +62,7 @@ impl LeavesVineTreeDecorator {
             if !chunk.is_air(&current.0) {
                 break;
             }
-            chunk.set_block_state(&current.0, state);
+            chunk.set_block_state_in_chunk(&current.0, state);
             decorations.push(current);
             current = current.down();
         }

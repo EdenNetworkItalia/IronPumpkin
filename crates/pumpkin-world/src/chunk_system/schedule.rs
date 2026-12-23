@@ -28,6 +28,9 @@ use tracing::{debug, error, info, trace, warn};
 /// changes arrive per ticket change, so this batches them to one tick.
 const DEPENDENCY_GC_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Time between the passes that unload chunks and retry the blocked stages.
+const UNLOAD_INTERVAL: Duration = Duration::from_secs(1);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TaskPriority {
     eff_level: i8,
@@ -63,6 +66,17 @@ impl Ord for TaskHeapNode {
 enum BlockedStage {
     MissingBiome(Box<str>),
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
+}
+
+impl BlockedStage {
+    fn holds(&self, level: &Level) -> bool {
+        match self {
+            Self::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
+            Self::FailedNoise(generator) => {
+                std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
+            }
+        }
+    }
 }
 
 pub struct GenerationSchedule {
@@ -545,15 +559,37 @@ impl GenerationSchedule {
         newly_created
     }
 
-    fn is_task_ready(&self, pos: ChunkPos, stage: StagedChunkEnum) -> bool {
+    pub(crate) fn is_task_ready(&self, pos: ChunkPos, stage: StagedChunkEnum) -> bool {
         let read_radius = stage.get_read_radius();
         (-read_radius..=read_radius).all(|dx| {
             (-read_radius..=read_radius).all(|dy| {
-                self.chunk_map
-                    .get(&pos.add_raw(dx, dy))
-                    .is_some_and(|h| h.chunk.is_some())
+                let holder = self.chunk_map.get(&pos.add_raw(dx, dy));
+                if holder.is_some_and(|h| h.chunk.is_some()) {
+                    return true;
+                }
+                // A full chunk only waits for a neighbour that a running task holds. One that
+                // failed or was refused may never come back, and the save computes the biomes.
+                stage == StagedChunkEnum::Full
+                    && (dx, dy) != (0, 0)
+                    && !holder.is_some_and(|h| self.graph.nodes.contains_key(h.occupied))
             })
         })
+    }
+
+    /// The noise biomes of the chunk and its 8 neighbours, if each of them has its biomes.
+    pub(crate) fn biome_neighborhood(&self, pos: ChunkPos) -> Option<SurfaceBiomeNeighborhood> {
+        let mut neighborhood = SurfaceBiomeNeighborhood::new(pos.x, pos.y);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let chunk = self.chunk_map.get(&pos.add_raw(dx, dz))?.chunk.as_ref()?;
+                if chunk.get_stage_id() < StagedChunkEnum::Biomes as u8
+                    || !neighborhood.push_chunk(chunk)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(neighborhood)
     }
 
     /// Check if any tasks parked in `waiting_for_chunks` now have all their neighbor
@@ -992,10 +1028,13 @@ impl GenerationSchedule {
                 continue;
             }
 
-            // Keep the reservation check and unpublication atomic without
+            // Keep the unload check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
             let finishing = holder.public.then(|| level.unload_gate());
-            if finishing.as_ref().is_some_and(|gate| gate.defers(pos)) {
+            if finishing
+                .as_ref()
+                .is_some_and(crate::level::UnloadGate::defers)
+            {
                 self.chunk_map.insert(pos, holder);
                 self.unload_chunks.insert(pos);
                 continue;
@@ -1152,13 +1191,7 @@ impl GenerationSchedule {
             let Some(node) = self.graph.nodes.get_mut(task) else {
                 return false;
             };
-            let blocked = match reason {
-                BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
-                BlockedStage::FailedNoise(generator) => {
-                    std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
-                }
-            };
-            if blocked {
+            if reason.holds(level) {
                 return true;
             }
             if node.in_degree == 0 && !node.in_queue {
@@ -1197,7 +1230,11 @@ impl GenerationSchedule {
                 edge = next.next;
             }
         }
-        self.listener.cancel_blocked(&blocked);
+        self.listener.cancel_blocked(&blocked, || {
+            self.blocked_stages
+                .values()
+                .all(|reason| reason.holds(level))
+        });
     }
 
     fn drop_node(&mut self, node: NodeKey) {
@@ -1613,7 +1650,7 @@ impl GenerationSchedule {
             // and act as a brief memory cache if a player walks back into the chunk.
             // This must run even when the queue is empty: `garbage_collect_dependencies`
             // is what puts stale dependency holders into the queue in the first place.
-            if self.last_unload.elapsed() >= std::time::Duration::from_secs(1) {
+            if self.last_unload.elapsed() >= UNLOAD_INTERVAL {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
                 self.check_waiting_tasks();
@@ -1644,6 +1681,12 @@ impl GenerationSchedule {
                         self.queue_dirty = true;
                         break 'out2;
                     }
+                }
+
+                // Chunks that fail and start again can keep the queue filled for good, and the
+                // unload pass has to run all the same.
+                if self.last_unload.elapsed() >= UNLOAD_INTERVAL {
+                    break 'out2;
                 }
 
                 let Some(task) = self.queue.pop() else {
@@ -1783,26 +1826,16 @@ impl GenerationSchedule {
                             write_radius << 1 | 1,
                         );
 
-                        if node.stage == StagedChunkEnum::Surface {
-                            let mut neighborhood =
-                                SurfaceBiomeNeighborhood::new(node.pos.x, node.pos.y);
-                            for dx in -1..=1 {
-                                for dz in -1..=1 {
-                                    let holder = self
-                                        .chunk_map
-                                        .get(&node.pos.add_raw(dx, dz))
-                                        .expect("surface biome dependency holder exists");
-                                    let chunk = holder
-                                        .chunk
-                                        .as_ref()
-                                        .expect("surface biome dependency is available");
-                                    assert!(
-                                        neighborhood.push_chunk(chunk),
-                                        "surface biome dependency has an incomplete palette"
-                                    );
-                                }
+                        if matches!(node.stage, StagedChunkEnum::Surface | StagedChunkEnum::Full) {
+                            if let Some(neighborhood) = self.biome_neighborhood(node.pos) {
+                                cache.set_surface_biomes(neighborhood);
+                            } else {
+                                assert_ne!(
+                                    node.stage,
+                                    StagedChunkEnum::Surface,
+                                    "surface biome dependency is not available"
+                                );
                             }
-                            cache.set_surface_biomes(neighborhood);
                         }
 
                         let occupy = self.graph.nodes.insert(Node::new(

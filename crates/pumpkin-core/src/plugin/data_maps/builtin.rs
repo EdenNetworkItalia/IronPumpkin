@@ -55,7 +55,7 @@ pub struct BlockStage {
     pub generate_block_transform: bool,
 }
 
-/// The values of the eleven `NeoForge` built-in data maps.
+/// The values of the `NeoForge` built-in data maps that a vanilla behaviour reads.
 #[derive(Debug, Clone, Default)]
 pub struct BuiltinDataMaps {
     /// `ACCEPTABLE_VILLAGER_DISTANCES`, by entity type id.
@@ -515,6 +515,28 @@ fn stages_json(stages: &BTreeMap<BlockId, BlockStage>, field: &str) -> Map<Strin
         .collect()
 }
 
+/// The odds of `FLAMMABLE`, which the fire reads from the block data.
+fn flammable_json() -> Map<String, Value> {
+    (0..BlockId::COUNT)
+        .filter_map(BlockId::new)
+        .filter_map(|id| {
+            let odds = id.to_block().flammable.as_ref()?;
+            Some((
+                block_name(id),
+                json!({ "ignite_odds": odds.spread_chance, "burn_odds": odds.burn_chance }),
+            ))
+        })
+        .collect()
+}
+
+/// `FLUID_TEMPERATURES`: `FluidTemperature.WATER_TEMPERATURE` and `LAVA_TEMPERATURE`.
+fn fluid_temperatures_json() -> Map<String, Value> {
+    [("lava", 1300), ("water", 300)]
+        .into_iter()
+        .map(|(fluid, kelvin)| (namespaced(fluid), json!({ "temperature": kelvin })))
+        .collect()
+}
+
 /// The files of the entity type maps.
 fn entity_type_files(vanilla: &BuiltinDataMaps) -> [DefaultFile; 3] {
     let distances = vanilla
@@ -620,6 +642,12 @@ fn other_files(vanilla: &BuiltinDataMaps) -> [DefaultFile; 4] {
 pub fn default_files() -> Vec<DefaultFile> {
     let vanilla = BuiltinDataMaps::vanilla();
     let mut files = vec![
+        file("block", "neoforge:flammable", &flammable_json()),
+        file(
+            "fluid",
+            "neoforge:fluid_temperatures",
+            &fluid_temperatures_json(),
+        ),
         file(
             "block",
             "neoforge:oxidizables",
@@ -876,6 +904,21 @@ mod tests {
         assert_eq!(
             find("neoforge:waxables").as_object().map(Map::len),
             Some(60)
+        );
+        assert_eq!(
+            find("neoforge:flammable").as_object().map(Map::len),
+            Some(254)
+        );
+        assert_eq!(
+            find("neoforge:flammable")["minecraft:acacia_leaves"],
+            json!({ "ignite_odds": 30, "burn_odds": 60 })
+        );
+        assert_eq!(
+            find("neoforge:fluid_temperatures"),
+            json!({
+                "minecraft:lava": { "temperature": 1300 },
+                "minecraft:water": { "temperature": 300 },
+            })
         );
         assert_eq!(
             find("neoforge:acceptable_villager_distances")["minecraft:pillager"],

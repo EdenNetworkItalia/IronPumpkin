@@ -35,6 +35,10 @@ impl World {
         if !has_marks {
             return;
         }
+        // Vanilla unloads chunks only between ticks, so the neighbours stay until the marks ran.
+        // The scheduler takes this lock before the chunk map. So no guard of the map and no lock
+        // of `update_active_chunks` may be held here.
+        let _unloads = self.level.hold_unloads();
         let neighbours_loaded = (-1..=1).all(|dx| {
             (-1..=1).all(|dz| {
                 self.level
@@ -307,6 +311,71 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn saved_sculk_veins_flow_and_lose_the_faces_without_support()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `postProcessGeneration` ticks the water of a waterlogged vein, then
+        // `MultifaceBlock.updateShape` removes each face without support. A vein without a face
+        // is air. The marks come from the custom data key of an old save.
+        use pumpkin_data::block_properties::{GlowLichenLikeProperties, WaterLikeProperties};
+        use pumpkin_nbt::tag::NbtTag;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let center = ChunkData::empty(0, 0);
+        let stone = Block::STONE.default_state.id;
+        let vein = |north, down, waterlogged| {
+            let mut properties = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+            properties.north = north;
+            properties.down = down;
+            properties.waterlogged = waterlogged;
+            properties.to_state_id(&Block::SCULK_VEIN)
+        };
+        let half = BlockPos::new(4, 64, 4);
+        let lost = BlockPos::new(8, 64, 8);
+        let wet = BlockPos::new(12, 64, 12);
+        let wet_lost = BlockPos::new(2, 80, 2);
+        for (pos, state) in [
+            (half, vein(true, true, false)),
+            (half.down(), stone),
+            (lost, vein(true, false, false)),
+            (wet, vein(true, false, true)),
+            (wet.north(), stone),
+            (wet_lost, vein(true, false, true)),
+        ] {
+            place(&center, pos.0.x, pos.0.y, pos.0.z, state, false);
+        }
+        center.custom_data.lock().unwrap().put(
+            "pumpkin:sculk_vein_postprocessing",
+            NbtTag::LongArray(
+                [half, lost, wet, wet_lost]
+                    .map(|pos| pos.as_long())
+                    .to_vec(),
+            ),
+        );
+        let bytes = center.internal_to_bytes();
+        let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0))?;
+        run_marks_of(&world, Vector2::new(0, 0), std::sync::Arc::new(loaded));
+
+        let states = [half, lost, wet, wet_lost, wet.down(), wet_lost.down()]
+            .map(|pos| world.get_block_state_id(&pos));
+        world.level.shutdown().await;
+        let air = Block::AIR.default_state.id;
+        let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
+        assert_eq!(
+            states,
+            [
+                vein(false, true, false),
+                air,
+                vein(true, false, true),
+                air,
+                falling,
+                falling
+            ]
+        );
+        Ok(())
+    }
+
     /// The world of the oracle captures: air from y 60 to 72, stone elsewhere.
     fn cave_state(y: i32) -> BlockStateId {
         if (60..=72).contains(&y) {
@@ -357,15 +426,12 @@ mod tests {
         world: &std::sync::Arc<crate::world::World>,
         seed: u64,
     ) -> Result<std::sync::Arc<ChunkData>, Box<dyn std::error::Error>> {
-        use pumpkin_config::lighting::LightingEngineConfig;
         use pumpkin_data::{
-            configured_feature::ConfiguredFeature as Feature, dimension::Dimension,
-            placed_feature::PlacedFeature,
+            configured_feature::ConfiguredFeature as Feature, placed_feature::PlacedFeature,
         };
         use pumpkin_util::random::{RandomGenerator, xoroshiro128::Xoroshiro};
         use pumpkin_world::{
-            ProtoChunk, chunk_system::chunk_state::Chunk,
-            generation::feature::configured_features::CONFIGURED_FEATURES,
+            ProtoChunk, generation::feature::configured_features::CONFIGURED_FEATURES,
         };
 
         let portal = crate::world::WorldPortal(world.clone());
@@ -390,12 +456,102 @@ mod tests {
             &mut random,
             BlockPos::new(8, 60, 8),
         ));
+        full_chunk(proto)
+    }
+
+    /// The full chunk of a proto chunk, with its marks.
+    fn full_chunk(
+        proto: pumpkin_world::ProtoChunk,
+    ) -> Result<std::sync::Arc<ChunkData>, Box<dyn std::error::Error>> {
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_world::chunk_system::chunk_state::Chunk;
+
         let mut chunk = Chunk::Proto(Box::new(proto));
         chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::default());
         match chunk {
             Chunk::Level(chunk) => Ok(chunk),
             Chunk::Proto(_) => Err("the upgrade gave a proto chunk".into()),
         }
+    }
+
+    /// Loads `center` at `pos` with empty neighbours, and runs its marks.
+    fn run_marks_of(
+        world: &std::sync::Arc<crate::world::World>,
+        pos: Vector2<i32>,
+        center: std::sync::Arc<ChunkData>,
+    ) {
+        world.level.loaded_chunks.insert(pos, center);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    let (x, z) = (pos.x + dx, pos.y + dz);
+                    world
+                        .level
+                        .loaded_chunks
+                        .insert(Vector2::new(x, z), ChunkData::empty_sync(x, z));
+                }
+            }
+        }
+        world.set_chunk_forced_for_test(pos, true);
+        world.update_active_chunks();
+    }
+
+    #[tokio::test]
+    async fn generated_soul_sand_magma_and_mushrooms_run_their_marks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `WorldGenRegion.setBlock` marks the `postProcess` position of the block
+        // (`Blocks.postProcessSelf` and `Blocks.postProcessAbove`). The full chunk then ticks
+        // the water above soul sand and magma into a bubble column, and updates the shape of a
+        // mushroom that cannot survive to air.
+        use pumpkin_data::block_properties::BubbleColumnLikeProperties;
+        use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::{ProtoChunk, generation::proto_chunk::GenerationCache};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let mut proto = ProtoChunk::new(0, 0, &world.level.world_gen.load());
+        for x in [4, 6, 8] {
+            for y in 64..=66 {
+                proto.set_block_state(x, y, x, Block::WATER.default_state);
+            }
+        }
+        GenerationCache::set_block_state(
+            &mut proto,
+            &Vector3::new(4, 63, 4),
+            Block::SOUL_SAND.default_state,
+        );
+        GenerationCache::set_block_state(
+            &mut proto,
+            &Vector3::new(6, 63, 6),
+            Block::MAGMA_BLOCK.default_state,
+        );
+        // Magma of an ore feature: vanilla `BulkSectionAccess` makes no mark.
+        GenerationCache::set_block_state_in_chunk(
+            &mut proto,
+            &Vector3::new(8, 63, 8),
+            Block::MAGMA_BLOCK.default_state,
+        );
+        GenerationCache::set_block_state(
+            &mut proto,
+            &Vector3::new(10, 70, 10),
+            Block::BROWN_MUSHROOM.default_state,
+        );
+        run_marks_of(&world, Vector2::new(0, 0), full_chunk(proto)?);
+
+        let column = |x| world.get_block_state_id(&BlockPos::new(x, 64, x));
+        let soul_sand_column = column(4);
+        let magma_column = column(6);
+        let ore_magma_water = column(8);
+        let mushroom = world.get_block_state_id(&BlockPos::new(10, 70, 10));
+        world.level.shutdown().await;
+        assert_eq!(soul_sand_column.to_block_id(), Block::BUBBLE_COLUMN.id);
+        assert!(!BubbleColumnLikeProperties::from_state_id(soul_sand_column).drag);
+        assert_eq!(magma_column.to_block_id(), Block::BUBBLE_COLUMN.id);
+        assert!(BubbleColumnLikeProperties::from_state_id(magma_column).drag);
+        assert_eq!(ore_magma_water, Block::WATER.default_state.id);
+        assert_eq!(mushroom, Block::AIR.default_state.id);
+        Ok(())
     }
 
     #[tokio::test]
@@ -460,6 +616,179 @@ mod tests {
                 "seed {seed}: extra {extra:?}, missing {missing:?}"
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn marked_aquifer_fluid_flows_when_the_chunk_becomes_full()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `NoiseBasedChunkGenerator.doFill` marks the water that
+        // `Aquifer.shouldScheduleFluidUpdate` names, and `LevelChunk.postProcessGeneration` runs
+        // its fluid tick: the fluid spreads. Without the marks no fluid of the chunk moves.
+        use pumpkin_data::{dimension::Dimension, fluid::Fluid};
+        use pumpkin_util::{math::vector3::Vector3, world_seed::Seed};
+        use pumpkin_world::{
+            ProtoChunk,
+            generation::{generator::WorldGenerator, get_world_gen},
+        };
+
+        let world_gen = get_world_gen(
+            Seed(0),
+            Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let WorldGenerator::Noise(generator) = &*world_gen else {
+            return Err("seed 0 has no noise generator".into());
+        };
+        let noise_chunk = |chunk_x: i32, chunk_z: i32| {
+            let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
+            chunk.step_to_biomes(generator);
+            chunk.set_structure_starts(generator);
+            chunk.set_structure_references(generator);
+            chunk.step_to_noise(generator);
+            chunk
+        };
+        // A chunk with a marked water or lava source next to the air of the chunk and without
+        // a fluid below. A source with a source below does not spread in Pumpkin: `try_flow` takes the
+        // source below for a hole, where vanilla `FlowingFluid.spread` spreads to the sides.
+        let has_flowing_mark = |chunk: &ProtoChunk| {
+            let in_chunk = |n: &Vector3<i32>| n.x >> 4 == chunk.x && n.z >> 4 == chunk.z;
+            chunk
+                .post_processing
+                .positions(chunk.x, chunk.z, -4)
+                .any(|pos| {
+                    let below = Vector3::new(pos.0.x, pos.0.y - 1, pos.0.z);
+                    let state = chunk.get_block_state(&pos.0);
+                    (state == Block::WATER.default_state.id
+                        || state == Block::LAVA.default_state.id)
+                        && Fluid::of_block_state(chunk.get_block_state(&below)).id
+                            == Fluid::EMPTY.id
+                        && [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)]
+                            .into_iter()
+                            .map(|(dx, dy, dz)| {
+                                Vector3::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz)
+                            })
+                            .any(|n| {
+                                in_chunk(&n)
+                                    && chunk.get_block_state(&n) == Block::AIR.default_state.id
+                            })
+                })
+        };
+        let chunk_pos = (-12..12)
+            .flat_map(|x| (-12..12).map(move |z| Vector2::new(x, z)))
+            .find(|pos| has_flowing_mark(&noise_chunk(pos.x, pos.y)))
+            .ok_or("no marked water next to air")?;
+
+        let mut flowing = Vec::new();
+        for keep_marks in [true, false] {
+            let mut chunk = noise_chunk(chunk_pos.x, chunk_pos.y);
+            if !keep_marks {
+                chunk.post_processing = PostProcessing::default();
+            }
+            let folder = tempfile::tempdir()?;
+            let world = world(&folder);
+            run_marks_of(&world, chunk_pos, full_chunk(chunk)?);
+            let mut count = 0;
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in -64..320 {
+                        let pos = BlockPos::new((chunk_pos.x << 4) + x, y, (chunk_pos.y << 4) + z);
+                        let state = world.get_block_state_id(&pos);
+                        let fluid = Fluid::of_block_state(state);
+                        if fluid.id != Fluid::EMPTY.id && !fluid.is_source(state) {
+                            count += 1;
+                        }
+                    }
+                }
+            }
+            world.level.shutdown().await;
+            flowing.push(count);
+        }
+        assert!(flowing[0] > 0, "the marked fluid did not flow");
+        assert_eq!(flowing[1], 0, "a fluid flowed without a mark");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_igloo_connects_the_fences_beside_its_walls()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `TemplateStructurePiece` places with `knownShape` false, so
+        // `StructureTemplate.placeInWorld` runs `updateShapeAtEdge`: a fence of the terrain next
+        // to a snow wall of the igloo connects to it (`FenceBlock.connectsTo`).
+        use pumpkin_util::{
+            math::{block_box::BlockBox, vector3::Vector3},
+            random::{RandomGenerator, xoroshiro128::Xoroshiro},
+        };
+        use pumpkin_world::{
+            ProtoChunk,
+            generation::structure::{
+                structures::{StructurePieceBase, igloo::IglooPiece},
+                template::get_template,
+            },
+        };
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let template = get_template("igloo/top").ok_or("no igloo template")?;
+        let fence_x = template.size.x;
+        let mut proto = ProtoChunk::new(0, 0, &world.level.world_gen.load());
+        for x in 0..16 {
+            for z in 0..16 {
+                for y in -64..=63 {
+                    proto.set_block_state(x, y, z, Block::STONE.default_state);
+                }
+                if x == fence_x {
+                    for y in 64..=66 {
+                        proto.set_block_state(x, y, z, Block::OAK_FENCE.default_state);
+                    }
+                }
+            }
+        }
+        proto.prime_heightmaps();
+        proto.snapshot_wg_heightmaps();
+        let mut piece = IglooPiece::new(
+            template,
+            "igloo/top".to_string(),
+            Vector3::new(0, 90, 0),
+            pumpkin_data::Rotation::None,
+            0,
+        );
+        let portal = crate::world::WorldPortal(world.clone());
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0));
+        piece.place(
+            &mut proto,
+            &portal,
+            &mut random,
+            0,
+            &BlockBox::new(0, -64, 0, 15, 319, 15),
+        );
+        run_marks_of(&world, Vector2::new(0, 0), full_chunk(proto)?);
+
+        let mut snow_walls = 0;
+        let mut wrong = Vec::new();
+        for y in 64..=66 {
+            for z in 0..16 {
+                let fence = world.get_block_state_id(&BlockPos::new(fence_x, y, z));
+                let west = world.get_block(&BlockPos::new(fence_x - 1, y, z));
+                let connected = OakFenceLikeProperties::from_state_id(fence).west;
+                if west.id == Block::SNOW_BLOCK.id {
+                    snow_walls += 1;
+                    if !connected {
+                        wrong.push((y, z));
+                    }
+                } else if west.id == Block::AIR.id && connected {
+                    wrong.push((y, z));
+                }
+            }
+        }
+        world.level.shutdown().await;
+        assert!(snow_walls > 0, "no snow wall next to the fences");
+        assert!(
+            wrong.is_empty(),
+            "fences with the wrong west side: {wrong:?}"
+        );
         Ok(())
     }
 }

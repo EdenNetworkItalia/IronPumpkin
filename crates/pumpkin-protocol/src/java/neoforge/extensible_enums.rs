@@ -159,7 +159,7 @@ mod tests {
     use super::super::{decode_exact, tests::hex_fixture};
     use super::*;
 
-    /// The clientbound body of run (b), seq 93.
+    /// The clientbound body of run (b).
     fn captured() -> Vec<u8> {
         hex_fixture(include_str!("fixtures/run-b-extensible-enum-data.hex"))
     }
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn decodes_captured_payload() {
         let payload = decode_exact(&captured(), ExtensibleEnumDataPayload::read).unwrap();
-        assert_eq!(payload.enum_entries.len(), 9);
+        assert_eq!(payload.enum_entries.len(), 10);
         assert!(payload.enum_entries.values().all(|e| e.data.is_none()));
         assert!(
             payload
@@ -182,7 +182,7 @@ mod tests {
                 .filter(|e| e.network_check == check)
                 .count()
         };
-        assert_eq!(checks(NetworkCheck::Clientbound), 6);
+        assert_eq!(checks(NetworkCheck::Clientbound), 7);
         assert_eq!(checks(NetworkCheck::Bidirectional), 3);
         let bidirectional: Vec<&str> = payload
             .enum_entries
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn ack_is_empty() {
-        // The serverbound body of run (b), seq 94, is empty.
+        // The serverbound body of run (b) is empty.
         decode_exact(&[], ExtensibleEnumAcknowledgePayload::read).unwrap();
         let mut bytes = Vec::new();
         ExtensibleEnumAcknowledgePayload.write(&mut bytes).unwrap();

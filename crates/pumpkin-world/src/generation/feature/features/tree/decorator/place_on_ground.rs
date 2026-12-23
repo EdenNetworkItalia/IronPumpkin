@@ -76,7 +76,7 @@ impl PlaceOnGroundTreeDecorator {
             && chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, pos.0.x, pos.0.z)
                 <= above_pos.0.y
         {
-            chunk.set_block_state(
+            chunk.set_block_state_in_chunk(
                 &above_pos.0,
                 self.block_state_provider
                     .get(random, above_pos, chunk, block_registry),

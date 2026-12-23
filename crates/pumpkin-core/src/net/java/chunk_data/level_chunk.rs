@@ -252,7 +252,6 @@ fn write_palette<V: Copy + Into<VarInt>>(
 mod tests {
     use super::*;
     use pumpkin_nbt::tag::NbtTag;
-    use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
 
     fn saved(id: &str, pos: BlockPos) -> NbtCompound {
         let mut nbt = NbtCompound::new();
@@ -303,7 +302,7 @@ mod tests {
     }
 
     fn test_biomes(chunk: &ChunkData) -> Box<[SectionBiomePalette]> {
-        CachedChunkBiomeResolver::new(chunk, &dashmap::DashMap::default(), 0).fill_sections()
+        chunk.block_biomes(&dashmap::DashMap::default(), 0)
     }
 
     /// The packet of `chunk` with `live`, each block entity with its own update tag.

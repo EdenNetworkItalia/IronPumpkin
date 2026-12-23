@@ -1,7 +1,7 @@
 use crate::generation::structure::placement::StructureStartLookup;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use pumpkin_data::block_properties::is_air;
+use pumpkin_data::block_properties::{BLOCK_ENTITY_TYPES, is_air};
 use pumpkin_data::chunk::DoublePerlinNoiseParameters;
 use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::structures::{
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
-use crate::chunk::palette::BlockPalette;
+use crate::chunk::palette::{BlockPalette, SectionBiomePalette};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::generator::StructureContext;
@@ -75,6 +75,20 @@ use crate::tick::{ScheduledTick, TickPriority};
 #[path = "proto_chunk_ironpumpkin.rs"]
 mod ironpumpkin;
 
+/// Vanilla `BlockBehaviour.Properties.postProcess`.
+///
+/// The position that world generation marks for post-processing when it places `state` at
+/// `pos`. Brown and red mushrooms mark themselves (`Blocks.postProcessSelf`), soul sand and
+/// magma blocks mark the block above (`Blocks.postProcessAbove`). The other blocks mark nothing.
+#[must_use]
+pub fn post_process_pos(state: &BlockState, pos: &Vector3<i32>) -> Option<Vector3<i32>> {
+    match state.id.to_block_id() {
+        BlockId::BROWN_MUSHROOM | BlockId::RED_MUSHROOM => Some(*pos),
+        BlockId::SOUL_SAND | BlockId::MAGMA_BLOCK => Some(Vector3::new(pos.x, pos.y + 1, pos.z)),
+        _ => None,
+    }
+}
+
 pub trait GenerationCache: HeightLimitView + BlockAccessor {
     /// A single proto chunk masks world coordinates into its local block array.
     /// Regional caches already route accesses to the owning chunk.
@@ -94,7 +108,19 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
     fn get_block_light_level(&self, pos: &BlockPos) -> u8;
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    /// Vanilla `ChunkAccess.setBlockState` on the chunk that holds `pos`, without the marks of
+    /// [`Self::set_block_state`]. Vanilla `OreFeature` writes this way (`BulkSectionAccess`),
+    /// and so do the writers with flag 16 (`UPDATE_KNOWN_SHAPE`): `TreeFeature` and the
+    /// decorators of `FallenTreeFeature`.
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    /// Vanilla `WorldGenRegion.setBlock` without flag 16: sets the block, then marks the
+    /// position that the `postProcess` property of the block names.
+    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+        self.set_block_state_in_chunk(pos, block_state);
+        if let Some(mark) = post_process_pos(block_state, pos) {
+            self.mark_pos_for_post_processing(&mark);
+        }
+    }
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     /// Vanilla `WorldGenRegion.addFreshEntity`: stores the entity in the chunk that holds `pos`,
     /// the block position of the entity. The chunk spawns it when it is complete.
@@ -198,6 +224,9 @@ pub struct ProtoChunk {
     pub default_block: &'static BlockState,
     pub(crate) world_seed: u64,
     biome_mixer_seed: i64,
+    /// The biome of every block of a chunk that was saved with them. They can differ from what the
+    /// noise biomes give, because `/fillbiome` changes single blocks.
+    pub(crate) block_biomes: Option<Box<[SectionBiomePalette]>>,
     pub(crate) flat_block_map: Vec<BlockStateId>,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
     /// it can name a section that no longer emits, but never miss one that does.
@@ -547,6 +576,7 @@ impl ProtoChunk {
             default_block,
             world_seed: generator.seed(),
             biome_mixer_seed,
+            block_biomes: None,
             flat_block_map: Vec::new(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
@@ -672,6 +702,13 @@ impl ProtoChunk {
             .clone();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
+        proto_chunk.block_biomes.clone_from(
+            &chunk_data
+                .section
+                .block_biomes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -876,6 +913,11 @@ impl ProtoChunk {
     }
 
     #[must_use]
+    pub(crate) const fn biome_mixer_seed(&self) -> i64 {
+        self.biome_mixer_seed
+    }
+
+    #[must_use]
     pub const fn generation_height(&self) -> u16 {
         self.generation_height
     }
@@ -956,8 +998,34 @@ impl ProtoChunk {
         }
     }
 
+    /// The recorded block entities whose block is still there. Vanilla `WorldGenRegion.setBlock`
+    /// removes the block entity when a later piece or feature replaces its block. The check runs
+    /// at the end, because [`Self::pending_block_entities`] is a log that a generator plugin can
+    /// roll back by index. An id outside the `minecraft` namespace is not judged.
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
-        std::mem::take(&mut self.pending_block_entities)
+        let mut block_entities = std::mem::take(&mut self.pending_block_entities);
+        block_entities.retain_mut(|nbt| {
+            let (Some(x), Some(y), Some(z)) =
+                (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+            else {
+                return false;
+            };
+            let block = Self::get_block_state(self, &Vector3::new(x, y, z)).to_block();
+            let block_type = BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type));
+            let id = nbt.get_string("id").unwrap_or_default();
+            if id == "DUMMY" {
+                // A vanilla proto chunk saves this for a block entity without data
+                // (`LevelChunk.promotePendingBlockEntity`).
+                let Some(block_type) = block_type else {
+                    return false;
+                };
+                nbt.put_string("id", format!("minecraft:{block_type}"));
+                return true;
+            }
+            let id = id.strip_prefix("minecraft:").unwrap_or(id);
+            id.contains(':') || block_type == Some(&id)
+        });
+        block_entities
     }
 
     /// A mob of a structure piece: vanilla runs `Mob.finalizeSpawn` before `addFreshEntity`.
@@ -1733,18 +1801,24 @@ impl ProtoChunk {
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
-                    let block_state = noise_sampler
-                        .sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        )
-                        .unwrap_or(generator.default_block);
+                    let (block_state, schedule_fluid_update) = noise_sampler.sample_block_state(
+                        ore_random_deriver,
+                        &Vector3::new(block_x, block_y, block_z),
+                        densities.density[index],
+                        densities.vein_sample(index).as_ref(),
+                        surface_height_estimate_sampler,
+                    );
+                    let block_state = block_state.unwrap_or(generator.default_block);
                     // Noise is the first stage to place blocks, so air is already there.
                     if block_state.id != BlockStateId::AIR {
                         self.set_block_state(block_x, block_y, block_z, block_state);
+                        // Vanilla `NoiseBasedChunkGenerator.doFill`: a fluid between two
+                        // aquifers flows when the chunk becomes full.
+                        if schedule_fluid_update
+                            && Fluid::of_block_state(block_state.id).id != Fluid::EMPTY.id
+                        {
+                            self.mark_pos_for_post_processing(block_x, block_y, block_z);
+                        }
                     }
                 }
             }
@@ -1975,6 +2049,10 @@ impl ProtoChunk {
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);
+                        // Vanilla `ChunkTerrainBuilder.fillColumn`: a rule that sets a fluid.
+                        if Fluid::of_block_state(state.id).id != Fluid::EMPTY.id {
+                            self.mark_pos_for_post_processing(x, y, z);
+                        }
                     }
                 }
                 if let Some(this_biome) = this_biome
@@ -2102,6 +2180,7 @@ impl ProtoChunk {
                 }
             }
         }
+        super::blender::generate_border_ticks(cache);
 
         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
     }
@@ -2695,7 +2774,7 @@ impl GenerationCache for ProtoChunk {
     fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
         Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
     }
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         Self::set_block_state(self, pos.x, pos.y, pos.z, block_state);
     }
     fn add_block_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {

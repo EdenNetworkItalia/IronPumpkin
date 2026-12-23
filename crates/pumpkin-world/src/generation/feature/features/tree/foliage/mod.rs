@@ -167,7 +167,7 @@ impl FoliagePlacer {
         if block == pumpkin_data::Block::WATER.default_state.id || block.is_waterlogged() {
             block_state = block_state.set_waterlogged(true).unwrap_or(block_state);
         }
-        chunk.set_block_state(&pos.0, block_state);
+        chunk.set_block_state_in_chunk(&pos.0, block_state);
         true
     }
 

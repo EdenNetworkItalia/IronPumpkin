@@ -80,11 +80,20 @@ impl ChunkListener {
             .is_empty()
     }
 
-    pub(super) fn cancel_blocked(&self, blocked: &super::HashSetType<ChunkPos>) {
-        self.single
+    /// Releases the requests for `blocked` positions. `still_blocked` runs under the lock of the
+    /// requests: a request that follows the end of a block must stay.
+    pub(super) fn cancel_blocked(
+        &self,
+        blocked: &super::HashSetType<ChunkPos>,
+        still_blocked: impl FnOnce() -> bool,
+    ) {
+        let mut single = self
+            .single
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|(pos, _)| !blocked.contains(pos));
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if still_blocked() {
+            single.retain(|(pos, _)| !blocked.contains(pos));
+        }
     }
 
     pub fn process_new_chunk(&self, pos: ChunkPos, chunk: &SyncChunk) {
@@ -126,5 +135,30 @@ impl ChunkListener {
                 i += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_keeps_the_requests_when_the_block_has_ended() {
+        let pos = ChunkPos::new(3, -2);
+        let listener = ChunkListener::new();
+        let mut request = listener.add_single_chunk_listener(pos);
+        let blocked = std::iter::once(pos).collect();
+
+        listener.cancel_blocked(&blocked, || false);
+        assert_eq!(
+            request.try_recv().err(),
+            Some(oneshot::error::TryRecvError::Empty)
+        );
+
+        listener.cancel_blocked(&blocked, || true);
+        assert_eq!(
+            request.try_recv().err(),
+            Some(oneshot::error::TryRecvError::Closed)
+        );
     }
 }

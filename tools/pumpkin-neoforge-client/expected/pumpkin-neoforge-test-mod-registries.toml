@@ -1,35 +1,36 @@
-# The neoforge:frozen_registry payloads that IronPumpkin with the native mod ironpumpkin-test-mod
-# sends to a NeoForge client, in order. The generated entries keep their ids, and each custom
-# entry takes the first free id. `at` names more entries by id. The boot test of
-# crates/ironpumpkin-test-mod reads this file.
+# The neoforge:frozen_registry payloads that IronPumpkin (Minecraft 26.4.1) with the native mod
+# ironpumpkin-test-mod sends to a NeoForge client, in order. The generated entries are the vanilla
+# 26.4.1 registries in protocol id order. They keep their ids, and each custom entry takes the
+# first free id. `at` names more entries by id. The boot test of crates/ironpumpkin-test-mod and
+# tests/capture.rs read this file.
 
 [[registry]]
 name = "minecraft:block"
-ids = 1288
+ids = 1313
 first = "minecraft:air"
 last = "test-mod:test_stairs"
-at = { 1285 = "minecraft:firefly_bush", 1286 = "test-mod:test_block" }
+at = { 1310 = "minecraft:firefly_bush", 1311 = "test-mod:test_block" }
 
 [[registry]]
 name = "minecraft:item"
-ids = 1659
+ids = 1687
 first = "minecraft:air"
 last = "test-mod:test_item"
-at = { 1657 = "minecraft:ominous_bottle" }
+at = { 1685 = "minecraft:ominous_bottle" }
 
 [[registry]]
 name = "minecraft:entity_type"
-ids = 162
+ids = 164
 first = "minecraft:acacia_boat"
 last = "test-mod:test_entity"
-at = { 160 = "minecraft:fishing_bobber" }
+at = { 162 = "minecraft:fishing_bobber" }
 
 [[registry]]
 name = "minecraft:mob_effect"
-ids = 41
+ids = 42
 first = "minecraft:speed"
 last = "test-mod:test_effect"
-at = { 39 = "minecraft:breath_of_the_nautilus" }
+at = { 40 = "minecraft:freezing" }
 
 [[registry]]
 name = "minecraft:attribute"
@@ -40,10 +41,10 @@ at = { 40 = "neoforge:swim_speed", 41 = "neoforge:creative_flight", 42 = "neofor
 
 [[registry]]
 name = "minecraft:data_component_type"
-ids = 123
+ids = 124
 first = "minecraft:custom_data"
 last = "test-mod:test_component"
-at = { 121 = "minecraft:cushion/color" }
+at = { 122 = "minecraft:cushion/color" }
 
 # No mod registers a synced attachment type.
 [[registry]]

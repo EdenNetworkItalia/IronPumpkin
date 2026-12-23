@@ -413,7 +413,7 @@ fn entity_set_change_and_remove_decode_as_neoforge() {
 
 /// Question 3: `neoforge:frozen_registry` for the synced types, as `RegistrySnapshot` writes it:
 /// name, `VarInt` count, (`VarInt` id, name) per entry, `VarInt` alias count. The empty one is the
-/// 35-byte payload of the `NeoForge` 26.3.0.64-beta capture (seq 45 of run-b-neoforge).
+/// 35-byte payload of the `NeoForge` 26.4.1.5-beta capture (run-b-neoforge).
 #[test]
 fn the_synced_types_registry_payload_matches_neoforge() {
     started();

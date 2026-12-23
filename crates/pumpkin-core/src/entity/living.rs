@@ -4116,14 +4116,15 @@ impl LivingEntity {
             world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
         };
 
-        // `NeoForge` keeps this path before the event and without the bypass check.
+        // `NeoForge` keeps this path before the event.
         if amount <= 0.0 {
             let knocks_back = source_weapon_item(source).is_some_and(|weapon| {
                 weapon
                     .get_item()
                     .has_tag(&tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE)
             });
-            if !knocks_back
+            if !original_blocked
+                || !knocks_back
                 || blocks_attacks.resolve_blocked_damage(damage_type, 1.0, angle_rad) <= 0.0
             {
                 return None;

@@ -67,7 +67,7 @@ def read_demand(path):
 
 
 def read_moves(path):
-    """Return {26.3 key: [21.1 keys]} from extension_moves.tsv."""
+    """Return {inventory key: [21.1 keys]} from extension_moves.tsv."""
     moves = {}
     for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip() or line.startswith("#"):

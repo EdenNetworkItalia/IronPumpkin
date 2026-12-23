@@ -192,7 +192,10 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
         thunder_time: c.get_int("thunder_time").unwrap_or(0),
         raining: c.get_bool("raining").unwrap_or(false),
         thundering: c.get_bool("thundering").unwrap_or(false),
-        data_version: c.get_int("DataVersion").unwrap_or(0),
+        data_version: compound
+            .get_int("DataVersion")
+            .or_else(|| c.get_int("DataVersion"))
+            .unwrap_or(0),
     }
 }
 
@@ -535,7 +538,6 @@ pub fn write_world_gen_settings(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
     let mut inner = NbtCompound::new();
-    inner.put_int("DataVersion", data_version);
     inner.put_long("seed", settings.seed);
     inner.put_bool("generate_structures", true);
     inner.put_bool("bonus_chest", false);
@@ -579,9 +581,16 @@ pub fn write_world_gen_settings(
     }
     inner.put_compound("dimensions", dims_comp);
 
+    write_data_file(&path, saved_data(inner, data_version))
+}
+
+/// Vanilla `SavedDataStorage.encodeUnchecked`: the version is beside the value. Inside `data`, a
+/// codec that reads every key as an entry (game rules, clocks) reports it as an error.
+fn saved_data(data: NbtCompound, data_version: i32) -> NbtCompound {
     let mut root = NbtCompound::new();
-    root.put_compound("data", inner);
-    write_data_file(&path, root)
+    root.put_int("DataVersion", data_version);
+    root.put_compound("data", data);
+    root
 }
 
 #[must_use]
@@ -597,11 +606,8 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
             GameRuleValue::Int(i) => inner.put(&key, NbtTag::Int(*i as i32)),
         }
     }
-    inner.put_int("DataVersion", data_version);
 
-    let mut root = NbtCompound::new();
-    root.put_compound("data", inner);
-    root
+    saved_data(inner, data_version)
 }
 
 pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
@@ -686,12 +692,13 @@ fn world_clocks_from_nbt(root: &NbtCompound) -> WorldClocksData {
         return result;
     };
 
-    result.data_version = inner.get_int("DataVersion").unwrap_or(0);
+    // Older builds wrote the version inside `data`.
+    result.data_version = root
+        .get_int("DataVersion")
+        .or_else(|| inner.get_int("DataVersion"))
+        .unwrap_or(0);
 
     for (key, tag) in &inner.child_tags {
-        if key.as_ref() == "DataVersion" {
-            continue;
-        }
         if let NbtTag::Compound(dim_compound) = tag {
             let total_ticks = dim_compound.get_long("total_ticks").unwrap_or(0);
             result
@@ -716,12 +723,8 @@ pub fn write_world_clocks(
         dim_compound.put_long("total_ticks", clock.total_ticks);
         inner.put_compound(dim_name, dim_compound);
     }
-    inner.put_int("DataVersion", clocks.data_version);
 
-    let mut root = NbtCompound::new();
-    root.put_compound("data", inner);
-
-    write_data_file(&path, root)
+    write_data_file(&path, saved_data(inner, clocks.data_version))
 }
 
 /// Reads trader spawn settings, preferring root data over Paper's overworld copy.
@@ -1365,11 +1368,10 @@ pub fn write_saved_data(
         fs::create_dir_all(parent)?;
     }
 
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
-    root.put_compound("data", inner);
-
-    write_data_file(&path, root)
+    write_data_file(
+        &path,
+        saved_data(inner, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
+    )
 }
 
 #[cfg(test)]
@@ -1643,5 +1645,91 @@ mod random_sequences_tests {
             data.sequences.into_iter().collect::<Vec<_>>(),
             [("minecraft:good".to_string(), (1, 2))]
         );
+    }
+}
+
+/// The place of `DataVersion` in the files that vanilla reads with `SavedDataStorage`.
+#[cfg(test)]
+mod data_version_tests {
+    use super::*;
+    use pumpkin_util::world_seed::Seed;
+    use tempfile::TempDir;
+
+    fn level() -> LevelData {
+        let mut level = LevelData::default(Seed(270));
+        level.game_rules.random_tick_speed = 7;
+        level
+    }
+
+    fn clocks() -> WorldClocksData {
+        let clock = DimensionClock { total_ticks: 270 };
+        WorldClocksData {
+            clocks: [("minecraft:overworld".to_string(), clock)].into(),
+            data_version: 5023,
+        }
+    }
+
+    fn write_all(dir: &TempDir) {
+        write_game_rules(dir.path(), &level(), 5023).unwrap();
+        write_world_clocks(dir.path(), &clocks()).unwrap();
+        write_world_gen_settings(dir.path(), &level().world_gen_settings, 5023).unwrap();
+        write_weather(
+            dir.path(),
+            &WeatherData {
+                rain_time: 12,
+                data_version: 5023,
+                ..WeatherData::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn assert_content(dir: &TempDir) {
+        assert_eq!(read_game_rules(dir.path()).random_tick_speed, 7);
+        assert_eq!(read_world_clocks(dir.path()), clocks());
+        let settings = read_world_gen_settings(dir.path()).unwrap();
+        assert_eq!(settings, level().world_gen_settings);
+        let weather = read_weather(dir.path());
+        assert_eq!((weather.rain_time, weather.data_version), (12, 5023));
+    }
+
+    const FILES: [&str; 4] = [
+        "game_rules.dat",
+        "world_clocks.dat",
+        "world_gen_settings.dat",
+        "weather.dat",
+    ];
+
+    fn read(path: &Path) -> NbtCompound {
+        read_gzip_or_old(path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn the_version_is_beside_the_data() {
+        let dir = TempDir::new().unwrap();
+        write_all(&dir);
+        for name in FILES {
+            let root = read(&minecraft_data_dir(dir.path()).join(name));
+            assert_eq!(root.get_int("DataVersion"), Some(5023), "{name}");
+            let data = root.get_compound("data").unwrap();
+            assert!(!data.has("DataVersion"), "{name}");
+        }
+        assert_content(&dir);
+    }
+
+    /// Older builds wrote the version into `data`.
+    #[test]
+    fn a_file_with_the_version_inside_the_data_still_loads() {
+        let dir = TempDir::new().unwrap();
+        write_all(&dir);
+        for name in FILES {
+            let path = minecraft_data_dir(dir.path()).join(name);
+            let mut data = read(&path).get_compound("data").unwrap().clone();
+            data.put_int("DataVersion", 5023);
+            let mut root = NbtCompound::new();
+            root.put_compound("data", data);
+            write_data_file(&path, root).unwrap();
+        }
+        assert_content(&dir);
     }
 }

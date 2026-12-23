@@ -86,6 +86,17 @@ impl SurfaceBiomePalette {
         let index = self.height_quarts * 4 * local_x + 4 * local_y as usize + local_z;
         self.biomes.get(index).copied()
     }
+
+    /// The biomes from `min_quart_y` upwards. Outside the chunk height the nearest one counts, as
+    /// in vanilla `ChunkAccess.getNoiseBiome`.
+    fn copy_column(&self, quart_x: i32, quart_z: i32, min_quart_y: i32, column: &mut [u8]) {
+        let start = self.height_quarts * 4 * (quart_x & 3) as usize + (quart_z & 3) as usize;
+        let max_y = self.height_quarts.max(1) as i32 - 1;
+        for (quart_y, biome) in (min_quart_y..).zip(column) {
+            let local_y = (quart_y - self.bottom_quart_y).clamp(0, max_y) as usize;
+            *biome = self.biomes.get(start + 4 * local_y).copied().unwrap_or(0);
+        }
+    }
 }
 
 pub(crate) struct SurfaceBiomeNeighborhood {
@@ -171,6 +182,23 @@ impl SurfaceBiomeNeighborhood {
         self.palettes[((dx + 1) * 3 + dz + 1) as usize]
             .as_ref()
             .and_then(|palette| palette.get_biome_id(quart_x, quart_y, quart_z))
+    }
+
+    /// See [`SurfaceBiomePalette::copy_column`]. The neighborhood must be complete and hold the
+    /// column.
+    pub(crate) fn copy_column(
+        &self,
+        quart_x: i32,
+        quart_z: i32,
+        min_quart_y: i32,
+        column: &mut [u8],
+    ) {
+        let dx = (quart_x >> 2) - self.center_x;
+        let dz = (quart_z >> 2) - self.center_z;
+        self.palettes[((dx + 1) * 3 + dz + 1) as usize]
+            .as_ref()
+            .expect("the biome neighborhood is complete")
+            .copy_column(quart_x, quart_z, min_quart_y, column);
     }
 }
 
@@ -290,7 +318,7 @@ impl GenerationCache for Cache {
             Chunk::Proto(data) => data.get_block_state(pos),
         }
     }
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         let dx = (pos.x >> 4) - self.x;
         let dz = (pos.z >> 4) - self.z;
         // debug_assert!(dx < self.size && dz < self.size);
@@ -682,7 +710,7 @@ impl Cache {
         block_registry: &dyn WorldPortalExt,
         lighting_config: &LightingEngineConfig,
     ) -> bool {
-        if stage == StagedChunkEnum::Surface {
+        if matches!(stage, StagedChunkEnum::Surface | StagedChunkEnum::Full) {
             self.prepare_surface_biomes();
         }
         let mid = ((self.size * self.size) >> 1) as usize;
@@ -847,16 +875,21 @@ impl Cache {
                 }
             }
             StagedChunkEnum::Spawn => {
-                // Neighboring Lighting requires Features two chunks out. Only now
-                // can no later decoration remove a support across the boundary.
-                crate::generation::feature::features::sculk::vein::VeinRules::postprocess(self);
                 ProtoChunk::spawn_mobs(self, block_registry);
             }
             StagedChunkEnum::Full => {
                 let chunk = self.chunks[mid].get_proto_chunk_mut();
                 debug_assert_eq!(chunk.stage, StagedChunkEnum::Spawn);
                 chunk.stage = StagedChunkEnum::Full;
+                let biome_zoom_seed = chunk.biome_mixer_seed();
                 self.chunks[mid].upgrade_to_level_chunk(generator.dimension(), lighting_config);
+                // Vanilla does this at the `biomes` status, from the same noise biomes. Without
+                // the neighbours the first save does it.
+                if let (Some(biomes), Chunk::Level(chunk)) =
+                    (self.surface_biomes.take(), &self.chunks[mid])
+                {
+                    chunk.ensure_generated_block_biomes(&biomes, biome_zoom_seed);
+                }
             }
             StagedChunkEnum::None => {}
         }

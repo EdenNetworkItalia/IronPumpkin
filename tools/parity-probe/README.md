@@ -1,7 +1,7 @@
 # Differential parity harness
 
 NeoForge itself is the oracle for the NeoForge semantics of IronPumpkin. The same probe exists
-twice: a Java mod on a real NeoForge 26.3.0.64-beta dedicated server, and a Rust native mod on
+twice: a Java mod on a real NeoForge 26.4.1.5-beta dedicated server, and a Rust native mod on
 IronPumpkin. Both listen to the same events and write a normalized trace. A scripted client
 performs the same actions on both servers, and `diff.py` reports the differences.
 
@@ -13,11 +13,11 @@ driver is the headless client `tools/pumpkin-neoforge-client` in `record` mode, 
 
 | Path | Contents |
 |:--|:--|
-| `java/` | The Java probe: a NeoForge 26.3 mod, Gradle setup of `examples/modpack/client-mod`. |
+| `java/` | The Java probe: a NeoForge 26.4 mod, Gradle setup of `examples/modpack/client-mod`. |
 | `rust/` | The Rust probe: the native mod `parityprobe` and the server binary `parity-probe-server`. A plain `cargo build` at the repository root does not build it. Use `-p parity-probe-rust`. |
 | `diff.py` | Compares two traces. Python 3 standard library only. |
 | `probe-channel.toml` | The channel of the Java probe, for the channel map of the client. |
-| `captures/neoforge-26.3.0.64-beta/probe-trace.jsonl` | The Java trace, recorded on 2026-10-15. |
+| `captures/neoforge-26.4.1.5-beta/probe-trace.jsonl` | The Java trace, recorded on 2026-12-23. |
 | `captures/ironpumpkin/probe-trace.jsonl` | The Rust trace, recorded on 2026-11-13 on the merge of upstream `e9dc12e9a`. |
 | `captures/ironpumpkin/diff.txt` | The output of `diff.py` for the two traces. |
 
@@ -130,27 +130,27 @@ GRADLE_USER_HOME=<scratch>/gradle-home JAVA_HOME=<jdk 25> ./gradlew build
 ```
 
 The jar is `build/libs/parity-probe-1.0.0.jar`. The default build is for the NeoForge of the
-committed capture. For a NeoForge 26.4.1 server, add `-Pneo_version=26.4.1.5-beta`.
+committed capture.
 
 ### NeoForge server
 
-The procedure of `tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/README.md`,
+The procedure of `tools/pumpkin-neoforge-client/captures/neoforge-26.4.1.5-beta/README.md`,
 with the probe in `mods/`:
 
 ```bash
-curl -fLo <scratch>/download/neoforge-26.3.0.64-beta-installer.jar \
-    https://maven.neoforged.net/releases/net/neoforged/neoforge/26.3.0.64-beta/neoforge-26.3.0.64-beta-installer.jar
-java -jar <scratch>/download/neoforge-26.3.0.64-beta-installer.jar --install-server <scratch>/server
+curl -fLo <scratch>/download/neoforge-26.4.1.5-beta-installer.jar \
+    https://maven.neoforged.net/releases/net/neoforged/neoforge/26.4.1.5-beta/neoforge-26.4.1.5-beta-installer.jar
+java -jar <scratch>/download/neoforge-26.4.1.5-beta-installer.jar --install-server <scratch>/server
 mkdir <scratch>/server/mods
 cp tools/parity-probe/java/build/libs/parity-probe-1.0.0.jar <scratch>/server/mods/
 echo eula=true > <scratch>/server/eula.txt
 printf 'online-mode=false\nserver-port=25599\nwhite-list=false\n' > <scratch>/server/server.properties
-cat tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml tools/parity-probe/probe-channel.toml \
+cat tools/pumpkin-neoforge-client/channels/neoforge-26.4.toml tools/parity-probe/probe-channel.toml \
     > <scratch>/channels.toml
 ```
 
 The installer and the server download from `maven.neoforged.net`, `libraries.minecraft.net` and
-the Mojang servers. A NeoForge 26.3 server enables the whitelist by default, which kicks the
+the Mojang servers. A NeoForge 26.4 server enables the whitelist by default, which kicks the
 client at login: keep `white-list=false`.
 
 Start the server in `<scratch>/server` with `./run.sh nogui`. After the `Done (` line, run the
@@ -162,7 +162,7 @@ cargo run -p pumpkin-neoforge-client -- record --port 25599 --username ParityPro
 ```
 
 The client ends with `configuration phase ended: finished`. Copy `<scratch>/server/probe-trace.jsonl`
-to `captures/neoforge-26.3.0.64-beta/`.
+to `captures/neoforge-26.4.1.5-beta/`.
 
 ### IronPumpkin
 
@@ -191,7 +191,7 @@ The log shows `loaded 1 native mod: parityprobe (client_required = false)`. Copy
 
 ```bash
 python3 -I tools/parity-probe/diff.py \
-    tools/parity-probe/captures/neoforge-26.3.0.64-beta/probe-trace.jsonl \
+    tools/parity-probe/captures/neoforge-26.4.1.5-beta/probe-trace.jsonl \
     tools/parity-probe/captures/ironpumpkin/probe-trace.jsonl \
     > tools/parity-probe/captures/ironpumpkin/diff.txt
 ```
@@ -208,7 +208,7 @@ breaks at once, and `hold` takes the item from the creative slot packet.
 
 | Path | Contents |
 |:--|:--|
-| `captures/neoforge-26.3.0.64-beta/probe-trace-slice2.jsonl` | The Java trace of a `play` run, recorded on 2026-10-15. |
+| `captures/neoforge-26.4.1.5-beta/probe-trace-slice2.jsonl` | The Java trace of a `play` run, recorded on 2026-12-23. |
 | `captures/ironpumpkin/probe-trace-slice2.jsonl` | The Rust trace, recorded on 2026-11-13 on the merge of upstream `e9dc12e9a`. |
 | `captures/ironpumpkin/diff-slice2.txt` | The output of `diff.py --slice2` for the two traces. |
 
@@ -232,7 +232,7 @@ probe counts it with `PacketReceivedEvent`.
 
 The probes trace the play events from `PlayerLoggedInEvent` to `ServerStoppingEvent`. The events of
 the configuration phase fire before this window and are not traced. These are
-`PlayerNegotiationEvent` and `PlayerEvent.LoadFromFile`, which NeoForge 26.3 fires in
+`PlayerNegotiationEvent` and `PlayerEvent.LoadFromFile`, which NeoForge 26.4 fires in
 `PrepareSpawnTask`. So the trace of slice 1 has none of them.
 
 The tick events are traced once per step. The trace holds the first `ServerTickEvent.Pre` and
@@ -311,7 +311,7 @@ The client ends with `play ended: left`. Copy `probe-trace.jsonl` of each server
 
 ```bash
 python3 -I tools/parity-probe/diff.py --slice2 \
-    tools/parity-probe/captures/neoforge-26.3.0.64-beta/probe-trace-slice2.jsonl \
+    tools/parity-probe/captures/neoforge-26.4.1.5-beta/probe-trace-slice2.jsonl \
     tools/parity-probe/captures/ironpumpkin/probe-trace-slice2.jsonl \
     > tools/parity-probe/captures/ironpumpkin/diff-slice2.txt
 ```
@@ -344,6 +344,6 @@ from an empty server directory, are byte-identical.
 | `UseItemOnBlockEvent` | step 4: three events, phases `item_before_block`, `block`, `item_after_block` | step 4: the same three events | same | One event per phase that runs, as NeoForge: test `right_click_block_and_use_item_on_block_fire_each_phase`. |
 | `BlockEvent.EntityPlaceEvent` | step 4: `minecraft:stone`, `1 -1 0` | step 4: `minecraft:stone`, `1 -1 0` | same | Pumpkin fires it before the block changes; NeoForge fires it after and restores the block on a cancel. |
 | `PlayerTickEvent.Pre`, `.Post` | each step | each step | same | |
-| `ClientInformationUpdatedEvent` | none | none | same | The client sends no client information on the join, as the vanilla 26.3 client (client README, "Play state"). |
+| `ClientInformationUpdatedEvent` | none | none | same | The client sends no client information on the join, as the vanilla 26.4 client (client README, "Play state"). |
 
 No difference is a vanilla gameplay difference of Pumpkin, so slice 2 opens no `upstream` issue.

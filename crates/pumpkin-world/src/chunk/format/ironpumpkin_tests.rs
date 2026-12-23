@@ -296,8 +296,7 @@ fn palette_entries_equal_the_vanilla_26_3_compounds() {
 
 /// The chunk and entity writers declare `WORLD_DATA_VERSION`, the version of vanilla 26.4
 /// (`SharedConstants.getCurrentVersion().dataVersion()`, which `SerializableChunkData.write`
-/// writes). The chunk writer still writes the shape from before `MoveNoiseBiomesFix` (5116):
-/// issue #270 tracks the 26.4 shape.
+/// writes).
 #[test]
 fn chunk_and_entity_writers_declare_the_world_data_version() {
     use std::sync::atomic::AtomicBool;
@@ -1266,5 +1265,617 @@ mod pump_chunks_of_26_3 {
                 Err(ChunkParsingError::UnsupportedDataVersion(version)) if version == data_version
             ));
         }
+    }
+}
+
+/// The chunk layout of vanilla 26.4: `SerializableChunkData.write` and `parse`.
+mod layout_26_4 {
+    use super::*;
+    use crate::biome::hash_seed;
+    use crate::chunk::ChunkData;
+    use pumpkin_data::chunk::ChunkStatus;
+    use pumpkin_util::math::vector2::Vector2;
+    use std::sync::atomic::Ordering;
+
+    /// Chunk -3,0 of a world with seed 270 that a vanilla 26.4.1 server generated and saved, with
+    /// section `Y=4` only: flower forest and stony shore.
+    const VANILLA_CHUNK: &[u8] =
+        include_bytes!("../../../../../assets/tests/vanilla_26_4_chunk.nbt");
+    const VANILLA_POS: Vector2<i32> = Vector2::new(-3, 0);
+    const POS: Vector2<i32> = Vector2::new(0, 0);
+
+    fn read_root(bytes: &[u8]) -> NbtCompound {
+        let mut cursor = std::io::Cursor::new(bytes);
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+            pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+        );
+        pumpkin_nbt::Nbt::read(&mut reader).unwrap().root_tag
+    }
+
+    fn section(root: &NbtCompound, y: i8) -> &NbtCompound {
+        root.get_list("sections")
+            .unwrap()
+            .iter()
+            .filter_map(NbtTag::extract_compound)
+            .find(|section| section.get_byte("Y") == Some(y))
+            .unwrap()
+    }
+
+    /// The names in the palette of a biome container and the length of its `data`.
+    fn container<'a>(section: &'a NbtCompound, key: &str) -> Option<(Vec<&'a str>, usize)> {
+        let container = section.get_compound(key)?;
+        Some((
+            container
+                .get_list("palette")?
+                .iter()
+                .filter_map(NbtTag::extract_string)
+                .collect(),
+            container.get_long_array("data").map_or(0, <[i64]>::len),
+        ))
+    }
+
+    fn noise_biomes(chunk: &ChunkData, section: usize) -> Vec<u8> {
+        let sections = chunk.section.biome_sections.read().unwrap();
+        (0..64)
+            .map(|cell| sections[section].get(cell % 4, cell / 16, cell / 4 % 4))
+            .collect()
+    }
+
+    fn block_biomes(chunk: &ChunkData, section: usize) -> Option<Vec<u8>> {
+        let sections = chunk.section.block_biomes.read().unwrap();
+        let section = &sections.as_ref()?[section];
+        Some(
+            (0..4096)
+                .map(|block| section.get(block % 16, block / 256, block / 16 % 16))
+                .collect(),
+        )
+    }
+
+    /// `chunk_with_biome_palette` with its section in the 26.4 names of a root with `status`.
+    fn chunk_with(status: &str, block: bool) -> NbtCompound {
+        let mut root = chunk_with_biome_palette().root_tag;
+        root.put_string("status", status.to_string());
+        let Some(NbtTag::List(sections)) = root.child_tags.get_mut("sections") else {
+            unreachable!()
+        };
+        let NbtTag::Compound(section) = &mut sections[0] else {
+            unreachable!()
+        };
+        let Some(NbtTag::Compound(mut biomes)) = section.child_tags.remove("biomes") else {
+            unreachable!()
+        };
+        if block {
+            // 4096 blocks with 2 bits each: every block has the palette entry of its cell.
+            let mut data = [0i64; 128];
+            for index in 0..4096usize {
+                let (x, y, z) = (index % 16 / 4, index / 256 / 4, index / 16 % 16 / 4);
+                let entry = ((y * 16 + z * 4 + x) % 3) as i64;
+                data[index / 32] |= entry << (2 * (index % 32));
+            }
+            biomes.put("data", NbtTag::LongArray(data.to_vec()));
+            section.put_compound("biomes", biomes);
+        } else {
+            section.put_compound("noise_biomes", biomes);
+        }
+        root
+    }
+
+    fn parse(root: NbtCompound) -> ChunkData {
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        ChunkData::internal_from_bytes(&bytes, POS).unwrap()
+    }
+
+    /// The noise biomes that `chunk_with_biome_palette` stores.
+    fn pattern() -> Vec<u8> {
+        let palette = [Biome::PLAINS.id, Biome::DESERT.id, Biome::THE_VOID.id];
+        (0..64).map(|cell| palette[cell % 3]).collect()
+    }
+
+    /// A full vanilla chunk has the biome of every block in `biomes`. The chunk keeps them, and the
+    /// middle block of each cell gives the noise biome (`BiomeManager.getBiome`).
+    #[test]
+    fn a_full_chunk_reads_its_block_biomes() {
+        let chunk = parse(chunk_with("minecraft:full", true));
+        assert_eq!(chunk.status, ChunkStatus::Full);
+        assert_eq!(noise_biomes(&chunk, 0), pattern());
+        let blocks = block_biomes(&chunk, 0).expect("the block biomes are kept");
+        for (index, biome) in blocks.into_iter().enumerate() {
+            let cell = index / 256 / 4 * 16 + index / 16 % 16 / 4 * 4 + index % 16 / 4;
+            assert_eq!(biome, pattern()[cell]);
+        }
+        assert!(!chunk.dirty.load(Ordering::Relaxed));
+    }
+
+    /// `parse` generates a chunk without `status` again, `write` stores `biomes` at block
+    /// resolution, and a full chunk has no `noise_biomes`.
+    #[test]
+    fn a_full_chunk_is_written_in_the_vanilla_layout() {
+        let chunk = parse(chunk_with("minecraft:noise_biomes", false));
+        let chunk = ChunkData {
+            status: ChunkStatus::Full,
+            ..chunk
+        };
+        chunk.ensure_block_biomes(|_| None, 0);
+        let root = read_root(&chunk.internal_to_bytes());
+        assert_eq!(root.get_string("status"), Some("minecraft:full"));
+        assert!(!root.has("Status"));
+        assert!(!root.has("retrogen"));
+        let written = section(&root, -4);
+        assert!(!written.has("noise_biomes"));
+        let (mut palette, longs) = container(written, "biomes").unwrap();
+        palette.sort_unstable();
+        assert_eq!(
+            palette,
+            ["minecraft:desert", "minecraft:plains", "minecraft:the_void"]
+        );
+        // 3 biomes use 2 bits (`Strategy.createForBiomes`).
+        assert_eq!(longs, 4096 * 2 / 64);
+
+        let reloaded = ChunkData::internal_from_bytes(&chunk.internal_to_bytes(), POS).unwrap();
+        assert_eq!(noise_biomes(&reloaded, 0), pattern());
+        assert_eq!(block_biomes(&reloaded, 0), block_biomes(&chunk, 0));
+    }
+
+    /// Without its block biomes a chunk is written as vanilla `MoveNoiseBiomesFix` leaves it, and
+    /// reads back with its real status.
+    #[test]
+    fn a_chunk_without_block_biomes_asks_vanilla_to_compute_them() {
+        for status in [
+            ChunkStatus::Biomes,
+            ChunkStatus::Features,
+            ChunkStatus::Full,
+        ] {
+            let chunk = ChunkData {
+                status,
+                ..parse(chunk_with("minecraft:noise_biomes", false))
+            };
+            let bytes = chunk.internal_to_bytes();
+            let root = read_root(&bytes);
+            assert_eq!(root.get_string("status"), Some("minecraft:noise_biomes"));
+            let retrogen = root.get_compound("retrogen").unwrap();
+            assert_eq!(
+                retrogen.get_string("target_status"),
+                Some(chunk_status_name(status))
+            );
+            let rerun: Vec<_> = retrogen
+                .get_list("statuses_to_rerun")
+                .unwrap()
+                .iter()
+                .filter_map(NbtTag::extract_string)
+                .collect();
+            assert_eq!(rerun, ["minecraft:biomes"]);
+            let written = section(&root, -4);
+            assert!(!written.has("biomes"));
+            // 64 cells with 2 bits each.
+            assert_eq!(container(written, "noise_biomes").unwrap().1, 2);
+
+            let reloaded = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+            assert_eq!(reloaded.status, status);
+            assert_eq!(noise_biomes(&reloaded, 0), pattern());
+            assert_eq!(block_biomes(&reloaded, 0), None);
+            assert!(!reloaded.preserved_tags.lock().unwrap().has("retrogen"));
+        }
+    }
+
+    /// Vanilla computes the noise biomes after the structures, this server before them.
+    #[test]
+    fn a_chunk_before_the_noise_biomes_starts_again() {
+        for (status, read) in [
+            ("minecraft:empty", ChunkStatus::Empty),
+            ("minecraft:structure_starts", ChunkStatus::Empty),
+            ("minecraft:structure_references", ChunkStatus::Empty),
+            ("minecraft:noise_biomes", ChunkStatus::NoiseBiomes),
+        ] {
+            let chunk = parse(chunk_with(status, false));
+            assert_eq!(chunk.status, read, "{status}");
+            let root = read_root(&chunk.internal_to_bytes());
+            assert_eq!(root.get_string("status"), Some(chunk_status_name(read)));
+            assert!(!root.has("retrogen"));
+        }
+    }
+
+    /// A vanilla proto chunk has both containers, and the noise biomes are the exact ones.
+    #[test]
+    fn a_proto_chunk_reads_its_noise_biomes() {
+        let mut root = chunk_with("minecraft:features", false);
+        let Some(NbtTag::List(sections)) = root.child_tags.get_mut("sections") else {
+            unreachable!()
+        };
+        let NbtTag::Compound(section) = &mut sections[0] else {
+            unreachable!()
+        };
+        let mut biomes = NbtCompound::new();
+        biomes.put_list("palette", vec![NbtTag::String("minecraft:ocean".into())]);
+        section.put_compound("biomes", biomes);
+        let chunk = parse(root);
+        assert_eq!(chunk.status, ChunkStatus::Features);
+        assert_eq!(noise_biomes(&chunk, 0), pattern());
+        assert_eq!(block_biomes(&chunk, 0), Some(vec![Biome::OCEAN.id; 4096]));
+    }
+
+    /// A saved chunk that generation resumes, for example to light it, keeps the biomes that
+    /// `/fillbiome` set for single blocks. The noise biomes do not have them.
+    #[test]
+    fn a_resumed_chunk_keeps_its_block_biomes() {
+        use crate::chunk_system::Chunk;
+        use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::dimension::Dimension;
+
+        let saved = parse(chunk_with("minecraft:light", true));
+        saved
+            .section
+            .fill_block_biomes(1..=1, -64..=-64, 1..=1, Biome::OCEAN.id, |_| true);
+        let blocks = block_biomes(&saved, 0).expect("a chunk after the features has them");
+        assert_eq!(noise_biomes(&saved, 0), pattern());
+
+        let seed = pumpkin_util::world_seed::Seed(270);
+        let generator = VanillaGenerator::new(seed, Dimension::OVERWORLD);
+        let generator = WorldGenerator::Noise(std::sync::Arc::new(generator));
+        let proto = crate::ProtoChunk::from_chunk_data(&saved, &generator);
+        let mut resumed = Chunk::Proto(Box::new(proto));
+        resumed.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(resumed) = resumed else {
+            unreachable!()
+        };
+        assert_eq!(block_biomes(&resumed, 0), Some(blocks));
+    }
+
+    /// Chunks of older builds: `Status`, and 4x4x4 biomes under `biomes`. Vanilla cannot read them,
+    /// so a loaded one is saved again.
+    #[test]
+    fn a_chunk_of_an_older_build_keeps_its_biomes() {
+        let mut root = chunk_with_biome_palette().root_tag;
+        root.child_tags.remove("status");
+        root.put_string("Status", "minecraft:full".to_string());
+        let chunk = parse(root);
+        assert_eq!(chunk.status, ChunkStatus::Full);
+        assert_eq!(noise_biomes(&chunk, 0), pattern());
+        assert_eq!(block_biomes(&chunk, 0), None);
+        assert!(chunk.dirty.load(Ordering::Relaxed));
+
+        chunk.ensure_block_biomes(|_| None, 0);
+        let saved = chunk.internal_to_bytes();
+        assert!(!read_root(&saved).has("Status"));
+        let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
+        assert_eq!(noise_biomes(&reloaded, 0), pattern());
+    }
+
+    #[test]
+    fn a_vanilla_chunk_keeps_its_layout_and_biomes() {
+        let vanilla = read_root(VANILLA_CHUNK);
+        let chunk = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
+        assert_eq!(chunk.status, ChunkStatus::Full);
+        let saved = read_root(&chunk.internal_to_bytes());
+
+        let keys = |tag: &NbtCompound| {
+            let mut keys: Vec<String> = tag.child_tags.keys().map(ToString::to_string).collect();
+            keys.sort_unstable();
+            keys
+        };
+        // This server writes `PostProcessing` only when a mark is left, and vanilla reads a missing
+        // one as empty.
+        let mut vanilla_keys = keys(&vanilla);
+        vanilla_keys.retain(|key| key != "PostProcessing");
+        assert_eq!(keys(&saved), vanilla_keys);
+        assert_eq!(saved.get_string("status"), vanilla.get_string("status"));
+        let (saved_section, vanilla_section) = (section(&saved, 4), section(&vanilla, 4));
+        assert_eq!(keys(saved_section), keys(vanilla_section));
+
+        let names = |section: &NbtCompound| {
+            let (mut palette, longs) = container(section, "biomes")
+                .map(|(palette, longs)| (palette.join(" "), longs))
+                .unwrap();
+            let mut sorted: Vec<_> = palette.split(' ').collect();
+            sorted.sort_unstable();
+            palette = sorted.join(" ");
+            (palette, longs)
+        };
+        assert_eq!(names(vanilla_section).1, 64);
+        assert_eq!(names(saved_section), names(vanilla_section));
+
+        // Section Y=4 is the ninth one from Y=-4.
+        let resaved = ChunkData::internal_from_bytes(&chunk.internal_to_bytes(), VANILLA_POS);
+        let blocks = block_biomes(&chunk, 8).unwrap();
+        assert_eq!(block_biomes(&resaved.unwrap(), 8).unwrap(), blocks);
+        let count = |biome: u8| -> usize {
+            let is_biome = blocks.iter().map(|block| usize::from(*block == biome));
+            is_biome.sum()
+        };
+        assert_eq!(count(Biome::FLOWER_FOREST.id), 3393);
+        assert_eq!(count(Biome::STONY_SHORE.id), 703);
+    }
+
+    /// The noise biomes taken from a vanilla chunk give its block biomes back. The outer two
+    /// blocks also depend on chunks and sections that the fixture does not have.
+    #[test]
+    fn the_noise_biomes_of_a_vanilla_chunk_give_its_block_biomes() {
+        let chunk = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
+        let vanilla = block_biomes(&chunk, 8).unwrap();
+        *chunk.section.block_biomes.write().unwrap() = None;
+        chunk.ensure_block_biomes(|_| None, hash_seed(270));
+        let computed = block_biomes(&chunk, 8).unwrap();
+        let inner = 2..14;
+        for index in 0..4096 {
+            let (x, y, z) = (index % 16, index / 256, index / 16 % 16);
+            if inner.contains(&x) && inner.contains(&y) && inner.contains(&z) {
+                assert_eq!(computed[index], vanilla[index], "block {x} {y} {z}");
+            }
+        }
+    }
+
+    /// The biome of a cell (`set_relative_biome`) and of single blocks (`/fillbiome`) reach both
+    /// containers.
+    #[test]
+    fn biome_changes_reach_both_containers() {
+        let chunk = parse(chunk_with("minecraft:full", true));
+        let desert = Biome::DESERT.id;
+        let ocean = Biome::OCEAN.id;
+        chunk.section.set_relative_biome(3, 0, 2, ocean);
+        assert_eq!(noise_biomes(&chunk, 0)[2 * 4 + 3], ocean);
+        let blocks = block_biomes(&chunk, 0).unwrap();
+        let in_cell = |index: usize| index < 4 * 256 && index % 16 >= 12 && index / 64 % 4 == 2;
+        for (index, biome) in blocks.iter().enumerate() {
+            assert_eq!(*biome == ocean, in_cell(index), "block {index}");
+        }
+
+        // One block next to the sample block of cell 0,0,0, then the sample block.
+        let fill = |x, filter: fn(u8) -> bool| {
+            chunk
+                .section
+                .fill_block_biomes(x..=x, -62..=-62, 2..=2, desert, filter)
+        };
+        assert_eq!(fill(1, |_| true), 1);
+        assert_eq!(noise_biomes(&chunk, 0)[0], Biome::PLAINS.id);
+        assert_eq!(chunk.section.get_block_biome(1, -62, 2), Some(desert));
+        assert_eq!(fill(2, |biome| biome == Biome::OCEAN.id), 0);
+        assert_eq!(fill(2, |biome| biome == Biome::PLAINS.id), 1);
+        assert_eq!(noise_biomes(&chunk, 0)[0], desert);
+        assert_eq!(fill(2, |_| true), 0, "the biome is already set");
+        // Outside the chunk height the nearest block counts, as in `ChunkAccess.getBiome`.
+        assert_eq!(
+            chunk.section.get_block_biome(1, -300, 2),
+            chunk.section.get_block_biome(1, -64, 2)
+        );
+    }
+
+    fn retrogen(target: &str) -> NbtCompound {
+        let mut retrogen = NbtCompound::new();
+        retrogen.put_string("target_status", target.to_string());
+        retrogen.put_list(
+            "statuses_to_rerun",
+            vec![NbtTag::String("minecraft:biomes".into())],
+        );
+        retrogen
+    }
+
+    /// Older 26.4 builds kept the `retrogen` tag that fix 5116 adds to a 26.3
+    /// chunk, and saved the real status, which may be a later one, under `Status`.
+    #[test]
+    fn a_stale_retrogen_does_not_set_a_partial_chunk_back() {
+        let mut root = chunk_with_biome_palette().root_tag;
+        root.child_tags.remove("status");
+        root.put_string("Status", "minecraft:features".to_string());
+        root.put_compound("retrogen", retrogen("minecraft:terrain"));
+        let chunk = parse(root);
+        assert_eq!(chunk.status, ChunkStatus::Features);
+        let saved = chunk.internal_to_bytes();
+        let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
+        assert_eq!(reloaded.status, ChunkStatus::Features);
+    }
+
+    /// The same stale tag in a finished chunk of a pump world that is converted to Anvil.
+    #[test]
+    fn a_stale_retrogen_does_not_set_a_converted_pump_chunk_back() {
+        let chunk = ChunkData {
+            status: ChunkStatus::Full,
+            ..parse(chunk_with("minecraft:noise_biomes", false))
+        };
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_compound("retrogen", retrogen("minecraft:terrain"));
+        let pump = chunk.internal_to_pump_bytes().unwrap();
+        assert_eq!(
+            ChunkData::internal_from_bytes(&pump, POS).unwrap().status,
+            ChunkStatus::Full
+        );
+        let anvil = ChunkData::pump_to_anvil_bytes(&pump, POS).unwrap();
+        let converted = ChunkData::internal_from_bytes(&anvil, POS).unwrap();
+        assert_eq!(converted.status, ChunkStatus::Full);
+    }
+
+    /// `/fillbiome` changes single blocks. A pump save keeps them, as an Anvil save does.
+    #[test]
+    fn a_filled_box_survives_a_pump_save() {
+        let chunk = ChunkData {
+            status: ChunkStatus::Full,
+            ..parse(chunk_with("minecraft:noise_biomes", false))
+        };
+        chunk.ensure_block_biomes(|_| None, 0);
+        let y = chunk.section.min_y;
+        let changed =
+            chunk
+                .section
+                .fill_block_biomes(3..=6, y + 3..=y + 6, 3..=6, Biome::OCEAN.id, |_| true);
+        assert!(changed > 0);
+        let expected = block_biomes(&chunk, 0).unwrap();
+        for pump in [false, true] {
+            let bytes = if pump {
+                chunk.internal_to_pump_bytes().unwrap()
+            } else {
+                chunk.internal_to_bytes()
+            };
+            let reloaded = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+            reloaded.ensure_block_biomes(|_| None, 0);
+            let found = block_biomes(&reloaded, 0).unwrap();
+            let different = found.iter().zip(&expected).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                different, 0,
+                "blocks that differ, pump={pump}, filled {changed}"
+            );
+        }
+    }
+
+    /// A pump save of a chunk whose block biomes follow from the noise biomes stores none. A
+    /// conversion from Anvil keeps them, because they can hold a change of single blocks.
+    #[test]
+    fn a_pump_save_stores_block_biomes_only_when_they_can_differ() {
+        let chunk = parse(chunk_with("minecraft:noise_biomes", false));
+        let plain = chunk.internal_to_pump_bytes().unwrap();
+        chunk.ensure_block_biomes(|_| None, 0);
+        assert_eq!(chunk.internal_to_pump_bytes().unwrap(), plain);
+
+        let pump = {
+            let vanilla = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
+            vanilla.internal_to_pump_bytes().unwrap()
+        };
+        let vanilla = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
+        for bytes in [
+            pump.clone(),
+            ChunkData::pump_to_anvil_bytes(&pump, VANILLA_POS).unwrap(),
+        ] {
+            let read = ChunkData::internal_from_bytes(&bytes, VANILLA_POS).unwrap();
+            assert_eq!(read.section.count, vanilla.section.count);
+            for section in 0..vanilla.section.count {
+                assert_eq!(
+                    block_biomes(&read, section),
+                    block_biomes(&vanilla, section)
+                );
+            }
+            let preserved = read.preserved_tags.lock().unwrap();
+            assert!(!preserved.has("PumpkinBlockBiomes"));
+        }
+    }
+
+    /// A chunk of a world from before 1.18 whose upgrade below zero vanilla did not finish. Vanilla
+    /// goes on with it from any status and generates only the part below zero. This server
+    /// generates whole columns, so it must not start on the old blocks. The upgrade stays open for
+    /// vanilla.
+    #[test]
+    fn an_unfinished_below_zero_upgrade_keeps_its_blocks_and_stays_open() {
+        for status in ["minecraft:empty", "minecraft:biomes", "minecraft:carvers"] {
+            let mut root = chunk_with_biome_palette().root_tag;
+            root.child_tags.remove("status");
+            root.put_int("DataVersion", 4903);
+            root.put_string("Status", status.to_string());
+            let mut below_zero = NbtCompound::new();
+            below_zero.put_string("target_status", "minecraft:full".to_string());
+            below_zero.put("missing_bedrock", NbtTag::LongArray(vec![5]));
+            root.put_compound("below_zero_retrogen", below_zero);
+            let chunk = parse(root);
+            assert_eq!(chunk.status, ChunkStatus::Full, "{status}");
+            chunk.ensure_block_biomes(|_| None, 0);
+
+            let pump = chunk.internal_to_pump_bytes().unwrap();
+            let pump = ChunkData::pump_to_anvil_bytes(&pump, POS).unwrap();
+            for saved in [chunk.internal_to_bytes(), pump] {
+                let root = read_root(&saved);
+                assert_eq!(root.get_string("status"), Some("minecraft:noise_biomes"));
+                let retrogen = root.get_compound("retrogen").unwrap();
+                assert_eq!(retrogen.get_string("target_status"), Some("minecraft:full"));
+                assert_eq!(retrogen.get_bool("has_below_zero_retrogen"), Some(true));
+                assert_eq!(retrogen.get_long_array("missing_bedrock"), Some(&[5][..]));
+                let rerun = retrogen.get_list("statuses_to_rerun").unwrap();
+                assert!(rerun.contains(&NbtTag::String("minecraft:features".into())));
+                let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
+                assert_eq!(reloaded.status, ChunkStatus::Full);
+            }
+        }
+    }
+
+    /// Load, save, load, save, load for each layout and each status, in Anvil and in pump.
+    #[test]
+    fn each_layout_survives_two_saves() {
+        use ChunkStatus as S;
+        let old = |version: i32, status: &str| {
+            let mut root = chunk_with_biome_palette().root_tag;
+            root.child_tags.remove("status");
+            root.put_int("DataVersion", version);
+            root.put_string("Status", status.to_string());
+            root
+        };
+        let mut cases: Vec<(String, NbtCompound, S)> = Vec::new();
+        for (name, status) in [
+            ("minecraft:empty", S::Empty),
+            ("minecraft:structure_starts", S::Empty),
+            ("minecraft:structure_references", S::Empty),
+            ("minecraft:biomes", S::NoiseBiomes),
+            // Vanilla `MergeTerrainChunkStatusFix` starts the terrain of these two again.
+            ("minecraft:noise", S::NoiseBiomes),
+            ("minecraft:surface", S::NoiseBiomes),
+            ("minecraft:carvers", S::Terrain),
+            ("minecraft:features", S::Features),
+            ("minecraft:initialize_light", S::InitializeLight),
+            ("minecraft:light", S::Light),
+            ("minecraft:spawn", S::Spawn),
+            ("minecraft:full", S::Full),
+        ] {
+            cases.push((format!("26.3 {name}"), old(4903, name), status));
+        }
+        for (name, status) in [
+            ("minecraft:noise_biomes", S::NoiseBiomes),
+            ("minecraft:biomes", S::Biomes),
+            ("minecraft:terrain", S::Terrain),
+            ("minecraft:features", S::Features),
+            ("minecraft:initialize_light", S::InitializeLight),
+            ("minecraft:light", S::Light),
+            ("minecraft:spawn", S::Spawn),
+            ("minecraft:full", S::Full),
+        ] {
+            let version = WORLD_DATA_VERSION;
+            cases.push((format!("week {name}"), old(version, name), status));
+            if name == "minecraft:terrain" {
+                let mut root = old(version, name);
+                root.put_string("PumpkinTerrainStage", "surface".to_string());
+                cases.push(("week terrain stage".into(), root, status));
+            }
+            if name == "minecraft:full" {
+                cases.push(("vanilla full".into(), chunk_with(name, true), status));
+            } else {
+                cases.push((format!("vanilla {name}"), chunk_with(name, false), status));
+            }
+        }
+        let mut failures = Vec::new();
+        for (name, root, status) in cases {
+            let stage = root.get_string("PumpkinTerrainStage").map(str::to_owned);
+            for pump in [false, true] {
+                let mut chunk = parse(root.clone());
+                let mut blocks = block_biomes(&chunk, 0);
+                for save in 1..=2 {
+                    if chunk.status == S::Full && !pump {
+                        // As `Level::save_terrain`.
+                        chunk.ensure_block_biomes(|_| None, 0);
+                        blocks = blocks.or_else(|| block_biomes(&chunk, 0));
+                    }
+                    let bytes = if pump {
+                        chunk.internal_to_pump_bytes().unwrap()
+                    } else {
+                        chunk.internal_to_bytes()
+                    };
+                    chunk = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+                    let kept = chunk
+                        .preserved_tags
+                        .lock()
+                        .unwrap()
+                        .get_string("PumpkinTerrainStage")
+                        .map(str::to_owned);
+                    if chunk.status != status
+                        || noise_biomes(&chunk, 0) != pattern()
+                        || kept != stage
+                        || (!pump && block_biomes(&chunk, 0) != blocks)
+                    {
+                        failures.push(format!(
+                            "{name} pump={pump} save={save}: {:?} instead of {status:?}, noise {}, blocks {}, stage {kept:?}",
+                            chunk.status,
+                            noise_biomes(&chunk, 0) == pattern(),
+                            block_biomes(&chunk, 0) == blocks,
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

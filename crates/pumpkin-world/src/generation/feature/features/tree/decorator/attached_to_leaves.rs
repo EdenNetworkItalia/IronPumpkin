@@ -58,7 +58,7 @@ impl AttachedToLeavesTreeDecorator {
                     }
                 }
 
-                chunk.set_block_state(
+                chunk.set_block_state_in_chunk(
                     &placement_pos.0,
                     self.block_provider
                         .get(random, placement_pos, chunk, block_registry),

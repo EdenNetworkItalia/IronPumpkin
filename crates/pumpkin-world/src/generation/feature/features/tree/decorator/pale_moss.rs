@@ -53,14 +53,14 @@ impl PaleMossTreeDecorator {
         while chunk.is_air(&pos.down().0) && random.next_f32() >= 0.5 {
             let props = PaleHangingMossLikeProperties { tip: false };
             let state_id = props.to_state_id(&Block::PALE_HANGING_MOSS);
-            chunk.set_block_state(&pos.0, BlockState::from_id(state_id));
+            chunk.set_block_state_in_chunk(&pos.0, BlockState::from_id(state_id));
             decorations.push(pos);
             pos = pos.down();
         }
 
         let props = PaleHangingMossLikeProperties { tip: true };
         let state_id = props.to_state_id(&Block::PALE_HANGING_MOSS);
-        chunk.set_block_state(&pos.0, BlockState::from_id(state_id));
+        chunk.set_block_state_in_chunk(&pos.0, BlockState::from_id(state_id));
         decorations.push(pos);
     }
 }

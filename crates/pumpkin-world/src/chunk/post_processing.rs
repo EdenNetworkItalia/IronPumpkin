@@ -6,10 +6,16 @@
 //! `LiquidBlock` tick or `Block.updateFromNeighbourShapes`.
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 
 /// The vanilla `PostProcessing` tag of the chunk NBT.
 pub const POST_PROCESSING_TAG: &str = "PostProcessing";
+
+/// The marks of generated sculk veins in the custom data of chunks saved before the veins used
+/// [`PostProcessing`]: packed block positions.
+const LEGACY_SCULK_VEINS: &str = "pumpkin:sculk_vein_postprocessing";
+/// The veins of [`LEGACY_SCULK_VEINS`] whose fluid ticked already.
+const LEGACY_TICKED_VEINS: &str = "pumpkin:sculk_vein_fluid_ticked";
 
 /// The marks per section index, as vanilla `ShortList[]`. Each mark is the packed offset
 /// `x | y << 4 | z << 8` of vanilla `ProtoChunk.packOffsetCoordinates`.
@@ -91,6 +97,34 @@ impl PostProcessing {
         Self { sections }
     }
 
+    /// Moves the sculk vein marks of an old save out of `custom_data` into this list. A position in
+    /// another chunk is dropped, because a mark has no chunk and would hit a wrong block.
+    pub fn take_legacy_sculk_veins(
+        &mut self,
+        custom_data: &mut NbtCompound,
+        chunk: Vector2<i32>,
+        min_y: i32,
+        section_count: usize,
+    ) {
+        custom_data.child_tags.remove(LEGACY_TICKED_VEINS);
+        let Some(NbtTag::LongArray(positions)) = custom_data.child_tags.remove(LEGACY_SCULK_VEINS)
+        else {
+            return;
+        };
+        for packed in positions {
+            let pos = BlockPos::from_i64(packed);
+            if pos.chunk_position() != chunk {
+                continue;
+            }
+            let pos = pos.0;
+            self.mark(
+                (pos.y >> 4) - (min_y >> 4),
+                section_count,
+                Self::pack(pos.x, pos.y, pos.z),
+            );
+        }
+    }
+
     /// Vanilla `SerializableChunkData.packOffsets`. An empty list is not written.
     pub fn write(&self, root: &mut NbtCompound) {
         if self.is_empty() {
@@ -136,5 +170,53 @@ mod tests {
         PostProcessing::default().write(&mut empty);
         assert!(empty.get_list(POST_PROCESSING_TAG).is_none());
         assert!(PostProcessing::read(&empty).is_empty());
+    }
+
+    /// A chunk saved with the sculk vein list of the custom data gets the marks from both
+    /// formats, and the old keys are gone. Another custom key stays.
+    #[test]
+    fn saved_sculk_vein_marks_move_into_the_list() {
+        use crate::chunk::ChunkData;
+
+        for encode in [
+            |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+            ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
+        ] {
+            let chunk = ChunkData::empty(-1, 2);
+            let (first, second) = (BlockPos::new(-3, -20, 40), BlockPos::new(-16, -50, 32));
+            chunk
+                .post_processing
+                .lock()
+                .unwrap()
+                .mark(0, 24, PostProcessing::pack(-1, -64, 33));
+            let mut data = chunk.custom_data.lock().unwrap();
+            data.put(
+                LEGACY_SCULK_VEINS,
+                NbtTag::LongArray(vec![
+                    first.as_long(),
+                    second.as_long(),
+                    first.as_long(),
+                    // Another chunk.
+                    BlockPos::new(13, -20, 40).as_long(),
+                ]),
+            );
+            data.put(LEGACY_TICKED_VEINS, NbtTag::LongArray(vec![1, 0]));
+            data.put("test:kept", NbtTag::Int(3));
+            drop(data);
+            let saved = encode(&chunk).unwrap();
+            let loaded = ChunkData::internal_from_bytes(&saved, Vector2::new(-1, 2)).unwrap();
+            let marks: Vec<_> = loaded
+                .post_processing
+                .lock()
+                .unwrap()
+                .positions(-1, 2, -4)
+                .collect();
+            assert_eq!(marks, [BlockPos::new(-1, -64, 33), second, first, first]);
+            let data = loaded.custom_data.lock().unwrap();
+            assert_eq!(data.child_tags.len(), 1);
+            assert_eq!(data.get_int("test:kept"), Some(3));
+            let preserved = loaded.preserved_tags.lock().unwrap();
+            assert!(preserved.get_list(POST_PROCESSING_TAG).is_none());
+        }
     }
 }

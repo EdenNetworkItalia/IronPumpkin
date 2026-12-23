@@ -41,7 +41,9 @@ use pumpkin_data::{BlockDirection, BlockId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::HeightMap;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
+use pumpkin_util::random::{
+    RandomDeriverImpl, RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand,
+};
 
 pub use block_state_resolver::BlockStateResolver;
 pub use cache::{
@@ -79,6 +81,14 @@ pub trait BlockPlacer {
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32>;
 }
 
+/// What vanilla `CappedProcessor.finalizeProcessing` makes its random from: the seed of the
+/// level (`ServerLevel.getSeed`) and the `position` that `StructureTemplate.placeInWorld` gets.
+#[derive(Clone, Copy, Debug)]
+pub struct CappedRandom {
+    pub world_seed: i64,
+    pub position: Vector3<i32>,
+}
+
 /// Places a template at a world origin with an un-rotated XZ offset.
 ///
 /// All rotation is handled internally:
@@ -100,6 +110,7 @@ pub fn place_template(
     apply_waterlogging: bool,
     processors: &[StructureProcessor],
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
+    capped_random: CappedRandom,
 ) {
     place_template_with_options(
         placer,
@@ -112,6 +123,7 @@ pub fn place_template(
         processors,
         chunk_box,
         false,
+        capped_random,
     );
 }
 
@@ -127,6 +139,7 @@ pub fn place_template_with_options(
     processors: &[StructureProcessor],
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
     keep_jigsaws: bool,
+    capped_random: CappedRandom,
 ) {
     let blocks = template.blocks.iter().map(|block| {
         (
@@ -150,6 +163,7 @@ pub fn place_template_with_options(
         processors,
         chunk_box,
         None,
+        Some(capped_random),
     );
 }
 
@@ -186,6 +200,7 @@ pub fn place_template_palette_with_random(
         processors,
         None,
         Some(random),
+        None,
     );
 }
 
@@ -222,7 +237,7 @@ fn is_randomizable_container(block: &pumpkin_data::Block) -> bool {
         .has_tag(pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
 fn place_blocks<'a>(
     placer: &mut impl BlockPlacer,
     blocks: impl Iterator<Item = (Vector3<i32>, &'a PaletteEntry, Option<&'a NbtCompound>)>,
@@ -234,14 +249,21 @@ fn place_blocks<'a>(
     processors: &[StructureProcessor],
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
     settings_random: Option<&mut RandomGenerator>,
+    capped_random: Option<CappedRandom>,
 ) {
     let (rotated_ox, rotated_oz) = rotation.rotate_offset(offset.0, offset.1);
     let world_x = origin.x + rotated_ox;
     let world_z = origin.z + rotated_oz;
 
-    let mut context_rng = LegacyRand::from_seed(hash_block_pos(world_x, origin.y, world_z) as u64);
-    let mut context = processor::ProcessorContext::new(origin, processors, &mut context_rng);
+    let mut context = processor::ProcessorContext::new(origin);
     context.settings_random = settings_random;
+    // Vanilla `StructureProcessor.evaluatesEntirePieceState`: with a `capped` processor every
+    // block of the template runs through the processors, also outside the chunk.
+    let entire_piece = processors
+        .iter()
+        .any(|processor| matches!(processor, StructureProcessor::Capped { .. }));
+    let block_box = chunk_box;
+    let chunk_box = chunk_box.filter(|_| !entire_piece);
 
     // Vanilla `StructureTemplate.processBlockInfos`: every block runs through the processors
     // before the first block is placed.
@@ -299,7 +321,6 @@ fn place_blocks<'a>(
 
         // Apply processors
         let mut should_place = true;
-        let mut capped_idx = 0;
         for processor in processors {
             // Mirrors `GravityProcessor`: the block keeps its template y on top of the column.
             if let StructureProcessor::Gravity { heightmap, offset } = processor {
@@ -318,7 +339,6 @@ fn place_blocks<'a>(
                 state,
                 &mut block_entity_nbt,
                 &mut context,
-                &mut capped_idx,
                 &mut rng,
             ) else {
                 should_place = false;
@@ -342,12 +362,87 @@ fn place_blocks<'a>(
         });
     }
 
+    if entire_piece {
+        if let Some(capped_random) = capped_random {
+            finalize_capped(
+                &*placer,
+                processors,
+                &mut processed,
+                &mut context,
+                capped_random,
+            );
+        }
+        // Vanilla `placeInWorld` places only the blocks inside its bounding box.
+        if let Some(bbox) = block_box {
+            processed.retain(|block| bbox.contains(block.pos.x, block.pos.y, block.pos.z));
+        }
+    }
+
     place_processed(
         placer,
         processed,
         context.settings_random,
         flags.apply_waterlogging,
     );
+}
+
+/// Vanilla `CappedProcessor.finalizeProcessing`, for each `capped` processor in order: its
+/// delegate changes at most `limit` blocks, picked in a shuffled order of the whole piece. The
+/// random comes from the world seed and the position of the piece, so every chunk of the piece
+/// picks the same blocks.
+fn finalize_capped(
+    placer: &impl BlockPlacer,
+    processors: &[StructureProcessor],
+    processed: &mut [ProcessedBlock],
+    context: &mut processor::ProcessorContext<'_>,
+    capped_random: CappedRandom,
+) {
+    for processor in processors {
+        let StructureProcessor::Capped { limit, delegate } = processor else {
+            continue;
+        };
+        if limit.get_max() == 0 || processed.is_empty() {
+            continue;
+        }
+        // `RandomSource.createThreadLocalInstance(seed).forkPositional().at(position)`.
+        let position = capped_random.position;
+        let mut random = LegacyRand::from_seed(capped_random.world_seed as u64)
+            .next_splitter()
+            .split_pos(position.x, position.y, position.z);
+        let max_to_replace = limit.get(&mut random).min(processed.len() as i32);
+        if max_to_replace < 1 {
+            continue;
+        }
+        // `Util.toShuffledList`.
+        let mut indices: Vec<usize> = (0..processed.len()).collect();
+        for i in (2..=indices.len()).rev() {
+            let swap_to = random.next_bounded_i32(i as i32) as usize;
+            indices.swap(i - 1, swap_to);
+        }
+        let mut replaced = 0;
+        for index in indices {
+            if replaced >= max_to_replace {
+                break;
+            }
+            let block = &mut processed[index];
+            let mut nbt = block.nbt.clone();
+            let mut rng =
+                LegacyRand::from_seed(hash_block_pos(block.pos.x, block.pos.y, block.pos.z) as u64);
+            if let Some(state) = delegate.process_with_context(
+                placer,
+                block.pos,
+                block.state,
+                &mut nbt,
+                context,
+                &mut rng,
+            ) && (state.id != block.state.id || nbt != block.nbt)
+            {
+                replaced += 1;
+                block.state = state;
+                block.nbt = nbt;
+            }
+        }
+    }
 }
 
 /// The placement loop of vanilla `placeInWorld`: blocks, block entities and loot seeds.
@@ -816,6 +911,10 @@ mod tests {
                 false,
                 &[],
                 None,
+                CappedRandom {
+                    world_seed: 0,
+                    position: Vector3::new(0, 0, 0),
+                },
             );
 
             for state_id in &placer.0 {
@@ -830,5 +929,234 @@ mod tests {
         }
 
         assert!(placed_templates > 0);
+    }
+
+    /// A placer of air that records every placed block.
+    #[derive(Default)]
+    struct RecordingPlacer(Vec<(Vector3<i32>, BlockStateId)>);
+
+    impl BlockPlacer for RecordingPlacer {
+        fn get_block_state(&self, _pos: &Vector3<i32>) -> BlockStateId {
+            Block::AIR.default_state.id
+        }
+
+        fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
+            self.0.push((*pos, state.id));
+        }
+
+        fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+
+        fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
+            None
+        }
+    }
+
+    fn json_position(value: &serde_json::Value) -> Vector3<i32> {
+        let coordinate = |i: usize| value[i].as_i64().unwrap() as i32;
+        Vector3::new(coordinate(0), coordinate(1), coordinate(2))
+    }
+
+    /// `testdata/capped_oracle/capped_oracle.jsonl` is the pick of vanilla 26.3
+    /// `CappedProcessor.finalizeProcessing` (random, limit and `Util.toShuffledList`) for a
+    /// delegate that changes the block at index `i` when `i % 3 != 1`.
+    #[test]
+    fn capped_picks_the_vanilla_indices() {
+        let processors = processor::register_dynamic_processor_list(
+            "ironpumpkin_test:capped_gravel",
+            r#"{"processors": [{"processor_type": "minecraft:rule", "rules": [{
+                "input_predicate": {"predicate_type": "minecraft:block_match", "block": "minecraft:gravel"},
+                "location_predicate": {"predicate_type": "minecraft:always_true"},
+                "output_state": {"Name": "minecraft:suspicious_gravel"}}]}]}"#,
+        )
+        .unwrap();
+        let delegate = Box::new(processors[0].clone());
+        let data = include_str!("testdata/capped_oracle/capped_oracle.jsonl");
+        let mut cases = 0;
+        for line in data.lines() {
+            let case: serde_json::Value = serde_json::from_str(line).unwrap();
+            let limit = &case["limit"];
+            let limit = limit["constant"].as_i64().map_or_else(
+                || {
+                    serde_json::from_value(serde_json::json!({
+                        "type": "minecraft:uniform",
+                        "min_inclusive": limit["uniform"][0],
+                        "max_inclusive": limit["uniform"][1],
+                    }))
+                    .unwrap()
+                },
+                |constant| pumpkin_util::math::int_provider::IntProvider::Constant(constant as i32),
+            );
+            let capped = [StructureProcessor::Capped {
+                limit,
+                delegate: delegate.clone(),
+            }];
+            let size = case["size"].as_u64().unwrap() as usize;
+            let mut processed: Vec<ProcessedBlock> = (0..size)
+                .map(|i| ProcessedBlock {
+                    pos: Vector3::new(i as i32, 0, 0),
+                    state: if i % 3 == 1 {
+                        Block::STONE.default_state
+                    } else {
+                        Block::GRAVEL.default_state
+                    },
+                    nbt: None,
+                })
+                .collect();
+            let placer = RecordingPlacer::default();
+            let mut context = processor::ProcessorContext::new(Vector3::new(0, 0, 0));
+            finalize_capped(
+                &placer,
+                &capped,
+                &mut processed,
+                &mut context,
+                CappedRandom {
+                    world_seed: case["seed"].as_i64().unwrap(),
+                    position: json_position(&case["pos"]),
+                },
+            );
+            let mut replaced: Vec<u64> = processed
+                .iter()
+                .enumerate()
+                .filter(|(_, block)| block.state.id == Block::SUSPICIOUS_GRAVEL.default_state.id)
+                .map(|(i, _)| i as u64)
+                .collect();
+            let mut expected: Vec<u64> = case["replaced"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i.as_u64().unwrap())
+                .collect();
+            replaced.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(replaced, expected, "{line}");
+            cases += 1;
+        }
+        assert_eq!(cases, 180);
+    }
+
+    /// Places a trail ruins template as a vanilla `SinglePoolElement` in a world of air.
+    fn place_trail_ruins(
+        name: &str,
+        processor_list: &str,
+        seed: i64,
+        position: Vector3<i32>,
+        chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
+    ) -> Vec<(Vector3<i32>, BlockStateId)> {
+        let template = get_template(name).unwrap();
+        let processors = load_processor_list(processor_list);
+        let mut placer = RecordingPlacer::default();
+        place_template_with_options(
+            &mut placer,
+            &template,
+            position,
+            (0, 0),
+            Rotation::None,
+            false,
+            false,
+            &processors,
+            chunk_box,
+            false,
+            CappedRandom {
+                world_seed: seed,
+                position,
+            },
+        );
+        placer.0
+    }
+
+    fn suspicious(placed: &[(Vector3<i32>, BlockStateId)]) -> Vec<(i32, i32, i32)> {
+        let mut found: Vec<_> = placed
+            .iter()
+            .filter(|(_, state)| {
+                let block = state.to_block_id();
+                block == Block::SUSPICIOUS_GRAVEL.id || block == Block::SUSPICIOUS_SAND.id
+            })
+            .map(|(pos, _)| (pos.x, pos.y, pos.z))
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// `testdata/capped_oracle/trail_ruins_oracle.jsonl` is vanilla 26.3
+    /// `StructureTemplate.processBlockInfos` for trail ruins templates with their processor
+    /// lists: the `rule` processors, then the `capped` processors that turn gravel into
+    /// suspicious gravel over the whole piece.
+    #[test]
+    fn trail_ruins_get_the_vanilla_suspicious_gravel() {
+        let data = include_str!("testdata/capped_oracle/trail_ruins_oracle.jsonl");
+        for line in data.lines() {
+            let case: serde_json::Value = serde_json::from_str(line).unwrap();
+            let name = case["template"].as_str().unwrap();
+            let list = case["processors"].as_str().unwrap();
+            let seed = case["seed"].as_i64().unwrap();
+            let position = json_position(&case["pos"]);
+            let placed = place_trail_ruins(name, list, seed, position, None);
+
+            assert_eq!(
+                placed.len() as u64,
+                case["processed"].as_u64().unwrap(),
+                "{name}"
+            );
+            let rule_outputs = placed
+                .iter()
+                .filter(|(_, state)| {
+                    let block = state.to_block_id();
+                    block == Block::DIRT.id
+                        || block == Block::COARSE_DIRT.id
+                        || block == Block::PACKED_MUD.id
+                })
+                .count();
+            assert_eq!(
+                rule_outputs as u64,
+                case["rule_outputs"].as_u64().unwrap(),
+                "{name}"
+            );
+            let mut expected: Vec<_> = case["suspicious"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| {
+                    let pos = json_position(block);
+                    (pos.x, pos.y, pos.z)
+                })
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(suspicious(&placed), expected, "{name} seed {seed}");
+        }
+    }
+
+    /// Vanilla `evaluatesEntirePieceState`: each chunk of a piece processes the whole template,
+    /// so the chunks together place the suspicious gravel of the whole piece.
+    #[test]
+    fn capped_picks_the_same_blocks_in_every_chunk() {
+        use pumpkin_util::math::block_box::BlockBox;
+
+        let name = "trail_ruins/buildings/group_hall_1";
+        let list = "trail_ruins_houses_archaeology";
+        let position = Vector3::new(100, 20, -300);
+        let whole = place_trail_ruins(name, list, 42, position, None);
+        let mut by_chunk = Vec::new();
+        for chunk_x in (position.x >> 4) - 1..=(position.x >> 4) + 3 {
+            for chunk_z in (position.z >> 4) - 1..=(position.z >> 4) + 3 {
+                let chunk_box = BlockBox::new(
+                    chunk_x << 4,
+                    -64,
+                    chunk_z << 4,
+                    (chunk_x << 4) + 15,
+                    319,
+                    (chunk_z << 4) + 15,
+                );
+                by_chunk.extend(place_trail_ruins(
+                    name,
+                    list,
+                    42,
+                    position,
+                    Some(&chunk_box),
+                ));
+            }
+        }
+        assert_eq!(by_chunk.len(), whole.len());
+        assert!(!suspicious(&whole).is_empty());
+        assert_eq!(suspicious(&by_chunk), suspicious(&whole));
     }
 }

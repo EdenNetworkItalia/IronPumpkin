@@ -51,7 +51,7 @@
 //!    `FMLCommonSetupEvent`. `common_setup` reads it.
 //! 3. [`ConfigType::Synced`] loads after `load_complete` and before each server starts, as
 //!    `ServerLifecycleHooks.handleServerAboutToStart` loads `SYNCED` for each server. The parity
-//!    harness trace (`tools/parity-probe/captures/neoforge-26.3.0.64-beta/probe-trace.jsonl`)
+//!    harness trace (`tools/parity-probe/captures/neoforge-26.4.1.5-beta/probe-trace.jsonl`)
 //!    shows `FMLLoadCompleteEvent`, then `ModConfigEvent.Loading` of the synced config, then
 //!    `ServerAboutToStartEvent`.
 //!

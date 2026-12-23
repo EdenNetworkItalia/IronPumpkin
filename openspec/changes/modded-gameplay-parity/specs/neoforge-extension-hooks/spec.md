@@ -109,11 +109,11 @@ A mod SHALL register a command argument type in the id table before the freeze. 
 - **THEN** the tree names `minecraft:ask_server` for that node, and the server answers the suggestion request
 
 ### Requirement: Command argument type row
-The freeze SHALL build the `command_argument_type` sync row when a mod argument type exists, because the command tree carries argument ids. The row SHALL list the built-in names of NeoForge first, in the order of the capture, then the mod names in name order. The built-in names are the vanilla names and `neoforge:modid`. Status: planned (task 6.12).
+The command tree carries argument ids, so the `command_argument_type` sync row SHALL list the built-in names of NeoForge first, in the order of the capture, then the mod names in name order. The built-in names are the vanilla names and `neoforge:modid`. Status: planned (task 6.12).
 
 #### Scenario: A row for an argument type
 - **WHEN** a mod registers an argument type
-- **THEN** the sync sends the `command_argument_type` row with the built-in names first
+- **THEN** the `command_argument_type` row has the built-in names first
 
 ### Requirement: Registries with an engine change
 The registries `villager_profession`, `memory_module_type` and `sensor_type` SHALL each be `supported`, with a test, or `not supported`, with the reason. Each `supported` registry SHALL state its policy for a `Display` connection. Status: planned (tasks 6.34 and 6.35).

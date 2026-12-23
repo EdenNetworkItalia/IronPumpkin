@@ -56,7 +56,6 @@ use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use rustc_hash::FxHashSet;
-use std::fs;
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -282,12 +281,8 @@ impl Server {
         let level_info = match AnvilLevelInfo.read_world_info(&world_path) {
             Ok(mut level_info) => {
                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
-                let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
-                if dat_path.exists() {
-                    let backup_path = world_path.join(LEVEL_DAT_BACKUP_FILE_NAME);
-                    if let Err(err) = fs::copy(&dat_path, &backup_path) {
-                        warn!("Failed to create backup {LEVEL_DAT_BACKUP_FILE_NAME}: {err}");
-                    }
+                if let Err(err) = AnvilLevelInfo::backup_level_dat(&world_path) {
+                    warn!("Failed to create backup {LEVEL_DAT_BACKUP_FILE_NAME}: {err}");
                 }
                 level_info
             }
@@ -324,7 +319,7 @@ impl Server {
                 error!("Failed to load the world data in {}!", world_path.display());
                 error!("{error}");
                 error!(
-                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore {LEVEL_DAT_FILE_NAME} from {LEVEL_DAT_BACKUP_FILE_NAME}, which also holds a copy of the world seed, or move the world folder aside to start a new world."
+                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore {LEVEL_DAT_FILE_NAME} from {LEVEL_DAT_BACKUP_FILE_NAME}, which can hold a copy of the world seed, or from a backup, or move the world folder aside to start a new world."
                 );
                 error!("Failed to load the world data! See the logs for more info.");
                 return Err(error);

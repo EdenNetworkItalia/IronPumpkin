@@ -1,5 +1,5 @@
 //! The registry expectation check and the capture comparison, run on run (b) of the
-//! `NeoForge` 26.3.0.64-beta capture.
+//! `NeoForge` 26.4.1.5-beta capture.
 #![expect(
     clippy::unwrap_used,
     reason = "a test fails on the first missing value"
@@ -21,7 +21,7 @@ use pumpkin_util::identifier::Identifier;
 fn run_b() -> Vec<Entry> {
     read_jsonl(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("captures/neoforge-26.3.0.64-beta/run-b-neoforge.jsonl.gz"),
+            .join("captures/neoforge-26.4.1.5-beta/run-b-neoforge.jsonl.gz"),
     )
     .unwrap()
 }
@@ -79,9 +79,9 @@ fn registry_check_reports_the_registries_of_a_real_server() {
     let failures = check_registries(&run_b(), &expectations(PLAIN));
     // Only the registry list differs: the synced registries have the expected contents.
     assert_eq!(failures.len(), 1, "{failures:#?}");
-    assert!(failures[0].contains("got 35"), "{}", failures[0]);
+    assert!(failures[0].contains("got 37"), "{}", failures[0]);
     assert!(
-        failures[0].contains("neoforge:fluid_type"),
+        failures[0].contains("minecraft:command_suggestion_type"),
         "{}",
         failures[0]
     );
@@ -94,9 +94,9 @@ fn registry_check_reports_contents_and_order() {
     // Two per registry: the count and the last entry, the test mod's entry. The block registry
     // also names the test mod's first block by id.
     assert_eq!(failures.len(), 13, "{failures:#?}");
-    assert!(failures[0].contains("expected 1288 ids, got 1286"));
-    assert!(failures[1].contains("expected test-mod:test_stairs at id 1287, got no entry"));
-    assert!(failures[2].contains("expected test-mod:test_block at id 1286, got no entry"));
+    assert!(failures[0].contains("expected 1313 ids, got 1311"));
+    assert!(failures[1].contains("expected test-mod:test_stairs at id 1312, got no entry"));
+    assert!(failures[2].contains("expected test-mod:test_block at id 1311, got no entry"));
 
     let reversed: Vec<&str> = SYNCED_REGISTRIES.iter().rev().copied().collect();
     let entries = limited(&run_b(), &reversed);
@@ -152,7 +152,7 @@ at = { x = "a:d" }
 #[test]
 fn run_b_matches_itself_and_reports_differences() {
     let reference = run_b();
-    // The recording of IronPumpkin has the seven synced registries. The reference keeps all 35.
+    // The recording of IronPumpkin has the seven synced registries. The reference keeps all 37.
     let recording = limited(&reference, &SYNCED_REGISTRIES);
     assert!(compare_with_reference(&recording, &reference).is_empty());
 
