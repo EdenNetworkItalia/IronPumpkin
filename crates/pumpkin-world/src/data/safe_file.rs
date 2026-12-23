@@ -189,6 +189,12 @@ pub(crate) fn copy_unreadable(path: &Path) -> io::Result<(PathBuf, bool)> {
     copy_corrupted(path, &stem, &extension).map(|kept| (kept, true))
 }
 
+/// Moves a file that nothing reads any more to its `_corrupted_` name.
+pub(crate) fn move_unreadable(path: &Path) -> io::Result<PathBuf> {
+    let (stem, extension) = name_parts(path);
+    move_corrupted(path, &stem, &extension)
+}
+
 /// The `<stem>_corrupted_` copy that already holds the bytes of a file.
 fn earlier_backup(path: &Path, stem: &str) -> Option<PathBuf> {
     let prefix = format!("{stem}_corrupted_");

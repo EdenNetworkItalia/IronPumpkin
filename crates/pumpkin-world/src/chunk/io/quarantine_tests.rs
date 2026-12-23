@@ -12,12 +12,15 @@ use std::{
     },
 };
 
-use pumpkin_config::chunk::AnvilChunkConfig;
+use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::vector2::Vector2;
 use tempfile::TempDir;
 
-use super::{FileIO, LoadedData, RegionFile, file_manager::ChunkFileManager, region_chunk_index};
+use super::{
+    FileIO, LoadedData, RegionFile, converter::convert_folder, file_manager::ChunkFileManager,
+    region_chunk_index,
+};
 use crate::{
     chunk::{
         ChunkEntityData, ChunkReadingError,
@@ -585,4 +588,121 @@ async fn a_broken_record_has_one_copy() {
     assert!(bytes[1..].contains(&external_bytes));
     assert!(kept_regions(&folder.entities_folder).is_empty());
     assert_ne!(fs::read(path).unwrap(), broken);
+}
+
+/// The chunks of a source that the converter cannot read stay on the disk.
+#[tokio::test]
+async fn a_damaged_source_survives_the_conversion() {
+    async fn converts<R: RegionFile<Config: Default>>(
+        world: &World,
+        target: &ChunkConfig,
+        what: &str,
+        change: impl FnOnce(&mut Vec<u8>),
+    ) {
+        let (_dir, folder, path, broken) = stored::<R>(world, change);
+        let entities_folder = &folder.entities_folder;
+        convert_folder(entities_folder, target, true).unwrap();
+        assert!(!path.exists(), "{what}: the source is still a region");
+        let kept: Vec<_> = kept_regions(entities_folder).into_values().collect();
+        assert!(kept == [broken], "{what}: {} copies", kept.len());
+        let external = world
+            .files
+            .iter()
+            .filter(|(name, _)| name.starts_with("c."));
+        for (name, bytes) in external {
+            let kept = kept_records(entities_folder);
+            assert!(
+                files(entities_folder).get(name) == Some(bytes)
+                    || kept.values().any(|kept| kept == bytes),
+                "{what}: {name} is gone"
+            );
+        }
+
+        // The readable chunks are converted.
+        let manager = Manager::<LinearV2File>::new(());
+        let positions: Vec<_> = world
+            .chunks
+            .keys()
+            .map(|&(x, z)| Vector2::new(x, z))
+            .collect();
+        let mut lost = Vec::new();
+        for (pos, chunk) in read(&manager, &folder, &positions).await {
+            match chunk {
+                Read::Loaded(data) if data == world.chunks[&(pos.x, pos.y)] => {}
+                Read::Loaded(data) => lost.push((pos, format!("{} other entities", data.len()))),
+                Read::Generates => lost.push((pos, "generates".to_string())),
+                Read::Refused(err) => lost.push((pos, err.to_string())),
+            }
+        }
+        assert_eq!(
+            lost,
+            [(Vector2::new(3, 0), "generates".to_string())],
+            "{what}"
+        );
+    }
+
+    let world_anvil = world::<AnvilRegion>(anvil_records, true).await;
+    let index = region_chunk_index(Vector2::new(3, 0));
+    let linear = ChunkConfig::Linear;
+    converts::<AnvilRegion>(
+        &world_anvil,
+        &linear,
+        "a broken record",
+        break_record(&world_anvil, index),
+    )
+    .await;
+    converts::<AnvilRegion>(&world_anvil, &linear, "a broken entry", |bytes| {
+        bytes[index * 4] = 0x40;
+    })
+    .await;
+    let world_pump = world::<PumpFile>(pump_records, false).await;
+    converts::<PumpFile>(
+        &world_pump,
+        &linear,
+        "a broken pump record",
+        break_record(&world_pump, index),
+    )
+    .await;
+}
+
+/// A broken chunk in the target does not hide the readable one of an older source.
+#[tokio::test]
+async fn the_conversion_replaces_a_broken_chunk_of_the_target() {
+    let world_anvil = world::<AnvilRegion>(anvil_records, false).await;
+    let world_pump = world::<PumpFile>(pump_records, false).await;
+    let pos = Vector2::new(3, 0);
+    let index = region_chunk_index(pos);
+    let (_dir, folder, _, _) = stored::<AnvilRegion>(&world_anvil, |_| {});
+    let target = folder.entities_folder.join(PumpFile::file_name(REGION));
+    let mut broken = world_pump.files[&PumpFile::file_name(REGION)].clone();
+    break_record(&world_pump, index)(&mut broken);
+    fs::write(&target, &broken).unwrap();
+    let newer = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(newer)
+        .unwrap();
+
+    convert_folder(&folder.entities_folder, &ChunkConfig::Pump, true).unwrap();
+    let manager = Manager::<PumpFile>::new(());
+    let chunks = read(&manager, &folder, &[pos]).await;
+    assert!(matches!(&chunks[0].1, Read::Loaded(data) if *data == world_anvil.chunks[&(3, 0)]));
+    let record = &broken[world_pump.records[&index].clone()];
+    assert!(
+        kept_records(&folder.entities_folder)
+            .values()
+            .any(|kept| kept == record)
+    );
+}
+
+/// The start upgrades old Pump chunks. A broken chunk stays for the level, and the start goes on.
+#[tokio::test]
+async fn the_start_goes_on_after_a_broken_pump_chunk() {
+    let world = world::<PumpFile>(pump_records, false).await;
+    let index = region_chunk_index(Vector2::new(3, 0));
+    let (_dir, folder, path, broken) = stored::<PumpFile>(&world, break_record(&world, index));
+    convert_folder(&folder.entities_folder, &ChunkConfig::Pump, true).unwrap();
+    assert_eq!(fs::read(path).unwrap(), broken);
 }
