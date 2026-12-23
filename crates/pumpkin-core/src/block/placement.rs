@@ -384,11 +384,12 @@ impl BlockRegistry {
                 if id_matches && may_set_nbt {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
-                    for (k, v) in &data.child_tags {
-                        if !matches!(k.as_ref(), "x" | "y" | "z" | "id") {
-                            nbt.child_tags.insert(k.clone(), v.clone());
-                        }
+                    // Vanilla `TypedEntityData.loadInto` merges nested compounds too.
+                    let mut data = data.clone();
+                    for key in ["x", "y", "z", "id"] {
+                        data.child_tags.remove(key);
                     }
+                    nbt.merge(&data);
                     if let Some(reloaded) = block_entity_from_nbt(&nbt) {
                         world.add_block_entity(reloaded.clone());
                         reloaded.on_nbt_loaded(&world, Some(existing_be.as_ref()));
