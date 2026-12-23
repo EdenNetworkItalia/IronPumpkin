@@ -1,0 +1,588 @@
+//! Breaks region files that the server wrote, and checks that no stored byte is lost.
+
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64},
+    },
+};
+
+use pumpkin_config::chunk::AnvilChunkConfig;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_util::math::vector2::Vector2;
+use tempfile::TempDir;
+
+use super::{FileIO, LoadedData, RegionFile, file_manager::ChunkFileManager, region_chunk_index};
+use crate::{
+    chunk::{
+        ChunkEntityData, ChunkReadingError,
+        format::{anvil::AnvilRegion, linear::LinearV2File, pump::PumpFile},
+    },
+    level::LevelFolder,
+};
+
+type Manager<R> = ChunkFileManager<R, ChunkEntityData>;
+type Entities = Vec<NbtCompound>;
+type Positions = [Vector2<i32>];
+/// The bytes of each file of a folder, by name.
+type Files = BTreeMap<String, Vec<u8>>;
+/// Finds the place of each stored chunk in an intact region file.
+type Records = fn(&[u8]) -> Vec<(usize, Range<usize>)>;
+
+const REGION: Vector2<i32> = Vector2::new(0, 0);
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, end: usize) -> usize {
+        (self.next() >> 16) as usize % end
+    }
+}
+
+fn level_folder(root: &Path) -> LevelFolder {
+    let folder = LevelFolder {
+        root_folder: root.into(),
+        dim_folder: root.into(),
+        region_folder: root.join("region"),
+        entities_folder: root.join("entities"),
+        poi_folder: root.join("poi"),
+    };
+    fs::create_dir_all(&folder.entities_folder).unwrap();
+    folder
+}
+
+/// Entities whose size does not shrink with compression.
+fn entities(random: &mut Random, len: usize) -> Entities {
+    let mut entity = NbtCompound::new();
+    entity.put_string("id", "minecraft:chest_minecart".to_string());
+    // The NBT reader takes no array of more than `pumpkin_nbt::MAX_ARRAY_LENGTH` elements.
+    for start in (0..len).step_by(400_000) {
+        let part = start..len.min(start + 400_000);
+        let noise: Vec<i8> = part.map(|_| random.next() as i8).collect();
+        entity.put(
+            &format!("Items{start}"),
+            NbtTag::ByteArray(noise.into_boxed_slice()),
+        );
+    }
+    vec![entity]
+}
+
+fn entity_chunk(pos: Vector2<i32>, data: Entities) -> Arc<ChunkEntityData> {
+    Arc::new(ChunkEntityData {
+        x: pos.x,
+        z: pos.y,
+        data: Mutex::new(data),
+        live: AtomicBool::new(false),
+        evicted: AtomicBool::new(false),
+        activation: AtomicU64::new(0),
+        dirty: AtomicBool::new(true),
+    })
+}
+
+async fn save<R: RegionFile>(
+    manager: &Manager<R>,
+    folder: &LevelFolder,
+    pos: Vector2<i32>,
+    data: Entities,
+) -> bool {
+    manager
+        .save_chunks(folder, vec![(pos, entity_chunk(pos, data))])
+        .await
+        .is_ok()
+}
+
+/// What the level does with a chunk after a read.
+enum Read {
+    Loaded(Entities),
+    /// The level makes a new chunk in its place.
+    Generates,
+    Refused(ChunkReadingError),
+}
+
+async fn read<R: RegionFile>(
+    manager: &Manager<R>,
+    folder: &LevelFolder,
+    positions: &Positions,
+) -> Vec<(Vector2<i32>, Read)> {
+    let (send, mut recv) = tokio::sync::mpsc::channel(positions.len());
+    manager.fetch_chunks(folder, positions, send).await;
+    let mut chunks = Vec::new();
+    while let Some(loaded) = recv.recv().await {
+        chunks.push(match loaded {
+            LoadedData::Loaded(chunk) => (
+                Vector2::new(chunk.x, chunk.z),
+                Read::Loaded(chunk.data.lock().unwrap().clone()),
+            ),
+            LoadedData::Missing(pos) => (pos, Read::Generates),
+            LoadedData::Error((pos, err)) if generates(&err) => (pos, Read::Generates),
+            LoadedData::Error((pos, err)) => (pos, Read::Refused(err)),
+        });
+    }
+    assert_eq!(chunks.len(), positions.len(), "a chunk got no answer");
+    chunks
+}
+
+const fn generates(err: &ChunkReadingError) -> bool {
+    !err.is_unsupported_version()
+}
+
+fn files(folder: &Path) -> Files {
+    fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap())
+                .filter(|entry| entry.file_type().unwrap().is_file())
+                .map(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    (name, fs::read(entry.path()).unwrap())
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The copies of single records that lie beside the regions of `folder`.
+fn kept_records(folder: &Path) -> Files {
+    files(&folder.join("corrupted"))
+}
+
+/// The copies of the whole region file.
+fn kept_regions(folder: &Path) -> Files {
+    files(folder)
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("r.0.0_corrupted_"))
+        .collect()
+}
+
+/// The place of each stored chunk in an intact Anvil region.
+fn anvil_records(bytes: &[u8]) -> Vec<(usize, Range<usize>)> {
+    (0..1024)
+        .filter_map(|index| {
+            let location = u32::from_be_bytes(bytes[index * 4..][..4].try_into().unwrap());
+            let start = (location >> 8) as usize * 4096;
+            (location != 0).then(|| (index, start..start + (location & 0xFF) as usize * 4096))
+        })
+        .collect()
+}
+
+/// The place of each stored chunk in an intact Pump region.
+fn pump_records(bytes: &[u8]) -> Vec<(usize, Range<usize>)> {
+    (0..1024)
+        .filter_map(|index| {
+            let entry = &bytes[256 + index * 8..][..8];
+            let start = u32::from_be_bytes(entry[..4].try_into().unwrap()) as usize * 256;
+            let len = u32::from_be_bytes(entry[4..].try_into().unwrap()) as usize;
+            (len != 0).then(|| (index, start..start + len))
+        })
+        .collect()
+}
+
+/// A chunk of a Linear region has no place of its own: its bucket is compressed as one.
+fn linear_records(bytes: &[u8]) -> Vec<(usize, Range<usize>)> {
+    (0..1024).map(|index| (index, 0..bytes.len())).collect()
+}
+
+struct World {
+    files: Files,
+    chunks: BTreeMap<(i32, i32), Entities>,
+    records: BTreeMap<usize, Range<usize>>,
+}
+
+/// A region with chunks of many sizes and with the holes of chunks that were saved again.
+async fn world<R: RegionFile<Config: Default>>(records: Records, external: bool) -> World {
+    let dir = TempDir::new().unwrap();
+    let folder = level_folder(dir.path());
+    let manager = Manager::<R>::new(R::Config::default());
+    let mut random = Random(0x0279_0279);
+    let mut chunks = BTreeMap::new();
+    for round in 0..3 {
+        for index in 0..60 {
+            if round > 0 && random.below(3) != 0 {
+                continue;
+            }
+            let pos = Vector2::new(index % 20, index / 20 * 7);
+            let len = match (external, index) {
+                (true, 17) => 1_200_000,
+                _ => random.below(14_000),
+            };
+            let data = entities(&mut random, len);
+            assert!(save(&manager, &folder, pos, data.clone()).await);
+            chunks.insert((pos.x, pos.y), data);
+        }
+        manager.flush_all().await;
+    }
+    let files = files(&folder.entities_folder);
+    let region = &files[&R::file_name(REGION)];
+    World {
+        records: records(region).into_iter().collect(),
+        files,
+        chunks,
+    }
+}
+
+/// Breaks 1 to 3 places of a file: half of them in the first `header` bytes.
+fn break_bytes(bytes: &mut Vec<u8>, header: usize, random: &mut Random) -> String {
+    let mut story = String::new();
+    for _ in 0..=random.below(3) {
+        if bytes.is_empty() {
+            break;
+        }
+        let end = if random.below(2) == 0 {
+            header.min(bytes.len())
+        } else {
+            bytes.len()
+        };
+        let at = random.below(end);
+        let len = 1 + random.below(600).min(bytes.len() - at - 1);
+        let kind = random.below(8);
+        match kind {
+            0 => bytes.truncate(at),
+            1 => bytes[at..at + len].fill(0),
+            2 => bytes[at..at + len].fill_with(|| random.next() as u8),
+            3 => bytes[at] = random.next() as u8,
+            _ => bytes[at] ^= 1 << random.below(8),
+        }
+        write!(story, " kind {kind} at {at} len {len};").unwrap();
+    }
+    story
+}
+
+/// Runs a server on a broken region: a save of another chunk first, two reads of each chunk at
+/// the same time, new chunks in place of those that do not read, then saves that fill the holes.
+async fn no_byte_is_lost<R: RegionFile<Config: Default>>(world: &World, header: usize, seed: u64) {
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let dir = TempDir::new().unwrap();
+    let folder = level_folder(dir.path());
+    let entities_folder = &folder.entities_folder;
+    let name = R::file_name(REGION);
+    let mut broken = world.files.clone();
+    let story = break_bytes(broken.get_mut(&name).unwrap(), header, &mut random);
+    for (name, bytes) in &broken {
+        fs::write(entities_folder.join(name), bytes).unwrap();
+    }
+    let case = format!("seed {seed}:{story}");
+    if broken[&name].is_empty() {
+        return;
+    }
+
+    let manager = Manager::<R>::new(R::Config::default());
+    let filler = |x: i32| Vector2::new(x, 31);
+    let data = entities(&mut random, 9000);
+    let wrote = save(&manager, &folder, filler(0), data).await;
+    let positions: Vec<_> = world
+        .chunks
+        .keys()
+        .map(|&(x, z)| Vector2::new(x, z))
+        .collect();
+    let (first, second) = tokio::join!(
+        read(&manager, &folder, &positions),
+        read(&manager, &folder, &positions)
+    );
+    for (pos, chunk) in first {
+        match chunk {
+            Read::Loaded(_) => {}
+            Read::Generates => {
+                assert!(
+                    save(&manager, &folder, pos, Vec::new()).await,
+                    "{case}: a chunk generated without a safe copy"
+                );
+            }
+            Read::Refused(err) => assert!(err.is_unsupported_version(), "{case}: {err}"),
+        }
+    }
+    drop(second);
+    for x in 1..12 {
+        let data = entities(&mut random, 500 * x as usize);
+        save(&manager, &folder, filler(x), data).await;
+    }
+    manager.flush_all().await;
+    drop(manager);
+
+    let kept_whole = kept_regions(entities_folder)
+        .into_values()
+        .collect::<Vec<_>>();
+    assert!(kept_whole.len() <= 1, "{case}: {} copies", kept_whole.len());
+    let now = files(entities_folder);
+    if !wrote {
+        assert_eq!(now[&name], broken[&name], "{case}: a refused file changed");
+        return;
+    }
+    if kept_whole.contains(&broken[&name]) {
+        return;
+    }
+    assert!(kept_whole.is_empty(), "{case}: the copy differs");
+
+    let kept = kept_records(entities_folder);
+    let manager = Manager::<R>::new(R::Config::default());
+    for (pos, chunk) in read(&manager, &folder, &positions).await {
+        if matches!(&chunk, Read::Loaded(data) if *data == world.chunks[&(pos.x, pos.y)]) {
+            continue;
+        }
+        let record = world.records[&region_chunk_index(pos)].clone();
+        let stored = broken[&name].get(record.clone()).unwrap_or_default();
+        assert!(
+            !stored.is_empty(),
+            "{case}: a cut chunk {pos:?} without a copy"
+        );
+        assert!(
+            now[&name].get(record) == Some(stored)
+                || kept.values().any(|bytes| bytes.starts_with(stored)),
+            "{case}: the bytes of chunk {pos:?} are gone"
+        );
+    }
+}
+
+async fn break_many<R: RegionFile<Config: Default>>(
+    records: Records,
+    external: bool,
+    header: usize,
+    seeds: u64,
+) {
+    let world = world::<R>(records, external).await;
+    for seed in 1..=seeds {
+        no_byte_is_lost::<R>(&world, header, seed).await;
+    }
+}
+
+#[tokio::test]
+async fn a_broken_anvil_region_loses_no_byte() {
+    break_many::<AnvilRegion>(anvil_records, false, 8192, 100).await;
+}
+
+/// With a chunk of more than 1 MiB, which takes most of the time of the test.
+#[tokio::test]
+async fn a_broken_anvil_region_with_an_external_chunk_loses_no_byte() {
+    break_many::<AnvilRegion>(anvil_records, true, 8192, 50).await;
+}
+
+#[tokio::test]
+async fn a_broken_pump_region_loses_no_byte() {
+    break_many::<PumpFile>(pump_records, false, 33 * 256, 100).await;
+}
+
+#[tokio::test]
+async fn a_broken_linear_region_loses_no_byte() {
+    break_many::<LinearV2File>(linear_records, false, 26 + 128 + 1 + 4 * 13, 100).await;
+}
+
+/// The stored region of `world` in a new folder, changed by `change`.
+fn stored<R: RegionFile>(
+    world: &World,
+    change: impl FnOnce(&mut Vec<u8>),
+) -> (TempDir, LevelFolder, PathBuf, Vec<u8>) {
+    let dir = TempDir::new().unwrap();
+    let folder = level_folder(dir.path());
+    let mut files = world.files.clone();
+    let name = R::file_name(REGION);
+    change(files.get_mut(&name).unwrap());
+    for (name, bytes) in &files {
+        fs::write(folder.entities_folder.join(name), bytes).unwrap();
+    }
+    let path = folder.entities_folder.join(&name);
+    let bytes = files.remove(&name).unwrap();
+    (dir, folder, path, bytes)
+}
+
+/// Saves a chunk that has nothing to do with the damage: the whole file has a copy before that.
+async fn a_neighbour_save_copies_the_region_first<R: RegionFile<Config: Default>>(
+    world: &World,
+    what: &str,
+    change: &dyn Fn(&mut Vec<u8>),
+) {
+    let (_dir, folder, path, broken) = stored::<R>(world, change);
+    let manager = Manager::<R>::new(R::Config::default());
+    assert!(save(&manager, &folder, Vector2::new(31, 31), Vec::new()).await);
+    manager.flush_all().await;
+    assert_ne!(
+        fs::read(&path).unwrap(),
+        broken,
+        "{what}: nothing was saved"
+    );
+    let kept: Vec<_> = kept_regions(&folder.entities_folder)
+        .into_values()
+        .collect();
+    assert!(kept == [broken], "{what}: {} copies", kept.len());
+
+    // The next run does not copy the region again.
+    let manager = Manager::<R>::new(R::Config::default());
+    assert!(save(&manager, &folder, Vector2::new(30, 31), Vec::new()).await);
+    manager.flush_all().await;
+    assert_eq!(kept_regions(&folder.entities_folder).len(), 1, "{what}");
+}
+
+#[tokio::test]
+async fn a_damaged_anvil_header_is_copied_before_the_first_write() {
+    let world = world::<AnvilRegion>(anvil_records, false).await;
+    let index = *world.records.keys().next().unwrap();
+    let entry = index * 4;
+    let other = *world.records.keys().nth(5).unwrap() * 4;
+    let test = a_neighbour_save_copies_the_region_first::<AnvilRegion>;
+    test(&world, "a cut header", &|bytes| bytes.truncate(5000)).await;
+    test(&world, "a cut record", &|bytes| bytes.truncate(40_000)).await;
+    test(&world, "a sector in the header", &|bytes| {
+        bytes[entry..entry + 3].copy_from_slice(&[0, 0, 1]);
+    })
+    .await;
+    test(&world, "a sector after the end", &|bytes| {
+        bytes[entry] = 0x40;
+    })
+    .await;
+    let long = world.records.iter().find(|(_, record)| record.len() > 4096);
+    let long = *long.unwrap().0 * 4;
+    test(&world, "a record longer than its sectors", &|bytes| {
+        bytes[long + 3] -= 1;
+    })
+    .await;
+    test(&world, "an entry without sectors", &|bytes| {
+        bytes[entry + 3] = 0;
+    })
+    .await;
+    test(&world, "two entries for one record", &|bytes| {
+        bytes.copy_within(other..other + 4, entry);
+    })
+    .await;
+    test(&world, "an empty table", &|bytes| bytes[..8192].fill(0)).await;
+}
+
+#[tokio::test]
+async fn a_damaged_pump_table_is_copied_before_the_first_write() {
+    let world = world::<PumpFile>(pump_records, false).await;
+    let entry = 256 + *world.records.keys().next().unwrap() * 8;
+    let other = 256 + *world.records.keys().nth(5).unwrap() * 8;
+    let test = a_neighbour_save_copies_the_region_first::<PumpFile>;
+    test(&world, "a cut header", &|bytes| bytes.truncate(5000)).await;
+    test(&world, "a broken signature", &|bytes| bytes[1] = 0).await;
+    test(&world, "an offset after the end", &|bytes| {
+        bytes[entry] = 0x40;
+    })
+    .await;
+    test(&world, "two entries for one record", &|bytes| {
+        bytes.copy_within(other..other + 8, entry);
+    })
+    .await;
+    test(&world, "an entry without a length", &|bytes| {
+        bytes[entry + 4..entry + 8].fill(0);
+    })
+    .await;
+    test(&world, "an empty table", &|bytes| {
+        bytes[256..33 * 256].fill(0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_damaged_linear_file_is_copied_before_the_first_write() {
+    let world = world::<LinearV2File>(linear_records, false).await;
+    let test = a_neighbour_save_copies_the_region_first::<LinearV2File>;
+    test(&world, "a wrong bucket hash", &|bytes| bytes[155 + 5] ^= 1).await;
+    test(&world, "a broken bucket", &|bytes| bytes[300] ^= 1).await;
+    test(&world, "a cut file", &|bytes| {
+        bytes.truncate(bytes.len() * 2 / 3);
+    })
+    .await;
+    test(&world, "a broken signature", &|bytes| bytes[0] = 0).await;
+    test(&world, "a broken footer", &|bytes| {
+        *bytes.last_mut().unwrap() ^= 1;
+    })
+    .await;
+}
+
+/// The readable chunks of a file with a broken signature still load.
+#[tokio::test]
+async fn a_broken_signature_does_not_cost_the_chunks() {
+    async fn all_load<R: RegionFile<Config: Default>>(world: &World) {
+        let (_dir, folder, ..) = stored::<R>(world, |bytes| bytes[0] ^= 1);
+        let manager = Manager::<R>::new(R::Config::default());
+        let positions: Vec<_> = world
+            .chunks
+            .keys()
+            .map(|&(x, z)| Vector2::new(x, z))
+            .collect();
+        for (pos, chunk) in read(&manager, &folder, &positions).await {
+            assert!(
+                matches!(chunk, Read::Loaded(data) if data == world.chunks[&(pos.x, pos.y)]),
+                "{pos:?}"
+            );
+        }
+    }
+    all_load::<PumpFile>(&world::<PumpFile>(pump_records, false).await).await;
+    all_load::<LinearV2File>(&world::<LinearV2File>(linear_records, false).await).await;
+}
+
+/// The version byte of a region file says that another server wrote it. That is no damage.
+#[tokio::test]
+async fn a_region_of_another_version_is_refused_and_does_not_change() {
+    async fn refused<R: RegionFile<Config: Default>>(world: &World, version: usize) {
+        let (_dir, folder, path, stored) = stored::<R>(world, |bytes| bytes[version] = 3);
+        let manager = Manager::<R>::new(R::Config::default());
+        let pos = Vector2::new(0, 0);
+        for (_, chunk) in read(&manager, &folder, &[pos, Vector2::new(31, 31)]).await {
+            assert!(matches!(chunk, Read::Refused(err) if err.is_unsupported_version()));
+        }
+        assert!(!save(&manager, &folder, pos, Vec::new()).await);
+        manager.flush_all().await;
+        assert_eq!(fs::read(path).unwrap(), stored);
+    }
+    refused::<PumpFile>(&world::<PumpFile>(pump_records, false).await, 7).await;
+    refused::<LinearV2File>(&world::<LinearV2File>(linear_records, false).await, 8).await;
+}
+
+/// The chunk at `index` of an Anvil region, with a broken byte in the middle of its data.
+fn break_record(world: &World, index: usize) -> impl FnOnce(&mut Vec<u8>) + use<> {
+    let record = world.records[&index].clone();
+    move |bytes| bytes[record.start + 200] ^= 0xFF
+}
+
+/// Several readers and a writer meet one broken record: it has one copy, byte for byte, and the
+/// external file of a large chunk has one too.
+#[tokio::test]
+async fn a_broken_record_has_one_copy() {
+    let world = world::<AnvilRegion>(anvil_records, true).await;
+    let small = Vector2::new(3, 0);
+    let large = Vector2::new(17, 0);
+    let external = "c.17.0.mcc";
+    let (_dir, folder, path, broken) =
+        stored::<AnvilRegion>(&world, break_record(&world, region_chunk_index(small)));
+    let mut external_bytes = world.files[external].clone();
+    external_bytes[5000] ^= 0xFF;
+    fs::write(folder.entities_folder.join(external), &external_bytes).unwrap();
+
+    let manager = Manager::<AnvilRegion>::new(AnvilChunkConfig::default());
+    let positions = [small, large];
+    let (first, second, third, _) = tokio::join!(
+        read(&manager, &folder, &positions),
+        read(&manager, &folder, &positions),
+        read(&manager, &folder, &positions),
+        save(&manager, &folder, Vector2::new(31, 31), Vec::new()),
+    );
+    for (pos, chunk) in first.into_iter().chain(second).chain(third) {
+        assert!(matches!(chunk, Read::Generates), "{pos:?}");
+        assert!(save(&manager, &folder, pos, Vec::new()).await);
+    }
+    manager.flush_all().await;
+
+    assert!(!folder.entities_folder.join(external).exists());
+    let record = |pos| broken[world.records[&region_chunk_index(pos)].clone()].to_vec();
+    let mut kept: Vec<_> = kept_records(&folder.entities_folder).into_iter().collect();
+    kept.sort_by_key(|(name, _)| !name.starts_with("c.3.0."));
+    let (names, bytes): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
+    assert_eq!(names.len(), 3, "{names:?}");
+    assert!(names[0].starts_with("c.3.0."));
+    assert!(bytes[0] == record(small));
+    assert!(bytes[1..].contains(&record(large)));
+    assert!(bytes[1..].contains(&external_bytes));
+    assert!(kept_regions(&folder.entities_folder).is_empty());
+    assert_ne!(fs::read(path).unwrap(), broken);
+}

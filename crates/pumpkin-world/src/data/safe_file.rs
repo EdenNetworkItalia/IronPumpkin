@@ -179,6 +179,16 @@ pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Copies an unreadable file as [`backup_corrupted`] does, but never moves it, for a file that
+/// still holds readable data. Returns the copy, and whether it is new.
+pub(crate) fn copy_unreadable(path: &Path) -> io::Result<(PathBuf, bool)> {
+    let (stem, extension) = name_parts(path);
+    if let Some(earlier) = earlier_backup(path, &stem) {
+        return Ok((earlier, false));
+    }
+    copy_corrupted(path, &stem, &extension).map(|kept| (kept, true))
+}
+
 /// The `<stem>_corrupted_` copy that already holds the bytes of a file.
 fn earlier_backup(path: &Path, stem: &str) -> Option<PathBuf> {
     let prefix = format!("{stem}_corrupted_");

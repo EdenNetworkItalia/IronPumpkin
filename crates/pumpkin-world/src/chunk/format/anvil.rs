@@ -8,6 +8,10 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tracing::warn;
@@ -15,7 +19,10 @@ use tracing::warn;
 use crate::chunk::{
     ChunkParsingError, ChunkReadingError, ChunkSerializingError, ChunkWritingError,
     CompressionError,
-    io::{Dirtiable, RegionFile, read_exact_at, write_all_at, write_file_atomically},
+    io::{
+        Dirtiable, RegionFile, RegionGuard, chunk_of, quarantine::keep_record, read_exact_at,
+        write_all_at, write_file_atomically,
+    },
 };
 
 /// The side size of a region in chunks (one region is 32x32 chunks)
@@ -210,8 +217,10 @@ impl AnvilChunkData {
     fn from_bytes(bytes: Bytes) -> Result<Self, ChunkReadingError> {
         let mut bytes = bytes;
         if bytes.len() < size_of::<u32>() {
-            return Err(ChunkReadingError::IoError(
-                std::io::ErrorKind::UnexpectedEof.into(),
+            return Err(ChunkReadingError::ParsingError(
+                ChunkParsingError::ErrorDeserializingChunk(
+                    "Chunk record is missing its length".to_string(),
+                ),
             ));
         }
         // Minus one for the compression byte, which the length covers, so
@@ -291,6 +300,54 @@ impl AnvilChunkData {
     }
 }
 
+/// A chunk record as the region file stores it.
+#[derive(Clone)]
+pub struct AnvilRecord {
+    record: Bytes,
+    /// The path and the data of the `.mcc` file, if the record names one that exists.
+    external: Option<(PathBuf, Bytes)>,
+}
+
+impl AnvilRecord {
+    fn is_external_stub(record: &[u8]) -> bool {
+        record
+            .get(4)
+            .is_some_and(|compression| compression & EXTERNAL_STREAM_FLAG != 0)
+    }
+
+    fn into_chunk_data(self) -> Result<AnvilChunkData, ChunkReadingError> {
+        if !Self::is_external_stub(&self.record) {
+            return AnvilChunkData::from_bytes(self.record);
+        }
+        let Some((path, compressed_data)) = self.external else {
+            return Err(ChunkReadingError::ParsingError(
+                ChunkParsingError::ErrorDeserializingChunk(
+                    "The external file of the chunk is missing".to_string(),
+                ),
+            ));
+        };
+        let marker = self.record[4] & !EXTERNAL_STREAM_FLAG;
+        // A flush replaces the .mcc before the header that points at the new stub, so after
+        // a crash in between the old stub's marker can name the compression used before
+        let compression_id = match Compression::id_from_payload(&compressed_data) {
+            Some(detected) if detected != marker => {
+                warn!(
+                    "External chunk {} has compression {detected} but its marker says {marker}",
+                    path.display()
+                );
+                detected
+            }
+            _ => marker,
+        };
+        let compression = Compression::from_byte(compression_id)
+            .map_err(|()| ChunkReadingError::Compression(CompressionError::UnknownCompression))?;
+        Ok(AnvilChunkData {
+            compression,
+            compressed_data,
+        })
+    }
+}
+
 /// Chunks taking this many sectors or more go to a separate `.mcc` file, as in vanilla.
 const EXTERNAL_CHUNK_THRESHOLD: u32 = 256;
 /// Set on the compression byte of a record whose data lives in a `.mcc` file.
@@ -303,7 +360,7 @@ const HEADER_BYTES: usize = SECTOR_BYTES * 2;
 pub(super) struct SectorBitmap(Vec<u64>);
 
 impl SectorBitmap {
-    fn is_used(&self, sector: u32) -> bool {
+    pub(super) fn is_used(&self, sector: u32) -> bool {
         self.0
             .get(sector as usize / 64)
             .is_some_and(|word| word & (1 << (sector % 64)) != 0)
@@ -405,6 +462,14 @@ const fn sector_count(location: u32) -> u32 {
     location & 0xFF
 }
 
+fn remove_external(path: &Path) {
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("Failed to remove {}: {err}", path.display());
+    }
+}
+
 fn epoch_seconds() -> u32 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -428,6 +493,10 @@ pub struct AnvilRegion {
     staged: FxHashMap<usize, AnvilChunkData>,
     pending_external_deletes: Vec<PathBuf>,
     unsynced: bool,
+    guard: Arc<RegionGuard>,
+    /// The record headers agree with the location table, or the guard holds the damage.
+    checked: AtomicBool,
+    repaired: bool,
 }
 
 impl AnvilRegion {
@@ -447,6 +516,8 @@ impl AnvilRegion {
             return Ok(());
         }
 
+        self.prepare_write()?;
+
         // Plan on copies so a failed write leaves the region as it was, staged chunks included.
         let mut used_sectors = self.used_sectors.clone();
         let mut free_runs = self.used_sectors.free_runs();
@@ -462,6 +533,9 @@ impl AnvilRegion {
         for (&index, chunk) in staged {
             let (record, count) = if chunk.sector_count() >= EXTERNAL_CHUNK_THRESHOLD {
                 let path = self.external_path(index);
+                if !self.is_external_stub(locations[index])? {
+                    self.keep_orphan(index, &path)?;
+                }
                 // A later region sync only has the .mca handle, not this external payload.
                 write_file_atomically(&path, &chunk.compressed_data, true)?;
                 stale_external.retain(|pending| pending != &path);
@@ -535,21 +609,102 @@ impl AnvilRegion {
             self.unsynced = false;
         }
         for path in self.pending_external_deletes.drain(..) {
-            if let Err(err) = std::fs::remove_file(&path)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                warn!("Failed to remove {}: {err}", path.display());
-            }
+            remove_external(&path);
         }
         self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
     }
 
+    /// Has to run before each change of the file.
+    fn prepare_write(&mut self) -> std::io::Result<()> {
+        self.check_before_write()?;
+        self.guard.keep()?;
+        self.repair()
+    }
+
     fn external_path(&self, index: usize) -> PathBuf {
-        let x = self.region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32;
-        let z = self.region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32;
-        self.path.with_file_name(format!("c.{x}.{z}.mcc"))
+        let chunk = chunk_of(self.region, index);
+        self.path
+            .with_file_name(format!("c.{}.{}.mcc", chunk.x, chunk.y))
+    }
+
+    /// Copies a `.mcc` file that a damaged region no longer names, before a new one replaces it.
+    fn keep_orphan(&self, index: usize, path: &Path) -> std::io::Result<()> {
+        let orphan = match std::fs::read(path) {
+            Ok(orphan) => orphan,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        let part = ("mcc", Bytes::from(orphan));
+        if let Some(kept) = keep_record(&self.path, chunk_of(self.region, index), &[part])? {
+            warn!(
+                "{} belongs to no chunk of {}. It is kept as {}",
+                path.display(),
+                self.path.display(),
+                kept.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// The length that the record at `location` declares, its prefix included, and the bytes that
+    /// the table and the file leave for it. `None`: no record can have that length.
+    fn record_len(&self, file: &File, location: u32) -> std::io::Result<(Option<u64>, u64)> {
+        let start = u64::from(sector_offset(location)) * SECTOR_BYTES as u64;
+        let room = self
+            .file_len
+            .saturating_sub(start)
+            .min(u64::from(sector_count(location)) * SECTOR_BYTES as u64);
+        let mut length = [0; 4];
+        if room >= length.len() as u64 {
+            read_exact_at(file, &mut length, start)?;
+        }
+        let length = u64::from(u32::from_be_bytes(length));
+        Ok(((length != 0).then_some(length + 4), room))
+    }
+
+    /// Makes the table of a damaged file agree with its records. Without this, the table still
+    /// looks damaged after the write, and each run of the server copies the whole file again.
+    ///
+    /// Only valid once the file has a copy: a record that cannot decode leaves the table. A chunk
+    /// that shares its sectors with another one moves, because either of the two can be right.
+    fn repair(&mut self) -> std::io::Result<()> {
+        if self.repaired || !self.guard.is_damaged() {
+            return Ok(());
+        }
+        let mut used_sectors = SectorBitmap::default();
+        used_sectors.set(0, 2, true);
+        for index in 0..CHUNK_COUNT {
+            let location = self.locations[index];
+            let Some(file) = self.file.as_ref().filter(|_| location != 0) else {
+                continue;
+            };
+            let (offset, count) = (sector_offset(location), sector_count(location));
+            let (len, room) = self.record_len(file, location)?;
+            if len.is_some_and(|len| len <= room) {
+                if !(offset..offset + count).any(|sector| used_sectors.is_used(sector)) {
+                    used_sectors.set(offset, count, true);
+                    continue;
+                }
+                if !self.staged.contains_key(&index) {
+                    match self.read_chunk(index) {
+                        Ok(Some(record)) => {
+                            if let Ok(chunk) = record.into_chunk_data() {
+                                self.staged.insert(index, chunk);
+                            }
+                        }
+                        Err(ChunkReadingError::IoError(err)) => return Err(err),
+                        _ => {}
+                    }
+                }
+            }
+            self.locations[index] = 0;
+            self.timestamps[index] = 0;
+        }
+        self.used_sectors = used_sectors;
+        self.repaired = true;
+        Ok(())
     }
 
     /// Whether the record at `location` points to a `.mcc` file. Stubs take one sector, so
@@ -564,7 +719,7 @@ impl AnvilRegion {
         }
         let mut record_header = [0; 5];
         read_exact_at(file, &mut record_header, start)?;
-        Ok(record_header[4] & EXTERNAL_STREAM_FLAG != 0)
+        Ok(AnvilRecord::is_external_stub(&record_header))
     }
 
     pub(crate) fn external_chunk_paths(&self) -> Vec<PathBuf> {
@@ -627,7 +782,7 @@ impl AnvilRegion {
 impl RegionFile for AnvilRegion {
     type Config = AnvilChunkConfig;
     type Encoded = AnvilChunkData;
-    type Raw = AnvilChunkData;
+    type Raw = AnvilRecord;
 
     // Writes only touch the changed chunks, so there is nothing to gain from waiting.
     const FLUSH_DELAY: Duration = Duration::ZERO;
@@ -649,6 +804,9 @@ impl RegionFile for AnvilRegion {
             staged: FxHashMap::default(),
             pending_external_deletes: Vec::new(),
             unsynced: false,
+            guard: Arc::new(RegionGuard::new(path)),
+            checked: AtomicBool::new(false),
+            repaired: false,
         };
         this.used_sectors.set(0, 2, true);
 
@@ -661,10 +819,8 @@ impl RegionFile for AnvilRegion {
         let mut header = vec![0; HEADER_BYTES];
         let header_len = HEADER_BYTES.min(file_len as usize);
         if header_len < HEADER_BYTES && header_len > 0 {
-            warn!(
-                "Region file {} has a truncated header: {header_len} bytes",
-                path.display()
-            );
+            this.guard
+                .report(|| format!("its header stops after {header_len} bytes"));
         }
         read_exact_at(&file, &mut header[..header_len], 0).map_err(ChunkReadingError::IoError)?;
 
@@ -673,26 +829,80 @@ impl RegionFile for AnvilRegion {
             let location = location_bytes.get_u32();
             let timestamp = timestamp_bytes.get_u32();
             if location == 0 {
+                // This server clears both entries of a deleted chunk. Vanilla
+                // `RegionFile.clear` leaves a time, which looks the same as a lost location.
+                if timestamp != 0 {
+                    this.guard.report(|| {
+                        format!(
+                            "the chunk at index {index} has a save time but no location (vanilla also leaves this for a deleted chunk)"
+                        )
+                    });
+                }
                 continue;
             }
             let offset = sector_offset(location);
             let count = sector_count(location);
-            // The same checks vanilla's RegionFile runs when it opens a file.
-            if offset < 2 || count == 0 || u64::from(offset) * SECTOR_BYTES as u64 > file_len {
-                warn!(
-                    "Region file {} has an invalid sector at index {index}: offset {offset}, count {count}",
-                    path.display()
-                );
+            // The checks vanilla's RegionFile runs when it opens a file, but a record that starts
+            // at the end of the file is lost too.
+            if offset < 2 || count == 0 || u64::from(offset) * SECTOR_BYTES as u64 >= file_len {
+                this.guard.report(|| {
+                    format!(
+                        "the chunk at index {index} has an invalid location: offset {offset}, count {count}"
+                    )
+                });
                 continue;
+            }
+            if (offset..offset + count).any(|sector| this.used_sectors.is_used(sector)) {
+                this.guard.report(|| {
+                    format!("the chunk at index {index} shares its sectors with another chunk")
+                });
             }
             this.locations[index] = location;
             this.timestamps[index] = timestamp;
             this.used_sectors.set(offset, count, true);
         }
 
+        if file_len > HEADER_BYTES as u64 && this.locations.iter().all(|location| *location == 0) {
+            this.guard
+                .report(|| "its table names no chunk, but data follows it".to_string());
+        }
+
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
+    }
+
+    fn guard(&self) -> &Arc<RegionGuard> {
+        &self.guard
+    }
+
+    /// A record that is longer than its sectors has a wrong location or a wrong length. The
+    /// sectors that only the right values name count as free, so a write would reuse them.
+    fn check_before_write(&self) -> std::io::Result<()> {
+        if self.checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Some(file) = &self.file {
+            let mut chunks: Vec<_> = (0..CHUNK_COUNT)
+                .filter(|&index| self.locations[index] != 0)
+                .collect();
+            // In file order, so that a hard disk reads forward.
+            chunks.sort_unstable_by_key(|&index| self.locations[index]);
+            for index in chunks {
+                let (len, room) = self.record_len(file, self.locations[index])?;
+                if len.is_none_or(|len| len > room) {
+                    self.guard.report(|| {
+                        format!(
+                            "the chunk at index {index} has {} bytes and room for {room}",
+                            len.unwrap_or(0)
+                        )
+                    });
+                    break;
+                }
+            }
+        }
+        self.checked.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn has_chunk(&self, index: usize) -> bool {
@@ -706,6 +916,10 @@ impl RegionFile for AnvilRegion {
             return Ok(was_staged);
         }
 
+        self.prepare_write()?;
+        // The repair can move the chunk or drop its record.
+        self.staged.remove(&index);
+        let location = self.locations[index];
         let is_external = self.is_external_stub(location)?;
         let old_location = self.locations[index];
         let old_timestamp = self.timestamps[index];
@@ -723,12 +937,7 @@ impl RegionFile for AnvilRegion {
             self.used_sectors
                 .set(sector_offset(location), sector_count(location), false);
             if is_external {
-                let ext_path = self.external_path(index);
-                if let Err(err) = std::fs::remove_file(&ext_path)
-                    && err.kind() != std::io::ErrorKind::NotFound
-                {
-                    warn!("Failed to remove {}: {err}", ext_path.display());
-                }
+                remove_external(&self.external_path(index));
             }
             self.truncate_unused_tail();
             self.unsynced = true;
@@ -740,11 +949,17 @@ impl RegionFile for AnvilRegion {
         Ok(true)
     }
 
-    fn read_chunk(&self, index: usize) -> Result<Option<AnvilChunkData>, ChunkReadingError> {
+    fn read_chunk(&self, index: usize) -> Result<Option<AnvilRecord>, ChunkReadingError> {
         if let Some(staged) = self.staged.get(&index) {
-            return Ok(Some(staged.clone()));
+            return Ok(Some(AnvilRecord {
+                record: staged.to_record().into(),
+                external: None,
+            }));
         }
         let location = self.locations[index];
+        if location == 0 && self.guard.needs_copy() {
+            return Err(ChunkReadingError::RegionIsInvalid);
+        }
         let Some(file) = &self.file else {
             return Ok(None);
         };
@@ -759,38 +974,30 @@ impl RegionFile for AnvilRegion {
         let mut record = vec![0; len];
         read_exact_at(file, &mut record, start).map_err(ChunkReadingError::IoError)?;
 
-        if let Some(&compression_byte) = record.get(4)
-            && compression_byte & EXTERNAL_STREAM_FLAG != 0
-        {
-            let marker = compression_byte & !EXTERNAL_STREAM_FLAG;
-            let compressed_data =
-                std::fs::read(self.external_path(index)).map_err(ChunkReadingError::IoError)?;
-            // A flush replaces the .mcc before the header that points at the new stub, so after
-            // a crash in between the old stub's marker can name the compression used before
-            let compression_id = match Compression::id_from_payload(&compressed_data) {
-                Some(detected) if detected != marker => {
-                    warn!(
-                        "External chunk {} has compression {detected} but its marker says {marker}",
-                        self.external_path(index).display()
-                    );
-                    detected
-                }
-                _ => marker,
-            };
-            let compression = Compression::from_byte(compression_id).map_err(|()| {
-                ChunkReadingError::Compression(CompressionError::UnknownCompression)
-            })?;
-            return Ok(Some(AnvilChunkData {
-                compression,
-                compressed_data: compressed_data.into(),
-            }));
+        let mut external = None;
+        if AnvilRecord::is_external_stub(&record) {
+            let path = self.external_path(index);
+            match std::fs::read(&path) {
+                Ok(data) => external = Some((path, data.into())),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(ChunkReadingError::IoError(err)),
+            }
         }
-
-        AnvilChunkData::from_bytes(record.into()).map(Some)
+        Ok(Some(AnvilRecord {
+            record: record.into(),
+            external,
+        }))
     }
 
-    fn decode_chunk(raw: AnvilChunkData) -> Result<Bytes, ChunkReadingError> {
-        raw.decompress()
+    fn decode_chunk(raw: AnvilRecord) -> Result<Bytes, ChunkReadingError> {
+        raw.into_chunk_data()?.decompress()
+    }
+
+    fn stored_parts(raw: &AnvilRecord) -> Vec<(&'static str, Bytes)> {
+        let external = raw.external.iter().map(|(_, data)| ("mcc", data.clone()));
+        std::iter::once(("bin", raw.record.clone()))
+            .chain(external)
+            .collect()
     }
 
     fn encode_chunk(
@@ -825,8 +1032,8 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
 #[cfg(test)]
 mod tests {
     use super::{
-        AnvilChunkData, AnvilRegion, CHUNK_COUNT, Compression, CompressionError, SECTOR_BYTES,
-        SectorBitmap, sector_count, sector_offset,
+        AnvilChunkData, AnvilRegion, CHUNK_COUNT, ChunkReadingError, Compression, CompressionError,
+        SECTOR_BYTES, SectorBitmap, sector_count, sector_offset,
     };
     use crate::chunk::io::RegionFile;
     use bytes::{BufMut, Bytes, BytesMut};
@@ -852,6 +1059,13 @@ mod tests {
         std::fs::write(&path, buf).unwrap();
         let region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
         (dir, region)
+    }
+
+    fn decoded(region: &AnvilRegion, index: usize) -> Result<Bytes, ChunkReadingError> {
+        region.read_chunk(index).and_then(|raw| {
+            let raw = raw.ok_or(ChunkReadingError::ChunkNotExist)?;
+            AnvilRegion::decode_chunk(raw)
+        })
     }
 
     /// Bytes that compress poorly, so their size in sectors is predictable.
@@ -888,6 +1102,8 @@ mod tests {
         // cannot start before sector 2.
         let (_dir, region) = region_with_first_location((1 << 8) | 1, 1);
 
+        assert!(region.read_chunk(0).is_err());
+        region.guard().keep().unwrap();
         assert!(region.read_chunk(0).unwrap().is_none());
     }
 
@@ -897,7 +1113,7 @@ mod tests {
         // a chunk there must not be skipped.
         let (_dir, region) = region_with_first_location((2 << 8) | 1, 1);
 
-        assert!(region.read_chunk(0).unwrap().is_some());
+        assert_eq!(decoded(&region, 0).unwrap().len(), 0);
     }
 
     #[test]
@@ -907,7 +1123,7 @@ mod tests {
         // subtracted from.
         let (_dir, region) = region_with_first_location((2 << 8) | 1, 0);
 
-        assert!(region.read_chunk(0).is_err());
+        assert!(decoded(&region, 0).is_err());
     }
 
     #[test]
@@ -917,7 +1133,7 @@ mod tests {
         // and then slice one byte past the end.
         let (_dir, region) = region_with_first_location((2 << 8) | 1, SECTOR_BYTES as u32 - 3);
 
-        assert!(region.read_chunk(0).is_err());
+        assert!(decoded(&region, 0).is_err());
     }
 
     #[test]
@@ -929,7 +1145,7 @@ mod tests {
             bytes[..4].copy_from_slice(&((2u32 << 8) | 1).to_be_bytes());
             std::fs::write(&path, bytes).unwrap();
             let region = AnvilRegion::open(&path, Vector2::new(0, 0)).unwrap();
-            assert!(region.read_chunk(0).is_err());
+            assert!(decoded(&region, 0).is_err());
         }
     }
 
