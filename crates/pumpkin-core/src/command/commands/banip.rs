@@ -125,7 +125,7 @@ impl CommandExecutor for BanIpExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let target = StringArgumentType::get(context, "target")?;
         let reason = if self.has_reason {
-            Some(MessageArgumentType::get_text(context, "reason")?.to_string())
+            Some(MessageArgumentType::get_message(context, "reason")?.get_text())
         } else {
             None
         };

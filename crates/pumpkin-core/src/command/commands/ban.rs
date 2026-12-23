@@ -82,7 +82,7 @@ impl CommandExecutor for BanExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let targets = GameProfileArgumentType::get(context, "targets")?;
         let reason = if self.has_reason {
-            Some(MessageArgumentType::get_text(context, "reason")?.to_string())
+            Some(MessageArgumentType::get_message(context, "reason")?.get_text())
         } else {
             None
         };
