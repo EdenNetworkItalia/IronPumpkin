@@ -33,18 +33,40 @@ A mod SHALL register features and placed features as the 26.4.1 JSON of `worldge
 
 #### Scenario: A vanilla feature
 - **WHEN** a chunk generates in a modpack with mod features
-- **THEN** the vanilla features place as in a modpack without mod features
+- **THEN** each vanilla feature that the biome still has runs, with the index of the requirement "Feature order"
 
-### Requirement: Order of mod features
-The mod features of a generation step SHALL run after all vanilla features of that step, in name order. A vanilla feature SHALL keep its index in the step, also when a biome modifier removes another vanilla feature. NeoForge sorts all features together, so this order is a deliberate difference. Status: planned (task 6.25).
+### Requirement: Feature order
+The server SHALL sort the vanilla and the mod features of each generation step together, with the algorithm of vanilla `FeatureSorter.buildFeaturesPerStep`, on the biomes of the dimension after the biome modifiers. The index of a feature SHALL be its position in the sorted list of its step in that dimension. The features of a step SHALL run in ascending index. Status: planned (task 6.25).
 
-#### Scenario: The seed of a vanilla feature
-- **WHEN** a biome of the overworld has two mod features in a step, and a chunk of that biome generates
-- **THEN** each vanilla feature of the step gets the same index and the same seed as without the mod features
+#### Scenario: The NeoForge order
+- **WHEN** a NeoForge `26.4.1.5-beta` server and this server both add the placed feature `oracle:marker` to `minecraft:plains` in the step `vegetal_decoration`
+- **THEN** each step of each dimension has the same features with the same indices on both servers
+
+#### Scenario: No mod feature
+- **WHEN** no biome modifier changes a feature list
+- **THEN** each step of each dimension has the features and the indices of a vanilla 26.4.1 server
 
 #### Scenario: A removed vanilla feature
-- **WHEN** the overlay of a biome removes one vanilla feature of a step
-- **THEN** the other vanilla features of the step keep their index
+- **WHEN** the overlay removes one vanilla feature from each biome of a dimension
+- **THEN** the indices are the result of the same sort without that feature
+
+### Requirement: Feature seed
+Before each feature, the server SHALL seed the random with `decorationSeed + index + 10000 * step`, as `WorldgenRandom.setFeatureSeed` does. So a mod can change the positions of vanilla features in new chunks. A chunk that exists SHALL NOT change. Status: planned (task 6.25).
+
+#### Scenario: A vanilla feature that moves
+- **WHEN** a mod feature moves a vanilla feature from index 20 to index 21 of step 9
+- **THEN** the vanilla feature gets the seed of index 21 in new chunks
+
+#### Scenario: An existing chunk
+- **WHEN** a mod with features is added to a world
+- **THEN** the chunks that are already generated keep their blocks
+
+### Requirement: Feature order cycle
+A cycle in the feature order SHALL stop the server at the first decorated chunk of the dimension, with the vanilla error `Feature order cycle found, involved sources: ` and the names of the biomes. Status: planned (task 6.25).
+
+#### Scenario: Two opposite biomes
+- **WHEN** one biome has the feature `examplemod:a` before `examplemod:b` in a step, and another biome of the dimension has them in the opposite order
+- **THEN** the server stops with that error, which names both biomes
 
 ### Requirement: Runtime JSON reader
 The server SHALL read features and placed features from JSON at run time. The supported feature types are `ore`, `scattered_ore`, `tree`, `simple_block`, `random_selector` and `weighted_random_selector`, with their placements. A feature file SHALL have its fields next to `type`, with no `config` object. A file SHALL pass the conditions of `neoforge-data-conditions`. An invalid file SHALL be skipped with a log line that names its id. Status: planned (task 6.26).
@@ -99,11 +121,18 @@ The server SHALL apply the NeoForge biome modifiers `add_features`, `remove_feat
 - **THEN** it does not apply, and the server logs it
 
 ### Requirement: Biome modifier types
-A mod SHALL register a biome modifier type in a decoder registry. Its behaviour SHALL receive the biome, the phase and a builder with the feature lists and the spawn lists of that biome. The server SHALL run the phases in the order of `BiomeModifier.Phase`: `BEFORE_EVERYTHING`, `ADD`, `REMOVE`, `MODIFY`, `AFTER_EVERYTHING`. In a phase, the modifiers SHALL run in name order. The four built-in types SHALL use the same contract. Status: planned (task 6.28).
+A mod SHALL register a biome modifier type in a decoder registry. Its behaviour SHALL receive the biome, the phase and a builder with the feature lists and the spawn lists of that biome. The four built-in types SHALL use the same contract. Status: planned (task 6.28).
 
 #### Scenario: A mod modifier type
 - **WHEN** a mod registers the type `examplemod:add_if_cold`, and a modifier file of that type adds a placed feature in the phase `ADD` to each cold biome
 - **THEN** new chunks of `minecraft:snowy_plains` place the feature, and new chunks of `minecraft:desert` do not
+
+### Requirement: Order of biome modifiers
+The server SHALL run the phases in the order of `BiomeModifier.Phase`: `BEFORE_EVERYTHING`, `ADD`, `REMOVE`, `MODIFY`, `AFTER_EVERYTHING`. In a phase, the modifiers SHALL run in the order of their file path with the ending `.json`, then of the namespace. Status: planned (task 6.28).
+
+#### Scenario: The order of two modifiers
+- **WHEN** the modifiers `zmod:a_ores` and `amod:b_ores` add a feature to the same step of one biome
+- **THEN** the feature of `zmod:a_ores` comes first in the list of the biome
 
 ### Requirement: Structure template palette keeps mod properties
 A structure template SHALL keep the block properties of a mod block when it parses and when it saves. A template block of a mod SHALL place with its state. Status: planned (task 6.8).
