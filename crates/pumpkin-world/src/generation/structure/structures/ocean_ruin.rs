@@ -568,6 +568,7 @@ impl StructurePieceBase for OceanRuinPiece {
                 world_seed: seed,
                 position: self.template_position,
             },
+            random,
         );
         let placed = placer.placed;
         // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
@@ -650,7 +651,7 @@ mod tests {
         structure::template::place_template,
     };
     use pumpkin_data::dimension::Dimension;
-    use pumpkin_util::world_seed::Seed;
+    use pumpkin_util::{random::legacy_rand::LegacyRand, world_seed::Seed};
 
     /// Records the placed blocks and the brushable block entities in a world of water.
     #[derive(Default)]
@@ -719,6 +720,7 @@ mod tests {
                     world_seed: case["seed"].as_i64().unwrap(),
                     position,
                 },
+                &mut RandomGenerator::Legacy(LegacyRand::from_seed(0)),
             );
             let mut expected: Vec<[i64; 4]> = case["suspicious"]
                 .as_array()

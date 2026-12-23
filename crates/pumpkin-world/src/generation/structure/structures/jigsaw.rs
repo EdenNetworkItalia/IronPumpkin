@@ -14,7 +14,9 @@ use pumpkin_util::HeightMap;
 use pumpkin_util::math::block_box::BlockBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::random::{RandomDeriverImpl, RandomImpl};
+use pumpkin_util::random::{
+    RandomDeriverImpl, RandomGenerator, RandomImpl, get_seed, legacy_rand::LegacyRand,
+};
 use serde::Deserialize;
 use std::sync::{Arc, OnceLock};
 
@@ -1003,6 +1005,7 @@ impl StructurePieceBase for PoolElementStructurePiece {
                         world_seed: seed,
                         position: origin,
                     },
+                    random,
                 );
                 crate::generation::structure::template::place_template_entities(
                     chunk,
@@ -1039,6 +1042,8 @@ pub fn place_pool_element_templates(
     world_seed: i64,
 ) {
     let origin = Vector3::new(piece.pos.0.x, piece.pos.0.y, piece.pos.0.z);
+    // A command and a jigsaw block place with the unseeded `Level.random`.
+    let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(get_seed()));
 
     piece
         .element
@@ -1068,6 +1073,7 @@ pub fn place_pool_element_templates(
                     world_seed,
                     position: origin,
                 },
+                &mut random,
             );
             crate::generation::structure::template::place_template_entities(
                 placer,

@@ -111,6 +111,7 @@ pub fn place_template(
     processors: &[StructureProcessor],
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
     capped_random: CappedRandom,
+    random: &mut RandomGenerator,
 ) {
     place_template_with_options(
         placer,
@@ -124,6 +125,7 @@ pub fn place_template(
         chunk_box,
         false,
         capped_random,
+        random,
     );
 }
 
@@ -140,6 +142,7 @@ pub fn place_template_with_options(
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
     keep_jigsaws: bool,
     capped_random: CappedRandom,
+    random: &mut RandomGenerator,
 ) {
     let blocks = template.blocks.iter().map(|block| {
         (
@@ -159,10 +162,11 @@ pub fn place_template_with_options(
             skip_air,
             apply_waterlogging,
             keep_jigsaws,
+            settings_random: false,
         },
         processors,
         chunk_box,
-        None,
+        random,
         Some(capped_random),
     );
 }
@@ -196,10 +200,11 @@ pub fn place_template_palette_with_random(
             skip_air: false,
             apply_waterlogging: true,
             keep_jigsaws: false,
+            settings_random: true,
         },
         processors,
         None,
-        Some(random),
+        random,
         None,
     );
 }
@@ -209,6 +214,8 @@ struct BlockFlags {
     skip_air: bool,
     apply_waterlogging: bool,
     keep_jigsaws: bool,
+    /// Vanilla `StructurePlaceSettings.setRandom`: the processors draw from the placement random.
+    settings_random: bool,
 }
 
 /// A template block after the processors ran, ready to place.
@@ -237,7 +244,7 @@ pub(crate) fn is_randomizable_container(block: &pumpkin_data::Block) -> bool {
         .has_tag(pumpkin_data::tag::Block::MINECRAFT_SHULKER_BOXES)
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines)]
+#[expect(clippy::too_many_arguments)]
 fn place_blocks<'a>(
     placer: &mut impl BlockPlacer,
     blocks: impl Iterator<Item = (Vector3<i32>, &'a PaletteEntry, Option<&'a NbtCompound>)>,
@@ -248,7 +255,7 @@ fn place_blocks<'a>(
     flags: BlockFlags,
     processors: &[StructureProcessor],
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
-    settings_random: Option<&mut RandomGenerator>,
+    random: &mut RandomGenerator,
     capped_random: Option<CappedRandom>,
 ) {
     let (rotated_ox, rotated_oz) = rotation.rotate_offset(offset.0, offset.1);
@@ -256,7 +263,7 @@ fn place_blocks<'a>(
     let world_z = origin.z + rotated_oz;
 
     let mut context = processor::ProcessorContext::new(origin);
-    context.settings_random = settings_random;
+    context.settings_random = flags.settings_random.then_some(&mut *random);
     // Vanilla `StructureProcessor.evaluatesEntirePieceState`: with a `capped` processor every
     // block of the template runs through the processors, also outside the chunk.
     let entire_piece = processors
@@ -378,12 +385,7 @@ fn place_blocks<'a>(
         }
     }
 
-    place_processed(
-        placer,
-        processed,
-        context.settings_random,
-        flags.apply_waterlogging,
-    );
+    place_processed(placer, processed, random, flags.apply_waterlogging);
 }
 
 /// Vanilla `CappedProcessor.finalizeProcessing`, for each `capped` processor in order: its
@@ -449,7 +451,7 @@ fn finalize_capped(
 fn place_processed(
     placer: &mut impl BlockPlacer,
     processed: Vec<ProcessedBlock>,
-    mut settings_random: Option<&mut RandomGenerator>,
+    random: &mut RandomGenerator,
     apply_waterlogging: bool,
 ) {
     let mut to_fill = Vec::new();
@@ -497,14 +499,7 @@ fn place_processed(
                 }
             }
 
-            if let Some(random) = settings_random.as_deref_mut() {
-                if block.nbt.is_some() && is_randomizable_container(final_block) {
-                    placed_nbt.put_long("LootTableSeed", random.next_i64());
-                }
-            } else if placed_nbt.get_string("LootTable").is_some()
-                && placed_nbt.get_long("LootTableSeed").is_none()
-            {
-                let mut random = LegacyRand::from_seed(hash_block_pos(wx, wy, wz) as u64);
+            if block.nbt.is_some() && is_randomizable_container(final_block) {
                 placed_nbt.put_long("LootTableSeed", random.next_i64());
             }
 
@@ -915,6 +910,7 @@ mod tests {
                     world_seed: 0,
                     position: Vector3::new(0, 0, 0),
                 },
+                &mut RandomGenerator::Legacy(LegacyRand::from_seed(0)),
             );
 
             for state_id in &placer.0 {
@@ -1060,6 +1056,7 @@ mod tests {
                 world_seed: seed,
                 position,
             },
+            &mut RandomGenerator::Legacy(LegacyRand::from_seed(0)),
         );
         placer.0
     }

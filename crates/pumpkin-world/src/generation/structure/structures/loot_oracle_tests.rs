@@ -233,4 +233,7 @@ loot_tests! {
     jungle_pyramid_loot_matches_vanilla: "jungle_pyramid";
     mansion_loot_matches_vanilla: "mansion";
     end_city_loot_matches_vanilla: "end_city";
+    bastion_loot_matches_vanilla: "bastion_remnant";
+    village_loot_matches_vanilla: "village_plains";
+    trial_chambers_loot_matches_vanilla: "trial_chambers";
 }
