@@ -946,7 +946,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
         let id = from_wit_data_component(component);
-        stack.patch.retain(|(pid, _)| *pid != id);
+        stack.remove_data_component(id);
         Ok(())
     }
 
@@ -998,5 +998,64 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             compound,
         ));
         Ok(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+    use pumpkin_data::item_stack::ItemStack;
+    use wasmtime::{Config, Engine, Store};
+
+    type Host = HasSelf<PluginHostState>;
+    type Stack = Arc<Mutex<ItemStack>>;
+
+    /// Runs `guest` with the accessor that a guest call of an async import gets.
+    async fn call(
+        stack: &Stack,
+        guest: impl AsyncFnOnce(
+            &Accessor<PluginHostState>,
+            &dyn Fn() -> Resource<ItemStackHandle>,
+        ) -> wasmtime::Result<()>,
+    ) -> wasmtime::Result<()> {
+        let mut config = Config::new();
+        config.wasm_component_model_async(true);
+        config.concurrency_support(true);
+        let mut store = Store::new(&Engine::new(&config)?, PluginHostState::new());
+        let handle: Resource<ItemStackHandle> = store.data_mut().add(stack.clone())?;
+        let handle = || Resource::new_borrow(handle.rep());
+        store
+            .run_concurrent(async |accessor| guest(accessor, &handle).await)
+            .await?
+    }
+
+    fn stack(item: &'static Item) -> Stack {
+        Arc::new(Mutex::new(ItemStack::new(1, item)))
+    }
+
+    /// `PatchedDataComponentMap.remove`: a removal for a component that the item has by default,
+    /// and no entry for another one.
+    #[tokio::test]
+    async fn remove_component_records_the_removal_of_a_default_component() -> wasmtime::Result<()> {
+        let sword = stack(&Item::IRON_SWORD);
+        call(&sword, async |guest, handle| {
+            let name = guest.add_res(pumpkin_util::text::TextComponent::text("blade"))?;
+            Host::set_custom_name(guest, handle(), Some(name)).await?;
+            for component in [
+                WitDataComponent::Tool,
+                WitDataComponent::CustomName,
+                WitDataComponent::DyedColor,
+            ] {
+                Host::remove_component(guest, handle(), component).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        let sword = sword.lock().await;
+        assert_eq!(sword.patch.len(), 1);
+        assert!(matches!(sword.patch[0], (DataComponent::Tool, None)));
+        assert!(!sword.has_data_component(DataComponent::Tool));
+        Ok(())
     }
 }

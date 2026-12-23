@@ -265,3 +265,25 @@ fn the_patch_cleanup_keeps_mod_component_values() {
     );
     assert_eq!(loaded.get_custom_component(charge), Some(&NbtTag::Int(5)));
 }
+
+/// `ItemStack#remove`: the value of a mod type goes without a trace, because no item has one by
+/// default, and a default component gets a removal in the patch.
+#[test]
+fn a_removal_drops_a_mod_component_and_records_a_default_one() {
+    frozen();
+    let charge = dynamic_registries::data_component_type_by_name("test:charge")
+        .expect("type binds")
+        .id;
+    let mut stack = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    stack.set_custom_component(charge, NbtTag::Int(5));
+    assert_eq!(stack.remove_custom_component(charge), Some(NbtTag::Int(5)));
+    assert_eq!(stack.remove_custom_component(charge), None);
+    assert!(stack.are_equal(&ItemStack::new(1, &Item::DIAMOND_SWORD)));
+
+    stack.remove_data_component(DataComponent::Tool);
+    assert!(!stack.has_data_component(DataComponent::Tool));
+    let saved = stack.to_nbt().expect("stack saves");
+    let components = saved.get_compound("components").expect("a removal");
+    assert_eq!(components.child_tags.len(), 1);
+    assert!(components.get("!minecraft:tool").is_some());
+}
