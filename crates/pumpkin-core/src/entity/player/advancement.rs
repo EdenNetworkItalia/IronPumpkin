@@ -3,7 +3,7 @@ pub mod predicate;
 pub mod trigger;
 mod visibility_evaluator;
 
-use crate::data::advancement_data::AdvancementManager;
+use crate::data::advancement_data::{AdvancementManager, write_file};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::plugin::api::events::player::advancement_progress::{
@@ -21,7 +21,7 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
-use pumpkin_world::data::safe_file::keep_unreadable;
+use pumpkin_world::data::safe_file::{keep_unreadable, mark_readable};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
@@ -474,10 +474,7 @@ impl PlayerAdvancement {
             error!("Failed to create player advancement directory : {e}");
             return Err(AdvancementDataError::Io(e));
         }
-        tokio::fs::write(&self.path, json)
-            .await
-            .map_err(AdvancementDataError::Io)?;
-        Ok(())
+        write_file(self.path.clone(), json).await
     }
 
     /// Loads the player's advancement progress from disk.
@@ -510,6 +507,7 @@ impl PlayerAdvancement {
             }
         };
         self.load_failed = false;
+        mark_readable(&self.path);
 
         self.progress.clear();
         self.unloaded_progress.clear();
