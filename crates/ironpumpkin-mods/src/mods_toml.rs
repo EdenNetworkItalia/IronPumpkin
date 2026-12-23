@@ -400,14 +400,14 @@ mod tests {
                 (
                     "neoforge",
                     DependencyType::Required,
-                    "[26.3.0.64-beta,)".to_owned(),
+                    "[26.4.1.5-beta,)".to_owned(),
                     Ordering::None,
                     DependencySide::Both
                 ),
                 (
                     "minecraft",
                     DependencyType::Required,
-                    "[26.4]".to_owned(),
+                    "[26.4.1]".to_owned(),
                     Ordering::None,
                     DependencySide::Both
                 ),
