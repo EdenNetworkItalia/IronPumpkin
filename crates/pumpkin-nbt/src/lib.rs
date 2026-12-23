@@ -32,6 +32,8 @@ pub mod nbt_ops;
 pub mod serializer;
 /// The individual NBT tag types.
 pub mod tag;
+/// Saved data that this server cannot use, kept for the next save.
+pub mod unread;
 
 pub use compound::NbtCompound;
 
