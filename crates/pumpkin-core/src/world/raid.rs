@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use pumpkin_data::Block;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
@@ -10,8 +11,10 @@ use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::chunk::ChunkHeightmapType;
 use pumpkin_world::world_info::data_files::{RaidSaveEntry, RaidsData};
 
 use crate::entity::EntityBase;
@@ -20,6 +23,7 @@ use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
+use crate::world::natural_spawner::is_spawn_position_ok;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RaidStatus {
@@ -555,28 +559,33 @@ impl Raid {
         }
     }
 
+    /// Vanilla `Raid.findRandomSpawnPos`.
     #[must_use]
-    pub fn find_random_spawn_pos(&self, max_tries: usize) -> Option<BlockPos> {
+    pub fn find_random_spawn_pos(&self, world: &Arc<World>, max_tries: usize) -> Option<BlockPos> {
         let seconds_remaining = self.raid_cooldown_ticks / 20;
         let how_far = 0.22 * (seconds_remaining as f32) - 0.24;
         let start_angle = rand::random::<f32>() * std::f32::consts::PI * 2.0;
+        let offset = |direction: f32| {
+            (direction * 32.0 * how_far).floor() as i32
+                + rand::random::<i32>().rem_euclid(3) * how_far.floor() as i32
+        };
 
-        for i in 0..max_tries {
+        (0..max_tries).find_map(|i| {
             let angle = start_angle + std::f32::consts::PI * (i as f32) / 8.0;
-            let spawn_x = self.center.0.x
-                + ((angle.cos() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_z = self.center.0.z
-                + ((angle.sin() * 32.0 * how_far) as i32)
-                + (rand::random::<i32>().rem_euclid(3)) * (how_far as i32);
-            let spawn_y = self.center.0.y;
-
-            if (spawn_y - self.center.0.y).abs() <= 96 {
-                let spawn_pos = BlockPos(Vector3::new(spawn_x, spawn_y, spawn_z));
-                return Some(spawn_pos);
-            }
-        }
-        None
+            let x = self.center.0.x + offset(angle.cos());
+            let z = self.center.0.z + offset(angle.sin());
+            // Pumpkin stores the highest occupied Y. Level.getHeight returns the first free Y.
+            let y = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, x, z) + 1;
+            let pos = BlockPos::new(x, y, z);
+            ((y - self.center.0.y).abs() <= 96
+                && (!world.is_village(&pos) || seconds_remaining <= 7)
+                && are_chunks_full_around(world, &pos)
+                && world.is_position_entity_ticking(&pos)
+                && (is_spawn_position_ok(world, &pos, &EntityType::RAVAGER)
+                    || (world.get_block(&pos.down()) == &Block::SNOW
+                        && world.get_block_state(&pos).is_air())))
+            .then_some(pos)
+        })
     }
 
     /// Sends the raid horn to the players within 64 blocks of `pos` on the horizontal plane, and
@@ -776,8 +785,12 @@ impl Raid {
                         self.bossbar.title = TextComponent::translate("event.minecraft.raid", []);
                     }
                 } else {
-                    if self.wave_spawn_pos.is_none() && self.raid_cooldown_ticks % 5 == 0 {
-                        self.wave_spawn_pos = self.find_random_spawn_pos(8);
+                    let search = self.wave_spawn_pos.map_or_else(
+                        || self.raid_cooldown_ticks % 5 == 0,
+                        |pos| !world.is_position_entity_ticking(&pos),
+                    );
+                    if search {
+                        self.wave_spawn_pos = self.find_random_spawn_pos(world, 8);
                     }
 
                     if self.raid_cooldown_ticks == 300 || self.raid_cooldown_ticks % 20 == 0 {
@@ -805,15 +818,26 @@ impl Raid {
                 self.update_bossbar(world);
             }
 
+            let mut sound_played = false;
+            let mut failed_attempts = 0;
             while self.should_spawn_group() {
                 let spawn_pos = self
                     .wave_spawn_pos
-                    .or_else(|| self.find_random_spawn_pos(20))
-                    .unwrap_or(self.center);
-
-                self.started = true;
-                self.spawn_group(world, spawn_pos);
-                self.play_sound(world, spawn_pos);
+                    .or_else(|| self.find_random_spawn_pos(world, 20));
+                if let Some(spawn_pos) = spawn_pos {
+                    self.started = true;
+                    self.spawn_group(world, spawn_pos);
+                    if !sound_played {
+                        self.play_sound(world, spawn_pos);
+                        sound_played = true;
+                    }
+                } else {
+                    failed_attempts += 1;
+                }
+                if failed_attempts > 5 {
+                    self.stop(world);
+                    break;
+                }
             }
 
             let raiders_alive = self.get_total_raiders_alive();
@@ -868,6 +892,15 @@ impl Raid {
             }
         }
     }
+}
+
+/// `hasChunksAt` for the blocks up to 10 around `pos`. A chunk that left FULL can stay cached, so a
+/// loaded chunk is not enough.
+fn are_chunks_full_around(world: &World, pos: &BlockPos) -> bool {
+    const DELTA: i32 = 10;
+    let min = pos.add(-DELTA, 0, -DELTA).chunk_position();
+    let max = pos.add(DELTA, 0, DELTA).chunk_position();
+    (min.x..=max.x).all(|x| (min.y..=max.y).all(|z| world.is_entity_chunk_full(Vector2::new(x, z))))
 }
 
 #[derive(Default)]
@@ -1021,11 +1054,17 @@ impl Raids {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::Block;
     use pumpkin_util::difficulty::Difficulty;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
 
     use super::Raid;
+    use crate::entity::ai::test_support::{load_entities, world as test_world};
+    use crate::world::World;
 
     /// Vanilla `Raid.tick` makes a raid active when its centre chunk is full
     /// (`ServerLevel.hasChunkAt`). A restoring raid waits only for the live entities of the
@@ -1033,8 +1072,6 @@ mod tests {
     #[tokio::test]
     async fn a_restoring_raid_needs_its_centre_chunk_full_and_the_full_chunks_live()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::ai::test_support::world as test_world;
-
         let folder = tempfile::tempdir()?;
         let world = test_world(&folder);
         let center = BlockPos::new(8, 64, 8);
@@ -1061,6 +1098,101 @@ mod tests {
             "a restoring raid waits for chunks near its centre that are not full"
         );
         assert!(!ready_with_a_dormant_chunk);
+        Ok(())
+    }
+
+    /// Loads the chunks around the chunk (0, 0) with a stone floor at `floor`, entity ticking.
+    fn load_ticking_floor(world: &Arc<World>, floor: i32) {
+        for x in -2..=2 {
+            for z in -2..=2 {
+                let pos = Vector2::new(x, z);
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(pos, ChunkData::empty_sync(x, z));
+                for block in 0..256 {
+                    world.level.set_block_state(
+                        &BlockPos::new(x * 16 + block % 16, floor, z * 16 + block / 16),
+                        Block::STONE.default_state.id,
+                    );
+                }
+                world.set_chunk_forced_for_test(pos, true);
+            }
+        }
+        world.update_active_chunks();
+    }
+
+    /// Vanilla `Raid.findRandomSpawnPos` takes only a position whose chunks are loaded
+    /// (`hasChunksAt`).
+    #[tokio::test]
+    async fn a_wave_does_not_spawn_outside_the_full_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let center = BlockPos::new(8, 64, 8);
+        world
+            .full_entity_chunks
+            .lock()
+            .unwrap()
+            .insert(center.chunk_position());
+        let raid = Raid::new(1, center, Difficulty::Normal);
+        assert_eq!(raid.raid_cooldown_ticks, 300);
+
+        let found = raid.find_random_spawn_pos(&world, 20);
+        world.level.shutdown().await;
+        assert_eq!(found, None);
+        Ok(())
+    }
+
+    /// Vanilla `Raid.findRandomSpawnPos` puts a wave on the surface, and `Raid.tick` replaces a
+    /// cached position that is not entity ticking (`isPositionEntityTicking`) at once.
+    #[tokio::test]
+    async fn a_wave_spawns_on_the_surface_of_ticking_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        load_ticking_floor(&world, 70);
+        let center = BlockPos::new(8, 64, 8);
+        load_entities(&world, center.chunk_position());
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        // One second left: the wave spawns within two blocks of the centre.
+        raid.raid_cooldown_ticks = 21;
+
+        let found = raid.find_random_spawn_pos(&world, 20);
+        raid.wave_spawn_pos = Some(BlockPos::new(400, 71, 400));
+        raid.tick(&world);
+        let replaced = raid.wave_spawn_pos;
+        world.level.shutdown().await;
+
+        assert_eq!(found.map(|pos| pos.0.y), Some(71));
+        assert_eq!(raid.raid_cooldown_ticks, 20, "the raid did not tick");
+        assert_eq!(replaced.map(|pos| pos.0.y), Some(71));
+        assert!(replaced.is_some_and(|pos| pos.0.x < 16), "{replaced:?}");
+        Ok(())
+    }
+
+    /// Vanilla `Raid.tick` stops the raid after six failed searches and never spawns a wave at
+    /// the centre.
+    #[tokio::test]
+    async fn a_raid_without_a_spawn_position_stops() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        let center = BlockPos::new(8, 64, 8);
+        world
+            .full_entity_chunks
+            .lock()
+            .unwrap()
+            .insert(center.chunk_position());
+        load_entities(&world, center.chunk_position());
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        raid.raid_cooldown_ticks = 0;
+
+        raid.tick(&world);
+        world.level.shutdown().await;
+
+        assert!(raid.is_stopped());
+        assert_eq!(raid.groups_spawned, 0);
+        assert!(world.entities.load().is_empty());
         Ok(())
     }
 }

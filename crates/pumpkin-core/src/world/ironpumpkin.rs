@@ -64,6 +64,18 @@ impl World {
         }
     }
 
+    /// Vanilla `ServerLevel.isPositionEntityTicking`: the loading level of the chunk is entity
+    /// ticking, and the chunk is in the simulation distance.
+    pub fn is_position_entity_ticking(&self, pos: &BlockPos) -> bool {
+        let chunk = pos.chunk_position();
+        self.can_position_tick(chunk)
+            && self
+                .active_chunks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&chunk)
+    }
+
     /// Calls `f` for each player whose client holds the chunk at `pos`: the chunk is in their
     /// view and the server sent it. `f` runs on a snapshot of the player list: it holds no lock
     /// of the world.
