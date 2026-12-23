@@ -754,7 +754,7 @@ impl World {
             wet_vein_retries: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::default(),
-            unloaded_block_entities: Default::default(),
+            unloaded_block_entities: std::sync::Mutex::default(),
             promoting_block_entities: Default::default(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),

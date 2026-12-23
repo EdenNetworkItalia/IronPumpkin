@@ -584,7 +584,7 @@ fn a_packet_handler_can_read_the_synced_holder() {
 #[test]
 fn queueing_block_entity_syncs_does_not_scan_the_queue() {
     const COUNT: i32 = 10_000;
-    let positions = || (0..COUNT).map(|i| (BlockPos(Vector3::new(i, 64, 0)), 0_u32));
+    let positions = || (0..COUNT).map(|i| (BlockPos(Vector3::new(i, 64, 0)), 0u32));
 
     let attachments =
         ironpumpkin_mods::pumpkin_core::plugin::attachments::WorldAttachments::default();
