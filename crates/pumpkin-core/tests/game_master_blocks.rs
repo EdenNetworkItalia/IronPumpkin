@@ -93,6 +93,35 @@ fn saved_data(pos: BlockPos) -> NbtCompound {
     nbt
 }
 
+/// The item data of a command block whose command turns `target` into gold.
+fn gold_command(target: BlockPos) -> NbtCompound {
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:command_block".to_owned());
+    nbt.put_string(
+        "Command",
+        format!(
+            "setblock {} {} {} minecraft:gold_block",
+            target.0.x, target.0.y, target.0.z
+        ),
+    );
+    nbt
+}
+
+/// Runs the block tick of the command block at `pos`, if one is scheduled. Returns whether
+/// `target` is gold after it.
+fn run_scheduled_command(pos: BlockPos, target: BlockPos) -> bool {
+    let world = support::world();
+    if world.is_block_tick_scheduled(&pos, &Block::COMMAND_BLOCK) {
+        CommandBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::COMMAND_BLOCK,
+            state_id: world.get_block_state_id(&pos),
+            position: &pos,
+        });
+    }
+    world.get_block(&target) == &Block::GOLD_BLOCK
+}
+
 /// Places a command block whose item data holds a command that turns `target` into gold, powers
 /// it with a redstone block, and runs the block tick that the rising edge schedules, if any.
 /// Returns whether the command block was placed and whether the command ran.
@@ -106,30 +135,14 @@ fn place_and_power_command_block(player: &Arc<Player>, slot: i32) -> (bool, bool
     set(pos, &Block::AIR);
     set(power, &Block::AIR);
     set(target, &Block::AIR);
-    let mut nbt = NbtCompound::new();
-    nbt.put_string("id", "minecraft:command_block".to_owned());
-    nbt.put_string(
-        "Command",
-        format!(
-            "setblock {} {} {} minecraft:gold_block",
-            target.0.x, target.0.y, target.0.z
-        ),
-    );
-    player
-        .inventory()
-        .set_held_item(with_block_entity_data(&Item::COMMAND_BLOCK, nbt));
+    player.inventory().set_held_item(with_block_entity_data(
+        &Item::COMMAND_BLOCK,
+        gold_command(target),
+    ));
 
     let placed = place_on_top(player, &Block::COMMAND_BLOCK, floor);
     set(power, &Block::REDSTONE_BLOCK);
-    if world.is_block_tick_scheduled(&pos, &Block::COMMAND_BLOCK) {
-        CommandBlock.on_scheduled_tick(OnScheduledTickArgs {
-            world: &world,
-            block: &Block::COMMAND_BLOCK,
-            state_id: world.get_block_state_id(&pos),
-            position: &pos,
-        });
-    }
-    let ran = world.get_block(&target) == &Block::GOLD_BLOCK;
+    let ran = run_scheduled_command(pos, target);
 
     world.remove_block_entity(&pos);
     set(pos, &Block::AIR);
@@ -283,4 +296,38 @@ fn only_a_game_master_breaks_a_game_master_block() {
 
     assert_eq!(by_level_0, (false, Block::COMMAND_BLOCK.name));
     assert_eq!(by_level_2, (true, Block::AIR.name));
+}
+
+/// Vanilla `CommandBlockEntity.loadAdditional` calls `setAutomatic`, which schedules the tick of
+/// a command block placed with `auto`, so the command runs with no redstone signal.
+#[test]
+fn a_command_block_placed_with_auto_runs_its_command() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_cmd_auto", PermissionLvl::Two);
+    let floor = spot(6);
+    let pos = floor.up();
+    let target = pos.up().up();
+    set(floor, &Block::STONE);
+
+    let place_with_auto = |auto| {
+        set(pos, &Block::AIR);
+        set(target, &Block::AIR);
+        let mut nbt = gold_command(target);
+        nbt.put_bool("auto", auto);
+        player
+            .inventory()
+            .set_held_item(with_block_entity_data(&Item::COMMAND_BLOCK, nbt));
+        assert!(place_on_top(&player, &Block::COMMAND_BLOCK, floor));
+        let ran = run_scheduled_command(pos, target);
+        world.remove_block_entity(&pos);
+        ran
+    };
+    let without_auto = place_with_auto(false);
+    let with_auto = place_with_auto(true);
+    set(pos, &Block::AIR);
+    set(target, &Block::AIR);
+
+    assert!(!without_auto);
+    assert!(with_auto);
 }
