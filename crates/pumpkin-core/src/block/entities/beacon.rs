@@ -561,7 +561,6 @@ mod tests {
 
     #[test]
     fn beacon_nested_lock_matches_both_custom_data_encodings() {
-        use crate::block::entities::can_unlock;
         use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
         use pumpkin_data::{data_component_impl::BundleContentsImpl, item::Item};
 
@@ -571,7 +570,7 @@ mod tests {
             let saved = parse(predicate);
             let beacon =
                 BeaconBlockEntity::from_nbt(saved.extract_compound().unwrap(), BlockPos::ZERO);
-            can_unlock(&beacon.get_lock().unwrap(), key)
+            beacon.get_lock().unwrap().unlocks_with(&key)
         };
         let key = |text: &str| {
             ItemStack::read_item_stack(parse(text).extract_compound().unwrap()).unwrap()

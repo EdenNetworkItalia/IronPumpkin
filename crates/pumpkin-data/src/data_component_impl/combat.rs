@@ -5,13 +5,15 @@ use crate::damage::DamageType;
 use crate::data_component_impl::adventure_predicate::AdventureModePredicate;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
-    DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, get_f32_hash, get_i32_hash,
-    get_idor, get_optional_idor, get_str_hash, hash_ops, put_idor,
+    DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, float_range, get_f32_hash,
+    get_i32_hash, get_idor, get_optional_idor, get_str_hash, hash_ops, int_range,
+    non_negative_float, non_negative_int, positive_float, positive_int, put_idor,
 };
 use crate::dynamic::DynamicTaggable;
 use crate::entity_type::EntityType;
 use crate::item::Item;
 use crate::item_stack::ItemStack;
+use crate::item_stack::partial::left_out;
 use crate::sound::Sound;
 use crate::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -351,7 +353,7 @@ impl DataComponentImpl for EnchantmentsImpl {
 /// rejects is not read, and the reason is logged.
 fn read_adventure_predicate(component: &str, data: &NbtTag) -> Option<AdventureModePredicate> {
     AdventureModePredicate::read(data)
-        .inspect_err(|reason| tracing::warn!("Dropping {component}: {reason}"))
+        .inspect_err(|reason| left_out(|| format!("{component} does not load: {reason}")))
         .ok()
 }
 
@@ -418,7 +420,7 @@ impl RepairCostImpl {
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            cost: data.as_numeric_int()?,
+            cost: non_negative_int(data.as_numeric_int()?)?,
         })
     }
 }
@@ -516,21 +518,25 @@ impl ToolImpl {
                     && let Some(blocks_tag) = rule_compound.get("blocks")
                     && let Some(blocks) = IDSet::<Block>::read(blocks_tag)
                 {
+                    let speed = match rule_compound.get_numeric_float("speed") {
+                        Some(speed) => Some(positive_float(speed)?),
+                        None => None,
+                    };
                     rules.push(ToolRule {
                         blocks,
-                        speed: rule_compound.get_numeric_float("speed"),
+                        speed,
                         correct_for_drops: rule_compound.get_bool("correct_for_drops"),
                     });
+                } else {
+                    left_out(|| format!("Leaving out a tool rule: {rule_tag:?}"));
                 }
             }
         }
         let default_mining_speed = compound
             .get_numeric_float("default_mining_speed")
             .unwrap_or(1.0);
-        let damage_per_block = compound
-            .get_numeric_int("damage_per_block")
-            .unwrap_or(1)
-            .max(0) as u32;
+        let damage_per_block =
+            non_negative_int(compound.get_numeric_int("damage_per_block").unwrap_or(1))? as u32;
         let can_destroy_blocks_in_creative = compound
             .get_bool("can_destroy_blocks_in_creative")
             .unwrap_or(true);
@@ -558,12 +564,15 @@ impl DataComponentImpl for ToolImpl {
             rules_list.push(NbtTag::Compound(rule_compound));
         }
         compound.put_list("rules", rules_list);
-        compound.put_float("default_mining_speed", self.default_mining_speed);
-        compound.put_int("damage_per_block", self.damage_per_block as i32);
-        compound.put_bool(
-            "can_destroy_blocks_in_creative",
-            self.can_destroy_blocks_in_creative,
-        );
+        if self.default_mining_speed != 1.0 {
+            compound.put_float("default_mining_speed", self.default_mining_speed);
+        }
+        if self.damage_per_block != 1 {
+            compound.put_int("damage_per_block", self.damage_per_block as i32);
+        }
+        if !self.can_destroy_blocks_in_creative {
+            compound.put_bool("can_destroy_blocks_in_creative", false);
+        }
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
@@ -622,13 +631,16 @@ impl Hash for WeaponImpl {
 impl WeaponImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let item_damage_per_attack = compound
-            .get_numeric_int("item_damage_per_attack")
-            .unwrap_or(1)
-            .max(0) as u32;
-        let disable_blocking_for_seconds = compound
-            .get_numeric_float("disable_blocking_for_seconds")
-            .unwrap_or(0.0);
+        let item_damage_per_attack = non_negative_int(
+            compound
+                .get_numeric_int("item_damage_per_attack")
+                .unwrap_or(1),
+        )? as u32;
+        let disable_blocking_for_seconds = non_negative_float(
+            compound
+                .get_numeric_float("disable_blocking_for_seconds")
+                .unwrap_or(0.0),
+        )?;
         Some(Self {
             item_damage_per_attack,
             disable_blocking_for_seconds,
@@ -676,17 +688,20 @@ pub struct AttackRangeImpl {
 impl AttackRangeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
+        let field = |name: &str, default: f32, max: f32| {
+            float_range(
+                compound.get_numeric_float(name).unwrap_or(default),
+                0.0,
+                max,
+            )
+        };
         Some(Self {
-            min_reach: compound.get_numeric_float("min_reach").unwrap_or(0.0),
-            max_reach: compound.get_numeric_float("max_reach").unwrap_or(3.0),
-            min_creative_reach: compound
-                .get_numeric_float("min_creative_reach")
-                .unwrap_or(0.0),
-            max_creative_reach: compound
-                .get_numeric_float("max_creative_reach")
-                .unwrap_or(5.0),
-            hitbox_margin: compound.get_numeric_float("hitbox_margin").unwrap_or(0.3),
-            mob_factor: compound.get_numeric_float("mob_factor").unwrap_or(1.0),
+            min_reach: field("min_reach", 0.0, 64.0)?,
+            max_reach: field("max_reach", 3.0, 64.0)?,
+            min_creative_reach: field("min_creative_reach", 0.0, 64.0)?,
+            max_creative_reach: field("max_creative_reach", 5.0, 64.0)?,
+            hitbox_margin: field("hitbox_margin", 0.3, 1.0)?,
+            mob_factor: field("mob_factor", 1.0, 2.0)?,
         })
     }
     fn values(&self) -> [f32; 6] {
@@ -744,7 +759,7 @@ pub struct EnchantableImpl {
 impl EnchantableImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let value = compound.get_numeric_int("value")?;
+        let value = positive_int(compound.get_numeric_int("value")?)?;
         Some(Self { value })
     }
 }
@@ -1146,22 +1161,25 @@ impl BlocksAttacksImpl {
         let Some(compound) = data.extract_compound() else {
             return Some(Self::DEFAULT);
         };
-        let block_delay_seconds = compound
-            .get_numeric_float("block_delay_seconds")
-            .unwrap_or(0.0)
-            .max(0.0);
-        let disable_cooldown_scale = compound
-            .get_numeric_float("disable_cooldown_scale")
-            .unwrap_or(1.0)
-            .max(0.0);
+        let block_delay_seconds = non_negative_float(
+            compound
+                .get_numeric_float("block_delay_seconds")
+                .unwrap_or(0.0),
+        )?;
+        let disable_cooldown_scale = non_negative_float(
+            compound
+                .get_numeric_float("disable_cooldown_scale")
+                .unwrap_or(1.0),
+        )?;
         let damage_reductions = if let Some(list) = compound.get_list("damage_reductions") {
             let mut reductions = Vec::with_capacity(list.len());
             for item in list {
                 let c = item.extract_compound()?;
                 reductions.push(DamageReduction {
-                    horizontal_blocking_angle: c
-                        .get_numeric_float("horizontal_blocking_angle")
-                        .unwrap_or(90.0),
+                    horizontal_blocking_angle: positive_float(
+                        c.get_numeric_float("horizontal_blocking_angle")
+                            .unwrap_or(90.0),
+                    )?,
                     damage_type: c.get("type").and_then(IDSet::<DamageType>::read),
                     base: c.get_numeric_float("base")?,
                     factor: c.get_numeric_float("factor")?,
@@ -1173,7 +1191,7 @@ impl BlocksAttacksImpl {
         };
         let item_damage = if let Some(c) = compound.get_compound("item_damage") {
             ItemDamageFunction {
-                threshold: c.get_numeric_float("threshold")?.max(0.0),
+                threshold: non_negative_float(c.get_numeric_float("threshold")?)?,
                 base: c.get_numeric_float("base")?,
                 factor: c.get_numeric_float("factor")?,
             }
@@ -1375,7 +1393,7 @@ impl KineticConditionImpl {
     fn read(compound: &NbtCompound, key: &str) -> Option<Self> {
         let condition = compound.get_compound(key)?;
         Some(Self {
-            max_duration_ticks: condition.get_numeric_int("max_duration_ticks")?,
+            max_duration_ticks: non_negative_int(condition.get_numeric_int("max_duration_ticks")?)?,
             min_speed: condition.get_numeric_float("min_speed").unwrap_or(0.0),
             min_relative_speed: condition
                 .get_numeric_float("min_relative_speed")
@@ -1790,7 +1808,8 @@ pub struct OminousBottleAmplifierImpl {
 }
 impl OminousBottleAmplifierImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_int().map(|amplifier| Self { amplifier })
+        let amplifier = int_range(data.as_numeric_int()?, 0, 4)?;
+        Some(Self { amplifier })
     }
 }
 impl DataComponentImpl for OminousBottleAmplifierImpl {
@@ -1872,7 +1891,8 @@ pub struct MinimumAttackChargeImpl {
 }
 impl MinimumAttackChargeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_float().map(|charge| Self { charge })
+        let charge = float_range(data.as_numeric_float()?, 0.0, 1.0)?;
+        Some(Self { charge })
     }
 }
 impl DataComponentImpl for MinimumAttackChargeImpl {

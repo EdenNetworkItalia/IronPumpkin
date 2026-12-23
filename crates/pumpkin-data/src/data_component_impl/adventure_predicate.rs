@@ -1,11 +1,15 @@
 //! `AdventureModePredicate`, the value of `can_place_on` and `can_break`: a list of
 //! `BlockPredicate`s. Each field holds the value that vanilla holds in memory, so the network
 //! form, the saved form and the hash are written from it and never fail:
+//! - an exact component keeps its typed value, as vanilla `TypedDataComponent`, so a nested
+//!   predicate is not parsed again on each level;
 //! - `nbt` is a compound, printed as SNBT only in the saved form and the hash;
 //! - a partial predicate keeps its side of `DataComponentPredicate.Type`: a predicate type, or
 //!   an "any value" check of a component type, which the saved form cannot tell apart when a
 //!   component and a predicate type share a name;
 //! - a partial predicate value is checked by the codec of its type when it is made.
+
+use std::collections::BTreeMap;
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
@@ -13,11 +17,12 @@ use pumpkin_nbt::tag::NbtTag;
 
 use crate::Block;
 use crate::data_component_impl::component_predicate::{
-    DATA_COMPONENT_PREDICATE_TYPES, PredicateKey, decode_any_value, decode_partial, exact_map,
-    predicate_key,
+    Coded, DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey, Registry,
+    decode_any_value, decode_partial, exact_components, holder_set, predicate_key,
 };
 use crate::data_component_impl::{IDSet, hash_ops};
-use crate::tag::Taggable;
+use crate::dynamic::DynamicTaggable;
+use crate::item_stack::nesting::NestingGuard;
 
 /// The most block predicates of one adventure mode predicate, and the most property matchers of
 /// one block predicate. Vanilla has no such bounds: its stream codecs use an unbounded
@@ -39,9 +44,8 @@ pub struct BlockPredicate {
     /// The property matchers in name order; a name is matched once.
     pub state: Option<Vec<(String, ValueMatcher)>>,
     pub nbt: Option<NbtCompound>,
-    /// `DataComponentExactPredicate`: the namespaced id and the saved form of each component,
-    /// in id order.
-    pub components: Vec<(String, NbtTag)>,
+    /// `DataComponentExactPredicate`: the expected components, in id order.
+    pub components: Vec<ExactComponent>,
     /// `DataComponentPredicate` entries, in name order.
     pub predicates: Vec<PartialPredicate>,
 }
@@ -61,7 +65,7 @@ pub enum ValueMatcher {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialPredicate {
     key: PredicateKey,
-    value: NbtTag,
+    value: Coded,
 }
 
 impl PartialPredicate {
@@ -81,7 +85,7 @@ impl PartialPredicate {
 
     #[must_use]
     pub const fn value(&self) -> &NbtTag {
-        &self.value
+        &self.value.saved
     }
 
     /// The key in the saved form: the id of the predicate type or of the component type.
@@ -109,6 +113,13 @@ impl AdventureModePredicate {
     /// one predicate, or a list of at least one. The compound of older saves, which holds the
     /// list under `predicates`, is read too.
     pub fn read(tag: &NbtTag) -> Result<Self, String> {
+        // The components of a predicate can hold another predicate, so each one is a level of the
+        // item nesting limit, as in the network decoder.
+        let read_one = |compound: &NbtCompound| {
+            let _level =
+                NestingGuard::enter().ok_or_else(|| error("Predicates nested too deep"))?;
+            BlockPredicate::read(compound)
+        };
         let read_all = |tags: &[NbtTag]| -> Result<Self, String> {
             if tags.is_empty() {
                 return Err(error("List must have contents"));
@@ -122,7 +133,7 @@ impl AdventureModePredicate {
             let predicates = tags
                 .iter()
                 .map(|tag| match tag {
-                    NbtTag::Compound(compound) => BlockPredicate::read(compound),
+                    NbtTag::Compound(compound) => read_one(compound),
                     _ => Err(error("A block predicate is not a compound")),
                 })
                 .collect::<Result<_, _>>()?;
@@ -133,7 +144,7 @@ impl AdventureModePredicate {
             NbtTag::Compound(compound) => match compound.get("predicates") {
                 Some(NbtTag::List(tags)) => read_all(tags),
                 _ => Ok(Self {
-                    predicates: vec![BlockPredicate::read(compound)?],
+                    predicates: vec![read_one(compound)?],
                 }),
             },
             _ => Err(error(
@@ -145,26 +156,23 @@ impl AdventureModePredicate {
     /// The saved form: one predicate as its compound, more as a list.
     #[must_use]
     pub fn write(&self) -> NbtTag {
-        self.saved(|nbt| NbtTag::String(to_snbt(&NbtTag::Compound(nbt.clone())).into()))
+        match &self.predicates[..] {
+            [predicate] => NbtTag::Compound(predicate.write()),
+            predicates => NbtTag::List(
+                predicates
+                    .iter()
+                    .map(|predicate| NbtTag::Compound(predicate.write()))
+                    .collect(),
+            ),
+        }
     }
 
     /// The hash of `AdventureModePredicate.CODEC`.
     #[must_use]
     pub fn hash(&self) -> u32 {
-        // `hash_ops` hashes an `nbt` compound as its SNBT string, so it is not printed here.
-        hash_ops::adventure_predicate(&self.saved(|nbt| NbtTag::Compound(nbt.clone())))
-    }
-
-    fn saved(&self, nbt: impl Fn(&NbtCompound) -> NbtTag) -> NbtTag {
-        let mut predicates: Vec<NbtTag> = self
-            .predicates
-            .iter()
-            .map(|predicate| NbtTag::Compound(predicate.saved(&nbt)))
-            .collect();
-        if predicates.len() == 1 {
-            predicates.remove(0)
-        } else {
-            NbtTag::List(predicates)
+        match &self.predicates[..] {
+            [predicate] => predicate.hash(),
+            predicates => hash_ops::list(predicates.iter().map(BlockPredicate::hash)),
         }
     }
 
@@ -182,7 +190,7 @@ impl AdventureModePredicate {
             }
             match &predicate.blocks {
                 None => true,
-                Some(IDSet::Tag(tag)) => block.is_tagged_with(tag).unwrap_or(false),
+                Some(IDSet::Tag(tag)) => block.has_tag_dynamic(tag),
                 Some(IDSet::IDs(blocks)) => blocks.iter().any(|b| b.id == block.id),
             }
         })
@@ -194,7 +202,8 @@ impl BlockPredicate {
     pub fn read(compound: &NbtCompound) -> Result<Self, String> {
         let mut predicate = Self::default();
         if let Some(blocks) = compound.get("blocks") {
-            predicate.blocks = Some(IDSet::read(blocks).ok_or_else(|| error("Unknown blocks"))?);
+            let blocks = holder_set(blocks, Registry::Block)?.saved;
+            predicate.blocks = Some(IDSet::read(&blocks).ok_or_else(|| error("Unknown blocks"))?);
         }
         if let Some(state) = compound.get("state") {
             let NbtTag::Compound(state) = state else {
@@ -217,18 +226,7 @@ impl BlockPredicate {
             predicate.nbt = Some(read_nbt_predicate(nbt)?);
         }
         if let Some(components) = compound.get("components") {
-            let NbtTag::Compound(exact) = exact_map(components)? else {
-                return Err(error(
-                    "The components of a block predicate are not a compound",
-                ));
-            };
-            let mut components: Vec<_> = exact
-                .child_tags
-                .into_iter()
-                .map(|(name, value)| (name.to_string(), value))
-                .collect();
-            components.sort_by(|a, b| a.0.cmp(&b.0));
-            predicate.components = components;
+            predicate.components = exact_components(components)?;
         }
         if let Some(partial) = compound.get("predicates") {
             let NbtTag::Compound(partial) = partial else {
@@ -262,13 +260,10 @@ impl BlockPredicate {
         Ok(())
     }
 
-    fn saved(&self, nbt: impl Fn(&NbtCompound) -> NbtTag) -> NbtCompound {
+    fn write(&self) -> NbtCompound {
         let mut saved = NbtCompound::new();
         if let Some(blocks) = &self.blocks {
-            blocks.write(&mut saved, "blocks");
-            if let Some(blocks) = saved.child_tags.remove("blocks") {
-                saved.put("blocks", saved_blocks(blocks));
-            }
+            saved.put("blocks", blocks.saved());
         }
         if let Some(state) = &self.state {
             let mut matchers = NbtCompound::new();
@@ -277,44 +272,65 @@ impl BlockPredicate {
             }
             saved.put_compound("state", matchers);
         }
-        if let Some(compound) = &self.nbt {
-            saved.put("nbt", nbt(compound));
+        if let Some(nbt) = &self.nbt {
+            saved.put_string("nbt", to_snbt(&NbtTag::Compound(nbt.clone())));
         }
         if !self.components.is_empty() {
             let mut components = NbtCompound::new();
-            for (name, value) in &self.components {
-                components.put(name, value.clone());
+            for component in &self.components {
+                components.put(component.name(), component.saved());
             }
             saved.put_compound("components", components);
         }
         if !self.predicates.is_empty() {
             let mut predicates = NbtCompound::new();
             for predicate in &self.predicates {
-                predicates.put(predicate.name(), predicate.value.clone());
+                predicates.put(predicate.name(), predicate.value.saved.clone());
             }
             saved.put_compound("predicates", predicates);
         }
         saved
     }
-}
 
-/// The saved form of a holder set of blocks: ids with their namespace, and a list of one id as
-/// the id (`ExtraCodecs.compactListCodec`).
-fn saved_blocks(tag: NbtTag) -> NbtTag {
-    match tag {
-        NbtTag::List(mut ids) => {
-            for id in &mut ids {
-                if let NbtTag::String(name) = id {
-                    *name = crate::dynamic::namespaced_name(name).into_owned().into();
-                }
-            }
-            if ids.len() == 1 {
-                ids.remove(0)
-            } else {
-                NbtTag::List(ids)
-            }
+    /// The hash of `BlockPredicate.CODEC`.
+    fn hash(&self) -> u32 {
+        let mut fields = hash_ops::MapHasher::new();
+        if let Some(blocks) = &self.blocks {
+            fields.put("blocks", hash_ops::holder_set(blocks));
         }
-        tag => tag,
+        if let Some(state) = &self.state {
+            let matchers = state.iter().map(|(name, matcher)| {
+                let matcher = hash_ops::codec_nbt(&write_value_matcher(matcher));
+                (hash_ops::string(name), matcher)
+            });
+            fields.put("state", hash_ops::map(matchers.collect()));
+        }
+        if let Some(nbt) = &self.nbt {
+            fields.put(
+                "nbt",
+                hash_ops::string(&to_snbt(&NbtTag::Compound(nbt.clone()))),
+            );
+        }
+        if !self.components.is_empty() {
+            let components = self
+                .components
+                .iter()
+                .map(|component| (hash_ops::string(component.name()), component.hash()));
+            fields.put("components", hash_ops::map(components.collect()));
+        }
+        if !self.predicates.is_empty() {
+            // Checks that share a name are one entry of the saved map: the last one.
+            let predicates: BTreeMap<_, _> = self
+                .predicates
+                .iter()
+                .map(|predicate| (predicate.name(), predicate.value.hash))
+                .collect();
+            let predicates = predicates
+                .into_iter()
+                .map(|(name, hash)| (hash_ops::string(name), hash));
+            fields.put("predicates", hash_ops::map(predicates.collect()));
+        }
+        fields.finish()
     }
 }
 

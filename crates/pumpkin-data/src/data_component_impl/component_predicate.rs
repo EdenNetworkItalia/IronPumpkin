@@ -8,16 +8,25 @@
 //! - a list is a list tag or a typed array;
 //! - an id is an `Identifier`, and a holder set is a `#tag`, one id or a list of ids.
 //!
+//! Each codec gives the hash of the value with its saved form. A nested component or text has a
+//! hash that its saved form does not give, and a value nested deep is then hashed once.
+//!
 //! What is not checked: the members of a tag (only that the tag exists), and the exact component
 //! values and text components, which use the readers of the fork.
+
+use std::borrow::Cow;
 
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 
+use crate::Block;
 use crate::data_component::DataComponent;
-use crate::data_component_impl::IDSetContent;
+use crate::data_component_impl::{DataComponentImpl, IDSetContent, hash_ops, read_data};
+use crate::dynamic_registries::{DataComponentTypeEntry, data_component_type_by_name};
+use crate::item_stack::nesting::NestingGuard;
+use crate::item_stack::partial;
 use crate::tag::RegistryKey;
 
 /// `DataComponentPredicates`: the ids of `DATA_COMPONENT_PREDICATE_TYPE` in registration order,
@@ -40,7 +49,137 @@ pub const DATA_COMPONENT_PREDICATE_TYPES: [&str; 15] = [
     "minecraft:villager/variant",
 ];
 
-type Decoded = Result<NbtTag, String>;
+/// A decoded value: the saved form that its codec writes, and the hash of the codec.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coded {
+    pub saved: NbtTag,
+    pub hash: u32,
+}
+
+impl Coded {
+    /// A value of numbers, strings and booleans, whose saved form gives the hash.
+    pub(super) fn plain(saved: NbtTag) -> Self {
+        Self {
+            hash: hash_ops::codec_nbt(&saved),
+            saved,
+        }
+    }
+
+    fn list(values: Vec<Self>) -> Self {
+        Self {
+            hash: hash_ops::list(values.iter().map(|value| value.hash)),
+            saved: NbtTag::List(values.into_iter().map(|value| value.saved).collect()),
+        }
+    }
+
+    /// A map codec. A key twice is an error, as in the map codecs of DataFixerUpper.
+    fn map(entries: Vec<(String, Self)>) -> Decoded {
+        let mut saved = NbtCompound::new();
+        let mut hashes = Vec::with_capacity(entries.len());
+        for (name, value) in entries {
+            if saved.has(&name) {
+                return Err(format!("Duplicate entry for key: {name}"));
+            }
+            hashes.push((hash_ops::string(&name), value.hash));
+            saved.put(&name, value.saved);
+        }
+        Ok(Self {
+            hash: hash_ops::map(hashes),
+            saved: NbtTag::Compound(saved),
+        })
+    }
+}
+
+type Decoded = Result<Coded, String>;
+
+/// One entry of `DataComponentExactPredicate`: the value of a persistent component type.
+#[derive(Clone)]
+pub enum ExactComponent {
+    Vanilla(Box<dyn DataComponentImpl>),
+    /// A mod component, in the NBT form of its codec.
+    Custom(&'static DataComponentTypeEntry, NbtTag),
+}
+
+impl ExactComponent {
+    /// The value of a saved `components` map under this namespaced id.
+    fn read(name: &str, value: &NbtTag) -> Result<Self, String> {
+        if let Some(id) = DataComponent::try_from_name(name) {
+            if !id.is_persistent() {
+                return Err(format!("Encountered transient component {name}"));
+            }
+            return partial::whole(|| read_data(id, value))
+                .map(Self::Vanilla)
+                .ok_or_else(|| format!("Invalid value of {name}"));
+        }
+        let entry = data_component_type_by_name(name)
+            .ok_or_else(|| format!("Unknown registry key: {name}"))?;
+        if !entry.persistent {
+            return Err(format!("Encountered transient component {name}"));
+        }
+        Self::custom(entry, value.clone())
+    }
+
+    /// A mod component value, checked by the codec of its type.
+    pub fn custom(entry: &'static DataComponentTypeEntry, value: NbtTag) -> Result<Self, String> {
+        if (entry.validate)(&value) {
+            Ok(Self::Custom(entry, value))
+        } else {
+            Err(format!("Invalid value of {}", entry.name))
+        }
+    }
+
+    /// A value from the network. The stream codecs take values that the codec of the component
+    /// rejects, and vanilla `ItemStack.validatedStreamCodec` refuses the stack for them.
+    pub fn from_network(value: Box<dyn DataComponentImpl>) -> Result<Self, String> {
+        let id = value.get_self_enum();
+        // The components of a nested predicate are checked when they are decoded.
+        let checked = matches!(id, DataComponent::CanPlaceOn | DataComponent::CanBreak)
+            || partial::whole(|| read_data(id, &value.write_data()))
+                .is_some_and(|read| read.get_hash() == value.get_hash());
+        if checked {
+            Ok(Self::Vanilla(value))
+        } else {
+            Err(format!("Invalid value of {}", id.to_name()))
+        }
+    }
+
+    /// The namespaced id of the component type.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Vanilla(value) => value.get_self_enum().to_name(),
+            Self::Custom(entry, _) => entry.name,
+        }
+    }
+
+    #[must_use]
+    pub fn saved(&self) -> NbtTag {
+        match self {
+            Self::Vanilla(value) => value.write_data(),
+            Self::Custom(_, value) => value.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn hash(&self) -> u32 {
+        match self {
+            Self::Vanilla(value) => value.get_hash() as u32,
+            Self::Custom(_, value) => hash_ops::mod_component(value),
+        }
+    }
+}
+
+impl std::fmt::Debug for ExactComponent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(self.name()).field(&self.saved()).finish()
+    }
+}
+
+impl PartialEq for ExactComponent {
+    fn eq(&self, other: &Self) -> bool {
+        self.name() == other.name() && self.hash() == other.hash()
+    }
+}
 
 /// The value of a predicate of the type with this network id, as its codec writes it again.
 pub fn decode_partial(type_id: usize, value: &NbtTag) -> Decoded {
@@ -94,7 +233,7 @@ pub fn decode_partial(type_id: usize, value: &NbtTag) -> Decoded {
 
 /// The value of an "any value" check (`MapCodec.unitCodec`): any compound, written as `{}`.
 pub fn decode_any_value(value: &NbtTag) -> Decoded {
-    map(value).map(|_| NbtTag::Compound(NbtCompound::new()))
+    map(value).map(|_| Coded::plain(NbtTag::Compound(NbtCompound::new())))
 }
 
 /// `DataComponentPredicate.Type.CODEC` for a key of a saved `predicates` map: the network id of
@@ -108,8 +247,7 @@ pub fn predicate_key(name: &str) -> Option<PredicateKey> {
     {
         return Some(PredicateKey::Type(id));
     }
-    if DataComponent::try_from_name(&name).is_some()
-        || crate::dynamic_registries::data_component_type_by_name(&name).is_some()
+    if DataComponent::try_from_name(&name).is_some() || data_component_type_by_name(&name).is_some()
     {
         return Some(PredicateKey::AnyValue(name));
     }
@@ -127,54 +265,48 @@ pub enum PredicateKey {
 
 /// `DataComponentPredicate.CODEC`: a map from a predicate key to its value.
 fn partial_map(value: &NbtTag) -> Decoded {
-    let entries = map(value)?;
-    let mut out = NbtCompound::new();
-    for (name, value) in &entries.child_tags {
-        let (name, decoded) = match predicate_key(name) {
+    let mut entries = Vec::new();
+    for (name, value) in &map(value)?.child_tags {
+        entries.push(match predicate_key(name) {
             Some(PredicateKey::Type(id)) => (
-                DATA_COMPONENT_PREDICATE_TYPES[id],
+                DATA_COMPONENT_PREDICATE_TYPES[id].to_owned(),
                 decode_partial(id, value)?,
             ),
-            Some(PredicateKey::AnyValue(component)) => {
-                out.put(&component, decode_any_value(value)?);
-                continue;
-            }
+            Some(PredicateKey::AnyValue(component)) => (component, decode_any_value(value)?),
             None => return Err(format!("Unknown registry key: {name}")),
-        };
-        out.put(name, decoded);
+        });
     }
-    Ok(NbtTag::Compound(out))
+    Coded::map(entries)
 }
 
-/// `DataComponentType.VALUE_MAP_CODEC`: persistent component types with their values. A value
-/// is checked by the reader of the fork and written as its saved form.
-pub(crate) fn exact_map(value: &NbtTag) -> Decoded {
-    let entries = map(value)?;
-    let mut out = NbtCompound::new();
-    for (name, value) in &entries.child_tags {
+/// `DataComponentType.VALUE_MAP_CODEC`: persistent component types with their values, in id
+/// order.
+pub(crate) fn exact_components(value: &NbtTag) -> Result<Vec<ExactComponent>, String> {
+    let mut components: Vec<ExactComponent> = Vec::new();
+    for (name, value) in &map(value)?.child_tags {
         let name = parse_identifier(name)
             .ok_or_else(|| format!("Not a valid resource location: {name}"))?;
-        let saved = if let Some(id) = DataComponent::try_from_name(&name) {
-            if !id.is_persistent() {
-                return Err(format!("Encountered transient component {name}"));
-            }
-            crate::data_component_impl::read_data(id, value)
-                .ok_or_else(|| format!("Invalid value of {name}"))?
-                .write_data()
-        } else if let Some(entry) = crate::dynamic_registries::data_component_type_by_name(&name) {
-            if !entry.persistent {
-                return Err(format!("Encountered transient component {name}"));
-            }
-            if !(entry.validate)(value) {
-                return Err(format!("Invalid value of {name}"));
-            }
-            value.clone()
-        } else {
-            return Err(format!("Unknown registry key: {name}"));
-        };
-        out.put(&name, saved);
+        components.push(ExactComponent::read(&name, value)?);
     }
-    Ok(NbtTag::Compound(out))
+    components.sort_by_key(ExactComponent::name);
+    if components
+        .windows(2)
+        .any(|pair| pair[0].name() == pair[1].name())
+    {
+        return Err("Duplicate component".to_owned());
+    }
+    Ok(components)
+}
+
+fn exact_map(value: &NbtTag) -> Decoded {
+    let entry = |component: ExactComponent| {
+        let coded = Coded {
+            saved: component.saved(),
+            hash: component.hash(),
+        };
+        (component.name().to_owned(), coded)
+    };
+    Coded::map(exact_components(value)?.into_iter().map(entry).collect())
 }
 
 /// A field of a record: its name, its codec, and whether the codec writes nothing for the
@@ -217,20 +349,20 @@ const fn required<'a>(name: &'static str, decode: &'a dyn Fn(&NbtTag) -> Decoded
     }
 }
 
-fn is_empty_compound(tag: &NbtTag) -> bool {
-    matches!(tag, NbtTag::Compound(compound) if compound.child_tags.is_empty())
+fn is_empty_compound(value: &Coded) -> bool {
+    matches!(&value.saved, NbtTag::Compound(compound) if compound.child_tags.is_empty())
 }
 
 /// `RecordCodecBuilder`.
 fn record(value: &NbtTag, fields: &[Field]) -> Decoded {
     let entries = map(value)?;
-    let mut out = NbtCompound::new();
+    let mut out = Vec::with_capacity(fields.len());
     for field in fields {
         match entries.get(field.name) {
             Some(value) => {
                 let decoded = (field.decode)(value)?;
                 if !(field.omit_empty && is_empty_compound(&decoded)) {
-                    out.put(field.name, decoded);
+                    out.push((field.name.to_owned(), decoded));
                 }
             }
             None if field.required => {
@@ -239,25 +371,26 @@ fn record(value: &NbtTag, fields: &[Field]) -> Decoded {
             None => {}
         }
     }
-    Ok(NbtTag::Compound(out))
+    Coded::map(out)
 }
 
 fn map(value: &NbtTag) -> Result<&NbtCompound, String> {
     match value {
         NbtTag::Compound(compound) => Ok(compound),
-        value => Err(format!("Not a map: {}", to_snbt(value))),
+        _ => Err("Not a map".to_owned()),
     }
 }
 
 /// `NbtOps.getStream`: a list tag or a typed array.
-fn elements(value: &NbtTag) -> Result<Vec<NbtTag>, String> {
-    match value {
-        NbtTag::List(values) => Ok(values.clone()),
-        NbtTag::ByteArray(values) => Ok(values.iter().map(|v| NbtTag::Byte(*v as i8)).collect()),
-        NbtTag::IntArray(values) => Ok(values.iter().map(|v| NbtTag::Int(*v)).collect()),
-        NbtTag::LongArray(values) => Ok(values.iter().map(|v| NbtTag::Long(*v)).collect()),
-        value => Err(format!("Not a list: {}", to_snbt(value))),
-    }
+fn elements(value: &NbtTag) -> Result<Cow<'_, [NbtTag]>, String> {
+    let elements: Vec<NbtTag> = match value {
+        NbtTag::List(values) => return Ok(Cow::Borrowed(values)),
+        NbtTag::ByteArray(values) => values.iter().map(|v| NbtTag::Byte(*v as i8)).collect(),
+        NbtTag::IntArray(values) => values.iter().map(|v| NbtTag::Int(*v)).collect(),
+        NbtTag::LongArray(values) => values.iter().map(|v| NbtTag::Long(*v)).collect(),
+        _ => return Err("Not a list".to_owned()),
+    };
+    Ok(Cow::Owned(elements))
 }
 
 /// `Codec.listOf()`.
@@ -266,7 +399,18 @@ fn list(value: &NbtTag, element: impl Fn(&NbtTag) -> Decoded) -> Decoded {
         .iter()
         .map(element)
         .collect::<Result<_, _>>()
-        .map(NbtTag::List)
+        .map(Coded::list)
+}
+
+/// The bytes of `DataOutput.writeUTF` for the text.
+fn modified_utf8_len(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            '\0' => 2,
+            c if c.len_utf8() == 4 => 6,
+            c => c.len_utf8(),
+        })
+        .sum()
 }
 
 fn number(value: &NbtTag) -> Result<f64, String> {
@@ -296,13 +440,14 @@ fn int(value: &NbtTag) -> Result<i32, String> {
 
 /// `Codec.BOOL` over `NbtOps`: a number that is not zero.
 fn boolean(value: &NbtTag) -> Decoded {
-    Ok(NbtTag::Byte(i8::from(number(value)? != 0.0)))
+    let value = number(value)? != 0.0;
+    Ok(Coded::plain(NbtTag::Byte(i8::from(value))))
 }
 
 /// `Codec.STRING`.
 fn string(value: &NbtTag) -> Decoded {
     match value {
-        NbtTag::String(_) => Ok(value.clone()),
+        NbtTag::String(_) => Ok(Coded::plain(value.clone())),
         _ => Err("Not a string".to_owned()),
     }
 }
@@ -311,8 +456,9 @@ fn string(value: &NbtTag) -> Decoded {
 /// that the client gets.
 fn text(value: &NbtTag) -> Decoded {
     TextComponent::try_from_nbt(value)
-        .map(|text| {
-            text.to_nbt_tag_for_version(&crate::data_component_impl::hash_ops::TEXT_VERSION)
+        .map(|text| Coded {
+            saved: text.to_nbt_tag_for_version(&hash_ops::TEXT_VERSION),
+            hash: hash_ops::text(&text),
         })
         .ok_or_else(|| "Not a text component".to_owned())
 }
@@ -333,7 +479,7 @@ fn java_compare(a: f64, b: f64) -> std::cmp::Ordering {
 fn bounds(value: &NbtTag, as_tag: impl Fn(&NbtTag) -> Result<(NbtTag, f64), String>) -> Decoded {
     let NbtTag::Compound(range) = value else {
         return as_tag(value)
-            .map(|(tag, _)| tag)
+            .map(|(tag, _)| Coded::plain(tag))
             .map_err(|error| format!("Failed to parse either. First: Not a map; Second: {error}"));
     };
     let min = range.get("min").map(&as_tag).transpose()?;
@@ -346,7 +492,7 @@ fn bounds(value: &NbtTag, as_tag: impl Fn(&NbtTag) -> Result<(NbtTag, f64), Stri
         }
         // `Double.equals`: the same bits, and every NaN equal.
         if low.to_bits() == high.to_bits() || (low.is_nan() && high.is_nan()) {
-            return Ok(low_tag.clone());
+            return Ok(Coded::plain(low_tag.clone()));
         }
     }
     let mut out = NbtCompound::new();
@@ -355,7 +501,7 @@ fn bounds(value: &NbtTag, as_tag: impl Fn(&NbtTag) -> Result<(NbtTag, f64), Stri
             out.put(name, tag);
         }
     }
-    Ok(NbtTag::Compound(out))
+    Ok(Coded::plain(NbtTag::Compound(out)))
 }
 
 /// `MinMaxBounds.Ints.CODEC`.
@@ -390,7 +536,7 @@ pub fn parse_identifier(text: &str) -> Option<String> {
 fn identifier(value: &NbtTag) -> Decoded {
     match value {
         NbtTag::String(text) => parse_identifier(text)
-            .map(|id| NbtTag::String(id.into()))
+            .map(|id| Coded::plain(NbtTag::String(id.into())))
             .ok_or_else(|| format!("Not a valid resource location: {text}")),
         _ => Err("Not a string".to_owned()),
     }
@@ -398,7 +544,8 @@ fn identifier(value: &NbtTag) -> Decoded {
 
 /// The registries that a predicate refers to.
 #[derive(Clone, Copy)]
-enum Registry {
+pub(super) enum Registry {
+    Block,
     Item,
     Enchantment,
     Potion,
@@ -415,6 +562,7 @@ impl Registry {
     fn contains(self, id: &str) -> bool {
         let vanilla = id.strip_prefix("minecraft:");
         match self {
+            Self::Block => Block::from_name(id).is_some(),
             Self::Item => <crate::item::Item as IDSetContent>::from_str(id).is_some(),
             Self::Enchantment => crate::Enchantment::from_name(id).is_some(),
             Self::Potion => {
@@ -436,6 +584,7 @@ impl Registry {
     /// [`RegistryKey`], so a tag of another registry is missing.
     fn has_tag(self, tag: &str) -> bool {
         let key = match self {
+            Self::Block => RegistryKey::Block,
             Self::Item => {
                 if crate::dynamic::data_pack_item_tag(tag).is_some() {
                     return true;
@@ -452,10 +601,10 @@ impl Registry {
 
 /// `RegistryCodecs.holderSet`: a `#tag` that the registry has, or a compact list of ids that it
 /// holds. A list of one id is written as the id.
-fn holder_set(value: &NbtTag, registry: Registry) -> Decoded {
+pub(super) fn holder_set(value: &NbtTag, registry: Registry) -> Decoded {
     let element = |value: &NbtTag| -> Decoded {
         let id = identifier(value)?;
-        match &id {
+        match &id.saved {
             NbtTag::String(name) if registry.contains(name) => Ok(id),
             _ => Err(format!(
                 "Failed to get element {} from registry",
@@ -469,16 +618,16 @@ fn holder_set(value: &NbtTag, registry: Registry) -> Decoded {
         let tag =
             parse_identifier(tag).ok_or_else(|| format!("Not a valid resource location: {tag}"))?;
         return if registry.has_tag(&tag) {
-            Ok(NbtTag::String(format!("#{tag}").into()))
+            Ok(Coded::plain(NbtTag::String(format!("#{tag}").into())))
         } else {
             Err(format!("Missing tag: '{tag}'"))
         };
     }
     match value {
         NbtTag::String(_) => element(value),
-        value => match list(value, element)? {
-            NbtTag::List(mut ids) if ids.len() == 1 => Ok(ids.remove(0)),
-            ids => Ok(ids),
+        value => match &*elements(value)? {
+            [single] => element(single),
+            _ => list(value, element),
         },
     }
 }
@@ -534,17 +683,16 @@ fn potions(value: &NbtTag) -> Decoded {
         )
     };
     let effects = |v: &NbtTag| -> Decoded {
-        let entries = map(v)?;
-        let mut out = NbtCompound::new();
-        for (name, value) in &entries.child_tags {
+        let mut out = Vec::new();
+        for (name, value) in &map(v)?.child_tags {
             let id = parse_identifier(name)
                 .ok_or_else(|| format!("Not a valid resource location: {name}"))?;
             if !Registry::MobEffect.contains(&id) {
                 return Err(format!("Unknown registry key: {id}"));
             }
-            out.put(&id, effect(value)?);
+            out.push((id, effect(value)?));
         }
-        Ok(NbtTag::Compound(out))
+        Coded::map(out)
     };
     record(
         value,
@@ -556,17 +704,25 @@ fn potions(value: &NbtTag) -> Decoded {
 }
 
 /// `NbtPredicate.CODEC` (`TagParser.LENIENT_CODEC`): the SNBT string of a compound, or a
-/// compound, written as the SNBT string.
+/// compound, written as the SNBT string. A string that NBT cannot hold is an error: the value goes
+/// to the client and to the save as this string, and vanilla fails to send it.
 fn nbt_predicate(value: &NbtTag) -> Decoded {
     let compound = match value {
         NbtTag::String(text) => match parse_snbt(text) {
             Some(compound @ NbtTag::Compound(_)) => compound,
-            _ => return Err(format!("Not a compound tag: {}", to_snbt(value))),
+            _ => return Err("Not a compound tag".to_owned()),
         },
         NbtTag::Compound(_) => value.clone(),
-        value => return Err(format!("Not a compound tag: {}", to_snbt(value))),
+        _ => return Err("Not a compound tag".to_owned()),
     };
-    Ok(NbtTag::String(to_snbt(&compound).into()))
+    let text = to_snbt(&compound);
+    let len = modified_utf8_len(&text);
+    if len > usize::from(u16::MAX) {
+        return Err(format!(
+            "The SNBT string of an nbt predicate has {len} bytes"
+        ));
+    }
+    Ok(Coded::plain(NbtTag::String(text.into())))
 }
 
 /// `FireworkExplosionPredicate.FireworkPredicate.CODEC`.
@@ -579,7 +735,7 @@ fn firework_explosion(value: &NbtTag) -> Decoded {
                     "small_ball" | "large_ball" | "star" | "creeper" | "burst"
                 ) =>
             {
-                Ok(v.clone())
+                Ok(Coded::plain(v.clone()))
             }
             NbtTag::String(name) => Err(format!("Unknown element name:{name}")),
             _ => Err("Not a string".to_owned()),
@@ -596,7 +752,9 @@ fn firework_explosion(value: &NbtTag) -> Decoded {
 }
 
 /// `ItemPredicate.CODEC`: items, count and the component matchers, which leave out empty maps.
-fn item_predicate(value: &NbtTag) -> Decoded {
+/// Its components can hold another predicate, so it is one level of the item nesting limit.
+pub(super) fn item_predicate(value: &NbtTag) -> Decoded {
+    let _level = NestingGuard::enter().ok_or("Item predicates nested too deep")?;
     record(
         value,
         &[
@@ -613,7 +771,7 @@ fn attribute_entry(value: &NbtTag) -> Decoded {
     let one_of = |names: &'static [&'static str]| {
         move |v: &NbtTag| -> Decoded {
             match v {
-                NbtTag::String(name) if names.contains(&&**name) => Ok(v.clone()),
+                NbtTag::String(name) if names.contains(&&**name) => Ok(Coded::plain(v.clone())),
                 NbtTag::String(name) => Err(format!("Unknown element name:{name}")),
                 _ => Err("Not a string".to_owned()),
             }
@@ -659,7 +817,7 @@ mod tests {
             };
             let value = parse_snbt(input).unwrap_or_else(|| panic!("bad SNBT {input}"));
             let actual = match decode_partial(id, &value) {
-                Ok(decoded) => format!("OK {}", to_snbt(&decoded)),
+                Ok(decoded) => format!("OK {}", to_snbt(&decoded.saved)),
                 Err(_) => "ERROR".to_owned(),
             };
             if actual != expected {
@@ -703,7 +861,7 @@ mod tests {
     fn an_any_value_check_takes_a_compound() {
         assert_eq!(
             decode_any_value(&parse_snbt("{a:1}").unwrap()),
-            Ok(NbtTag::Compound(NbtCompound::new()))
+            Ok(Coded::plain(NbtTag::Compound(NbtCompound::new())))
         );
         assert!(decode_any_value(&NbtTag::Int(1)).is_err());
         assert!(decode_any_value(&NbtTag::List(vec![])).is_err());

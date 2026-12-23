@@ -10,10 +10,10 @@ use pumpkin_data::data_component_impl::adventure_predicate::{
     MAX_ADVENTURE_PREDICATES, MAX_STATE_PROPERTIES,
 };
 use pumpkin_data::data_component_impl::component_predicate::{
-    DATA_COMPONENT_PREDICATE_TYPES, PredicateKey,
+    DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey,
 };
 use pumpkin_data::data_component_impl::{
-    AdventureModePredicate, BlockPredicate, PartialPredicate, ValueMatcher, read_data,
+    AdventureModePredicate, BlockPredicate, PartialPredicate, ValueMatcher,
 };
 use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::dynamic_registries;
@@ -118,35 +118,38 @@ fn serialize_state(
     Ok(())
 }
 
+/// Whether a client in this mode knows the component type. A client that did not sync the
+/// registries has no mod component type.
+fn is_known(component: &ExactComponent, ids: ContentIds) -> bool {
+    ids == ContentIds::Real || matches!(component, ExactComponent::Vanilla(_))
+}
+
 /// `DataComponentExactPredicate.STREAM_CODEC`: the id and the value of each component.
 fn serialize_exact(
-    components: &[(String, NbtTag)],
+    components: &[ExactComponent],
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
-    let mut entries = Vec::new();
-    for (name, value) in components {
-        let mut bytes = Vec::new();
-        if let Some(id) = DataComponent::try_from_name(name) {
-            // The value was read by the same reader when the predicate was made.
-            let component = read_data(id, value)
-                .ok_or_else(|| write_error(format!("Invalid value of {name}")))?;
-            bytes.write_var_int(&VarInt(i32::from(id.to_id())))?;
-            serialize(id, component.as_ref(), &mut bytes, ids)?;
-        } else if let Some(entry) = dynamic_registries::data_component_type_by_name(name) {
-            // A client that did not sync the registries has no mod component type.
-            if ids == ContentIds::Display {
-                continue;
+    let known = || {
+        components
+            .iter()
+            .filter(|component| is_known(component, ids))
+    };
+    seq.write_var_int(&count(known().count())?)?;
+    for component in known() {
+        match component {
+            ExactComponent::Vanilla(value) => {
+                let id = value.get_self_enum();
+                seq.write_var_int(&VarInt(i32::from(id.to_id())))?;
+                serialize(id, value.as_ref(), seq, ids)?;
             }
-            bytes.write_var_int(&VarInt(i32::from(entry.id)))?;
-            bytes.write_slice(&custom_component_bytes(entry.id, value)?)?;
-        } else {
-            return Err(write_error(format!("Unknown component {name}")));
+            ExactComponent::Custom(entry, value) => {
+                seq.write_var_int(&VarInt(i32::from(entry.id)))?;
+                seq.write_slice(&custom_component_bytes(entry.id, value)?)?;
+            }
         }
-        entries.push(bytes);
     }
-    seq.write_var_int(&count(entries.len())?)?;
-    entries.iter().try_for_each(|bytes| seq.write_slice(bytes))
+    Ok(())
 }
 
 /// `DataComponentPredicate.STREAM_CODEC`: the side of `DataComponentPredicate.Type` with its
@@ -156,31 +159,24 @@ fn serialize_partial(
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(predicates.len());
     for predicate in predicates {
-        let mut bytes = Vec::new();
-        match predicate.key() {
-            PredicateKey::Type(id) => {
-                bytes.write_bool(true)?;
-                bytes.write_var_int(&count(*id)?)?;
-            }
+        let (is_type, id) = match predicate.key() {
+            PredicateKey::Type(id) => (true, count(*id)?),
             PredicateKey::AnyValue(name) => {
                 if let Some(id) = DataComponent::try_from_name(name) {
-                    bytes.write_bool(false)?;
-                    bytes.write_var_int(&VarInt(i32::from(id.to_id())))?;
+                    (false, VarInt(i32::from(id.to_id())))
                 } else if let Some(entry) = dynamic_registries::data_component_type_by_name(name) {
                     if ids == ContentIds::Display {
                         continue;
                     }
-                    bytes.write_bool(false)?;
-                    bytes.write_var_int(&VarInt(i32::from(entry.id)))?;
+                    (false, VarInt(i32::from(entry.id)))
                 } else {
                     return Err(write_error(format!("Unknown component {name}")));
                 }
             }
-        }
-        bytes.write_nbt(predicate.value().clone())?;
-        entries.push(bytes);
+        };
+        entries.push((is_type, id, predicate.value()));
     }
     if entries.len() > MAX_PARTIAL_PREDICATES {
         return Err(write_error(format!(
@@ -189,13 +185,22 @@ fn serialize_partial(
         )));
     }
     seq.write_var_int(&count(entries.len())?)?;
-    entries.iter().try_for_each(|bytes| seq.write_slice(bytes))
+    for (is_type, id, value) in entries {
+        seq.write_bool(is_type)?;
+        seq.write_var_int(&id)?;
+        seq.write_nbt(value.clone())?;
+    }
+    Ok(())
 }
 
 pub(super) fn deserialize_adventure_predicate(
     seq: &mut impl NetworkReadExt,
 ) -> Result<AdventureModePredicate, ReadingError> {
     let len = bounded_list_len(seq, MAX_ADVENTURE_PREDICATES)?;
+    // The stream codec takes an empty list, and `ItemStack.validatedStreamCodec` refuses it.
+    if len == 0 {
+        return Err(read_error("List must have contents"));
+    }
     let mut predicates = Vec::with_capacity(len);
     for _ in 0..len {
         // The exact components of a predicate can hold another predicate, so each predicate is
@@ -283,8 +288,8 @@ fn deserialize_state(
 
 /// `DataComponentExactPredicate.STREAM_CODEC`. A component that has no saved form is read and
 /// left out, as the codec of vanilla does.
-fn deserialize_exact(seq: &mut impl NetworkReadExt) -> Result<Vec<(String, NbtTag)>, ReadingError> {
-    let mut exact: Vec<(String, NbtTag)> = Vec::new();
+fn deserialize_exact(seq: &mut impl NetworkReadExt) -> Result<Vec<ExactComponent>, ReadingError> {
+    let mut exact = Vec::new();
     let mut read_ids = Vec::new();
     for _ in 0..list_len(seq)? {
         let id = seq.get_var_int()?.0;
@@ -295,17 +300,17 @@ fn deserialize_exact(seq: &mut impl NetworkReadExt) -> Result<Vec<(String, NbtTa
         if let Some(entry) = custom_component_type(id) {
             let value = read_custom_component(entry, seq)?;
             if entry.persistent {
-                exact.push((entry.name.to_owned(), value));
+                exact.push(ExactComponent::custom(entry, value).map_err(read_error)?);
             }
             continue;
         }
         let component = component_id(id)?;
         let value = deserialize(component, seq)?;
         if component.is_persistent() {
-            exact.push((component.to_name().to_owned(), value.write_data()));
+            exact.push(ExactComponent::from_network(value).map_err(read_error)?);
         }
     }
-    exact.sort_by(|a, b| a.0.cmp(&b.0));
+    exact.sort_by_key(ExactComponent::name);
     Ok(exact)
 }
 

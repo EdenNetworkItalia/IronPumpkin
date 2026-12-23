@@ -15,6 +15,7 @@ use crate::{
 };
 use pumpkin_nbt::{
     compound::NbtCompound,
+    snbt::parse_snbt,
     tag::{NbtTag, compare_compound},
 };
 
@@ -252,7 +253,7 @@ fn nested_item(test: &NbtTag, item: &ItemStack) -> bool {
 }
 
 fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
-    // These codecs use a list or a holder set instead of a field map.
+    // These codecs use a list, a holder set or a string instead of a field map.
     match name {
         "enchantments" => {
             return stack
@@ -268,6 +269,20 @@ fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
             return stack
                 .get_data_component::<VillagerVariantImpl>()
                 .is_some_and(|value| holder_set(test, &value.value));
+        }
+        "custom_data" => {
+            // `NbtPredicate.CODEC` saves the compound as its SNBT string.
+            let parsed = match test {
+                NbtTag::String(text) => parse_snbt(text),
+                _ => None,
+            };
+            let Some(test) = parsed.as_ref().unwrap_or(test).extract_compound() else {
+                return false;
+            };
+            return stack.get_data_component::<CustomDataImpl>().map_or_else(
+                || test.is_empty(),
+                |value| compare_compound(test, &value.data),
+            );
         }
         "firework_explosion" => {
             return stack
@@ -292,10 +307,6 @@ fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
                             .saturating_sub(value.damage),
                     )
             }),
-        "custom_data" => stack.get_data_component::<CustomDataImpl>().map_or_else(
-            || test.is_empty(),
-            |value| compare_compound(test, &value.data),
-        ),
         "potion_contents" => stack
             .get_data_component::<PotionContentsImpl>()
             .is_some_and(|value| potion_contents(test, value)),
@@ -374,7 +385,7 @@ fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data_component_impl::LockImpl;
+    use crate::data_component_impl::{DataComponentImpl, LockImpl};
     use pumpkin_nbt::nbt_compound_tag;
 
     #[test]
@@ -387,7 +398,7 @@ mod tests {
                 }
             }
         };
-        let lock = LockImpl::read_data(&nbt_compound_tag! {
+        let lock = nbt_compound_tag! {
             "predicates": nbt_compound_tag! {
                 "minecraft:container": nbt_compound_tag! {
                     "items": nbt_compound_tag! {
@@ -398,8 +409,10 @@ mod tests {
                     }
                 }
             }
-        })
-        .unwrap();
+        };
+        let lock = LockImpl::read_data(&lock).unwrap();
+        // The saved form holds the custom data as an SNBT string.
+        let saved = LockImpl::read_data(&lock.write_data()).unwrap();
         let mut box_stack = ItemStack::new(1, &Item::SHULKER_BOX);
         let mut hook = ItemStack::new(1, &Item::TRIPWIRE_HOOK);
         let mut data = NbtCompound::new();
@@ -420,6 +433,7 @@ mod tests {
         ] {
             box_stack.set_data_component(ContainerImpl { items });
             assert_eq!(lock.unlocks_with(&box_stack), expected);
+            assert_eq!(saved.unlocks_with(&box_stack), expected);
         }
     }
 }

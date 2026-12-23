@@ -16,6 +16,7 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::*;
 use pumpkin_data::dynamic::ContentIds;
+use pumpkin_data::item_stack::partial;
 
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
@@ -71,7 +72,8 @@ fn deserialize_idset<T: IDSetContent>(
     match id_type.cmp(&0) {
         std::cmp::Ordering::Equal => {
             let tag = seq.get_str()?;
-            Ok(IDSet::Tag(Cow::Owned(tag.into())))
+            IDSet::known_tag(&tag)
+                .ok_or_else(|| ReadingError::Message(format!("Unknown tag in IDSet: {tag:?}")))
         }
         std::cmp::Ordering::Greater => {
             let len = id_type - 1;
@@ -3362,9 +3364,9 @@ impl DataComponentCodec<Self> for LockImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        Ok(Self {
-            predicate: crate::ser::read_unnamed_compound(seq)?,
-        })
+        let predicate = NbtTag::Compound(crate::ser::read_unnamed_compound(seq)?);
+        partial::whole(|| Self::read_data(&predicate))
+            .ok_or_else(|| ReadingError::Message("Invalid item predicate of a lock".into()))
     }
 }
 
@@ -3822,7 +3824,7 @@ mod tests {
 
         let mut predicate = pumpkin_nbt::compound::NbtCompound::new();
         predicate.put_string("items", "minecraft:emerald".into());
-        let lock = LockImpl { predicate };
+        let lock = LockImpl::new(predicate);
         let mut stack = ItemStack::new(1, &Item::BEACON);
         stack.set_data_component(lock.clone());
         let mut bytes = Vec::new();
@@ -3832,10 +3834,7 @@ mod tests {
         bytes.push(0);
         let mut input = bytes.as_slice();
         let decoded = ItemStackSerializer::read(&mut input).unwrap().to_stack();
-        assert_eq!(
-            decoded.get_data_component::<LockImpl>().unwrap().predicate,
-            lock.predicate
-        );
+        assert_eq!(decoded.get_data_component::<LockImpl>(), Some(&lock));
         assert_eq!(input, &[0]);
         assert!(LockImpl::deserialize(&mut &[0u8][..]).is_err());
         assert!(LockImpl::deserialize(&mut &[0x0a][..]).is_err());

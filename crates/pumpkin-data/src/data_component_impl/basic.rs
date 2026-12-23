@@ -1,5 +1,10 @@
 use crate::banner_pattern::BannerPattern;
-use crate::data_component_impl::{DataComponentImpl, IdOr, get_i32_hash, get_str_hash, hash_ops};
+use crate::data_component_impl::component_predicate::{Coded, item_predicate};
+use crate::data_component_impl::{
+    DataComponentImpl, IdOr, get_i32_hash, get_str_hash, hash_ops, int_range, non_negative_int,
+    positive_int,
+};
+use crate::item_stack::partial::left_out;
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -18,10 +23,14 @@ impl CustomDataImpl {
     }
     #[must_use]
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        if let NbtTag::Compound(c) = tag {
-            Some(Self { data: c.clone() })
-        } else {
-            None
+        match tag {
+            NbtTag::Compound(data) => Some(Self { data: data.clone() }),
+            // `CustomData.CODEC` is `TagParser.LENIENT_CODEC`, which also reads SNBT.
+            NbtTag::String(text) => match pumpkin_nbt::snbt::parse_snbt(text)? {
+                NbtTag::Compound(data) => Some(Self { data }),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
@@ -41,7 +50,8 @@ pub struct MaxStackSizeImpl {
 }
 impl MaxStackSizeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_int().map(|size| Self { size: size as u8 })
+        let size = int_range(data.as_numeric_int()?, 1, 99)?;
+        Some(Self { size: size as u8 })
     }
 }
 impl DataComponentImpl for MaxStackSizeImpl {
@@ -60,7 +70,8 @@ pub struct MaxDamageImpl {
 }
 impl MaxDamageImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_int().map(|max_damage| Self { max_damage })
+        let max_damage = positive_int(data.as_numeric_int()?)?;
+        Some(Self { max_damage })
     }
 }
 impl DataComponentImpl for MaxDamageImpl {
@@ -79,7 +90,8 @@ pub struct DamageImpl {
 }
 impl DamageImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_int().map(|damage| Self { damage })
+        let damage = non_negative_int(data.as_numeric_int()?)?;
+        Some(Self { damage })
     }
 }
 impl DataComponentImpl for DamageImpl {
@@ -132,7 +144,7 @@ impl DataComponentImpl for CustomNameImpl {
             .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_4)
     }
     fn get_hash(&self) -> i32 {
-        get_str_hash(self.name.clone().get_text().as_str()) as i32
+        hash_ops::text(&self.name) as i32
     }
     default_impl!(CustomName);
 }
@@ -934,14 +946,27 @@ impl DataComponentImpl for PotDecorationsImpl {
 /// Container/beacon lock predicate (`LockCode` / `ItemPredicate` in `26.3`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LockImpl {
-    pub predicate: NbtCompound,
+    /// The predicate as `ItemPredicate.CODEC` writes and hashes it. It is made once, because the
+    /// predicate can hold an item with another lock. The form is canonical: `custom_data` is an
+    /// SNBT string, so two locks that vanilla holds as equal are equal here.
+    predicate: Coded,
 }
 impl LockImpl {
+    /// A predicate that `ItemPredicate.CODEC` rejects stays as it is: it matches no item, and a
+    /// container without it would open for everybody.
+    #[must_use]
+    pub fn new(predicate: NbtCompound) -> Self {
+        let tag = NbtTag::Compound(predicate);
+        let predicate = item_predicate(&tag).unwrap_or_else(|_| {
+            left_out(|| "A saved lock is not a valid item predicate".to_owned());
+            Coded::plain(tag)
+        });
+        Self { predicate }
+    }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         if let Some(predicate) = data.extract_compound() {
-            Some(Self {
-                predicate: predicate.clone(),
-            })
+            Some(Self::new(predicate.clone()))
         } else if let Some(legacy_key) = data.extract_string() {
             if legacy_key.is_empty() {
                 return None;
@@ -950,7 +975,7 @@ impl LockImpl {
             components.put_string("minecraft:custom_name", legacy_key.to_string());
             let mut predicate = NbtCompound::new();
             predicate.put_compound("components", components);
-            Some(Self { predicate })
+            Some(Self::new(predicate))
         } else {
             None
         }
@@ -959,16 +984,19 @@ impl LockImpl {
     /// Vanilla `LockCode.unlocksWith(ItemStack)` -> `ItemPredicate.test(ItemInstance)`.
     #[must_use]
     pub fn unlocks_with(&self, stack: &crate::item_stack::ItemStack) -> bool {
-        super::item_predicate::matches(&self.predicate, stack)
+        self.predicate
+            .saved
+            .extract_compound()
+            .is_some_and(|predicate| super::item_predicate::matches(predicate, stack))
     }
 }
 impl DataComponentImpl for LockImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(self.predicate.clone())
+        self.predicate.saved.clone()
     }
     /// `LockCode.CODEC` is `ItemPredicate.CODEC`.
     fn get_hash(&self) -> i32 {
-        hash_ops::predicate(&self.predicate) as i32
+        self.predicate.hash as i32
     }
     default_impl!(Lock);
 }

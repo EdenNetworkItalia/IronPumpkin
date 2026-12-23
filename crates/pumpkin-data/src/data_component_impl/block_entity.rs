@@ -1,4 +1,5 @@
 use crate::data_component_impl::{DataComponentImpl, hash_ops};
+use crate::item_stack::partial::left_out;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
@@ -162,8 +163,12 @@ impl ContainerImpl {
                         crate::item_stack::ItemStack::read_item_stack(item_compound)
                 {
                     items.push((slot, stack));
+                } else {
+                    left_out(|| "Leaving out a container slot that does not load".to_owned());
                 }
             }
+        } else {
+            left_out(|| "The saved contents of a container are not a list".to_owned());
         }
         Some(Self { items })
     }
@@ -192,12 +197,12 @@ impl DataComponentImpl for ContainerImpl {
     fn write_data(&self) -> NbtTag {
         let mut list = Vec::new();
         for (slot, stack) in &self.items {
-            let Some(item_compound) = stack.to_nbt() else {
+            if stack.is_empty() {
                 continue;
-            };
+            }
             let mut entry = NbtCompound::new();
             entry.put_int("slot", *slot as i32);
-            entry.put_compound("item", item_compound);
+            entry.put("item", stack.write_item_stack_template());
             list.push(NbtTag::Compound(entry));
         }
         NbtTag::List(list)

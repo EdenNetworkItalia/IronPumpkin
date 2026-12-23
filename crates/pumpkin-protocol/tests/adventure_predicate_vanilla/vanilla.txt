@@ -1,0 +1,153 @@
+enc	food	{components:{"minecraft:food":{nutrition:1,saturation:1}}}	{components:{"minecraft:food":{nutrition:1,saturation:1.0f}}}	010000000117013f8000000000	-1378554251
+enc	food_short	{components:{food:{nutrition:4b,saturation:0.5d,can_always_eat:1b}}}	{components:{"minecraft:food":{can_always_eat:1b,nutrition:4,saturation:0.5f}}}	010000000117043f0000000100	-236246177
+enc	custom_name	{components:{"minecraft:custom_name":{text:"x",bold:1b}}}	{components:{"minecraft:custom_name":{bold:1b,text:"x"}}}	0100000001060a08000474657874000178010004626f6c64010000	1566734731
+enc	custom_name_plain	{components:{"minecraft:custom_name":"x"}}	{components:{"minecraft:custom_name":"x"}}	0100000001060800017800	-1360081654
+enc	lore	{components:{"minecraft:lore":["a",{text:"b",color:"red"}]}}	{components:{"minecraft:lore":["a",{color:"red",text:"b"}]}}	01000000010b02080001610a080005636f6c6f720003726564080004746578740001620000	1576587019
+enc	rarity	{components:{"minecraft:rarity":"epic"}}	{components:{"minecraft:rarity":"epic"}}	01000000010c0300	-1530156249
+enc	unbreakable	{components:{"minecraft:unbreakable":{}}}	{components:{"minecraft:unbreakable":{}}}	01000000010400	1711352171
+enc	dyed	{components:{"minecraft:dyed_color":255}}	{components:{"minecraft:dyed_color":255}}	010000000130000000ff00	2114132398
+enc	can_break_short	{components:{can_break:{blocks:"stone"}}}	{components:{"minecraft:can_break":{blocks:"minecraft:stone"}}}	01000000010f010102010000000000	-1601370338
+enc	can_break_list	{components:{can_break:[{blocks:["stone"]},{state:{a:"b"}}]}}	{components:{"minecraft:can_break":[{blocks:"minecraft:stone"},{state:{a:"b"}}]}}	01000000010f0201020100000000000101016101016200000000	-60294259
+enc	can_break_nbt	{components:{can_break:{nbt:"{a:'x'}"}}}	{components:{"minecraft:can_break":{nbt:'{a:"x"}'}}}	01000000010f010000010a0800016100017800000000	-588996243
+enc	container	{components:{container:[{slot:0,item:{id:"stone"}},{slot:3,item:{id:"dirt",count:5}}]}}	{components:{"minecraft:container":[{item:{id:"minecraft:stone"},slot:0},{item:{count:5,id:"minecraft:dirt"},slot:3}]}}	01000000014e0401010100000000014305000000	-2045689700
+enc	bundle	{components:{bundle_contents:[{id:"stone",count:2}]}}	{components:{"minecraft:bundle_contents":[{count:2,id:"minecraft:stone"}]}}	010000000135010102000000	-2091003538
+enc	custom_data_text	{components:{custom_data:"{a:1,b:[1b,2b]}"}}	{components:{"minecraft:custom_data":{a:1,b:[1b,2b]}}}	0100000001000a030001610000000109000162010000000201020000	275053454
+enc	custom_data	{components:{custom_data:{nbt:{q:1b},a:[I;1,2],b:[1,2],c:-0.0d}}}	{components:{"minecraft:custom_data":{a:[I;1,2],b:[1,2],c:0.0d,nbt:{q:1b}}}}	0100000001000a0a00036e62740100017101000b00016100000002000000010000000209000162030000000200000001000000020600016300000000000000000000	1577648778
+enc	block_state	{components:{block_state:{facing:"north"}}}	{components:{"minecraft:block_state":{facing:"north"}}}	01000000014f0106666163696e67056e6f72746800	-385610183
+enc	cooldown	{components:{use_cooldown:{seconds:2.5}}}	{components:{"minecraft:use_cooldown":{seconds:2.5f}}}	01000000011a402000000000	-1137906438
+enc	enchantable	{components:{enchantable:{value:3}}}	{components:{"minecraft:enchantable":{value:3}}}	01000000011f0300	156270448
+enc	tool	{components:{tool:{rules:[{blocks:"stone",speed:2.0f,correct_for_drops:1b}],default_mining_speed:3.0f}}}	{components:{"minecraft:tool":{default_mining_speed:3.0f,rules:[{blocks:"minecraft:stone",correct_for_drops:1b,speed:2.0f}]}}}	01000000011c0102010140000000010140400000010100	-1918386788
+enc	attribute_modifiers	{components:{attribute_modifiers:[{type:"armor",id:"a:b",amount:1.0d,operation:"add_value"}]}}	{components:{"minecraft:attribute_modifiers":[{amount:1.0d,id:"a:b",operation:"add_value",type:"minecraft:armor"}]}}	010000000110010103613a623ff000000000000000000000	770558522
+enc	potion	{components:{potion_contents:{potion:"swiftness",custom_color:3}}}	{components:{"minecraft:potion_contents":{custom_color:3,potion:"minecraft:swiftness"}}}	010000000136010d0100000003000000	133873237
+enc	potion_short	{components:{potion_contents:"swiftness"}}	{components:{"minecraft:potion_contents":{potion:"minecraft:swiftness"}}}	010000000136010d00000000	-2116264499
+enc	charged	{components:{charged_projectiles:[{id:"arrow"}]}}	{components:{"minecraft:charged_projectiles":[{id:"minecraft:arrow"}]}}	01000000013401880801000000	-1344002742
+enc	fireworks	{components:{fireworks:{flight_duration:2b,explosions:[{shape:"star",colors:[I;1,2]}]}}}	{components:{"minecraft:fireworks":{explosions:[{colors:[1,2],shape:"star"}],flight_duration:2b}}}	01000000014802010202000000010000000200000000	-785800550
+enc	writable	{components:{writable_book_content:{pages:["a",{raw:"b",filtered:"c"}]}}}	{components:{"minecraft:writable_book_content":{pages:[{raw:"a"},{filtered:"c",raw:"b"}]}}}	01000000013902016100016201016300	-1945779197
+enc	map_id	{components:{map_id:3}}	{components:{"minecraft:map_id":3}}	0100000001310300	-291163314
+enc	ominous	{components:{ominous_bottle_amplifier:4}}	{components:{"minecraft:ominous_bottle_amplifier":4}}	0100000001420400	-2091506136
+enc	repair_cost	{components:{repair_cost:4}}	{components:{"minecraft:repair_cost":4}}	0100000001130400	1847105751
+enc	glint	{components:{enchantment_glint_override:0b}}	{components:{"minecraft:enchantment_glint_override":0b}}	0100000001150000	1605993859
+enc	item_model	{components:{item_model:"a:b"}}	{components:{"minecraft:item_model":"a:b"}}	01000000010a03613a6200	2079794194
+enc	max_damage	{components:{max_damage:10}}	{components:{"minecraft:max_damage":10}}	0100000001020a00	-154430362
+enc	profile	{components:{profile:{name:"bob"}}}	{components:{"minecraft:profile":{name:"bob"}}}	010000000149000103626f6200000000000000	-1828362810
+enc	note	{components:{note_block_sound:"a:b"}}	{components:{"minecraft:note_block_sound":"a:b"}}	01000000014a03613a6200	-426897623
+enc	base_color	{components:{base_color:"red"}}	{components:{"minecraft:base_color":"red"}}	01000000014c0e00	-1320773238
+enc	bees	{components:{bees:[]}}	{components:{"minecraft:bees":[]}}	0100000001500000	-1885796602
+enc	lock	{components:{lock:{items:"stone",count:{min:1}}}}	{components:{"minecraft:lock":{count:{min:1},items:"minecraft:stone"}}}	0100000001520a0a0005636f756e740300036d696e00000001000800056974656d73000f6d696e6563726166743a73746f6e650000	1318851970
+enc	lodestone	{components:{lodestone_tracker:{tracked:0b}}}	{components:{"minecraft:lodestone_tracker":{tracked:0b}}}	010000000146000000	1916020012
+enc	tooltip	{components:{tooltip_display:{hidden_components:["damage"]}}}	{components:{"minecraft:tooltip_display":{hidden_components:["minecraft:damage"]}}}	0100000001120100010300	2051383576
+enc	bad_damage	{components:{damage:-1}}	ERROR java.lang.RuntimeException: Value must be non-negative: -1 missed input: {damage:-1}
+enc	bad_stack	{components:{max_stack_size:100}}	ERROR java.lang.RuntimeException: Value must be within range [1;99]: 100 missed input: {max_stack_size:100}
+enc	blocks_one_list	{blocks:["stone"]}	{blocks:"minecraft:stone"}	0101020100000000	-1161294463
+enc	blocks_empty	{blocks:[]}	{blocks:[]}	01010100000000	1492719139
+enc	blocks_dup	{blocks:["stone","stone"]}	{blocks:["minecraft:stone","minecraft:stone"]}	010103010100000000	1705714556
+enc	blocks_unknown	{blocks:"mymod:gone"}	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "mymod:gone"; Second: Failed to get element mymod:gone from registry minecraft:block
+enc	blocks_part_unknown	{blocks:["stone","mymod:gone"]}	ERROR java.lang.RuntimeException: Failed to get element mymod:gone from registry minecraft:block
+enc	blocks_all_unknown	{blocks:["mymod:gone","mymod:gone2"]}	ERROR java.lang.RuntimeException: Failed to get element mymod:gone2 from registry minecraft:block; Failed to get element mymod:gone from registry minecraft:block
+enc	blocks_not_string	{blocks:["stone",3]}	ERROR java.lang.RuntimeException: Not a string
+enc	blocks_bad_id	{blocks:"minecraft:Stone"}	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "minecraft:Stone"; Second: Not a valid resource location: minecraft:Stone Non [a-z0-9/._-] character in path of location: minecraft:Stone
+enc	blocks_no_namespace_colon	{blocks:":stone"}	{blocks:"minecraft:stone"}	0101020100000000	-1161294463
+enc	empty_list	[]	ERROR java.lang.RuntimeException: Failed to parse either. First: List must have contents; Second: Not a map: []
+enc	state_number	{state:{age:3}}	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a string; Second: Not a map: 3 missed input: {age:3}
+enc	state_bool	{state:{lit:1b}}	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a string; Second: Not a map: 1b missed input: {lit:1b}
+enc	state_minmax	{state:{age:{min:"1",max:"3",other:4}}}	{state:{age:{max:"3",min:"1"}}}	010001010361676500010131010133000000	-1216961261
+enc	nbt_compound	{nbt:{a:1}}	{nbt:"{a:1}"}	010000010a0300016100000001000000	1569143184
+enc	nbt_uuid	{nbt:"{a:uuid('f81d4fae-7dec-11d0-a765-00a0c91e6bf6'),b:bool(1)}"}	{nbt:"{a:[I;-132296786,2112623056,-1486552928,-920753162],b:1b}"}	010000010a0b00016100000004f81d4fae7dec11d0a76500a0c91e6bf60100016201000000	251372794
+enc	nbt_trailing	{nbt:"{a:1} x"}	ERROR java.lang.RuntimeException: Failed to parse either. First: Unexpected trailing data at position 6: {a:1} <--[HERE]; Second: Not a compound tag: "{a:1} x"
+enc	nbt_spaces	{nbt:"  {a:1}  "}	{nbt:"{a:1}"}	010000010a0300016100000001000000	1569143184
+enc	nbt_dup_key	{nbt:"{a:1,a:2}"}	{nbt:"{a:2}"}	010000010a0300016100000002000000	1143485881
+enc	nbt_mixed	{nbt:"{a:[1,'x',{b:2}],c:[1b,2]}"}	{nbt:'{a:[1,"x",{b:2}],c:[1b,2]}'}	010000010a090001610a00000003030000000000010008000000017800030001620000000200090001630a0000000201000001000300000000000200000000	-1193660303
+enc	nbt_hex	{nbt:"{a:0xFFub,b:0b101,c:1_000}"}	{nbt:"{a:-1b,b:5,c:1000}"}	010000010a01000161ff030001620000000503000163000003e8000000	-2034609068
+enc	nbt_unicode	{nbt:"{a:'\\u00e8 \\U0001F600','k y':1}"}	{nbt:'{a:"è 😀","k y":1}'}	010000010a080001610009c3a820eda0bdedb8800300036b207900000001000000	-1512246849
+enc	old_wrapped	{predicates:[{blocks:"stone"}],show_in_tooltip:1b}	ERROR java.lang.RuntimeException: Not a map: [{blocks:"stone"}]
+enc	transient	{components:{"minecraft:creative_slot_lock":{}}}	ERROR java.lang.RuntimeException: Encountered transient component minecraft:creative_slot_lock; Encountered transient component minecraft:creative_slot_lock missed input: {"minecraft:creative_slot_lock":{}}
+enc	unknown_component	{components:{"mymod:x":1}}	ERROR java.lang.RuntimeException: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x; Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x missed input: {"mymod:x":1}
+enc	unknown_partial	{predicates:{"mymod:x":{}}}	ERROR java.lang.RuntimeException: Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_predicate_type]: mymod:x; Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x; Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_predicate_type]: mymod:x; Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x missed input: {"mymod:x":{}}
+dec	empty_list	00	ERROR java.lang.IllegalStateException: List must have contents	00	ERROR java.lang.IllegalStateException: List must have contents
+dec	tag_unknown	0101000e6d696e6563726166743a6e6f706500000000	ERROR java.util.NoSuchElementException: No value present
+dec	tag_invalid	010100094e6f7420416e20496400000000	ERROR net.minecraft.IdentifierException: Non [a-z0-9/._-] character in path of location: minecraft:Not An Id
+dec	tag_logs	0101000e6d696e6563726166743a6c6f677300000000	ERROR java.util.NoSuchElementException: No value present
+dec	blocks_out_of_range	010102ffff0300000000	ERROR java.lang.IllegalArgumentException: No value with id 65535
+dec	blocks_empty	01010100000000	{blocks:[]}	01010100000000	1492719139
+dec	damage_negative	010000000103ffffffff0f00	ERROR java.lang.IllegalStateException: Value must be non-negative: -1	010000000103ffffffff0f00	ERROR java.lang.IllegalStateException: Value must be non-negative: -1
+dec	max_stack_0	0100000001010000	ERROR java.lang.IllegalStateException: Value must be within range [1;99]: 0	0100000001010000	ERROR java.lang.IllegalStateException: Value must be within range [1;99]: 0
+dec	max_stack_100	0100000001016400	ERROR java.lang.IllegalStateException: Value must be within range [1;99]: 100	0100000001016400	ERROR java.lang.IllegalStateException: Value must be within range [1;99]: 100
+dec	max_damage_0	0100000001020000	ERROR java.lang.IllegalStateException: Value must be positive: 0	0100000001020000	ERROR java.lang.IllegalStateException: Value must be positive: 0
+dec	state_dup	0100010201610101620161010163000000	ERROR java.lang.IllegalStateException: Duplicate key a (attempted merging values ExactMatcher[value=b] and ExactMatcher[value=c])	0100010201610101620161010163000000	ERROR com.google.common.util.concurrent.UncheckedExecutionException: java.lang.IllegalStateException: Duplicate key a (attempted merging values ExactMatcher[value=b] and ExactMatcher[value=c])
+dec	state_empty_name	01000101000100000000	{state:{"":""}}	01000101000100000000	166142143
+dec	exact_dup	01000000020301030200	ERROR java.lang.IllegalStateException: Duplicate key minecraft:damage (attempted merging values 1 and 2)	01000000020301030200	ERROR com.google.common.util.concurrent.UncheckedExecutionException: java.lang.IllegalStateException: Duplicate key minecraft:damage (attempted merging values 1 and 2)
+dec	exact_neg_len	01000000ffffffff0f00	ERROR java.lang.IllegalArgumentException: Illegal Capacity: -1
+dec	nbt_not_compound	0100000103000000010000	ERROR io.netty.handler.codec.DecoderException: Not a compound tag: 1
+dec	nbt_end	01000001000000	ERROR io.netty.handler.codec.DecoderException: Expected non-null compound tag
+dec	partial_dup	01000000000201000a0001000a00	ERROR java.lang.IllegalStateException: Duplicate key net.minecraft.core.component.predicates.DataComponentPredicate$ConcreteType@5fea7c5c (attempted merging values DamagePredicate[durability=Ints[bounds=Bounds[min=Optional.empty, max=Optional.empty], boundsSqr=Bounds[min=Optional.empty, max=Optional.empty]], damage=Ints[bounds=Bounds[min=Optional.empty, max=Optional.empty], boundsSqr=Bounds[min=Optional.empty, max=Optional.empty]]] and DamagePredicate[durability=Ints[bounds=Bounds[min=Optional.empty, max=Optional.empty], boundsSqr=Bounds[min=Optional.empty, max=Optional.empty]], damage=Ints[bounds=Bounds[min=Optional.empty, max=Optional.empty], boundsSqr=Bounds[min=Optional.empty, max=Optional.empty]]])
+dec	partial_any_dup	01000000000200030a0000030a00	{predicates:{"minecraft:damage":{}}}	01000000000200030a0000030a00	1893150908
+dec	partial_unknown_type	010000000001010f0a00	ERROR java.lang.IllegalArgumentException: No value with id 15
+dec	partial_unknown_component	01000000000100ff010a00	ERROR java.lang.IllegalArgumentException: No value with id 255
+dec	transient_twice	010000000100	ERROR io.netty.handler.codec.EncoderException: java.io.EOFException: fieldSize is too long! Length is 1, but maximum is 0
+partial	minecraft:damage	{durability:{min:1.9d}}	OK {durability:{min:1}}
+partial	minecraft:damage	{durability:{min:-1.9d}}	OK {durability:{min:-1}}
+partial	minecraft:damage	{durability:4294967297L}	OK {durability:1}
+partial	minecraft:damage	{durability:{min:1,max:1}}	OK {durability:1}
+partial	minecraft:damage	{durability:{min:2,max:1}}	ERROR java.lang.RuntimeException: Swapped bounds in range: Optional[2] is higher than Optional[1]
+partial	minecraft:damage	{damage:{}}	OK {}
+partial	minecraft:damage	{damage:"1"}	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a map: "1"; Second: Not a number
+partial	minecraft:container	{items:{contains:[{items:"stone",count:{min:1,max:1}}],count:[{test:{},count:3}],size:2}}	OK {items:{contains:[{count:1,items:"minecraft:stone"}],count:[{count:3,test:{}}],size:2}}
+partial	minecraft:container	{items:{contains:[{components:{damage:5b}}]}}	OK {items:{contains:[{components:{"minecraft:damage":5}}]}}
+partial	minecraft:container	{items:{contains:[{components:{"!minecraft:damage":{}}}]}}	ERROR java.lang.RuntimeException: Not a valid resource location: !minecraft:damage Non [a-z0-9_.-] character in namespace of identifier: !minecraft:damage; Not a valid resource location: !minecraft:damage Non [a-z0-9_.-] character in namespace of identifier: !minecraft:damage missed input: {"!minecraft:damage":{}}
+partial	minecraft:container	{items:{contains:[{components:{food:{nutrition:1,saturation:1}}}]}}	OK {items:{contains:[{components:{"minecraft:food":{nutrition:1,saturation:1.0f}}}]}}
+partial	minecraft:container	{items:{contains:[{components:{can_break:{nbt:{a:1},blocks:["stone"]}}}]}}	OK {items:{contains:[{components:{"minecraft:can_break":{blocks:"minecraft:stone",nbt:"{a:1}"}}}]}}
+partial	minecraft:container	{items:{contains:[{components:{enchantments:{sharpness:1}}}]}}	OK {items:{contains:[{components:{"minecraft:enchantments":{"minecraft:sharpness":1}}}]}}
+partial	minecraft:container	{items:{contains:[{components:{custom_name:"x"}}]}}	OK {items:{contains:[{components:{"minecraft:custom_name":"x"}}]}}
+partial	minecraft:container	{items:{contains:[{components:{custom_data:"{a:1}"}}]}}	OK {items:{contains:[{components:{"minecraft:custom_data":{a:1}}}]}}
+partial	minecraft:container	{items:{contains:[{components:{container:[{slot:0,item:{id:"stone"}}]}}]}}	OK {items:{contains:[{components:{"minecraft:container":[{item:{id:"minecraft:stone"},slot:0}]}}]}}
+partial	minecraft:container	{items:{contains:[{predicates:{food:{x:1},damage:{}}}]}}	OK {items:{contains:[{predicates:{"minecraft:damage":{},"minecraft:food":{}}}]}}
+partial	minecraft:container	{items:{contains:[{predicates:{"custom_data":{a:1}}}]}}	OK {items:{contains:[{predicates:{"minecraft:custom_data":"{a:1}"}}]}}
+partial	minecraft:container	{items:{contains:[]}}	OK {items:{contains:[]}}
+partial	minecraft:container	{items:{size:{min:1}},x:1}	OK {items:{size:{min:1}}}
+partial	minecraft:bundle_contents	{items:{count:[{test:{items:[]},count:{}}]}}	OK {items:{count:[{count:{},test:{items:[]}}]}}
+partial	minecraft:bundle_contents	{items:{count:[{test:{}}]}}	ERROR java.lang.RuntimeException: No key count in MapLike[{test:{}}]
+partial	minecraft:enchantments	[{enchantments:["sharpness"],levels:1}]	OK [{enchantments:"minecraft:sharpness",levels:1}]
+partial	minecraft:enchantments	[{enchantments:[]}]	OK [{enchantments:[]}]
+partial	minecraft:enchantments	{}	ERROR java.lang.RuntimeException: Not a list: {}
+partial	minecraft:enchantments	[]	OK []
+partial	minecraft:villager/variant	[]	OK []
+partial	minecraft:villager/variant	"plains"	OK "minecraft:plains"
+partial	minecraft:villager/variant	["plains","desert"]	OK ["minecraft:plains","minecraft:desert"]
+partial	minecraft:villager/variant	"nope"	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "nope"; Second: Failed to get element minecraft:nope from registry minecraft:villager_type
+partial	minecraft:trim	{material:["iron","iron"]}	OK {material:["minecraft:iron","minecraft:iron"]}
+partial	minecraft:trim	{pattern:"coast"}	OK {pattern:"minecraft:coast"}
+partial	minecraft:jukebox_playable	{song:"cat"}	OK {song:"minecraft:cat"}
+partial	minecraft:jukebox_playable	{song:[]}	OK {song:[]}
+partial	minecraft:attribute_modifiers	{modifiers:{contains:[{attribute:"armor",id:"a:b",amount:{min:1,max:2},operation:"add_value",slot:"any"}]}}	OK {modifiers:{contains:[{amount:{max:2.0d,min:1.0d},attribute:"minecraft:armor",id:"a:b",operation:"add_value",slot:"any"}]}}
+partial	minecraft:attribute_modifiers	{modifiers:{contains:[{amount:1}]}}	OK {modifiers:{contains:[{amount:1.0d}]}}
+partial	minecraft:attribute_modifiers	{modifiers:{contains:[{slot:"tail"}]}}	ERROR java.lang.RuntimeException: Unknown element name: tail
+partial	minecraft:potion_contents	{potions:"swiftness"}	OK {potions:"minecraft:swiftness"}
+partial	minecraft:potion_contents	"swiftness"	ERROR java.lang.RuntimeException: Not a map: "swiftness"
+partial	minecraft:potion_contents	{effects:{contains:[{speed:{amplifier:1,ambient:5b}}]}}	OK {effects:{contains:[{"minecraft:speed":{ambient:1b,amplifier:1}}]}}
+partial	minecraft:potion_contents	{effects:{contains:[{speed:{}}]}}	OK {effects:{contains:[{"minecraft:speed":{}}]}}
+partial	minecraft:written_book_content	{pages:{contains:["x",{text:"y"},{text:"z",bold:1b},["a","b"]]}}	OK {pages:{contains:["x","y",{bold:1b,text:"z"},{extra:["b"],text:"a"}]}}
+partial	minecraft:written_book_content	{pages:{contains:[{translate:"a.b",with:["c",1]}]}}	OK {pages:{contains:[{translate:"a.b",with:["c",1]}]}}
+partial	minecraft:written_book_content	{generation:{min:0},resolved:1b,author:"a",title:"t"}	OK {author:"a",generation:{min:0},resolved:1b,title:"t"}
+partial	minecraft:writable_book_content	{pages:{contains:["x"]}}	OK {pages:{contains:["x"]}}
+partial	minecraft:writable_book_content	{pages:{contains:[1]}}	ERROR java.lang.RuntimeException: Not a string
+partial	minecraft:custom_data	""	ERROR java.lang.RuntimeException: Failed to parse either. First: Expected a valid unquoted string at position 0: <--[HERE]; Second: Not a compound tag: ""
+partial	minecraft:custom_data	"{}"	OK "{}"
+partial	minecraft:custom_data	"{a:1}trailing"	ERROR java.lang.RuntimeException: Failed to parse either. First: Unexpected trailing data at position 5: {a:1}<--[HERE]; Second: Not a compound tag: "{a:1}trailing"
+partial	minecraft:custom_data	" {a:1} "	OK "{a:1}"
+partial	minecraft:custom_data	{a:-0.0d}	OK "{a:0.0d}"
+partial	minecraft:custom_data	[1]	ERROR java.lang.RuntimeException: Failed to parse either. First: Not a string; Second: Not a compound tag: [1]
+partial	minecraft:custom_data	'{a:"x",b:[1b,true]}'	OK '{a:"x",b:[1b,1b]}'
+partial	minecraft:firework_explosion	{shape:"star",has_trail:0b}	OK {has_trail:0b,shape:"star"}
+partial	minecraft:firework_explosion	{shape:"x"}	ERROR java.lang.RuntimeException: Unknown element name: x
+partial	minecraft:fireworks	{flight_duration:2,explosions:{size:1}}	OK {explosions:{size:1},flight_duration:2}
+item	blocks_unknown	{id:"diamond_sword",components:{damage:3,custom_name:"x",can_place_on:{blocks:"mymod:gone"}}}	PARTIAL {components:{"minecraft:can_place_on":{},"minecraft:custom_name":"x","minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "mymod:gone"; Second: Failed to get element mymod:gone from registry minecraft:block missed input: {can_place_on:{blocks:"mymod:gone"}}
+item	blocks_part_unknown	{id:"diamond_sword",components:{damage:3,can_place_on:{blocks:["stone","mymod:gone"]}}}	PARTIAL {components:{"minecraft:can_place_on":{blocks:"minecraft:stone"},"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}	Failed to get element mymod:gone from registry minecraft:block missed input: {can_place_on:{blocks:["stone","mymod:gone"]}}
+item	one_of_two_bad	{id:"diamond_sword",components:{damage:3,can_place_on:[{blocks:"stone"},{blocks:"mymod:gone"}]}}	PARTIAL {components:{"minecraft:can_place_on":[{blocks:"minecraft:stone"},{}],"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "mymod:gone"; Second: Failed to get element mymod:gone from registry minecraft:block missed input: {can_place_on:[{blocks:"stone"},{blocks:"mymod:gone"}]}
+item	exact_unknown	{id:"diamond_sword",components:{damage:3,can_break:{components:{"mymod:x":1}}}}	PARTIAL {components:{"minecraft:can_break":{},"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}	Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x; Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x missed input: {"mymod:x":1} missed input: {can_break:{components:{"mymod:x":1}}}
+item	partial_unknown	{id:"diamond_sword",components:{damage:3,can_break:{predicates:{"mymod:x":{}}}}}	PARTIAL {components:{"minecraft:can_break":{},"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_predicate_type]: mymod:x; Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x; Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_predicate_type]: mymod:x; Second: Unknown registry key in ResourceKey[minecraft:root / minecraft:data_component_type]: mymod:x missed input: {"mymod:x":{}} missed input: {can_break:{predicates:{"mymod:x":{}}}}
+item	nbt_bad	{id:"diamond_sword",components:{damage:3,can_break:{nbt:""}}}	PARTIAL {components:{"minecraft:can_break":{},"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Expected a valid unquoted string at position 0: <--[HERE]; Second: Not a compound tag: "" missed input: {can_break:{nbt:""}}
+item	in_bundle	{id:"bundle",components:{bundle_contents:[{id:"stone",components:{can_break:{nbt:""}}},{id:"dirt"}]}}	PARTIAL {components:{"minecraft:bundle_contents":[{components:{"minecraft:can_break":{}},id:"minecraft:stone"},{id:"minecraft:dirt"}]},count:1,id:"minecraft:bundle"}	Failed to parse either. First: Expected a valid unquoted string at position 0: <--[HERE]; Second: Not a compound tag: "" missed input: {can_break:{nbt:""}} missed input: {bundle_contents:[{components:{can_break:{nbt:""}},id:"stone"},{id:"dirt"}]}
+big	big	-	size 139 back {item:{components:{"minecraft:can_place_on":{nbt:""},"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"},z_after:1} loads {components:{"minecraft:can_place_on":{},"minecraft:damage":3},count:1,id:"minecraft:diamond_sword"}
+deep	deep31	31	OK true
+deep	deep120	120	OK true
+deep	deep250	250	ERROR java.lang.StackOverflowError

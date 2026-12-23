@@ -14725,6 +14725,7 @@ impl EntityType {
     }
 }
 impl IDSetContent for EntityType {
+    const TAGS: Option<RegistryKey> = Some(RegistryKey::EntityType);
     fn registry_id(&self, ids: crate::dynamic::ContentIds) -> u16 {
         self.to_java_network_id(ids)
     }

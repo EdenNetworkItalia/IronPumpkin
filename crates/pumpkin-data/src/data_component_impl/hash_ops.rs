@@ -279,96 +279,6 @@ pub fn text(component: &TextComponent) -> u32 {
 /// the version of the client, so both use the current protocol.
 pub const TEXT_VERSION: JavaMinecraftVersion = crate::packet::CURRENT_MC_VERSION;
 
-/// The hash of `ItemPredicate.CODEC` or `BlockPredicate.CODEC` in its saved form. The expected
-/// components hash with the codec of each component, `items` and `blocks` as holder sets, and
-/// `nbt` as the SNBT string of its compound. The other fields hash as saved codec values: they
-/// hold numbers, strings, the property matchers of `state` and the partial predicates, whose
-/// values are kept as the codec of their type wrote them.
-///
-/// `DataComponentMatchers.CODEC` omits `components` and `predicates` when they are empty.
-#[must_use]
-pub fn predicate(compound: &NbtCompound) -> u32 {
-    map(compound
-        .child_tags
-        .iter()
-        .filter(|(key, value)| {
-            !(matches!(&***key, "components" | "predicates")
-                && matches!(value, NbtTag::Compound(fields) if fields.is_empty()))
-        })
-        .map(|(key, value)| {
-            let value = match (&**key, value) {
-                ("components", NbtTag::Compound(exact)) => exact_components(exact),
-                ("items" | "blocks", value) => saved_holder_set(value),
-                ("nbt", value) => nbt_predicate(value),
-                (_, value) => codec_nbt(value),
-            };
-            (string(key), value)
-        })
-        .collect())
-}
-
-/// `NbtPredicate.CODEC` is `TagParser.LENIENT_CODEC`, which writes the compound as its SNBT
-/// string. A string that is not SNBT of a compound stays as it is.
-fn nbt_predicate(value: &NbtTag) -> u32 {
-    match value {
-        NbtTag::Compound(_) => string(&to_snbt(value)),
-        NbtTag::String(text) => match parse_snbt(text) {
-            Some(parsed @ NbtTag::Compound(_)) => string(&to_snbt(&parsed)),
-            _ => string(text),
-        },
-        value => codec_nbt(value),
-    }
-}
-
-/// The hash of `AdventureModePredicate.CODEC`: one block predicate, or a list of them.
-#[must_use]
-pub fn adventure_predicate(tag: &NbtTag) -> u32 {
-    let entry = |tag: &NbtTag| match tag {
-        NbtTag::Compound(compound) => predicate(compound),
-        tag => codec_nbt(tag),
-    };
-    match tag {
-        NbtTag::List(predicates) => match &predicates[..] {
-            [predicate] => entry(predicate),
-            predicates => list(predicates.iter().map(entry)),
-        },
-        tag => entry(tag),
-    }
-}
-
-/// The hash of a saved `RegistryCodecs.homogeneousList` value: a `#tag`, one id, or a list of
-/// ids, where a list of one id hashes as the id.
-fn saved_holder_set(value: &NbtTag) -> u32 {
-    let entry = |value: &NbtTag| match value {
-        NbtTag::String(name) => name.strip_prefix('#').map_or_else(
-            || id(name),
-            |tag| string(&format!("#{}", namespaced_name(tag))),
-        ),
-        value => codec_nbt(value),
-    };
-    match value {
-        NbtTag::List(ids) => match &ids[..] {
-            [single] => entry(single),
-            ids => list(ids.iter().map(entry)),
-        },
-        value => entry(value),
-    }
-}
-
-/// `DataComponentExactPredicate.CODEC`: a map from the component id to its value.
-fn exact_components(exact: &NbtCompound) -> u32 {
-    map(exact
-        .child_tags
-        .iter()
-        .map(|(name, value)| {
-            let hash = crate::data_component::DataComponent::try_from_name(name)
-                .and_then(|id| crate::data_component_impl::read_data(id, value))
-                .map_or_else(|| codec_nbt(value), |component| component.get_hash() as u32);
-            (string(name), hash)
-        })
-        .collect())
-}
-
 /// The hash of a registry id string, such as a `Holder` reference or a `ResourceKey`.
 #[must_use]
 pub fn id(name: &str) -> u32 {
@@ -1594,9 +1504,7 @@ mod tests {
                 "minecraft:fireworks",
                 vanilla::map(&[("flight_duration", vanilla::byte(2))]),
             )]);
-            let lock = LockImpl {
-                predicate: predicate.clone(),
-            };
+            let lock = LockImpl::new(predicate.clone());
             assert_eq!(
                 hash(&lock),
                 vanilla::map(&[
@@ -1647,7 +1555,7 @@ mod tests {
             );
             let mut item = NbtCompound::new();
             item.put_list("items", vec![id("minecraft:stick")]);
-            let lock = LockImpl { predicate: item };
+            let lock = LockImpl::new(item);
             assert_eq!(
                 hash(&lock),
                 vanilla::map(&[("items", vanilla::string("minecraft:stick"))])

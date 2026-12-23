@@ -3,13 +3,16 @@
 use crate::Block;
 use crate::BlockId;
 use crate::data_component::DataComponent;
+use crate::dynamic::namespaced_name;
 use crate::entity_type::EntityType;
+use crate::item_stack::partial::left_out;
 use crate::sound::Sound;
-use crate::tag::Taggable;
+use crate::tag::{RegistryKey, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::any::Any;
 use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
 
 pub trait DataComponentImpl: Send + Sync {
     fn write_data(&self) -> NbtTag {
@@ -110,6 +113,37 @@ macro_rules! default_impl {
     };
 }
 
+/// `ExtraCodecs.floatRange`. `Float.compareTo` puts `-0.0` below `0.0`, and `NaN` above every
+/// number.
+pub(crate) fn float_range(value: f32, min: f32, max: f32) -> Option<f32> {
+    (value.total_cmp(&min).is_ge() && value.total_cmp(&max).is_le()).then_some(value)
+}
+
+/// `ExtraCodecs.NON_NEGATIVE_FLOAT`.
+pub(crate) fn non_negative_float(value: f32) -> Option<f32> {
+    float_range(value, 0.0, f32::MAX)
+}
+
+/// `ExtraCodecs.POSITIVE_FLOAT`.
+pub(crate) fn positive_float(value: f32) -> Option<f32> {
+    (value > 0.0 && value <= f32::MAX).then_some(value)
+}
+
+/// `ExtraCodecs.intRange`.
+pub(crate) fn int_range(value: i32, min: i32, max: i32) -> Option<i32> {
+    (min..=max).contains(&value).then_some(value)
+}
+
+/// `ExtraCodecs.NON_NEGATIVE_INT`.
+pub(crate) fn non_negative_int(value: i32) -> Option<i32> {
+    int_range(value, 0, i32::MAX)
+}
+
+/// `ExtraCodecs.POSITIVE_INT`.
+pub(crate) fn positive_int(value: i32) -> Option<i32> {
+    int_range(value, 1, i32::MAX)
+}
+
 pub fn get_str_hash(val: &str) -> u32 {
     hash_ops::string(val)
 }
@@ -181,9 +215,13 @@ pub trait IDSetContent {
     fn to_string(&self) -> String;
     fn from_id(id: u16) -> Option<&'static Self>;
     fn from_str(name: &str) -> Option<&'static Self>;
+    /// The tags of the registry, or `None` when vanilla has no tag in it.
+    const TAGS: Option<RegistryKey> = None;
 }
 
 impl IDSetContent for Block {
+    const TAGS: Option<RegistryKey> = Some(RegistryKey::Block);
+
     fn registry_id(&self, ids: crate::dynamic::ContentIds) -> u16 {
         self.to_java_network_id(ids)
     }
@@ -202,6 +240,8 @@ impl IDSetContent for Block {
 }
 
 impl IDSetContent for crate::item::Item {
+    const TAGS: Option<RegistryKey> = Some(RegistryKey::Item);
+
     fn registry_id(&self, ids: crate::dynamic::ContentIds) -> u16 {
         self.to_java_network_id(ids)
     }
@@ -296,6 +336,8 @@ const DAMAGE_TYPES_BY_ID: [(crate::damage::DamageType, &str); 51] = [
 ];
 
 impl IDSetContent for crate::damage::DamageType {
+    const TAGS: Option<RegistryKey> = Some(RegistryKey::DamageType);
+
     // Damage types have no content-registry entries, so every client knows the same id.
     fn registry_id(&self, _ids: crate::dynamic::ContentIds) -> u16 {
         u16::from(self.id)
@@ -321,10 +363,32 @@ impl IDSetContent for crate::damage::DamageType {
     }
 }
 
-#[derive(Clone, Hash, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 pub enum IDSet<T: IDSetContent + 'static> {
     Tag(Cow<'static, str>),
     IDs(Cow<'static, [&'static T]>),
+}
+
+/// The generated default components name some tags without their namespace, and a saved form
+/// always has it. Both name the same tag.
+impl<T: IDSetContent + PartialEq + 'static> PartialEq for IDSet<T> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tag(a), Self::Tag(b)) => namespaced_name(a) == namespaced_name(b),
+            (Self::IDs(a), Self::IDs(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl<T: IDSetContent + Hash + 'static> Hash for IDSet<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Tag(tag) => namespaced_name(tag).hash(state),
+            Self::IDs(ids) => ids.hash(state),
+        }
+    }
 }
 
 impl<T: IDSetContent + 'static> IDSet<T> {
@@ -340,10 +404,12 @@ impl<T: IDSetContent + 'static> IDSet<T> {
             NbtTag::List(nbt_tags) => {
                 let mut ids = Vec::<&T>::new();
                 for nbt in nbt_tags {
-                    if let NbtTag::String(id) = nbt
+                    if let NbtTag::String(id) = &nbt
                         && let Some(instance) = T::from_str(id.as_ref())
                     {
                         ids.push(instance);
+                    } else {
+                        left_out(|| format!("Leaving out an unknown registry entry: {nbt:?}"));
                     }
                 }
                 Some(Self::IDs(Cow::Owned(ids)))
@@ -353,20 +419,31 @@ impl<T: IDSetContent + 'static> IDSet<T> {
     }
 
     pub fn write(&self, compound: &mut NbtCompound, key: &str) {
+        compound.put(key, self.saved());
+    }
+
+    /// The saved form of `RegistryCodecs.homogeneousList`: a `#tag`, one id, or a list of ids.
+    #[must_use]
+    pub fn saved(&self) -> NbtTag {
+        let id = |entry: &&'static T| {
+            NbtTag::String(namespaced_name(&T::to_string(entry)).into_owned().into())
+        };
         match self {
-            Self::Tag(cow) => {
-                let mut tag = cow.to_string();
-                tag.insert(0, '#');
-                compound.put_string(key, tag);
-            }
-            Self::IDs(arr) => {
-                let id_vec: Vec<NbtTag> = arr
-                    .iter()
-                    .map(|x| NbtTag::String(x.to_string().into()))
-                    .collect();
-                compound.put_list(key, id_vec);
-            }
+            Self::Tag(tag) => NbtTag::String(format!("#{}", namespaced_name(tag)).into()),
+            Self::IDs(ids) => match &**ids {
+                [single] => id(single),
+                ids => NbtTag::List(ids.iter().map(id).collect()),
+            },
         }
+    }
+
+    /// The set of a tag from the network. As vanilla `ByteBufCodecs.holderSet`, the name is an
+    /// `Identifier` and the registry has to hold the tag.
+    #[must_use]
+    pub fn known_tag(name: &str) -> Option<Self> {
+        let tag = component_predicate::parse_identifier(name)?;
+        crate::dynamic::tag_ids(T::TAGS?, &tag)?;
+        Some(Self::Tag(Cow::Owned(tag)))
     }
 }
 
@@ -1092,7 +1169,9 @@ mod tests {
             CanPlaceOnImpl::read_data(&NbtTag::Compound(predicate.clone())).unwrap(),
             CanPlaceOnImpl::read_data,
         );
-        assert_round_trip(LockImpl { predicate }, LockImpl::read_data);
+        let mut lock = NbtCompound::new();
+        lock.put_string("items", "minecraft:stone".to_string());
+        assert_round_trip(LockImpl::new(lock), LockImpl::read_data);
     }
 
     #[test]
@@ -1218,7 +1297,7 @@ mod tests {
         pred.put_string("items", "minecraft:tripwire_hook".to_string());
         pred.put_compound("count", count_bounds);
         pred.put_compound("components", comp_pred);
-        let lock = LockImpl { predicate: pred };
+        let lock = LockImpl::new(pred);
 
         assert!(!lock.unlocks_with(&ItemStack::EMPTY));
 

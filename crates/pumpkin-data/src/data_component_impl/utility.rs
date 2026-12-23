@@ -2,6 +2,7 @@ use crate::data_component_impl::combat::SwingAnimationImpl;
 use crate::data_component_impl::{
     DataComponentImpl, get_f32_hash, get_i32_hash, get_str_hash, hash_ops,
 };
+use crate::item_stack::partial::{is_whole, left_out};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
@@ -571,7 +572,13 @@ impl ChargedProjectilesImpl {
         let list = data.extract_list()?;
         let mut projectiles = Vec::new();
         for item in list {
-            projectiles.push(item.extract_compound()?.clone());
+            let item = item.extract_compound()?;
+            // The stacks load when they are used, but a codec that needs the whole value has to
+            // know now whether they do.
+            if is_whole() && crate::item_stack::ItemStack::read_item_stack(item).is_none() {
+                return None;
+            }
+            projectiles.push(item.clone());
         }
         Some(Self { projectiles })
     }
@@ -599,7 +606,12 @@ impl DataComponentImpl for ChargedProjectilesImpl {
     fn write_data(&self) -> NbtTag {
         let mut list = Vec::new();
         for item in &self.projectiles {
-            list.push(NbtTag::Compound(item.clone()));
+            let mut item = item.clone();
+            if let Some(id) = item.get_string("id") {
+                let id = crate::dynamic::namespaced_name(id).into_owned();
+                item.put_string("id", id);
+            }
+            list.push(NbtTag::Compound(item));
         }
         NbtTag::List(list)
     }
@@ -708,8 +720,12 @@ impl BundleContentsImpl {
                     && let Some(stack) = crate::item_stack::ItemStack::read_item_stack(c)
                 {
                     items.push(stack);
+                } else {
+                    left_out(|| "Leaving out a bundle item that does not load".to_owned());
                 }
             }
+        } else {
+            left_out(|| "The saved contents of a bundle are not a list".to_owned());
         }
         Some(Self::new(items))
     }
@@ -844,8 +860,8 @@ impl DataComponentImpl for BundleContentsImpl {
         NbtTag::List(
             self.items
                 .iter()
-                .filter_map(crate::item_stack::ItemStack::to_nbt)
-                .map(NbtTag::Compound)
+                .filter(|stack| !stack.is_empty())
+                .map(crate::item_stack::ItemStack::write_item_stack_template)
                 .collect(),
         )
     }
@@ -1013,14 +1029,14 @@ impl FireworkExplosionImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
         let shape = FireworkExplosionShape::from_name(compound.get_string("shape")?)?;
-        let colors = compound
-            .get_int_array("colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        let fade_colors = compound
-            .get_int_array("fade_colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
+        // `FireworkExplosion.COLOR_LIST_CODEC` saves a list of ints and reads an array too.
+        let colors = |key: &str| match compound.get(key) {
+            None => Some(Vec::new()),
+            Some(NbtTag::IntArray(colors)) => Some(colors.clone()),
+            Some(NbtTag::List(colors)) => colors.iter().map(NbtTag::as_numeric_int).collect(),
+            Some(_) => None,
+        };
+        let (colors, fade_colors) = (colors("colors")?, colors("fade_colors")?);
         let has_trail = compound.get_bool("has_trail").unwrap_or(false);
         let has_twinkle = compound.get_bool("has_twinkle").unwrap_or(false);
         Some(Self {
@@ -1036,10 +1052,19 @@ impl DataComponentImpl for FireworkExplosionImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("shape", self.shape.to_name().to_string());
-        compound.put("colors", NbtTag::IntArray(self.colors.clone()));
-        compound.put("fade_colors", NbtTag::IntArray(self.fade_colors.clone()));
-        compound.put_bool("has_trail", self.has_trail);
-        compound.put_bool("has_twinkle", self.has_twinkle);
+        for (key, colors) in [("colors", &self.colors), ("fade_colors", &self.fade_colors)] {
+            if !colors.is_empty() {
+                compound.put_list(key, colors.iter().copied().map(NbtTag::Int).collect());
+            }
+        }
+        for (key, flag) in [
+            ("has_trail", self.has_trail),
+            ("has_twinkle", self.has_twinkle),
+        ] {
+            if flag {
+                compound.put_bool(key, true);
+            }
+        }
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
@@ -1063,15 +1088,15 @@ impl FireworksImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
         let flight_duration = compound
-            .get_numeric_byte("flight_duration")
-            .map(i32::from)
-            .or_else(|| compound.get_numeric_int("flight_duration"))
-            .unwrap_or(1);
+            .get_numeric_int("flight_duration")
+            .map_or(0, |duration| i32::from(duration as u8));
         let mut explosions = Vec::new();
         if let Some(list) = compound.get_list("explosions") {
             for item in list {
                 if let Some(explosion) = FireworkExplosionImpl::read_data(item) {
                     explosions.push(explosion);
+                } else {
+                    left_out(|| format!("Leaving out a firework explosion: {item:?}"));
                 }
             }
         }
@@ -1084,9 +1109,14 @@ impl FireworksImpl {
 impl DataComponentImpl for FireworksImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put_int("flight_duration", self.flight_duration);
-        let explosions_list: Vec<NbtTag> = self.explosions.iter().map(|e| e.write_data()).collect();
-        compound.put_list("explosions", explosions_list);
+        if self.flight_duration != 0 {
+            // `ExtraCodecs.UNSIGNED_BYTE`.
+            compound.put_byte("flight_duration", self.flight_duration as i8);
+        }
+        if !self.explosions.is_empty() {
+            let explosions = self.explosions.iter().map(|e| e.write_data()).collect();
+            compound.put_list("explosions", explosions);
+        }
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {

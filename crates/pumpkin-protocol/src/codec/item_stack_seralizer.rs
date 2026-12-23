@@ -1330,8 +1330,9 @@ mod tests {
         let can_place_on = i32::from(DataComponent::CanPlaceOn.to_id());
         // One predicate: no blocks, no properties, no nbt, one exact component.
         let level = var_ints(&[1, 0, 0, 0, 1, can_place_on]);
-        let mut data = level.repeat(levels);
-        data.push(0);
+        let mut data = level.repeat(levels - 1);
+        // The last predicate has no exact component.
+        data.extend([1, 0, 0, 0, 0]);
         // The partial predicates of each level.
         data.extend(std::iter::repeat_n(0, levels));
         let stick = i32::from(Item::STICK.id);
