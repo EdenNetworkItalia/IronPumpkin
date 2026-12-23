@@ -437,9 +437,7 @@ impl TooltipDisplayImpl {
     };
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::DEFAULT);
-        };
+        let compound = data.extract_compound()?;
         let split_lines = field(compound, "split_lines", read_bool).unwrap_or(true);
         let hide_tooltip = field(compound, "hide_tooltip", read_bool).unwrap_or(false);
         let hidden_components = field(compound, "hidden_components", |tag| {

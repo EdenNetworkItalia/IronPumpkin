@@ -934,9 +934,7 @@ impl DeathProtectionImpl {
     };
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::EMPTY);
-        };
+        let compound = data.extract_compound()?;
         Some(Self {
             death_effects: Cow::Owned(crate::data_component_impl::food::read_consume_effects(
                 compound,
@@ -1115,9 +1113,7 @@ impl BlocksAttacksImpl {
     }
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::DEFAULT);
-        };
+        let compound = data.extract_compound()?;
         let seconds = |name: &str, default: f32| {
             field(compound, name, |tag| {
                 non_negative_float(tag.as_numeric_float()?)
@@ -1653,7 +1649,7 @@ pub struct AdditionalTradeCostImpl {
 impl AdditionalTradeCostImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            cost: data.as_numeric_int().unwrap_or(0),
+            cost: data.as_numeric_int()?,
         })
     }
 }

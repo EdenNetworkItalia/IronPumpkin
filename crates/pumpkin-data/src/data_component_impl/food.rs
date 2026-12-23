@@ -126,10 +126,8 @@ impl StatusEffectInstance {
     /// [`MAX_HIDDEN_EFFECTS`] levels is dropped.
     fn read_details(compound: &NbtCompound, effect_id: Cow<'static, str>, depth: usize) -> Self {
         let amplifier = compound
-            .get_byte("amplifier")
-            .map(|amplifier| i32::from(amplifier as u8))
-            .or_else(|| compound.get_numeric_int("amplifier"))
-            .unwrap_or(0);
+            .get_numeric_int("amplifier")
+            .map_or(0, |amplifier| i32::from(amplifier as u8));
         let duration = compound.get_numeric_int("duration").unwrap_or(0);
         let ambient = field(compound, "ambient", read_bool).unwrap_or(false);
         let show_particles = field(compound, "show_particles", read_bool).unwrap_or(true);
@@ -597,9 +595,7 @@ impl UseEffectsImpl {
     };
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::DEFAULT);
-        };
+        let compound = data.extract_compound()?;
         Some(Self {
             can_sprint: field(compound, "can_sprint", read_bool).unwrap_or(false),
             interact_vibrations: field(compound, "interact_vibrations", read_bool).unwrap_or(true),
