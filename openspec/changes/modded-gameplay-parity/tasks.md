@@ -114,7 +114,7 @@ Rules for every task:
   - Add `write_client_side_data` to `MenuLogic` with an empty default. Call it after the creation of the menu and before the open packet. Keep the signature of `open_menu`.
   - Send `neoforge:advanced_open_screen` when the method wrote at least one byte, else the vanilla open packet.
   - Carry the data slot value as `i32` from `sync_handler.rs` to the send. Send `neoforge:advanced_container_set_data` to a client with the channel.
-  - Verify: requirements "Register a menu type", "Open a menu of a mod menu type", "No layout limit for mod menu types" and "Extra data" of `neoforge-menu-types`.
+  - Verify: requirements "Register a menu type", "Open a menu of a mod menu type", "No layout limit for mod menu types", "Extra data" and "Advanced open packet" of `neoforge-menu-types`.
   - Verify: requirements "Policy for Display connections", "32-bit data slots" and "Menu logic for a mod menu type" of `neoforge-menu-types`.
   - Verify: byte tests of `advanced_open_screen` and `advanced_container_set_data` against the decompiled stream codecs.
 - [ ] 6.6 Item abilities
@@ -205,7 +205,7 @@ Rules for every task:
   - Add the fluid tags. Build the `fluid` row with one table entry.
   - Add `fluids::enable_milk()` for `minecraft:milk`.
   - Check each caller of `Fluid::from_state_id` and `Fluid::of_block_state`: with a mod fluid the answer is the mod fluid. `has_random_ticking_fluid` in `world/chunk/palette.rs` reads the property `random_ticks`.
-  - Verify: requirements "Register a fluid", "Liquid block", "Fluid properties", "Registry sync", "Milk", "Policy for Display connections" and "Saves keep mod fluids" of `neoforge-fluids`.
+  - Verify: requirements "Register a fluid", "Liquid block", "Liquid block levels", "Fluid properties", "Registry sync", "Milk", "Policy for Display connections" and "Saves keep mod fluids" of `neoforge-fluids`.
   - Verify: the section "Migration" of design.md (fluids). Codegen on a clean checkout changes nothing.
 
 ### Wave 4: recipes, use sites, fluid flow, overlay, dispensers, sounds
@@ -234,7 +234,7 @@ Rules for every task:
   - Files: `core/block/fluid/mod_flowing.rs` (new), `core/block/fluid/contact_rules.rs` (new), `core/block/fluid/mod.rs`, one call each in `core/block/fluid/water.rs` and `core/block/fluid/lava.rs`, `mods/fluids/logic.rs` and `mods/fluids/interactions.rs` (new).
   - Add the trait `FluidLogic` with the methods and the defaults of the spec, and `ModFlowingFluid`, which runs `FlowingFluid` with it. Register one per mod fluid at the freeze.
   - Add the contact rule map and its check on placement and on a neighbour update, for mod fluids, water and lava.
-  - Verify: requirements "Fluid behaviour", "Flow", "Fluid contact rules" and "Fluid spread event" of `neoforge-fluids`.
+  - Verify: requirements "Fluid behaviour", "Flow", "Fluid contact rules", "Contact rule checks" and "Fluid spread event" of `neoforge-fluids`.
   - Verify: the water and lava flow tests give the vanilla results.
 - [ ] 6.25 Feature overlay
   - Needs: 6.24.
@@ -255,7 +255,7 @@ Rules for every task:
   - Ask the loaded table before the generated table in `run_behaviors`.
   - Give a mod item with no component the behaviour `minecraft:default`.
   - Replace a behaviour of a mod type by `minecraft:drop_item` in the registry data of a `Display` connection.
-  - Verify: requirements "Dispense behaviour types", "Dispense behaviour data" and "Dispense behaviours on a Display connection" of `neoforge-static-registries`.
+  - Verify: requirements "Dispense behaviour types", "Dispense behaviour contract", "Dispense behaviour data" and "Dispense behaviours on a Display connection" of `neoforge-static-registries`.
 - [ ] 6.44 Block sound sets of mod blocks
   - Needs: 6.18 and 6.43 (the same files).
   - Files: `data/dynamic.rs` (`BlockDefinition`, the state loop), `data/block_state.rs` (`get_sound_type`), `data/dynamic_sounds.rs` (new), `core/data/datapack/dynamic_registry_manager.rs`, `mods/registration.rs`.
@@ -281,14 +281,14 @@ Rules for every task:
   - Add the helper calls in `identify_fluid_pickup`, `bucket_content`, `bucket_evaporates` and `try_place_liquid`. Add a filled mod bucket as an item behaviour.
   - Give a filled mod bucket the dispense behaviour `minecraft:filled_bucket` by default.
   - Fail the freeze for a declared bucket item with a missing or wrong target.
-  - Verify: requirements "Buckets" and "Bucket and cauldron links" of `neoforge-fluids`.
+  - Verify: requirements "Buckets", "Filled buckets" and "Bucket and cauldron links" of `neoforge-fluids`.
 - [ ] 6.21 Entities in mod fluids
   - Needs: 6.19, 6.23, 6.6.
   - Files: `core/entity/mod_fluid.rs` (new), and call sites in `core/entity/mod.rs`, `core/entity/living.rs` and `core/entity/player.rs`, as the table in design.md lists.
   - Select the slot by fluid id in `update_fluid_interaction`: water, lava or a mod tracker.
   - Add the push, the fall distance, the air, the fire, the travel, the jump, the swim and the mining speed rules of the spec.
   - Run the entity tick bench on the branch, with the test mod content.
-  - Verify: requirements "Entity fluid trackers" and "Entity effects of a mod fluid" of `neoforge-fluids`.
+  - Verify: requirements "Entity fluid trackers", "Movement in a mod fluid" and "Entity effects of a mod fluid" of `neoforge-fluids`.
 - [ ] 6.26 Runtime JSON reader and differential test
   - Needs: 6.8, 6.9, 6.25.
   - Files: `world/generation/feature/json_reader.rs` (new), `world/generation/structure/structures/jigsaw.rs`, `world/generation/structure/template/processor.rs`, the derives in `world/generation/feature/configured_features.rs`, `world/generation/feature/placed_features.rs` and `world/generation/feature/features/`.

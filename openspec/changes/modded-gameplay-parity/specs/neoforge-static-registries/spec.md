@@ -235,7 +235,14 @@ The inventory SHALL mark `IMinecartCollisionHandler` `not supported`. The reason
 - **THEN** the row says `not supported` with that reason
 
 ### Requirement: Dispense behaviour types
-A mod SHALL register a dispense behaviour type as a decoder entry. A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, the dispenser inventory and the stack. The result SHALL be success with the remaining stack, failure, or continue. Success and failure SHALL stop the list. The success sound, the failure sound and the animation SHALL have the vanilla defaults, and a behaviour MAY replace each of them. The type `neoforge:fluid_container` SHALL exist without a mod. Status: planned (task 6.43).
+A mod SHALL register a dispense behaviour type as a decoder entry. The type `neoforge:fluid_container` SHALL exist without a mod. Status: planned (task 6.43).
+
+#### Scenario: The fluid container type
+- **WHEN** a pack list names `neoforge:fluid_container` and no mod registers a type
+- **THEN** the list loads
+
+### Requirement: Dispense behaviour contract
+A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, the dispenser inventory and the stack. The result SHALL be success with the remaining stack, failure, or continue. Success and failure SHALL stop the list. The success sound, the failure sound and the animation SHALL have the vanilla defaults, and a behaviour MAY replace each of them. Status: planned (task 6.43).
 
 #### Scenario: A mod behaviour
 - **WHEN** a dispenser fires a mod item whose behaviour list has a mod type that returns success with an empty stack

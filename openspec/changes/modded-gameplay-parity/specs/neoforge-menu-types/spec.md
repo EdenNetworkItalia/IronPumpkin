@@ -36,15 +36,18 @@ The vanilla layout check of M4 SHALL apply to vanilla menu types only. Status: p
 - **THEN** the open call does not fail with a layout error
 
 ### Requirement: Extra data
-The menu logic SHALL write the extra data in the method `write_client_side_data`, as `IMenuProviderExtension.writeClientSideData` does. Its default SHALL write nothing. `open_menu` SHALL NOT take extra data. The server SHALL call the method once per open, after it creates the menu and before it sends the open packet. When the method writes at least one byte, the server SHALL send `neoforge:advanced_open_screen` with the window id, the menu type id, the title and the extra bytes. Otherwise the server SHALL send the vanilla open packet. Status: planned (task 6.5).
-
-#### Scenario: Extra data on a vanilla type
-- **WHEN** a mod opens a `minecraft:generic_9x3` menu whose menu logic writes a block position, for a `Real` connection
-- **THEN** the client receives `neoforge:advanced_open_screen` with the position bytes
+The menu logic SHALL write the extra data in the method `write_client_side_data`, as `IMenuProviderExtension.writeClientSideData` does. Its default SHALL write nothing. `open_menu` SHALL NOT take extra data. The server SHALL call the method once per open, after it creates the menu and before it sends the open packet. Status: planned (task 6.5).
 
 #### Scenario: Data of the new menu
 - **WHEN** the menu logic writes the value of a data slot of the menu
 - **THEN** the bytes hold the value that the new menu has at the open
+
+### Requirement: Advanced open packet
+When the method writes at least one byte, the server SHALL send `neoforge:advanced_open_screen` with the window id, the menu type id, the title and the extra bytes. Otherwise the server SHALL send the vanilla open packet. Status: planned (task 6.5).
+
+#### Scenario: Extra data on a vanilla type
+- **WHEN** a mod opens a `minecraft:generic_9x3` menu whose menu logic writes a block position, for a `Real` connection
+- **THEN** the client receives `neoforge:advanced_open_screen` with the position bytes
 
 #### Scenario: No extra data
 - **WHEN** a mod opens a vanilla menu type whose menu logic writes nothing
