@@ -489,16 +489,9 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let mut stack = stack.lock().await;
         let enc = from_wit_enchantment(enchantment);
 
-        if let Some((_, Some(data))) = stack
-            .patch
-            .iter_mut()
-            .find(|(id, _)| *id == DataComponent::Enchantments)
-            && let Some(enc_impl) = data.as_mut_any().downcast_mut::<EnchantmentsImpl>()
-        {
-            let mut encs = enc_impl.enchantment.clone().into_owned();
-            encs.retain(|(e, _)| e.id != enc.id);
-            enc_impl.enchantment = Cow::from(encs);
-        }
+        stack.edit_data_component(|data: &mut EnchantmentsImpl| {
+            data.enchantment.to_mut().retain(|(e, _)| e.id != enc.id);
+        });
         Ok(())
     }
 
@@ -600,16 +593,12 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
 
         stack.remove_custom_data("pumpkin:enchantments", &enchantment_id);
 
-        if let Some(vanilla) = super::enchantment::find_vanilla_enchantment(&enchantment_id)
-            && let Some((_, Some(data))) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::Enchantments)
-            && let Some(enc_impl) = data.as_mut_any().downcast_mut::<EnchantmentsImpl>()
-        {
-            let mut encs = enc_impl.enchantment.clone().into_owned();
-            encs.retain(|(e, _)| e.id != vanilla.id);
-            enc_impl.enchantment = Cow::from(encs);
+        if let Some(vanilla) = super::enchantment::find_vanilla_enchantment(&enchantment_id) {
+            stack.edit_data_component(|data: &mut EnchantmentsImpl| {
+                data.enchantment
+                    .to_mut()
+                    .retain(|(e, _)| e.id != vanilla.id);
+            });
         }
 
         Ok(())
@@ -738,19 +727,11 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let mut stack = stack.lock().await;
         let attr = super::living_entity::from_wit_attribute(attribute);
 
-        if let Some(comp) = stack.get_data_component::<AttributeModifiersImpl>() {
-            let mut current_mods = comp.attribute_modifiers.clone().into_owned();
-            current_mods.retain(|m| m.r#type != attr);
-            if current_mods.is_empty() {
-                stack
-                    .patch
-                    .retain(|(id, _)| *id != DataComponent::AttributeModifiers);
-            } else {
-                stack.set_data_component(AttributeModifiersImpl {
-                    attribute_modifiers: Cow::Owned(current_mods),
-                });
-            }
-        }
+        stack.edit_data_component(|data: &mut AttributeModifiersImpl| {
+            data.attribute_modifiers
+                .to_mut()
+                .retain(|m| m.r#type != attr);
+        });
 
         Ok(())
     }
@@ -1057,5 +1038,31 @@ mod tests {
         assert!(matches!(sword.patch[0], (DataComponent::Tool, None)));
         assert!(!sword.has_data_component(DataComponent::Tool));
         Ok(())
+    }
+
+    /// The last enchantment leaves no empty entry, so the stack equals a new one. The last
+    /// attribute modifier leaves an empty list, not the modifiers that the item has by default.
+    #[tokio::test]
+    async fn the_removal_of_the_last_entry_leaves_the_patch_clean() -> wasmtime::Result<()> {
+        let sword = stack(&Item::IRON_SWORD);
+        call(&sword, async |guest, handle| {
+            let sharpness = WitEnchantment::Sharpness;
+            Host::add_enchantment(guest, handle(), sharpness, 2).await?;
+            Host::remove_enchantment(guest, handle(), sharpness).await?;
+            Host::add_enchantment(guest, handle(), sharpness, 2).await?;
+            Host::remove_custom_enchantment(guest, handle(), "minecraft:sharpness".into()).await
+        })
+        .await?;
+        assert!(sword.lock().await.patch.is_empty());
+
+        call(&sword, async |guest, handle| {
+            for attribute in [WitAttribute::AttackDamage, WitAttribute::AttackSpeed] {
+                Host::remove_attribute_modifiers(guest, handle(), attribute).await?;
+            }
+            let left = Host::get_attribute_modifiers(guest, handle()).await?;
+            assert!(left.is_empty());
+            Ok(())
+        })
+        .await
     }
 }
