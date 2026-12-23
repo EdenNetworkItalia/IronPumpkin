@@ -49,3 +49,17 @@ Goldfish review of the EGM plugin, review mode, 2026-11-23. Every reviewer ran o
 - The owner made one decision during the review: the scope rule. The session made the other choices under the project rule of NeoForge semantics with the Pumpkin shape, and each one carries its rejected alternatives in design.md.
 - Bugs found outside the change and filed: #189, #190, #191, #192 (upstream) and the stale inventory text of M4 (fixed in `b039a2958` and `fe443d660`).
 - `openspec validate modded-gameplay-parity --strict` and `openspec validate --all` pass. Every requirement heading of the specs is cited by a task.
+
+## Review of the 26.4.1 text
+
+One inline read of design.md, tasks.md and the changed specs by the author of the text, 2026-12-23. No fresh reviewer read it. A script checked the paths, the needs and the file overlaps of tasks.md.
+
+| Finding | Priority | Resolution |
+|:--|:--|:--|
+| Data pack enchantment effects ran in the wave of data conditions, and both change `dynamic_registry_loader.rs` | Major | Fixed. The task needs dispense behaviours, which change the same file first. |
+| The freeze checked block sound set keys, but the data packs load after the freeze | Major | Fixed. The check runs after the pack load. |
+| The fluid content kind and mod block entity types change `dynamic.rs` with no order between them | Major | Fixed. The fluid content kind needs the block entity types. |
+| Two tasks without a dependency can name the same existing file | Major | Fixed. A rule in tasks.md gives the order. |
+| The leash knot was not in the files of the item abilities | Nit | Fixed. |
+| Sheep and snow golems: NeoForge shears them from `ShearsItem`, not through an ability | Nit | Fixed in the design and the spec. |
+| In wave 2, `dynamic.rs` and `entity/player.rs` each have two tasks | Nit | Accepted. The tasks change different functions, as the file table of design.md says. |

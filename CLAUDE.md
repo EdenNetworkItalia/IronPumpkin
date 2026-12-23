@@ -104,6 +104,11 @@ Merge steps for `git merge upstream/master`:
    means a fork change in a generator was lost in the merge: fix the generator, not the output.
    Commit the result as its own commit after the merge commit.
 
+Targets: Linux x64 and ARM64, Windows x64, macOS. Windows ARM64 and Android are no targets of the
+fork (owner, 2026-12-23): when a merge brings their jobs back into `rust.yml` or `ci_packages.py`,
+remove them again. `nightly.yml` and `release.yml` run only in the upstream repository, and the
+`cfg(target_os = "android")` lines of upstream code stay, so both keep merging without conflicts.
+
 A codegen run on a clean checkout of `master` changes nothing: the generators write NBT through
 `tools/pumpkin-codegen/src/canonical_nbt.rs`, which sorts compound keys. A diff on a clean tree is a bug.
 

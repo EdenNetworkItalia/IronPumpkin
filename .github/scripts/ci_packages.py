@@ -27,7 +27,6 @@ FULL_TEST_MATRIX = {
         {"name": "Linux x64", "os": "ubuntu-latest"},
         {"name": "Linux ARM64", "os": "ubuntu-26.04-arm"},
         {"name": "Windows x64", "os": "windows-latest"},
-        {"name": "Windows ARM64", "os": "windows-11-arm"},
         {"name": "macOS", "os": "macos-latest"},
     ]
 }
@@ -308,8 +307,6 @@ def cargo_package_insert_index(command: list[str]) -> int:
         return 2
     if len(command) >= 3 and command[1:3] == ["nextest", "run"]:
         return 3
-    if command[1] == "ndk" and "build" in command[2:]:
-        return command.index("build", 2) + 1
     raise ValueError(f"unsupported Cargo command: {' '.join(command)}")
 
 
