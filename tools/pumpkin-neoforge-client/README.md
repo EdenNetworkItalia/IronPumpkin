@@ -21,7 +21,7 @@ cargo run -p pumpkin-neoforge-client -- assert --port 25565 \
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 \
     --channels tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml \
     --expected-file tools/pumpkin-neoforge-client/expected/pumpkin-neoforge.txt \
-    --registries tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-registries.toml
+    --registries tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-registries-26.4.toml
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 --expect minecraft:brand
 cargo run -p pumpkin-neoforge-client -- assert --port 25565 \
     --channels tools/pumpkin-neoforge-client/channels/required-unknown.toml \
@@ -268,7 +268,11 @@ at = { 1285 = "minecraft:firefly_bush" }  # optional: more names by id
   `minecraft:fishing_bobber`, mob effect 40 ids from `minecraft:speed` to
   `minecraft:breath_of_the_nautilus`, attribute 43 ids from `minecraft:air_drag_modifier` to
   `neoforge:gliding_flight` (the three `NeoForgeMod` attributes at 40 to 42), data component type
-  122 ids from `minecraft:custom_data` to `minecraft:cushion/color`.
+  122 ids from `minecraft:custom_data` to `minecraft:cushion/color`. `tests/capture.rs` checks it
+  against the 26.3 capture.
+- `expected/pumpkin-neoforge-registries-26.4.toml`: the same for the vanilla 26.4.1 registries:
+  1311 blocks, 1686 items, 163 entity types, 41 mob effects (the last is `minecraft:freezing`), 43
+  attributes and 123 data component types. `tests/live_server.rs` reads it.
 - `expected/pumpkin-neoforge-test-mod-registries.toml`: the same registries with the content of
   `ironpumpkin-test-mod` at the first free ids, 1286, 1658, 161, 40, 43 and 122. `tests/capture.rs`
   checks it against the 26.3 capture.
@@ -319,7 +323,7 @@ replies with the offered packs in the `minecraft` namespace.
   `detect_neoforge_clients = true`, the three payloads of the `NeoForge` probe and the
   `minecraft:register` of the vanilla connection come first, as in run (a) of the capture.
 - The `NeoForge` configuration phase against `expected/pumpkin-neoforge.txt` and
-  `expected/pumpkin-neoforge-registries.toml`, and the `compare` checks against run (b) of the
+  `expected/pumpkin-neoforge-registries-26.4.toml`, and the `compare` checks against run (b) of the
   capture. This case needs `detect_neoforge_clients = true`.
 
 The tests do nothing unless `PUMPKIN_NEOFORGE_CLIENT_SERVER` is set:

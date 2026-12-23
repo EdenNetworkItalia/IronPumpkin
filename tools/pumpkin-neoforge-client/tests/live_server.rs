@@ -77,7 +77,7 @@ async fn vanilla_configuration_matches_expected_sequence() -> Result<(), Error> 
 }
 
 /// The sequence of `expected/pumpkin-neoforge.txt`, the registries of
-/// `expected/pumpkin-neoforge-registries.toml`, and the channel order and modded task bodies of
+/// `expected/pumpkin-neoforge-registries-26.4.toml`, and the channel order and modded task bodies of
 /// run (b) of the `NeoForge` 26.3.0.64-beta capture.
 #[tokio::test]
 async fn neoforge_configuration_matches_expected_sequence_and_capture() -> Result<(), Error> {
@@ -87,8 +87,9 @@ async fn neoforge_configuration_matches_expected_sequence_and_capture() -> Resul
     };
     let expected = parse_expected(include_str!("../expected/pumpkin-neoforge.txt"));
     let mut failures = check(&entries, &outcome, Some(&expected), None);
-    let registries =
-        RegistryExpectations::parse(include_str!("../expected/pumpkin-neoforge-registries.toml"))?;
+    let registries = RegistryExpectations::parse(include_str!(
+        "../expected/pumpkin-neoforge-registries-26.4.toml"
+    ))?;
     failures.extend(check_registries(&entries, &registries));
     let reference = read_jsonl(&manifest_path(
         "captures/neoforge-26.3.0.64-beta/run-b-neoforge.jsonl.gz",
