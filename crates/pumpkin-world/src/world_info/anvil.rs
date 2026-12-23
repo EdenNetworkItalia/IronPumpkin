@@ -14,7 +14,7 @@ use pumpkin_nbt::{
 use pumpkin_util::{Difficulty, world_seed::Seed};
 use serde::{Deserialize, Serialize};
 
-use crate::data::safe_file::file_name_timestamp;
+use crate::data::safe_file::{restore_from_old, write_atomic};
 use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, WorldVersion,
@@ -380,21 +380,13 @@ fn existing_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
     }
 }
 
-/// Keeps an unreadable `level.dat` as `level.dat_corrupted_<timestamp>` and puts a copy of
-/// `level.dat_old` in its place (vanilla `LevelStorageAccess.restoreLevelDataFromOld`).
-fn restore_level_dat_from_old(path: &Path, old: &Path) -> Result<(), WorldInfoError> {
+/// Reads the NBT of `level.dat` or of its `level.dat_old` copy.
+fn read_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
     if path.try_exists()? {
-        let mut corrupted = path.as_os_str().to_owned();
-        corrupted.push(format!("_corrupted_{}", file_name_timestamp()));
-        fs::rename(path, &corrupted)?;
-        warn!(
-            "The unreadable {} is kept as {}",
-            path.display(),
-            Path::new(&corrupted).display()
-        );
+        existing_level_dat_root(path)
+    } else {
+        Err(WorldInfoError::InfoNotFound)
     }
-    fs::copy(old, path)?;
-    Ok(())
 }
 
 impl WorldInfoReader for AnvilLevelInfo {
@@ -403,7 +395,8 @@ impl WorldInfoReader for AnvilLevelInfo {
     /// Existing root gamerule and weather files take precedence over their Paper copies.
     ///
     /// As vanilla `LevelStorageAccess.getUnfixedDataTagWithFallback`, a missing or unreadable
-    /// `level.dat` is restored from `level.dat_old`.
+    /// `level.dat` is restored from `level.dat_old`. A `level.dat` that is readable NBT is never
+    /// replaced, also when a value in it is missing.
     ///
     /// # Errors
     /// Returns an error for unreadable or malformed level metadata without a readable
@@ -413,15 +406,13 @@ impl WorldInfoReader for AnvilLevelInfo {
         let path = level_folder.join(LEVEL_DAT_FILE_NAME);
         let old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
 
-        let failure = match Self::read_level_dat(level_folder, &path) {
-            Err(
-                error @ (WorldInfoError::UnsupportedDataVersion(_)
-                | WorldInfoError::UnsupportedLevelVersion(_)),
-            ) => return Err(error),
+        let failure = match read_level_dat_root(&path) {
+            Ok(root) => return Self::level_data_from_root(level_folder, root),
             Err(error) => error,
-            read => return read,
         };
-        let level_data = match Self::read_level_dat(level_folder, &old) {
+        let old_data = read_level_dat_root(&old)
+            .and_then(|root| Self::level_data_from_root(level_folder, root));
+        let level_data = match old_data {
             Ok(level_data) => level_data,
             Err(WorldInfoError::InfoNotFound) => return Err(failure),
             Err(old_error) => {
@@ -442,28 +433,24 @@ impl WorldInfoReader for AnvilLevelInfo {
             path.display(),
             old.display()
         );
-        restore_level_dat_from_old(&path, &old)?;
+        if let Err(restore_error) = restore_from_old(&path, &old) {
+            error!(
+                "Failed to restore {} from {}: {restore_error}",
+                path.display(),
+                old.display()
+            );
+        }
         Ok(level_data)
     }
 }
 
 impl AnvilLevelInfo {
-    /// Reads the level metadata from `path`, which is `level.dat` or its `level.dat_old` copy.
-    fn read_level_dat(level_folder: &Path, path: &Path) -> Result<LevelData, WorldInfoError> {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Err(WorldInfoError::InfoNotFound);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let mut root = read_gzip_compound_tag(file)
-            .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
+    fn level_data_from_root(
+        level_folder: &Path,
+        mut root: NbtCompound,
+    ) -> Result<LevelData, WorldInfoError> {
         let Some(NbtTag::Compound(mut data)) = root.child_tags.remove(LEVEL_DATA_TAG) else {
-            error!(
-                "{} has no {LEVEL_DATA_TAG} compound and is therefore corrupt",
-                path.display()
-            );
+            error!("The level.dat file has no {LEVEL_DATA_TAG} compound and is therefore corrupt");
             return Err(WorldInfoError::DeserializationError("Missing Data".into()));
         };
 
@@ -569,6 +556,21 @@ fn replace_compound(
 }
 
 impl AnvilLevelInfo {
+    /// Copies `level.dat` to `level.dat_old`. An unreadable `level.dat` is an error: its
+    /// `level.dat_old` can be the only good copy.
+    pub fn backup_level_dat(level_folder: &Path) -> Result<(), WorldInfoError> {
+        let path = level_folder.join(LEVEL_DAT_FILE_NAME);
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        existing_level_dat_root(&path)?;
+        write_atomic(
+            &level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME),
+            &fs::read(&path)?,
+        )?;
+        Ok(())
+    }
+
     /// Update the seed without rebuilding an imported generator from its modeled fields.
     pub fn write_seed(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
         let seed = info.world_gen_settings.seed;
@@ -858,6 +860,24 @@ mod test {
 
         assert!(matches!(error, WorldInfoError::DeserializationError(_)));
         assert_eq!(fs::read(old).unwrap(), b"not nbt");
+    }
+
+    #[test]
+    fn an_unreadable_level_dat_does_not_replace_level_dat_old() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join(LEVEL_DAT_FILE_NAME);
+        let old = directory.path().join(LEVEL_DAT_BACKUP_FILE_NAME);
+        // Each call can order the keys differently.
+        let (good, newer) = (level_dat_bytes(42), level_dat_bytes(43));
+        fs::write(&path, b"not nbt").unwrap();
+        fs::write(&old, &good).unwrap();
+
+        AnvilLevelInfo::backup_level_dat(directory.path()).unwrap_err();
+        assert_eq!(fs::read(&old).unwrap(), good);
+
+        fs::write(&path, &newer).unwrap();
+        AnvilLevelInfo::backup_level_dat(directory.path()).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), newer);
     }
 
     #[test]

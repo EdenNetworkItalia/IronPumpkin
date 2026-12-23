@@ -8,14 +8,16 @@
 //! [`write_atomic`] saves the files that an administrator edits, without an `_old` copy.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
-    fs::{self, File},
-    io::{self, Cursor, ErrorKind, Read, Seek, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Mutex, PoisonError,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -43,14 +45,37 @@ static SAVES: AtomicU64 = AtomicU64::new(0);
 /// Held for the renames of one save. The renames of two saves of one file must not interleave.
 static REPLACING: Mutex<()> = Mutex::new(());
 
-/// Renames a file. As vanilla `Util.runWithRetries` it tries 10 times: on Windows a virus scanner
-/// or a backup that has the file open denies the rename for a moment.
+/// The unreadable files that have no other copy. A save must not replace them.
+static ONLY_COPIES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// The writes of [`write_atomic`] that wait until another program closes the file.
+static DEFERRED: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new());
+
+/// The attempts of vanilla `Util.runWithRetries`.
+const ATTEMPTS: u64 = 10;
+
+/// The Windows error for a file that another program has open.
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a rename can work a moment later: on Windows a virus scanner or a backup that has the
+/// file open denies it. On other systems an open file denies nothing.
+fn is_transient(error: &io::Error) -> bool {
+    cfg!(windows)
+        && (error.kind() == ErrorKind::PermissionDenied
+            || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+/// Renames a file, with the retries of vanilla `Util.runWithRetries`.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let mut attempt = 1;
     loop {
         match fs::rename(from, to) {
-            Err(denied) if denied.kind() == ErrorKind::PermissionDenied && attempt < 10 => {
-                std::thread::sleep(Duration::from_millis(attempt * 5));
+            Err(denied) if is_transient(&denied) && attempt < ATTEMPTS => {
+                thread::sleep(Duration::from_millis(attempt * 5));
                 attempt += 1;
             }
             result => return result,
@@ -66,22 +91,32 @@ pub fn old_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// The path of the kept copy of an unreadable file: `<name>.dat` gives
-/// `<name>_corrupted_<timestamp>.dat`.
-fn corrupted_path(path: &Path) -> PathBuf {
+/// The stem and the extension of a file: `<name>.dat` gives `<name>` and `.dat`.
+fn name_parts(path: &Path) -> (String, String) {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let extension = path
         .extension()
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
-    path.with_file_name(format!(
-        "{stem}_corrupted_{}{extension}",
-        file_name_timestamp()
-    ))
+    (stem.into_owned(), extension)
+}
+
+/// The names for a kept unreadable file: `<stem>_corrupted_<timestamp><extension>`, then the same
+/// with a counter for the files that break in the same second.
+fn corrupted_paths(path: &Path, stem: &str, extension: &str) -> impl Iterator<Item = PathBuf> {
+    let timestamp = file_name_timestamp();
+    (0u32..).map(move |count| {
+        let counter = if count == 0 {
+            String::new()
+        } else {
+            format!("_{count}")
+        };
+        path.with_file_name(format!("{stem}_corrupted_{timestamp}{counter}{extension}"))
+    })
 }
 
 /// The current time in UTC as `YYYY-MM-DD_HH-MM-SS`, the format of vanilla `FileNameDateFormatter`.
-pub(crate) fn file_name_timestamp() -> String {
+fn file_name_timestamp() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -124,29 +159,29 @@ pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
     if !path.is_file() {
         return None;
     }
-    if let Some(earlier) = earlier_backup(path) {
+    let (stem, extension) = name_parts(path);
+    if let Some(earlier) = earlier_backup(path, &stem) {
         return Some(earlier);
     }
-    let backup = corrupted_path(path);
-    let Err(copy_error) = fs::copy(path, &backup) else {
-        return Some(backup);
+    let copy_error = match copy_corrupted(path, &stem, &extension) {
+        Ok(kept) => return Some(kept),
+        Err(copy_error) => copy_error,
     };
-    match rename(path, &backup) {
-        Ok(()) => Some(backup),
+    match move_corrupted(path, &stem, &extension) {
+        Ok(kept) => Some(kept),
         Err(rename_error) => {
             warn!(
-                "Failed to keep the unreadable {} as {}: {copy_error}, {rename_error}",
-                path.display(),
-                backup.display()
+                "Failed to keep the unreadable {}: {copy_error}, {rename_error}",
+                path.display()
             );
             None
         }
     }
 }
 
-/// The `_corrupted_` copy that already holds the bytes of a file.
-fn earlier_backup(path: &Path) -> Option<PathBuf> {
-    let prefix = format!("{}_corrupted_", path.file_stem()?.to_string_lossy());
+/// The `<stem>_corrupted_` copy that already holds the bytes of a file.
+fn earlier_backup(path: &Path, stem: &str) -> Option<PathBuf> {
+    let prefix = format!("{stem}_corrupted_");
     let length = path.metadata().ok()?.len();
     let bytes = fs::read(path).ok()?;
     fs::read_dir(path.parent()?)
@@ -162,17 +197,73 @@ fn earlier_backup(path: &Path) -> Option<PathBuf> {
         .find(|earlier| fs::read(earlier).is_ok_and(|earlier| earlier == bytes))
 }
 
+/// Copies an unreadable file to a new name. The copy is on the disk when this returns.
+fn copy_corrupted(path: &Path, stem: &str, extension: &str) -> io::Result<PathBuf> {
+    let mut source = File::open(path)?;
+    let (kept, mut copy) = corrupted_paths(path, stem, extension)
+        .find_map(|kept| match File::create_new(&kept) {
+            Err(taken) if taken.kind() == ErrorKind::AlreadyExists => None,
+            created => Some(created.map(|copy| (kept, copy))),
+        })
+        .unwrap_or_else(|| Err(ErrorKind::AlreadyExists.into()))?;
+    let copied = (|| {
+        io::copy(&mut source, &mut copy)?;
+        copy.set_permissions(source.metadata()?.permissions())?;
+        copy.sync_all()
+    })();
+    drop(copy);
+    if let Err(copy_error) = copied {
+        let _ = fs::remove_file(&kept);
+        return Err(copy_error);
+    }
+    Ok(kept)
+}
+
+/// Moves an unreadable file to a new name.
+fn move_corrupted(path: &Path, stem: &str, extension: &str) -> io::Result<PathBuf> {
+    let kept = corrupted_paths(path, stem, extension)
+        .find(|kept| fs::symlink_metadata(kept).is_err())
+        .ok_or(ErrorKind::AlreadyExists)?;
+    rename(path, &kept)?;
+    Ok(kept)
+}
+
 /// Logs a file that failed to read and keeps it with [`backup_corrupted`].
+///
+/// Without a kept copy the file itself is the only copy: [`write_replacing`] and [`write_atomic`]
+/// then fail for it until a copy can be made or [`mark_readable`] is called.
 pub fn keep_unreadable(path: &Path, cause: &impl Display) {
     let kept = backup_corrupted(path);
     error!(
         "Failed to read {}: {cause}. {}",
         path.display(),
-        kept.map_or_else(
-            || "No copy of it was kept.".to_string(),
+        kept.as_ref().map_or_else(
+            || "No copy of it can be made, so the server does not save this file.".to_string(),
             |kept| format!("It is kept as {}.", kept.display())
         )
     );
+    if kept.is_none() {
+        lock(&ONLY_COPIES).insert(path.to_path_buf());
+    }
+}
+
+/// Allows the saves of a file that [`keep_unreadable`] stopped, after a read that worked.
+pub fn mark_readable(path: &Path) {
+    lock(&ONLY_COPIES).remove(path);
+}
+
+/// Fails for an unreadable file that is the only copy of its data.
+fn check_replaceable(path: &Path) -> io::Result<()> {
+    if !lock(&ONLY_COPIES).contains(path) {
+        return Ok(());
+    }
+    if path.try_exists()? && backup_corrupted(path).is_none() {
+        return Err(io::Error::other(
+            "the file is unreadable and no copy of it can be made",
+        ));
+    }
+    mark_readable(path);
+    Ok(())
 }
 
 /// Reads an NBT file, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
@@ -208,7 +299,10 @@ fn read_existing(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
 pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
     let mut failure = None;
     match read_existing(path) {
-        Ok(Some(compound)) => return Ok(Some(compound)),
+        Ok(Some(compound)) => {
+            mark_readable(path);
+            return Ok(Some(compound));
+        }
         Ok(None) => {}
         Err(read_error) => {
             keep_unreadable(path, &read_error);
@@ -243,35 +337,168 @@ pub fn try_exists_with_old(path: &Path) -> io::Result<bool> {
 /// the temporary file becomes the file. A crash between the two renames leaves `_old` only, which
 /// [`read_gzip_or_old`] reads. A failed second rename puts `_old` back.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    check_replaceable(path)?;
     write_temporary(path, bytes, |temporary| replace_file(path, temporary))
+}
+
+/// Restores an unreadable or missing file from its `_old` copy, which stays.
+///
+/// The unreadable file is kept as `<name>_corrupted_<timestamp>` (vanilla
+/// `LevelStorageAccess.restoreLevelDataFromOld`). A failure leaves both files as they are.
+pub(crate) fn restore_from_old(path: &Path, old: &Path) -> io::Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    write_temporary(path, &fs::read(old)?, |temporary| {
+        if path.try_exists()? && earlier_backup(path, &name).is_none() {
+            let kept = move_corrupted(path, &name, "")?;
+            warn!(
+                "The unreadable {} is kept as {}",
+                path.display(),
+                kept.display()
+            );
+        }
+        rename(temporary, path)
+    })
 }
 
 /// Writes a file in one step and keeps no `_old` copy, for the files that an administrator edits or
 /// deletes: a deleted list must not come back from its `_old` copy.
 ///
 /// A file that cannot be replaced, such as one that a container mounts by itself, is written in
-/// place.
+/// place. A file that another program has open is written a moment later from another thread, so
+/// that the caller holds no lock during the retries.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // A rename onto a symbolic link would replace the link.
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let written = write_temporary(&target, bytes, |temporary| {
-        if let Ok(current) = fs::metadata(&target) {
+    check_replaceable(path)?;
+    let target = link_target(path);
+    if let Some(waiting) = lock(&DEFERRED).get_mut(&target) {
+        *waiting = bytes.to_vec();
+        return Ok(());
+    }
+    write_or_defer(&target, bytes, try_write)
+}
+
+/// The file that a chain of symbolic links names, also when that file does not exist.
+fn link_target(path: &Path) -> PathBuf {
+    if let Ok(target) = fs::canonicalize(path) {
+        return target;
+    }
+    // Linux follows at most 40 links.
+    let mut target = path.to_path_buf();
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&target) else {
+            break;
+        };
+        target = target.parent().unwrap_or(Path::new("")).join(next);
+    }
+    target
+}
+
+/// Writes a file once, on the last attempt in place. `Ok(false)`: another program has it open.
+type TryWrite = fn(&Path, &[u8], last: bool) -> io::Result<bool>;
+
+fn try_write(target: &Path, bytes: &[u8], last: bool) -> io::Result<bool> {
+    let replaced = write_temporary(target, bytes, |temporary| {
+        if let Ok(current) = fs::metadata(target) {
+            #[cfg(unix)]
+            copy_owner(&current, temporary);
             fs::set_permissions(temporary, current.permissions())?;
         }
-        rename(temporary, &target)
+        fs::rename(temporary, target)
     });
-    match written {
+    match replaced {
+        Ok(()) => Ok(true),
+        Err(denied) if is_transient(&denied) && !last => Ok(false),
         Err(denied)
-            if matches!(
-                denied.kind(),
-                ErrorKind::ResourceBusy
-                    | ErrorKind::PermissionDenied
-                    | ErrorKind::ReadOnlyFilesystem
-            ) =>
+            if is_transient(&denied)
+                || matches!(
+                    denied.kind(),
+                    ErrorKind::ResourceBusy
+                        | ErrorKind::PermissionDenied
+                        | ErrorKind::ReadOnlyFilesystem
+                ) =>
         {
-            fs::write(&target, bytes)
+            write_in_place(target, bytes).map(|()| true)
         }
-        written => written,
+        Err(write_error) => Err(write_error),
+    }
+}
+
+/// Gives a file the owner and the group of another one, as far as the user may do that.
+#[cfg(unix)]
+fn copy_owner(from: &fs::Metadata, to: &Path) {
+    use std::os::unix::fs::{MetadataExt, chown};
+
+    if chown(to, Some(from.uid()), Some(from.gid())).is_err() {
+        let _ = chown(to, None, Some(from.gid()));
+    }
+}
+
+/// Overwrites an existing file. A full disk leaves the old content: the part that needs new space
+/// is written first, behind the old bytes.
+fn write_in_place(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let old = fs::read(path)?;
+    let mut file = OpenOptions::new().write(true).open(path)?;
+    let (head, tail) = bytes.split_at(old.len().min(bytes.len()));
+    let written = (|| {
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(tail)?;
+        file.sync_all()?;
+        overwrite(&mut file, head, bytes.len())
+    })();
+    if written.is_err()
+        && let Err(restore_error) = overwrite(&mut file, &old, old.len())
+    {
+        error!("Failed to restore {}: {restore_error}", path.display());
+    }
+    written
+}
+
+/// Writes `head` at the start of a file and cuts the file to `length` bytes.
+fn overwrite(file: &mut File, head: &[u8], length: usize) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(head)?;
+    file.set_len(length as u64)?;
+    file.sync_all()
+}
+
+fn write_or_defer(target: &Path, bytes: &[u8], try_write: TryWrite) -> io::Result<()> {
+    if try_write(target, bytes, false)? {
+        return Ok(());
+    }
+    lock(&DEFERRED).insert(target.to_path_buf(), bytes.to_vec());
+    let deferred = target.to_path_buf();
+    let spawned = thread::Builder::new()
+        .name("deferred save".to_string())
+        .spawn(move || write_deferred(&deferred, try_write));
+    if let Err(spawn_error) = spawned {
+        lock(&DEFERRED).remove(target);
+        return Err(spawn_error);
+    }
+    Ok(())
+}
+
+/// Retries a deferred write until the newest bytes for the file are written.
+fn write_deferred(target: &Path, try_write: TryWrite) {
+    let mut attempt = 1;
+    loop {
+        thread::sleep(Duration::from_millis(attempt * 5));
+        attempt = ATTEMPTS.min(attempt + 1);
+        let Some(bytes) = lock(&DEFERRED).get(target).cloned() else {
+            return;
+        };
+        let written = try_write(target, &bytes, attempt == ATTEMPTS);
+        let mut deferred = lock(&DEFERRED);
+        match written {
+            Ok(true) if deferred.get(target) == Some(&bytes) => {
+                deferred.remove(target);
+                return;
+            }
+            Ok(_) => {}
+            Err(write_error) => {
+                deferred.remove(target);
+                error!("Failed to write {}: {write_error}", target.display());
+                return;
+            }
+        }
     }
 }
 
@@ -301,7 +528,7 @@ fn write_temporary(
 }
 
 fn replace_file(target: &Path, new: &Path) -> io::Result<()> {
-    let _replacing = REPLACING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _replacing = lock(&REPLACING);
     let old = old_path(target);
     let had_target = match rename(target, &old) {
         Ok(()) => true,
@@ -374,7 +601,10 @@ mod tests {
     fn the_names_follow_vanilla() {
         let path = Path::new("playerdata/abc.dat");
         assert_eq!(old_path(path), Path::new("playerdata/abc.dat_old"));
-        let corrupted = corrupted_path(path);
+        let (stem, extension) = name_parts(path);
+        let corrupted = corrupted_paths(path, &stem, &extension)
+            .next()
+            .expect("path");
         let name = corrupted.file_name().expect("name").to_string_lossy();
         assert!(name.starts_with("abc_corrupted_") && name.ends_with(".dat"));
     }
@@ -514,6 +744,43 @@ mod tests {
         assert!(link.is_symlink());
         assert_eq!(fs::read(&target).expect("target"), b"[2]");
         assert_eq!(fs::read_dir(dir.path()).expect("directory").count(), 2);
+    }
+
+    #[test]
+    fn an_in_place_write_leaves_only_the_new_bytes() {
+        let dir = scratch();
+        let path = dir.path().join("a.json");
+        fs::write(&path, b"[1,2]").expect("write");
+        for bytes in [&b"[1,2,3,4]"[..], b"[]", b"[5]"] {
+            write_in_place(&path, bytes).expect("save");
+            assert_eq!(fs::read(&path).expect("file"), bytes);
+        }
+    }
+
+    /// The caller of a save holds the lock of a list, so it must not wait for the other program.
+    #[test]
+    fn a_file_in_use_is_written_later_with_the_newest_bytes() {
+        static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+        fn in_use_twice(target: &Path, bytes: &[u8], _: bool) -> io::Result<bool> {
+            if ATTEMPT.fetch_add(1, Ordering::SeqCst) < 2 {
+                return Ok(false);
+            }
+            fs::write(target, bytes).map(|()| true)
+        }
+
+        let dir = scratch();
+        let path = fs::canonicalize(dir.path()).expect("folder").join("a.json");
+        fs::write(&path, b"[]").expect("write");
+        write_or_defer(&path, b"[1]", in_use_twice).expect("deferred save");
+        assert_eq!(fs::read(&path).expect("file"), b"[]");
+        write_atomic(&path, b"[2]").expect("save while the first one waits");
+
+        let start = std::time::Instant::now();
+        while lock(&DEFERRED).contains_key(&path) {
+            assert!(start.elapsed() < Duration::from_secs(10), "never written");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(fs::read(&path).expect("file"), b"[2]");
     }
 
     #[test]
