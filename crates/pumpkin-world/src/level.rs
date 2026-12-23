@@ -2448,7 +2448,7 @@ mod tests {
         .unwrap();
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION + 1);
-        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
         let entities = &level.level_folder.entities_folder;
         std::fs::create_dir_all(entities).unwrap();
         let mut region = PumpFile::open(&entities.join(PumpFile::file_name(pos)), pos).unwrap();

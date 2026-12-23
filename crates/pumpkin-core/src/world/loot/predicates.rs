@@ -6,7 +6,7 @@ use pumpkin_data::{
         DataComponentImpl, EquipmentSlot,
         basic::{CustomDataImpl, DamageImpl},
         combat::StoredEnchantmentsImpl,
-        read_data,
+        read_whole_data,
     },
     item_stack::ItemStack,
 };
@@ -247,7 +247,7 @@ fn entity_matches(
                     let Some(tag) = json_to_nbt(expected) else {
                         return false;
                     };
-                    read_data(component, &tag)
+                    read_whole_data(component, &tag)
                         .is_some_and(|expected| actual.equal(expected.as_ref()))
                 })
             }),
@@ -625,7 +625,7 @@ pub(super) fn item_matches(tool: &ItemStack, predicate: &Value) -> bool {
                     let Some(tag) = json_to_nbt(expected) else {
                         return false;
                     };
-                    read_data(component, &tag)
+                    read_whole_data(component, &tag)
                         .is_some_and(|expected| actual.equal(expected.as_ref()))
                 })
             }),

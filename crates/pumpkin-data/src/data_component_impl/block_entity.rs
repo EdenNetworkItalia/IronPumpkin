@@ -1,4 +1,5 @@
 use crate::data_component_impl::{DataComponentImpl, hash_ops};
+use crate::item_stack::partial::{entries, field, left_out};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
@@ -7,12 +8,24 @@ pub struct BlockEntityDataImpl {
     pub nbt: NbtCompound,
 }
 impl BlockEntityDataImpl {
+    /// The registry id of the block entity type.
+    #[must_use]
+    pub fn block_entity_type(&self) -> Option<usize> {
+        let id = self.nbt.get_string("id")?;
+        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+        crate::block_properties::BLOCK_ENTITY_TYPES
+            .iter()
+            .position(|&name| name == id)
+    }
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        if let NbtTag::Compound(c) = tag {
-            Some(Self { nbt: c.clone() })
-        } else {
-            None
+        let data = Self {
+            nbt: tag.extract_compound()?.clone(),
+        };
+        if data.block_entity_type().is_none() {
+            left_out(|| "the data has no known block entity type".to_owned());
         }
+        Some(data)
     }
 }
 impl DataComponentImpl for BlockEntityDataImpl {
@@ -150,21 +163,15 @@ impl std::fmt::Debug for ContainerImpl {
 }
 impl ContainerImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let mut items = Vec::new();
-        if let NbtTag::List(l) = tag {
-            for item_tag in l {
-                if let NbtTag::Compound(c) = item_tag
-                    && let Some(slot) = c
-                        .get_numeric_int("slot")
-                        .and_then(|slot| u8::try_from(slot).ok())
-                    && let Some(item_compound) = c.get_compound("item")
-                    && let Some(stack) =
-                        crate::item_stack::ItemStack::read_item_stack(item_compound)
-                {
-                    items.push((slot, stack));
-                }
-            }
-        }
+        let items = entries(tag.extract_list()?, "slot", |entry| {
+            let entry = entry.extract_compound()?;
+            let slot = u8::try_from(entry.get_numeric_int("slot")?).ok()?;
+            let item = entry.get("item")?;
+            Some((
+                slot,
+                crate::item_stack::ItemStack::read_item_stack_template(item)?,
+            ))
+        });
         Some(Self { items })
     }
 
@@ -192,12 +199,12 @@ impl DataComponentImpl for ContainerImpl {
     fn write_data(&self) -> NbtTag {
         let mut list = Vec::new();
         for (slot, stack) in &self.items {
-            let Some(item_compound) = stack.to_nbt() else {
+            if stack.is_empty() {
                 continue;
-            };
+            }
             let mut entry = NbtCompound::new();
             entry.put_int("slot", *slot as i32);
-            entry.put_compound("item", item_compound);
+            entry.put("item", stack.write_item_stack_template());
             list.push(NbtTag::Compound(entry));
         }
         NbtTag::List(list)
@@ -243,14 +250,18 @@ impl std::hash::Hash for BlockStateImpl {
 impl BlockStateImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let mut properties = Vec::new();
-        for (key, val) in compound.child_tags.iter() {
-            if let Some(s) = val.extract_string() {
-                properties.push((Cow::Owned(key.to_string()), Cow::Owned(s.to_string())));
-            }
-        }
+        let property = |name: &str| {
+            let value = field(compound, name, |tag| {
+                tag.extract_string().map(str::to_string)
+            })?;
+            Some((Cow::Owned(name.to_string()), Cow::Owned(value)))
+        };
         Some(Self {
-            properties: Cow::Owned(properties),
+            properties: compound
+                .child_tags
+                .keys()
+                .filter_map(|name| property(name))
+                .collect(),
         })
     }
 }
@@ -327,6 +338,7 @@ pub struct ContainerLootImpl {
 impl ContainerLootImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
+        super::basic::report_bad_identifier(compound.get("loot_table")?);
         let loot_table = compound.get_string("loot_table")?.to_string();
         let seed = compound.get_numeric_long("seed").unwrap_or(0);
         Some(Self { loot_table, seed })
@@ -370,8 +382,7 @@ impl std::fmt::Debug for SulfurCubeContentImpl {
 }
 impl SulfurCubeContentImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let compound = data.extract_compound()?;
-        let item = crate::item_stack::ItemStack::read_item_stack(compound)?;
+        let item = crate::item_stack::ItemStack::read_item_stack_template(data)?;
         Some(Self { item })
     }
 }

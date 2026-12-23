@@ -600,6 +600,21 @@ mod tests {
 
     use super::{NbtReadHelper, NbtReadHelperBedrock, NbtReadHelperJava};
 
+    /// `FloatTag.valueOf` and `DoubleTag.valueOf` return their `ZERO` for `-0.0`, so vanilla
+    /// loads a signed zero as `0.0`.
+    #[test]
+    fn a_signed_zero_tag_loads_as_zero() {
+        use crate::tag::NbtTag;
+        let double = (-0.0f64).to_be_bytes();
+        let mut reader = NbtReadHelperJava::new(Cursor::new(&double[..]));
+        let tag = NbtTag::deserialize_data(&mut reader, 6).unwrap();
+        assert!(matches!(tag, NbtTag::Double(value) if value.to_bits() == 0));
+        let float = (-0.0f32).to_be_bytes();
+        let mut reader = NbtReadHelperJava::new(Cursor::new(&float[..]));
+        let tag = NbtTag::deserialize_data(&mut reader, 5).unwrap();
+        assert!(matches!(tag, NbtTag::Float(value) if value.to_bits() == 0));
+    }
+
     #[test]
     fn java_numeric_arrays_decode_big_endian_values() {
         let ints = [i32::MIN, -1, 0, 1, i32::MAX];

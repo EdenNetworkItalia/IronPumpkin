@@ -254,20 +254,21 @@ pub fn json_to_nbt_tag(v: &Value) -> NbtTag {
 
 /// Encodes a JSON definition into binary unnamed NBT bytes.
 #[must_use]
-pub fn json_to_registry_nbt_bytes(val: &Value) -> Box<[u8]> {
-    let nbt_tag = json_to_nbt_tag(val);
-    match nbt_tag {
+pub fn json_to_registry_nbt_bytes(val: &Value) -> Option<Box<[u8]>> {
+    let written = match json_to_nbt_tag(val) {
         NbtTag::Compound(compound) => Nbt::from(compound)
             .write_unnamed()
-            .to_vec()
-            .into_boxed_slice(),
+            .map(|bytes| bytes.to_vec()),
         other => {
             let mut bytes = Vec::new();
             let mut writer = pumpkin_nbt::serializer::NbtWriteHelperJava::new(&mut bytes);
-            let _ = other.serialize(&mut writer);
-            bytes.into_boxed_slice()
+            other.serialize(&mut writer).map(|()| bytes)
         }
-    }
+    };
+    written
+        .inspect_err(|error| tracing::error!("Failed to encode a registry entry: {error}"))
+        .ok()
+        .map(Vec::into_boxed_slice)
 }
 
 /// Recursively reads registry entries and hands their JSON to the caller.
@@ -317,13 +318,7 @@ fn load_registry_dir<S: std::hash::BuildHasher>(
         if let Some(definitions) = dimension_definitions.as_deref_mut() {
             definitions.insert(entry_id.clone(), json);
         }
-        registry.insert(
-            entry_id.clone(),
-            RegistryEntryData {
-                entry_id,
-                data: Some(data),
-            },
-        );
+        registry.insert(entry_id.clone(), RegistryEntryData { entry_id, data });
     });
     registry.len() - before
 }
@@ -504,7 +499,7 @@ mod tests {
             "list": ["a", "b"]
         });
 
-        let bytes = json_to_registry_nbt_bytes(&json);
+        let bytes = json_to_registry_nbt_bytes(&json).unwrap();
         assert!(!bytes.is_empty());
 
         let mut cursor = std::io::Cursor::new(&bytes[..]);

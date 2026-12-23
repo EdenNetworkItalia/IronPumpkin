@@ -488,7 +488,9 @@ fn force_upgrade_region_file<R: RegionFile>(
                         ChunkWritingError::IoError(std::io::Error::other(err.to_string()))
                     })?
                 } else {
-                    chunk.internal_to_bytes()
+                    chunk
+                        .internal_to_bytes()
+                        .map_err(|err| ChunkWritingError::ChunkSerializingError(err.to_string()))?
                 }
             };
             let encoded = R::encode_chunk(out_payload, config)?;
@@ -895,7 +897,7 @@ mod tests {
         root.put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         root.put_int("xPos", 0);
         root.put_int("zPos", 0);
-        let old_chunk_bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let old_chunk_bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
 
         let mca_path = region_dir.join(AnvilRegion::file_name(region_coords));
         let anvil_cfg = AnvilChunkConfig::default();
@@ -1102,7 +1104,7 @@ mod tests {
             root.put_int("yPos", 0);
             root.put_string("Status", "minecraft:full".to_string());
             root.put_list("sections", vec![NbtTag::Compound(section)]);
-            pumpkin_nbt::Nbt::new(String::new(), root).write()
+            pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap()
         };
         let payloads = [
             chunk_with(0, "minecraft:stone"),

@@ -1053,8 +1053,8 @@ fn sculk_vein_marks_stay_for_the_full_chunk() {
     let dry = BlockPos::new(1, -48, 0);
     let wet = BlockPos::new(4, -48, 0);
     for encode in [
-        |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
-        ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
+        ChunkData::internal_to_bytes as fn(&ChunkData) -> _,
+        ChunkData::internal_to_pump_bytes,
     ] {
         let mut cache = sculk_decoration_cache(&generator);
         cache.sculk_set(wet, Block::WATER.default_state);

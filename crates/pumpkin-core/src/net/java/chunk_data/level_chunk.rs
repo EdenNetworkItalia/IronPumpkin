@@ -335,7 +335,10 @@ mod tests {
     }
 
     fn tag_bytes(tag: &NbtCompound) -> Vec<u8> {
-        pumpkin_nbt::Nbt::from(tag.clone()).write_unnamed().to_vec()
+        pumpkin_nbt::Nbt::from(tag.clone())
+            .write_unnamed()
+            .unwrap()
+            .to_vec()
     }
 
     fn contains(bytes: &[u8], needle: &[u8]) -> bool {

@@ -179,7 +179,7 @@ mod tests {
         use crate::chunk::ChunkData;
 
         for encode in [
-            |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
+            ChunkData::internal_to_bytes,
             ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
         ] {
             let chunk = ChunkData::empty(-1, 2);

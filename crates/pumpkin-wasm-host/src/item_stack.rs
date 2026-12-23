@@ -131,7 +131,8 @@ impl HostItemStack for PluginHostState {
         let Ok(NbtTag::Compound(compound)) = from_wit_nbt_tree(&nbt_data) else {
             return Ok(None);
         };
-        let Some(stack) = pumpkin_data::item_stack::ItemStack::read_item_stack(&compound) else {
+        let Some(stack) = pumpkin_data::item_stack::ItemStack::read_whole_item_stack(&compound)
+        else {
             return Ok(None);
         };
         Ok(Some(self.add(Arc::new(Mutex::new(stack)))?))

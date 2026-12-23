@@ -205,7 +205,7 @@ mod tests {
         place(&center, 8, 65, 8, Block::POPPY.default_state.id, true);
 
         // The marks go through the chunk NBT, as a proto chunk saved before it is full.
-        let bytes = center.internal_to_bytes();
+        let bytes = center.internal_to_bytes().unwrap();
         let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0))?;
         assert_eq!(
             *loaded.post_processing.lock().unwrap(),
@@ -353,7 +353,7 @@ mod tests {
                     .to_vec(),
             ),
         );
-        let bytes = center.internal_to_bytes();
+        let bytes = center.internal_to_bytes().unwrap();
         let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0))?;
         run_marks_of(&world, Vector2::new(0, 0), std::sync::Arc::new(loaded));
 

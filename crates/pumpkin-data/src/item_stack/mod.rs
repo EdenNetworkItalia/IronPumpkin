@@ -7,6 +7,7 @@ use crate::data_component_impl::{
     ToolImpl, UnbreakableImpl, UseCooldownImpl, get, get_mut, read_data,
 };
 
+use crate::data_component_impl::partly_read::PartlyRead;
 use crate::dynamic::{DynamicTaggable, namespaced_name};
 use crate::item::Item;
 use crate::recipes::RecipeResultStruct;
@@ -23,6 +24,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 mod categories;
 pub mod nesting;
+pub mod partial;
 
 mod ironpumpkin;
 
@@ -890,7 +892,9 @@ impl ItemStack {
             'out: for (other_id, other_data) in &other.patch {
                 if id == other_id {
                     if let (Some(data), Some(other_data)) = (data, other_data) {
-                        if !data.equal(other_data.as_ref()) {
+                        if !data.equal(other_data.as_ref())
+                            || data.saved_form() != other_data.saved_form()
+                        {
                             return false;
                         }
                         not_found = false;
@@ -930,17 +934,8 @@ impl ItemStack {
                 let Some(speed) = rule.speed else {
                     continue;
                 };
-                match &rule.blocks {
-                    IDSet::Tag(tag) => {
-                        if block.has_tag_dynamic(tag) {
-                            return speed;
-                        }
-                    }
-                    IDSet::IDs(blocks) => {
-                        if blocks.contains(&block) {
-                            return speed;
-                        }
-                    }
+                if rule.blocks.contains(block) {
+                    return speed;
                 }
             }
             tool.default_mining_speed
@@ -959,17 +954,8 @@ impl ItemStack {
                 let Some(correct) = rule.correct_for_drops else {
                     continue;
                 };
-                match &rule.blocks {
-                    IDSet::Tag(tag) => {
-                        if block.has_tag_dynamic(tag) {
-                            return correct;
-                        }
-                    }
-                    IDSet::IDs(blocks) => {
-                        if blocks.contains(&block) {
-                            return correct;
-                        }
-                    }
+                if rule.blocks.contains(block) {
+                    return correct;
                 }
             }
         }
@@ -1032,7 +1018,14 @@ impl ItemStack {
         stack
     }
 
-    /// One level of [`Self::read_item_stack`].
+    /// [`Self::read_item_stack`] without a partial result: `None` when a component does not load.
+    #[must_use]
+    pub fn read_whole_item_stack(compound: &NbtCompound) -> Option<Self> {
+        partial::whole(|| Self::read_item_stack(compound))
+    }
+
+    /// One level of [`Self::read_item_stack`]. A component that does not load is left out and the
+    /// stack keeps the others, as the partial result of vanilla `DataComponentPatch.CODEC`.
     fn read_item_stack_level(compound: &NbtCompound) -> Option<Self> {
         // Get ID, which is a string like "minecraft:diamond_sword"
         let full_id = compound.get_string("id")?;
@@ -1043,17 +1036,44 @@ impl ItemStack {
         // Try to get item by registry key
         let item = Item::from_registry_key(registry_key)?;
 
-        // Vanilla `ItemStack.CODEC`: `count` defaults to 1 and must be within 1..=99.
-        let count = u8::try_from(compound.get_numeric_int("count").unwrap_or(1))
-            .ok()
-            .filter(|count| (1..=MAX_NBT_COUNT).contains(count))?;
+        // Vanilla `ItemStack.CODEC`: `count` is within 1..=99, and an absent or invalid one is 1.
+        let count = partial::field(compound, "count", |tag| {
+            u8::try_from(tag.as_numeric_int()?)
+                .ok()
+                .filter(|count| (1..=MAX_NBT_COUNT).contains(count))
+        })
+        .unwrap_or(1);
 
         // Create the item stack
         let mut item_stack = Self::new(count, item);
 
         // Process any additional data in the components compound
-        if let Some(tag) = compound.get_compound("components") {
+        if let Some(components) = compound.get("components") {
+            let Some(tag) = components.extract_compound() else {
+                partial::left_out(|| {
+                    format!("the components of a saved {full_id} are not a compound")
+                });
+                return Some(item_stack);
+            };
             for (name, data) in &tag.child_tags {
+                let read = |id: DataComponent| {
+                    let (value, lost_a_part) =
+                        partial::in_component(item.registry_key, id.to_name(), || {
+                            read_data(id, data)
+                        });
+                    let value = value?;
+                    let value = if lost_a_part {
+                        PartlyRead::new(value, data.clone()).to_dyn()
+                    } else {
+                        value
+                    };
+                    Some((id, Some(value)))
+                };
+                let left_out = || {
+                    partial::left_out(|| {
+                        format!("a saved {full_id} loses {name}, which does not load")
+                    });
+                };
                 if is_custom_component_name(name) {
                     // The value of a mod component type; the type of a mod that is gone is dropped.
                     if let Some(entry) =
@@ -1061,11 +1081,13 @@ impl ItemStack {
                         && entry.persistent
                     {
                         item_stack.set_custom_component(entry.id, data.clone());
+                    } else {
+                        left_out();
                     }
                     continue;
                 }
-                // 26.3 has no such component, and an unknown name fails the whole stack. Vanilla
-                // data fixers rewrite these keys before the stack codec runs.
+                // 26.3 has no such component. Vanilla data fixers rewrite these keys before the
+                // stack codec runs.
                 match &**name {
                     // `MapColorComponentRemovalFix`.
                     "minecraft:map_color" | "!minecraft:map_color" => continue,
@@ -1075,27 +1097,31 @@ impl ItemStack {
                             DataComponent::AttackAnimation,
                             DataComponent::InteractAnimation,
                         ] {
-                            let value = if name.starts_with('!') {
-                                None
+                            if name.starts_with('!') {
+                                item_stack.patch.push((id, None));
+                            } else if let Some(entry) = read(id) {
+                                item_stack.patch.push(entry);
                             } else {
-                                Some(read_data(id, data)?)
-                            };
-                            item_stack.patch.push((id, value));
+                                left_out();
+                            }
                         }
                         continue;
                     }
                     _ => {}
                 }
-                if let Some(name) = name.strip_prefix("!") {
-                    let id = DataComponent::try_from_name(name)?;
-                    if id.is_persistent() {
-                        item_stack.patch.push((id, None));
-                    }
+                let removed = name.strip_prefix('!');
+                let Some(id) = DataComponent::try_from_name(removed.unwrap_or(name)) else {
+                    left_out();
+                    continue;
+                };
+                if !id.is_persistent() {
+                    left_out();
+                } else if removed.is_some() {
+                    item_stack.patch.push((id, None));
+                } else if let Some(entry) = read(id) {
+                    item_stack.patch.push(entry);
                 } else {
-                    let id = DataComponent::try_from_name(name)?;
-                    if id.is_persistent() {
-                        item_stack.patch.push((id, Some(read_data(id, data)?)));
-                    }
+                    left_out();
                 }
             }
         }
@@ -1218,13 +1244,17 @@ mod tests {
         assert_eq!(stack.map(|stack| stack.item_count), Some(5));
     }
 
+    /// The partial result of vanilla `ItemStack.CODEC` leaves out the count.
     #[test]
-    fn count_outside_one_to_ninety_nine_is_rejected() {
+    fn count_outside_one_to_ninety_nine_reads_as_one() {
         for count in [0, 100, 300, -1] {
+            let nbt = stack_nbt(Some(NbtTag::Int(count)));
             assert!(
-                ItemStack::read_item_stack(&stack_nbt(Some(NbtTag::Int(count)))).is_none(),
+                ItemStack::read_whole_item_stack(&nbt).is_none(),
                 "count {count} was accepted"
             );
+            let stack = ItemStack::read_item_stack(&nbt);
+            assert_eq!(stack.map(|stack| stack.item_count), Some(1));
         }
     }
 
@@ -1476,7 +1506,7 @@ mod tests {
         ));
 
         let compound = stack.to_nbt().expect("stack saves");
-        let bytes = Nbt::new(String::new(), compound).write();
+        let bytes = Nbt::new(String::new(), compound).write().unwrap();
         let mut reader = NbtReadHelperJava::new(Cursor::new(bytes.as_ref()));
         let decoded = Nbt::read(&mut reader).expect("written item stack should re-read");
         let components = decoded

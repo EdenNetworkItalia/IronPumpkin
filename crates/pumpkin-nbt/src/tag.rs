@@ -448,13 +448,14 @@ impl NbtTag {
                 let long = reader.get_i64()?;
                 Ok(Self::Long(long))
             }
+            // `FloatTag.valueOf` and `DoubleTag.valueOf` load a signed zero as `0.0`.
             FLOAT_ID => {
                 let float = reader.get_f32()?;
-                Ok(Self::Float(float))
+                Ok(Self::Float(if float == 0.0 { 0.0 } else { float }))
             }
             DOUBLE_ID => {
                 let double = reader.get_f64()?;
-                Ok(Self::Double(double))
+                Ok(Self::Double(if double == 0.0 { 0.0 } else { double }))
             }
             BYTE_ARRAY_ID => {
                 let len = reader.get_i32()?;
@@ -804,7 +805,7 @@ mod depth_tests {
     /// Whether each reader of the server accepts `root`: the disk readers of chunks and player
     /// files, and the network readers of a tag, of a compound payload and of a skipped tag.
     fn readers(root: &NbtCompound) -> [(&'static str, bool); 5] {
-        let named = Nbt::new(String::new(), root.clone()).write();
+        let named = Nbt::new(String::new(), root.clone()).write().unwrap();
         // A named root: the compound id and an empty name, then the payload.
         let payload = &named[3..];
         let mut gzip = Vec::new();
@@ -951,11 +952,13 @@ mod depth_tests {
             .stack_size(3 * 512 * 1024)
             .spawn(|| {
                 for (_, list_at) in SHAPES {
-                    let bytes = Nbt::new(String::new(), nested(MAX_NBT_DEPTH, list_at)).write();
+                    let bytes = Nbt::new(String::new(), nested(MAX_NBT_DEPTH, list_at))
+                        .write()
+                        .unwrap();
                     let read = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(&bytes[..])))
                         .unwrap()
                         .root_tag;
-                    assert_eq!(Nbt::new(String::new(), read).write(), bytes);
+                    assert_eq!(Nbt::new(String::new(), read).write().unwrap(), bytes);
                 }
             })
             .unwrap()

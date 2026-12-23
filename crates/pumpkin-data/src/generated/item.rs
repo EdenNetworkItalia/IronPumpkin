@@ -13229,7 +13229,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/bordure_indented"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/bordure_indented")),
                 },
             ),
             (
@@ -30161,7 +30161,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/creeper"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/creeper")),
                 },
             ),
             (
@@ -46138,7 +46138,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/field_masoned"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/field_masoned")),
                 },
             ),
             (
@@ -47230,7 +47230,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/flow"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/flow")),
                 },
             ),
             (
@@ -47392,7 +47392,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/flower"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/flower")),
                 },
             ),
             (
@@ -48803,7 +48803,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/globe"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/globe")),
                 },
             ),
             (
@@ -55613,7 +55613,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/guster"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/guster")),
                 },
             ),
             (
@@ -74319,7 +74319,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/mojang"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/mojang")),
                 },
             ),
             (
@@ -89679,7 +89679,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/piglin"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/piglin")),
                 },
             ),
             (
@@ -110425,7 +110425,7 @@ impl Item {
             (
                 ProvidesBannerPatterns,
                 &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed("#minecraft:pattern_item/skull"),
+                    patterns: IDSet::Tag(Cow::Borrowed("minecraft:pattern_item/skull")),
                 },
             ),
             (

@@ -11,8 +11,9 @@ use crate::slot::Slot;
 use crate::inventory::Inventory;
 use crate::inventory::SimpleInventory;
 use crate::window_property::PropertyDelegate;
+use pumpkin_data::banner_pattern::BannerPattern;
 use pumpkin_data::data_component_impl::{
-    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl,
+    BannerPatternHolder, BannerPatternLayer, BannerPatternsImpl, DyeImpl, IDSet,
     ProvidesBannerPatternsImpl,
 };
 use pumpkin_data::dye_color::DyeColor;
@@ -20,10 +21,10 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::screen::WindowType;
 use pumpkin_data::sound::Sound;
-use pumpkin_data::tag::{self, BannerPattern, RegistryKey, Taggable, get_tag_values};
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::java::server::play::SlotActionType;
 
-pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
+pub const NO_ITEM_REQUIRED_PATTERNS: &[&str] = tag::BannerPattern::MINECRAFT_NO_ITEM_REQUIRED.0;
 
 #[must_use]
 pub fn is_banner_item(item: &Item) -> bool {
@@ -52,7 +53,7 @@ pub fn get_dye_color(stack: &ItemStack) -> Option<DyeColor> {
 #[must_use]
 pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     if pattern_stack.is_empty() {
-        return BannerPattern::MINECRAFT_NO_ITEM_REQUIRED
+        return tag::BannerPattern::MINECRAFT_NO_ITEM_REQUIRED
             .0
             .iter()
             .map(|s| {
@@ -68,19 +69,11 @@ pub fn get_selectable_patterns(pattern_stack: &ItemStack) -> Vec<String> {
     let Some(provides) = pattern_stack.get_data_component::<ProvidesBannerPatternsImpl>() else {
         return Vec::new();
     };
-    let tag_name = provides.key.strip_prefix('#').unwrap_or(&provides.key);
-    get_tag_values(RegistryKey::BannerPattern, tag_name).map_or_else(Vec::new, |values| {
-        values
-            .iter()
-            .map(|s| {
-                if s.contains(':') {
-                    (*s).to_string()
-                } else {
-                    format!("minecraft:{s}")
-                }
-            })
-            .collect()
-    })
+    let id = |pattern: &BannerPattern| format!("minecraft:{}", pattern.to_name());
+    match &provides.patterns {
+        IDSet::Tag(tag) => IDSet::tag_members(tag).into_iter().map(id).collect(),
+        IDSet::IDs(patterns) => patterns.iter().map(|&pattern| id(pattern)).collect(),
+    }
 }
 
 pub struct LoomPropertyDelegate(Arc<AtomicI32>);

@@ -213,13 +213,10 @@ impl CrossbowItem {
         if drawn.is_empty() {
             return false;
         }
-        let charged_nbts: Vec<_> = drawn.iter().filter_map(ItemStack::to_nbt).collect();
         Self::clear_charged_projectiles(stack);
         stack.patch.push((
             DataComponent::ChargedProjectiles,
-            Some(Box::new(ChargedProjectilesImpl {
-                projectiles: charged_nbts,
-            })),
+            Some(Box::new(ChargedProjectilesImpl { projectiles: drawn })),
         ));
         true
     }
@@ -401,13 +398,8 @@ impl CrossbowItem {
         }
         let charged_projectiles: Vec<ItemStack> = stack
             .get_data_component::<ChargedProjectilesImpl>()
-            .map(|c| {
-                c.projectiles
-                    .iter()
-                    .filter_map(ItemStack::read_item_stack)
-                    .collect()
-            })
-            .filter(|list: &Vec<ItemStack>| !list.is_empty())?;
+            .map(|c| c.projectiles.clone())
+            .filter(|list| !list.is_empty())?;
         Some((slot, stack, charged_projectiles))
     }
 
@@ -689,13 +681,7 @@ impl CrossbowItem {
         let charged_opt = held.get_data_component::<ChargedProjectilesImpl>().cloned();
 
         if let Some(charged) = charged_opt {
-            let mut projectiles = Vec::new();
-            for projectile_nbt in charged.projectiles {
-                if let Some(projectile) = ItemStack::read_item_stack(&projectile_nbt) {
-                    projectiles.push(projectile);
-                }
-            }
-
+            let projectiles = charged.projectiles;
             if !projectiles.is_empty() {
                 let world = player.world();
                 for index in 0..projectiles.len() {
@@ -799,16 +785,14 @@ mod tests {
         world.spawn_entity(shooter.clone());
         world.spawn_entity(target.clone());
 
-        let arrow_nbt = ItemStack::new(1, &Item::ARROW)
-            .to_nbt()
-            .ok_or("Expected arrow NBT")?;
+        let arrow = ItemStack::new(1, &Item::ARROW);
         let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
         let max_damage = crossbow.get_max_damage().ok_or("Crossbow max damage")?;
         crossbow.set_damage(max_damage - 2);
         crossbow.patch.push((
             DataComponent::ChargedProjectiles,
             Some(Box::new(ChargedProjectilesImpl {
-                projectiles: vec![arrow_nbt.clone(), arrow_nbt.clone(), arrow_nbt],
+                projectiles: vec![arrow.clone(), arrow.clone(), arrow],
             })),
         ));
         shooter
@@ -837,15 +821,13 @@ mod tests {
         }
         assert!(shooter.main_hand_item().is_empty());
 
-        let firework_nbt = ItemStack::new(1, &Item::FIREWORK_ROCKET)
-            .to_nbt()
-            .ok_or("Expected firework NBT")?;
+        let firework = ItemStack::new(1, &Item::FIREWORK_ROCKET);
         let mut firework_crossbow = ItemStack::new(1, &Item::CROSSBOW);
         firework_crossbow.set_damage(max_damage - 5);
         firework_crossbow.patch.push((
             DataComponent::ChargedProjectiles,
             Some(Box::new(ChargedProjectilesImpl {
-                projectiles: vec![firework_nbt.clone()],
+                projectiles: vec![firework.clone()],
             })),
         ));
         shooter
@@ -859,7 +841,7 @@ mod tests {
         loaded_again.patch.push((
             DataComponent::ChargedProjectiles,
             Some(Box::new(ChargedProjectilesImpl {
-                projectiles: vec![firework_nbt],
+                projectiles: vec![firework],
             })),
         ));
         shooter
@@ -953,14 +935,12 @@ mod tests {
             None,
         );
 
-        let arrow_nbt = ItemStack::new(1, &Item::ARROW)
-            .to_nbt()
-            .ok_or("Expected arrow NBT")?;
+        let arrow = ItemStack::new(1, &Item::ARROW);
         let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
         crossbow.patch.push((
             DataComponent::ChargedProjectiles,
             Some(Box::new(ChargedProjectilesImpl {
-                projectiles: vec![arrow_nbt.clone(), arrow_nbt],
+                projectiles: vec![arrow.clone(), arrow],
             })),
         ));
         shooter

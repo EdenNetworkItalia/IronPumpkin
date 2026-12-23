@@ -1949,7 +1949,7 @@ async fn recovered_natural_heart_ticks_without_a_block_entity_lookup()
         "sections",
         vec![pumpkin_nbt::tag::NbtTag::Compound(section)],
     );
-    let chunk = ChunkData::from_bytes(&Nbt::from(legacy).write(), chunk_pos)?;
+    let chunk = ChunkData::from_bytes(&Nbt::from(legacy).write()?, chunk_pos)?;
     let mut props = CreakingHeartLikeProperties::default(&Block::CREAKING_HEART);
     props.creaking_heart_state = CreakingHeartState::Dormant;
     props.natural = true;

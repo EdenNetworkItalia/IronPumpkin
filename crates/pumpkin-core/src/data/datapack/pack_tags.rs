@@ -1,23 +1,24 @@
-//! The item tags that the loaded data packs define or change, built as vanilla
+//! The item and block tags that the loaded data packs define or change, built as vanilla
 //! `TagLoader.build` does (`TagLoader.java:91-117`).
 //!
-//! A generated tag is a flat list of items, so a change to a tag does not reach the generated
+//! A generated tag is a flat list of entries, so a change to a tag does not reach the generated
 //! tags that reference it. This module builds again each tag that a pack changes and each
 //! generated tag that reaches a changed tag through `#` references, from the entries of the
-//! generated tags (`ITEM_TAG_DEFINITIONS`) and the entries of the packs.
+//! generated tags (`ITEM_TAG_DEFINITIONS`, `BLOCK_TAG_DEFINITIONS`) and the entries of the packs.
 
 use std::collections::{HashMap, HashSet};
 
+use pumpkin_data::Block;
 use pumpkin_data::dynamic::{namespaced_name, tag_ids};
 use pumpkin_data::item::Item;
-use pumpkin_data::tag::{ITEM_TAG_DEFINITIONS, RegistryKey};
+use pumpkin_data::tag::{BLOCK_TAG_DEFINITIONS, ITEM_TAG_DEFINITIONS, RegistryKey, Taggable};
 use tracing::error;
 
 use super::tag_loader::DynamicTagEntry;
 
 enum Target {
-    Item(u16),
-    /// An item that a pack names, which may not exist.
+    Id(u16),
+    /// An entry that a pack names, which may not exist.
     Name(String),
     Tag(String),
 }
@@ -28,6 +29,9 @@ struct Entry {
 }
 
 struct Builder<'a> {
+    key: RegistryKey,
+    /// The id of the registry entry with a namespaced name.
+    find: fn(&str) -> Option<u16>,
     generated: HashMap<&'static str, (&'static [u16], &'static [&'static str])>,
     packs: &'a HashMap<String, DynamicTagEntry>,
     /// The tags that a pack changes or that reach such a tag through references.
@@ -43,7 +47,7 @@ impl Builder<'_> {
         let pack = self.packs.get(name);
         let mut entries = Vec::new();
         let item = |id: u16| Entry {
-            target: Target::Item(id),
+            target: Target::Id(id),
             required: true,
         };
         if !pack.is_some_and(|pack| pack.replace) {
@@ -54,10 +58,10 @@ impl Builder<'_> {
                     required: true,
                 }));
                 // The custom items of the tag, which a mod lists.
-                if let Some((_, custom)) = tag_ids(RegistryKey::Item, name) {
+                if let Some((_, custom)) = tag_ids(self.key, name) {
                     entries.extend(custom.iter().map(|&id| item(id)));
                 }
-            } else if let Some((generated, custom)) = tag_ids(RegistryKey::Item, name) {
+            } else if let Some((generated, custom)) = tag_ids(self.key, name) {
                 entries.extend(generated.iter().chain(custom).map(|&id| item(id)));
             }
         }
@@ -76,7 +80,7 @@ impl Builder<'_> {
     /// no pack touches keeps the members of the generated tag.
     fn build(&mut self, name: &str) -> Option<Vec<u16>> {
         if !self.affected.contains(name) {
-            return tag_ids(RegistryKey::Item, name)
+            return tag_ids(self.key, name)
                 .map(|(generated, custom)| generated.iter().chain(custom).copied().collect());
         }
         if let Some(built) = self.built.get(name) {
@@ -95,10 +99,10 @@ impl Builder<'_> {
         };
         for entry in self.entries(name) {
             match entry.target {
-                Target::Item(id) => add(&mut members, id),
-                Target::Name(item) => match Item::from_registry_key(&item) {
-                    Some(item) => add(&mut members, item.id),
-                    None if entry.required => missing.push(item),
+                Target::Id(id) => add(&mut members, id),
+                Target::Name(name) => match (self.find)(&name) {
+                    Some(id) => add(&mut members, id),
+                    None if entry.required => missing.push(name),
                     None => {}
                 },
                 Target::Tag(tag) => match self.build(&tag) {
@@ -128,10 +132,38 @@ impl Builder<'_> {
 pub(super) fn data_pack_item_tags(
     tags: &HashMap<String, HashMap<String, DynamicTagEntry>>,
 ) -> HashMap<String, Vec<u16>> {
-    let Some(packs) = tags.get("item") else {
+    build_tags(
+        RegistryKey::Item,
+        tags.get("item"),
+        ITEM_TAG_DEFINITIONS,
+        |name| Item::from_registry_key(name).map(|item| item.id),
+    )
+}
+
+/// [`data_pack_item_tags`] for the block tags, as block ids.
+pub(super) fn data_pack_block_tags(
+    tags: &HashMap<String, HashMap<String, DynamicTagEntry>>,
+) -> HashMap<String, Vec<u16>> {
+    build_tags(
+        RegistryKey::Block,
+        tags.get("block"),
+        BLOCK_TAG_DEFINITIONS,
+        |name| Block::from_name(name).map(Taggable::registry_id),
+    )
+}
+
+type TagDefinitions = &'static [(&'static str, &'static [u16], &'static [&'static str])];
+
+fn build_tags(
+    key: RegistryKey,
+    packs: Option<&HashMap<String, DynamicTagEntry>>,
+    definitions: TagDefinitions,
+    find: fn(&str) -> Option<u16>,
+) -> HashMap<String, Vec<u16>> {
+    let Some(packs) = packs else {
         return HashMap::new();
     };
-    let generated: HashMap<_, _> = ITEM_TAG_DEFINITIONS
+    let generated: HashMap<_, _> = definitions
         .iter()
         .map(|&(name, ids, references)| (name, (ids, references)))
         .collect();
@@ -152,6 +184,8 @@ pub(super) fn data_pack_item_tags(
         }
     }
     let mut builder = Builder {
+        key,
+        find,
         generated,
         packs,
         affected,
@@ -213,6 +247,26 @@ mod tests {
         assert!(has(&tags, "minecraft:logs_that_burn", &Item::DIRT));
         assert!(!has(&tags, "minecraft:logs_that_burn", &Item::OAK_LOG));
         assert!(has(&tags, "minecraft:logs_that_burn", &Item::BIRCH_LOG));
+    }
+
+    #[test]
+    fn a_pack_defines_and_extends_block_tags() {
+        let blocks = HashMap::from([
+            (
+                "test:breakable".to_string(),
+                tag(&["minecraft:stone", "#minecraft:oak_logs"], false, &[]),
+            ),
+            (
+                "minecraft:oak_logs".to_string(),
+                tag(&["minecraft:dirt"], false, &[]),
+            ),
+        ]);
+        let tags = data_pack_block_tags(&HashMap::from([("block".to_string(), blocks)]));
+        for block in [&Block::STONE, &Block::OAK_LOG, &Block::DIRT] {
+            assert!(tags["test:breakable"].contains(&block.registry_id()));
+        }
+        // `logs` reaches `oak_logs` through its references.
+        assert!(tags["minecraft:logs"].contains(&Block::DIRT.registry_id()));
     }
 
     /// Vanilla `TagLoader.tryBuildTag` fails a tag with a missing required entry, and a tag that

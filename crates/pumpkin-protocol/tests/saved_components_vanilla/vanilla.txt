@@ -1,0 +1,878 @@
+item	mss_0	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:0}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [1;99]: 0 missed input: {max_stack_size:0}
+item	mss_1	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:1}}	OK {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mss_99	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:99}}	OK {components:{"minecraft:max_stack_size":99,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mss_100	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:100}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [1;99]: 100 missed input: {max_stack_size:100}
+item	mss_-1	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:-1}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [1;99]: -1 missed input: {max_stack_size:-1}
+item	mss_64b	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:64b}}	OK {components:{"minecraft:max_stack_size":64,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mss_1.9d	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:1.9d}}	OK {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mss_355	{id:"diamond_sword",components:{repair_cost:7,max_stack_size:355}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [1;99]: 355 missed input: {max_stack_size:355}
+item	maxd_0	{id:"diamond_sword",components:{repair_cost:7,max_damage:0}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0 missed input: {max_damage:0}
+item	maxd_1	{id:"diamond_sword",components:{repair_cost:7,max_damage:1}}	OK {components:{"minecraft:max_damage":1,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	maxd_2147483647	{id:"diamond_sword",components:{repair_cost:7,max_damage:2147483647}}	OK {components:{"minecraft:max_damage":2147483647,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	maxd_-1	{id:"diamond_sword",components:{repair_cost:7,max_damage:-1}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: -1 missed input: {max_damage:-1}
+item	dmg_0	{id:"diamond_sword",components:{repair_cost:7,damage:0}}	OK {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	dmg_-1	{id:"diamond_sword",components:{repair_cost:7,damage:-1}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {damage:-1}
+item	dmg_5	{id:"diamond_sword",components:{repair_cost:7,damage:5}}	OK {components:{"minecraft:damage":5,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mac_0.0f	{id:"diamond_sword",components:{repair_cost:7,minimum_attack_charge:0.0f}}	OK {components:{"minecraft:minimum_attack_charge":0.0f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mac_-0.0f	{id:"diamond_sword",components:{repair_cost:7,minimum_attack_charge:-0.0f}}	OK {components:{"minecraft:minimum_attack_charge":0.0f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mac_1.0f	{id:"diamond_sword",components:{repair_cost:7,minimum_attack_charge:1.0f}}	OK {components:{"minecraft:minimum_attack_charge":1.0f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	mac_1.01f	{id:"diamond_sword",components:{repair_cost:7,minimum_attack_charge:1.01f}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;1.0]: 1.01 missed input: {minimum_attack_charge:1.01f}
+item	mac_1	{id:"diamond_sword",components:{repair_cost:7,minimum_attack_charge:1}}	OK {components:{"minecraft:minimum_attack_charge":1.0f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	pds_0.0f	{id:"diamond_sword",components:{repair_cost:7,potion_duration_scale:0.0f}}	OK {components:{"minecraft:potion_duration_scale":0.0f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	pds_-1.0f	{id:"diamond_sword",components:{repair_cost:7,potion_duration_scale:-1.0f}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1.0 missed input: {potion_duration_scale:-1.0f}
+item	pds_0.25f	{id:"diamond_sword",components:{repair_cost:7,potion_duration_scale:0.25f}}	OK {components:{"minecraft:potion_duration_scale":0.25f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	pds_1e30f	{id:"diamond_sword",components:{repair_cost:7,potion_duration_scale:1e30f}}	OK {components:{"minecraft:potion_duration_scale":1.0E30f,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	omin_0	{id:"diamond_sword",components:{repair_cost:7,ominous_bottle_amplifier:0}}	OK {components:{"minecraft:ominous_bottle_amplifier":0,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	omin_4	{id:"diamond_sword",components:{repair_cost:7,ominous_bottle_amplifier:4}}	OK {components:{"minecraft:ominous_bottle_amplifier":4,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	omin_5	{id:"diamond_sword",components:{repair_cost:7,ominous_bottle_amplifier:5}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0;4]: 5 missed input: {ominous_bottle_amplifier:5}
+item	omin_-1	{id:"diamond_sword",components:{repair_cost:7,ominous_bottle_amplifier:-1}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0;4]: -1 missed input: {ominous_bottle_amplifier:-1}
+item	ench_0	{id:"diamond_sword",components:{repair_cost:7,enchantable:{value:0}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0 missed input: {enchantable:{value:0}}
+item	ench_1	{id:"diamond_sword",components:{repair_cost:7,enchantable:{value:1}}}	OK {components:{"minecraft:enchantable":{value:1},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ench_-3	{id:"diamond_sword",components:{repair_cost:7,enchantable:{value:-3}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: -3 missed input: {enchantable:{value:-3}}
+item	food_0	{id:"diamond_sword",components:{repair_cost:7,food:{nutrition:0,saturation:-1f}}}	OK {components:{"minecraft:food":{nutrition:0,saturation:-1.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	food_-1	{id:"diamond_sword",components:{repair_cost:7,food:{nutrition:-1,saturation:-1f}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {food:{nutrition:-1,saturation:-1.0f}}
+item	food_30	{id:"diamond_sword",components:{repair_cost:7,food:{nutrition:30,saturation:-1f}}}	OK {components:{"minecraft:food":{nutrition:30,saturation:-1.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	cool_0f	{id:"diamond_sword",components:{repair_cost:7,use_cooldown:{seconds:0f}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0.0 missed input: {use_cooldown:{seconds:0.0f}}
+item	cool_0.01f	{id:"diamond_sword",components:{repair_cost:7,use_cooldown:{seconds:0.01f}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:use_cooldown":{seconds:0.01f}},count:1,id:"minecraft:diamond_sword"}	
+item	cool_-1f	{id:"diamond_sword",components:{repair_cost:7,use_cooldown:{seconds:-1f}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: -1.0 missed input: {use_cooldown:{seconds:-1.0f}}
+item	cool_3	{id:"diamond_sword",components:{repair_cost:7,use_cooldown:{seconds:3}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:use_cooldown":{seconds:3.0f}},count:1,id:"minecraft:diamond_sword"}	
+item	ueff_0f	{id:"diamond_sword",components:{repair_cost:7,use_effects:{speed_multiplier:0f}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:use_effects":{speed_multiplier:0.0f}},count:1,id:"minecraft:diamond_sword"}	
+item	ueff_1f	{id:"diamond_sword",components:{repair_cost:7,use_effects:{speed_multiplier:1f}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:use_effects":{speed_multiplier:1.0f}},count:1,id:"minecraft:diamond_sword"}	
+item	ueff_1.1f	{id:"diamond_sword",components:{repair_cost:7,use_effects:{speed_multiplier:1.1f}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value 1.1 outside of range [0.0:1.0] missed input: {use_effects:{speed_multiplier:1.1f}}
+item	ueff_-0.1f	{id:"diamond_sword",components:{repair_cost:7,use_effects:{speed_multiplier:-0.1f}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value -0.1 outside of range [0.0:1.0] missed input: {use_effects:{speed_multiplier:-0.1f}}
+item	wpn_0	{id:"diamond_sword",components:{repair_cost:7,weapon:{item_damage_per_attack:0}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:weapon":{item_damage_per_attack:0}},count:1,id:"minecraft:diamond_sword"}	
+item	wpn_-1	{id:"diamond_sword",components:{repair_cost:7,weapon:{item_damage_per_attack:-1}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {weapon:{item_damage_per_attack:-1}}
+item	wpn_5	{id:"diamond_sword",components:{repair_cost:7,weapon:{item_damage_per_attack:5}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:weapon":{item_damage_per_attack:5}},count:1,id:"minecraft:diamond_sword"}	
+item	wpnb_0f	{id:"diamond_sword",components:{repair_cost:7,weapon:{disable_blocking_for_seconds:0f}}}	OK {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	wpnb_-1f	{id:"diamond_sword",components:{repair_cost:7,weapon:{disable_blocking_for_seconds:-1f}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1.0 missed input: {weapon:{disable_blocking_for_seconds:-1.0f}}
+item	wpnb_5f	{id:"diamond_sword",components:{repair_cost:7,weapon:{disable_blocking_for_seconds:5f}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:weapon":{disable_blocking_for_seconds:5.0f}},count:1,id:"minecraft:diamond_sword"}	
+item	ar_min_reach_0f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_reach:0f}}}	OK {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_min_reach_64f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_reach:64f}}}	OK {components:{"minecraft:attack_range":{min_reach:64.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_min_reach_64.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_reach:64.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: 64.1 missed input: {attack_range:{min_reach:64.1f}}
+item	ar_min_reach_-0.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_reach:-0.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: -0.1 missed input: {attack_range:{min_reach:-0.1f}}
+item	ar_max_reach_0f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_reach:0f}}}	OK {components:{"minecraft:attack_range":{max_reach:0.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_max_reach_64f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_reach:64f}}}	OK {components:{"minecraft:attack_range":{max_reach:64.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_max_reach_64.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_reach:64.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: 64.1 missed input: {attack_range:{max_reach:64.1f}}
+item	ar_max_reach_-0.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_reach:-0.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: -0.1 missed input: {attack_range:{max_reach:-0.1f}}
+item	ar_min_creative_reach_0f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_creative_reach:0f}}}	OK {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_min_creative_reach_64f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_creative_reach:64f}}}	OK {components:{"minecraft:attack_range":{min_creative_reach:64.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_min_creative_reach_64.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_creative_reach:64.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: 64.1 missed input: {attack_range:{min_creative_reach:64.1f}}
+item	ar_min_creative_reach_-0.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{min_creative_reach:-0.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: -0.1 missed input: {attack_range:{min_creative_reach:-0.1f}}
+item	ar_max_creative_reach_0f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_creative_reach:0f}}}	OK {components:{"minecraft:attack_range":{max_creative_reach:0.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_max_creative_reach_64f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_creative_reach:64f}}}	OK {components:{"minecraft:attack_range":{max_creative_reach:64.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ar_max_creative_reach_64.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_creative_reach:64.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: 64.1 missed input: {attack_range:{max_creative_reach:64.1f}}
+item	ar_max_creative_reach_-0.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{max_creative_reach:-0.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;64.0]: -0.1 missed input: {attack_range:{max_creative_reach:-0.1f}}
+item	arh_0f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{hitbox_margin:0f}}}	OK {components:{"minecraft:attack_range":{hitbox_margin:0.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	arh_1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{hitbox_margin:1f}}}	OK {components:{"minecraft:attack_range":{hitbox_margin:1.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	arh_1.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{hitbox_margin:1.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [0.0;1.0]: 1.1 missed input: {attack_range:{hitbox_margin:1.1f}}
+item	arm_0f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{mob_factor:0f}}}	OK {components:{"minecraft:attack_range":{mob_factor:0.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	arm_2f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{mob_factor:2f}}}	OK {components:{"minecraft:attack_range":{mob_factor:2.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	arm_2.1f	{id:"diamond_sword",components:{repair_cost:7,attack_range:{mob_factor:2.1f}}}	PARTIAL {components:{"minecraft:attack_range":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value 2.1 outside of range [0.0:2.0] missed input: {attack_range:{mob_factor:2.1f}}
+item	vf_0	{id:"diamond_sword",components:{repair_cost:7,villager_food:{nutrition:0}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0 missed input: {villager_food:{nutrition:0}}
+item	vf_1	{id:"diamond_sword",components:{repair_cost:7,villager_food:{nutrition:1}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:villager_food":{nutrition:1}},count:1,id:"minecraft:diamond_sword"}	
+item	vf_-1	{id:"diamond_sword",components:{repair_cost:7,villager_food:{nutrition:-1}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: -1 missed input: {villager_food:{nutrition:-1}}
+item	tool_dpb_0	{id:"diamond_sword",components:{repair_cost:7,tool:{rules:[],damage_per_block:0}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:tool":{damage_per_block:0,rules:[]}},count:1,id:"minecraft:diamond_sword"}	
+item	tool_dpb_-1	{id:"diamond_sword",components:{repair_cost:7,tool:{rules:[],damage_per_block:-1}}}	PARTIAL {components:{"minecraft:repair_cost":7,"minecraft:tool":{rules:[]}},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {tool:{damage_per_block:-1,rules:[]}}
+item	tool_dpb_2	{id:"diamond_sword",components:{repair_cost:7,tool:{rules:[],damage_per_block:2}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:tool":{damage_per_block:2,rules:[]}},count:1,id:"minecraft:diamond_sword"}	
+item	tool_norules	{id:"diamond_sword",components:{repair_cost:7,tool:{}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	No key rules in MapLike[{}] missed input: {tool:{}}
+item	tool_speed0	{id:"diamond_sword",components:{repair_cost:7,tool:{rules:[{blocks:"stone",speed:0f},{blocks:"dirt",speed:2f}],damage_per_block:3}}}	PARTIAL {components:{"minecraft:repair_cost":7,"minecraft:tool":{damage_per_block:3,rules:[{blocks:"minecraft:stone"},{blocks:"minecraft:dirt",speed:2.0f}]}},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0.0 missed input: {tool:{damage_per_block:3,rules:[{blocks:"stone",speed:0.0f},{blocks:"dirt",speed:2.0f}]}}
+item	tool_badblock	{id:"diamond_sword",components:{repair_cost:7,tool:{rules:[{blocks:"nope:x",speed:3f},{blocks:"dirt",speed:2f}],damage_per_block:3}}}	PARTIAL {components:{"minecraft:repair_cost":7,"minecraft:tool":{damage_per_block:3,rules:[{blocks:"minecraft:dirt",speed:2.0f}]}},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "nope:x"; Second: Failed to get element nope:x from registry minecraft:block missed input: {tool:{damage_per_block:3,rules:[{blocks:"nope:x",speed:3.0f},{blocks:"dirt",speed:2.0f}]}}
+item	tool_badblock2	{id:"diamond_sword",components:{repair_cost:7,tool:{rules:[{blocks:["stone","nope:x"],speed:3f}]}}}	PARTIAL {components:{"minecraft:repair_cost":7,"minecraft:tool":{rules:[{blocks:"minecraft:stone",speed:3.0f}]}},count:1,id:"minecraft:diamond_sword"}	Failed to get element nope:x from registry minecraft:block missed input: {tool:{rules:[{blocks:["stone","nope:x"],speed:3.0f}]}}
+item	cons_0f	{id:"diamond_sword",components:{repair_cost:7,consumable:{consume_seconds:0f}}}	OK {components:{"minecraft:consumable":{consume_seconds:0.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	cons_-1f	{id:"diamond_sword",components:{repair_cost:7,consumable:{consume_seconds:-1f}}}	PARTIAL {components:{"minecraft:consumable":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1.0 missed input: {consumable:{consume_seconds:-1.0f}}
+item	cons_2f	{id:"diamond_sword",components:{repair_cost:7,consumable:{consume_seconds:2f}}}	OK {components:{"minecraft:consumable":{consume_seconds:2.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	cons_eff	{id:"diamond_sword",components:{repair_cost:7,consumable:{on_consume_effects:[{type:"clear_all_effects"},{type:"teleport_randomly",diameter:0f},{type:"teleport_randomly",diameter:3f}]}}}	PARTIAL {components:{"minecraft:consumable":{on_consume_effects:[{type:"minecraft:clear_all_effects"},{type:"minecraft:teleport_randomly"},{diameter:3.0f,type:"minecraft:teleport_randomly"}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0.0 missed input: {consumable:{on_consume_effects:[{type:"clear_all_effects"},{diameter:0.0f,type:"teleport_randomly"},{diameter:3.0f,type:"teleport_randomly"}]}}
+item	cons_prob	{id:"diamond_sword",components:{repair_cost:7,consumable:{on_consume_effects:[{type:"apply_effects",effects:[{id:"speed"}],probability:1.5f},{type:"clear_all_effects"}]}}}	PARTIAL {components:{"minecraft:consumable":{on_consume_effects:[{effects:[{id:"minecraft:speed",show_icon:1b}],type:"minecraft:apply_effects"},{type:"minecraft:clear_all_effects"}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value 1.5 outside of range [0.0:1.0] missed input: {consumable:{on_consume_effects:[{effects:[{id:"speed"}],probability:1.5f,type:"apply_effects"},{type:"clear_all_effects"}]}}
+item	cons_prob_ok	{id:"diamond_sword",components:{repair_cost:7,consumable:{on_consume_effects:[{type:"apply_effects",effects:[{id:"speed",duration:5}],probability:0.5f}]}}}	OK {components:{"minecraft:consumable":{on_consume_effects:[{effects:[{duration:5,id:"minecraft:speed",show_icon:1b}],probability:0.5f,type:"minecraft:apply_effects"}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	death	{id:"diamond_sword",components:{repair_cost:7,death_protection:{death_effects:[{type:"clear_all_effects"},{type:"nope"}]}}}	PARTIAL {components:{"minecraft:death_protection":{death_effects:[{type:"minecraft:clear_all_effects"}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Unknown registry key in ResourceKey[minecraft:root / minecraft:consume_effect_type]: minecraft:nope missed input: {death_protection:{death_effects:[{type:"clear_all_effects"},{type:"nope"}]}}
+item	ba_0f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{block_delay_seconds:0f}}}	OK {components:{"minecraft:blocks_attacks":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ba_-1f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{block_delay_seconds:-1f}}}	PARTIAL {components:{"minecraft:blocks_attacks":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1.0 missed input: {blocks_attacks:{block_delay_seconds:-1.0f}}
+item	ba_1f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{block_delay_seconds:1f}}}	OK {components:{"minecraft:blocks_attacks":{block_delay_seconds:1.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	bac_0f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{disable_cooldown_scale:0f}}}	OK {components:{"minecraft:blocks_attacks":{disable_cooldown_scale:0.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	bac_-1f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{disable_cooldown_scale:-1f}}}	PARTIAL {components:{"minecraft:blocks_attacks":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1.0 missed input: {blocks_attacks:{disable_cooldown_scale:-1.0f}}
+item	bac_2f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{disable_cooldown_scale:2f}}}	OK {components:{"minecraft:blocks_attacks":{disable_cooldown_scale:2.0f},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	bath_0f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{item_damage:{threshold:0f,base:1f,factor:1f}}}}	OK {components:{"minecraft:blocks_attacks":{item_damage:{base:1.0f,factor:1.0f,threshold:0.0f}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	bath_-1f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{item_damage:{threshold:-1f,base:1f,factor:1f}}}}	PARTIAL {components:{"minecraft:blocks_attacks":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1.0 missed input: {blocks_attacks:{item_damage:{base:1.0f,factor:1.0f,threshold:-1.0f}}}
+item	bath_2f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{item_damage:{threshold:2f,base:1f,factor:1f}}}}	OK {components:{"minecraft:blocks_attacks":{item_damage:{base:1.0f,factor:1.0f,threshold:2.0f}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	baa_0f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{damage_reductions:[{base:1f,factor:1f},{horizontal_blocking_angle:0f,base:2f,factor:1f}]}}}	PARTIAL {components:{"minecraft:blocks_attacks":{damage_reductions:[{base:1.0f,factor:1.0f},{base:2.0f,factor:1.0f}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be positive: 0.0 missed input: {blocks_attacks:{damage_reductions:[{base:1.0f,factor:1.0f},{base:2.0f,factor:1.0f,horizontal_blocking_angle:0.0f}]}}
+item	baa_180f	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{damage_reductions:[{base:1f,factor:1f},{horizontal_blocking_angle:180f,base:2f,factor:1f}]}}}	OK {components:{"minecraft:blocks_attacks":{damage_reductions:[{base:1.0f,factor:1.0f},{base:2.0f,factor:1.0f,horizontal_blocking_angle:180.0f}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ba_type	{id:"diamond_sword",components:{repair_cost:7,blocks_attacks:{damage_reductions:[{type:"in_fire",base:1f,factor:1f}]}}}	OK {components:{"minecraft:blocks_attacks":{damage_reductions:[{base:1.0f,factor:1.0f,type:"minecraft:in_fire"}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	kin_0	{id:"diamond_sword",components:{repair_cost:7,kinetic_weapon:{contact_cooldown_ticks:0,damage_conditions:{max_duration_ticks:3}}}}	OK {components:{"minecraft:kinetic_weapon":{contact_cooldown_ticks:0,damage_conditions:{max_duration_ticks:3}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	kin_-1	{id:"diamond_sword",components:{repair_cost:7,kinetic_weapon:{contact_cooldown_ticks:-1,damage_conditions:{max_duration_ticks:3}}}}	PARTIAL {components:{"minecraft:kinetic_weapon":{damage_conditions:{max_duration_ticks:3}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {kinetic_weapon:{contact_cooldown_ticks:-1,damage_conditions:{max_duration_ticks:3}}}
+item	kind_0	{id:"diamond_sword",components:{repair_cost:7,kinetic_weapon:{damage_conditions:{max_duration_ticks:0}}}}	OK {components:{"minecraft:kinetic_weapon":{damage_conditions:{max_duration_ticks:0}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	kind_-1	{id:"diamond_sword",components:{repair_cost:7,kinetic_weapon:{damage_conditions:{max_duration_ticks:-1}}}}	PARTIAL {components:{"minecraft:kinetic_weapon":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {kinetic_weapon:{damage_conditions:{max_duration_ticks:-1}}}
+item	kind_5	{id:"diamond_sword",components:{repair_cost:7,kinetic_weapon:{damage_conditions:{max_duration_ticks:5}}}}	OK {components:{"minecraft:kinetic_weapon":{damage_conditions:{max_duration_ticks:5}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_0	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:0}}}	OK {components:{"minecraft:fireworks":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_1	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:1}}}	OK {components:{"minecraft:fireworks":{flight_duration:1b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_3b	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:3b}}}	OK {components:{"minecraft:fireworks":{flight_duration:3b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_127	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:127}}}	OK {components:{"minecraft:fireworks":{flight_duration:127b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_128	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:128}}}	OK {components:{"minecraft:fireworks":{flight_duration:-128b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_255	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:255}}}	OK {components:{"minecraft:fireworks":{flight_duration:-1b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_300	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:300}}}	OK {components:{"minecraft:fireworks":{flight_duration:44b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_-1	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:-1}}}	OK {components:{"minecraft:fireworks":{flight_duration:-1b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_none	{id:"diamond_sword",components:{repair_cost:7,fireworks:{}}}	OK {components:{"minecraft:fireworks":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_expl	{id:"diamond_sword",components:{repair_cost:7,fireworks:{explosions:[{shape:"star"}]}}}	OK {components:{"minecraft:fireworks":{explosions:[{shape:"star"}]},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	fw_bad	{id:"diamond_sword",components:{repair_cost:7,fireworks:{flight_duration:2,explosions:[{shape:"zzz"},{shape:"star",colors:[I;1],fade_colors:[2,3]}]}}}	PARTIAL {components:{"minecraft:fireworks":{explosions:[{colors:[1],fade_colors:[2,3],shape:"star"}],flight_duration:2b},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Unknown element name: zzz missed input: {fireworks:{explosions:[{shape:"zzz"},{colors:[I;1],fade_colors:[2,3],shape:"star"}],flight_duration:2}}
+item	firework_byte	{id:"diamond_sword",components:{repair_cost:7,firework_explosion:{shape:"star",colors:[B;1b,2b]}}}	OK {components:{"minecraft:firework_explosion":{colors:[1,2],shape:"star"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	firework_mixed	{id:"diamond_sword",components:{repair_cost:7,firework_explosion:{shape:"star",colors:[1,"x",3]}}}	PARTIAL {components:{"minecraft:firework_explosion":{colors:[1,3],shape:"star"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Not a number missed input: {firework_explosion:{colors:[1,"x",3],shape:"star"}}
+item	firework_bool	{id:"diamond_sword",components:{repair_cost:7,firework_explosion:{shape:"creeper",has_trail:1b,has_twinkle:0b}}}	OK {components:{"minecraft:firework_explosion":{has_trail:1b,shape:"creeper"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ench_big	{id:"diamond_sword",components:{repair_cost:7,enchantments:{sharpness:255}}}	OK {components:{"minecraft:enchantments":{"minecraft:sharpness":255},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	ench_0	{id:"diamond_sword",components:{repair_cost:7,enchantments:{sharpness:0}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value 0 outside of range [1:255] missed input: {sharpness:0} missed input: {enchantments:{sharpness:0}}
+item	ench_unknown	{id:"diamond_sword",components:{repair_cost:7,enchantments:{sharpness:5,"nope:x":2}}}	PARTIAL {components:{"minecraft:enchantments":{"minecraft:sharpness":5},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to get element nope:x from registry minecraft:enchantment missed input: {"nope:x":2} missed input: {enchantments:{"nope:x":2,sharpness:5}}
+item	ench_256	{id:"diamond_sword",components:{repair_cost:7,enchantments:{sharpness:256,unbreaking:3}}}	PARTIAL {components:{"minecraft:enchantments":{"minecraft:unbreaking":3},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value 256 outside of range [1:255] missed input: {sharpness:256} missed input: {enchantments:{sharpness:256,unbreaking:3}}
+item	attr_bad	{id:"diamond_sword",components:{repair_cost:7,attribute_modifiers:[{type:"armor",id:"a:b",amount:1.0d,operation:"add_value"},{type:"nope:x",id:"a:c",amount:1d,operation:"add_value"}]}}	PARTIAL {components:{"minecraft:attribute_modifiers":[{amount:1.0d,id:"a:b",operation:"add_value",type:"minecraft:armor"}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Unknown registry key in ResourceKey[minecraft:root / minecraft:attribute]: nope:x missed input: {attribute_modifiers:[{amount:1.0d,id:"a:b",operation:"add_value",type:"armor"},{amount:1.0d,id:"a:c",operation:"add_value",type:"nope:x"}]}
+item	cont_str	{id:"diamond_sword",components:{repair_cost:7,container:[{slot:0,item:"stone"}]}}	OK {components:{"minecraft:container":[{item:{id:"minecraft:stone"},slot:0}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	cont_255	{id:"diamond_sword",components:{repair_cost:7,container:[{slot:255,item:{id:"stone"}},{slot:256,item:{id:"dirt"}}]}}	PARTIAL {components:{"minecraft:container":[{item:{id:"minecraft:stone"},slot:255}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value 256 outside of range [0:255] missed input: {container:[{item:{id:"stone"},slot:255},{item:{id:"dirt"},slot:256}]}
+item	cont_bad	{id:"diamond_sword",components:{repair_cost:7,container:[{slot:0,item:{id:"nope:x"}},{slot:1,item:{id:"stone",count:64}}]}}	PARTIAL {components:{"minecraft:container":[{item:{count:64,id:"minecraft:stone"},slot:1}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: nope:x; Second: Not a string missed input: {container:[{item:{id:"nope:x"},slot:0},{item:{count:64,id:"stone"},slot:1}]}
+item	cont_nested	{id:"diamond_sword",components:{repair_cost:7,container:[{slot:0,item:{id:"diamond_sword",components:{damage:-1,custom_name:"n"}}}]}}	PARTIAL {components:{"minecraft:container":[{item:{components:{"minecraft:custom_name":"n"},id:"minecraft:diamond_sword"},slot:0}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {damage:-1} missed input: {container:[{item:{components:{custom_name:"n",damage:-1},id:"diamond_sword"},slot:0}]}
+item	cont_count	{id:"diamond_sword",components:{repair_cost:7,container:[{slot:0,item:{id:"stone",count:100}}]}}	PARTIAL {components:{"minecraft:container":[{item:{id:"minecraft:stone"},slot:0}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be within range [1;99]: 100 missed input: {container:[{item:{count:100,id:"stone"},slot:0}]}
+item	bundle_str	{id:"diamond_sword",components:{repair_cost:7,bundle_contents:["stone",{id:"dirt",count:3}]}}	OK {components:{"minecraft:bundle_contents":[{id:"minecraft:stone"},{count:3,id:"minecraft:dirt"}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	charged_bad	{id:"diamond_sword",components:{repair_cost:7,charged_projectiles:[{id:"arrow",components:{damage:-1,custom_name:"n"}},{id:"nope:x"},{id:"arrow"}]}}	PARTIAL {components:{"minecraft:charged_projectiles":[{components:{"minecraft:custom_name":"n"},id:"minecraft:arrow"},{id:"minecraft:arrow"}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: nope:x; Second: Not a string; Value must be non-negative: -1 missed input: {damage:-1} missed input: {charged_projectiles:[{components:{custom_name:"n",damage:-1},id:"arrow"},{id:"nope:x"},{id:"arrow"}]}
+item	lore_ok	{id:"diamond_sword",components:{repair_cost:7,lore:["a",{text:"b"}]}}	OK {components:{"minecraft:lore":["a","b"],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	lore_bad	{id:"diamond_sword",components:{repair_cost:7,lore:["a",{zzz:"b"}]}}	PARTIAL {components:{"minecraft:lore":["a"],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Failed to parse either. First: Not a string; Second: Not a list: {zzz:"b"}; Second: No matching codec found missed input: {lore:["a",{zzz:"b"}]}
+item	cd_snbt	{id:"diamond_sword",components:{repair_cost:7,custom_data:"{a:1}"}}	OK {components:{"minecraft:custom_data":{a:1},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	cd_bad	{id:"diamond_sword",components:{repair_cost:7,custom_data:3}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Not a compound tag: 3; Second: Not a string missed input: {custom_data:3}
+item	name_bad	{id:"diamond_sword",components:{repair_cost:7,custom_name:{zzz:1}}}	PARTIAL {components:{"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Failed to parse either. First: Not a string; Second: Not a list: {zzz:1}; Second: No matching codec found missed input: {custom_name:{zzz:1}}
+item	unknown	{id:"diamond_sword",components:{repair_cost:7,"minecraft:gone":1,custom_name:"x"}}	PARTIAL {components:{"minecraft:custom_name":"x","minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	No component with type: 'minecraft:gone'; No component with type: 'minecraft:gone' missed input: {"minecraft:gone":1}
+item	cpo_partial	{id:"diamond_sword",components:{repair_cost:7,can_place_on:{blocks:["stone","mymod:gone"]}}}	PARTIAL {components:{"minecraft:can_place_on":{blocks:"minecraft:stone"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to get element mymod:gone from registry minecraft:block missed input: {can_place_on:{blocks:["stone","mymod:gone"]}}
+item	cpo_state64	{id:"diamond_sword",components:{repair_cost:7,can_place_on:{blocks:"stone"},can_break:[{blocks:"dirt"},{blocks:"mymod:gone"}]}}	PARTIAL {components:{"minecraft:can_break":[{blocks:"minecraft:dirt"},{}],"minecraft:can_place_on":{blocks:"minecraft:stone"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "mymod:gone"; Second: Failed to get element mymod:gone from registry minecraft:block missed input: {can_break:[{blocks:"dirt"},{blocks:"mymod:gone"}]}
+item	cpo_dmg	{id:"diamond_sword",components:{repair_cost:7,can_place_on:{blocks:"stone",components:{damage:-1}}}}	PARTIAL {components:{"minecraft:can_place_on":{blocks:"minecraft:stone"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Value must be non-negative: -1 missed input: {damage:-1} missed input: {can_place_on:{blocks:"stone",components:{damage:-1}}}
+item	cpo_257	{id:"diamond_sword",components:{repair_cost:7,can_place_on:[{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"},{blocks:"stone"}]}}	OK {components:{"minecraft:can_place_on":[{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"},{blocks:"minecraft:stone"}],"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	rep_tag	{id:"diamond_sword",components:{repair_cost:7,repairable:{items:"#minecraft:planks"}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:repairable":{items:"#minecraft:planks"}},count:1,id:"minecraft:diamond_sword"}	
+item	rep_list	{id:"diamond_sword",components:{repair_cost:7,repairable:{items:["stone","nope:x"]}}}	PARTIAL {components:{"minecraft:repair_cost":7,"minecraft:repairable":{items:"minecraft:stone"}},count:1,id:"minecraft:diamond_sword"}	Failed to get element nope:x from registry minecraft:item missed input: {repairable:{items:["stone","nope:x"]}}
+item	rep_one	{id:"diamond_sword",components:{repair_cost:7,repairable:{items:["stone"]}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:repairable":{items:"minecraft:stone"}},count:1,id:"minecraft:diamond_sword"}	
+item	lock_bad	{id:"diamond_sword",components:{repair_cost:7,lock:{items:"nope:x"}}}	PARTIAL {components:{"minecraft:lock":{},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to parse either. First: Not a tag id; Second: Failed to parse either. First: Not a list: "nope:x"; Second: Failed to get element nope:x from registry minecraft:item missed input: {lock:{items:"nope:x"}}
+item	lock_bad2	{id:"diamond_sword",components:{repair_cost:7,lock:{items:["stone","nope:x"],count:{min:2}}}}	PARTIAL {components:{"minecraft:lock":{count:{min:2},items:"minecraft:stone"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Failed to get element nope:x from registry minecraft:item missed input: {lock:{count:{min:2},items:["stone","nope:x"]}}
+item	lock_ok	{id:"diamond_sword",components:{repair_cost:7,lock:{items:["stone"],predicates:{custom_data:{a:1}}}}}	OK {components:{"minecraft:lock":{items:"minecraft:stone",predicates:{"minecraft:custom_data":"{a:1}"}},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	stew	{id:"diamond_sword",components:{repair_cost:7,suspicious_stew_effects:[{id:"speed",duration:5},{id:"nope:x"}]}}	PARTIAL {components:{"minecraft:repair_cost":7,"minecraft:suspicious_stew_effects":[{duration:5,id:"minecraft:speed"}]},count:1,id:"minecraft:diamond_sword"}	Unknown registry key in ResourceKey[minecraft:root / minecraft:mob_effect]: nope:x missed input: {suspicious_stew_effects:[{duration:5,id:"speed"},{id:"nope:x"}]}
+item	potion_bad	{id:"diamond_sword",components:{repair_cost:7,potion_contents:{potion:"nope:x",custom_color:3}}}	PARTIAL {components:{"minecraft:potion_contents":{custom_color:3},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	Unknown registry key in ResourceKey[minecraft:root / minecraft:potion]: nope:x missed input: {potion_contents:{custom_color:3,potion:"nope:x"}}
+item	dyed	{id:"diamond_sword",components:{repair_cost:7,dyed_color:16711680}}	OK {components:{"minecraft:dyed_color":16711680,"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	rem	{id:"diamond_sword",components:{repair_cost:7,use_remainder:{id:"stone",count:3}}}	OK {components:{"minecraft:repair_cost":7,"minecraft:use_remainder":{count:3,id:"minecraft:stone"}},count:1,id:"minecraft:diamond_sword"}	
+item	rem_str	{id:"diamond_sword",components:{repair_cost:7,use_remainder:"stone"}}	OK {components:{"minecraft:repair_cost":7,"minecraft:use_remainder":{id:"minecraft:stone"}},count:1,id:"minecraft:diamond_sword"}	
+item	eq	{id:"diamond_sword",components:{repair_cost:7,equippable:{slot:"head",allowed_entities:["zombie"]}}}	OK {components:{"minecraft:equippable":{allowed_entities:"minecraft:zombie",slot:"head"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	eq_tag	{id:"diamond_sword",components:{repair_cost:7,equippable:{slot:"head",allowed_entities:"#minecraft:skeletons"}}}	OK {components:{"minecraft:equippable":{allowed_entities:"#minecraft:skeletons",slot:"head"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	dres	{id:"diamond_sword",components:{repair_cost:7,damage_resistant:{types:"#minecraft:is_fire"}}}	OK {components:{"minecraft:damage_resistant":{types:"#minecraft:is_fire"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+item	dres1	{id:"diamond_sword",components:{repair_cost:7,damage_resistant:{types:"in_fire"}}}	OK {components:{"minecraft:damage_resistant":{types:"minecraft:in_fire"},"minecraft:repair_cost":7},count:1,id:"minecraft:diamond_sword"}	
+encw	ench	{components:{enchantments:{sharpness:3,unbreaking:255}}}	{components:{"minecraft:enchantments":{"minecraft:sharpness":3,"minecraft:unbreaking":255}}}	1937857970
+encw	sench	{components:{stored_enchantments:{mending:1}}}	{components:{"minecraft:stored_enchantments":{"minecraft:mending":1}}}	-1582628840
+encw	trim	{components:{trim:{material:"iron",pattern:"coast"}}}	{components:{"minecraft:trim":{material:"minecraft:iron",pattern:"minecraft:coast"}}}	2140962705
+encw	wbook	{components:{written_book_content:{title:"t",author:"a",pages:["x",{text:"y",bold:1b}],generation:1,resolved:1b}}}	{components:{"minecraft:written_book_content":{author:"a",generation:1,pages:[{raw:"x"},{raw:{bold:1b,text:"y"}}],resolved:1b,title:{raw:"t"}}}}	-391699175
+encw	wbook_min	{components:{written_book_content:{title:"t",author:"a"}}}	{components:{"minecraft:written_book_content":{author:"a",title:{raw:"t"}}}}	1079563569
+encw	wbook_raw	{components:{written_book_content:{title:{raw:"t",filtered:"u"},author:"a",pages:[{raw:"x",filtered:"y"}]}}}	{components:{"minecraft:written_book_content":{author:"a",pages:[{filtered:"y",raw:"x"}],title:{filtered:"u",raw:"t"}}}}	-645326411
+encw	banner	{components:{banner_patterns:[{pattern:"creeper",color:"red"}]}}	{components:{"minecraft:banner_patterns":[{color:"red",pattern:"minecraft:creeper"}]}}	1847168409
+encw	stew	{components:{suspicious_stew_effects:[{id:"speed",duration:5},{id:"night_vision"}]}}	{components:{"minecraft:suspicious_stew_effects":[{duration:5,id:"minecraft:speed"},{id:"minecraft:night_vision"}]}}	-1665985272
+encw	pots	{components:{pot_decorations:{back:"brick",left:{id:"arms_up_pottery_sherd"},right:"brick",front:"brick"}}}	{components:{"minecraft:pot_decorations":{back:{id:"minecraft:brick"},front:{id:"minecraft:brick"},left:{id:"minecraft:arms_up_pottery_sherd"},right:{id:"minecraft:brick"}}}}	1652896272
+encw	bees	{components:{bees:[{entity_data:{id:"bee"},ticks_in_hive:1,min_ticks_in_hive:2}]}}	{components:{"minecraft:bees":[{entity_data:{id:"minecraft:bee"},min_ticks_in_hive:2,ticks_in_hive:1}]}}	-992761699
+encw	profile	{components:{profile:{name:"bob",id:[I;1,2,3,4],properties:[{name:"textures",value:"v",signature:"s"}]}}}	{components:{"minecraft:profile":{id:[I;1,2,3,4],name:"bob",properties:[{name:"textures",signature:"s",value:"v"}]}}}	-398048945
+encw	mapdec	{components:{map_decorations:{a:{type:"player",x:1d,z:2d,rotation:3f}}}}	{components:{"minecraft:map_decorations":{a:{rotation:3.0f,type:"minecraft:player",x:1.0d,z:2.0d}}}}	640919655
+encw	mapdec0	{components:{map_decorations:{}}}	{components:{"minecraft:map_decorations":{}}}	-842332941
+encw	dbg	{components:{debug_stick_state:{oak_fence:"north"}}}	{components:{"minecraft:debug_stick_state":{"minecraft:oak_fence":"north"}}}	1882113187
+encw	ent	{components:{entity_data:{id:"pig",a:1}}}	{components:{"minecraft:entity_data":{a:1,id:"minecraft:pig"}}}	97126910
+encw	bent	{components:{block_entity_data:{id:"chest",a:1}}}	{components:{"minecraft:block_entity_data":{a:1,id:"minecraft:chest"}}}	1457037464
+encw	bucket	{components:{bucket_entity_data:{Age:1}}}	{components:{"minecraft:bucket_entity_data":{Age:1}}}	-653590192
+encw	juke	{components:{jukebox_playable:"cat"}}	{components:{"minecraft:jukebox_playable":"minecraft:cat"}}	519275326
+encw	ptm	{components:{provides_trim_material:"iron"}}	{components:{"minecraft:provides_trim_material":"minecraft:iron"}}	750137250
+encw	pbp	{components:{provides_banner_patterns:["creeper"]}}	{components:{"minecraft:provides_banner_patterns":"minecraft:creeper"}}	-438160437
+encw	rec	{components:{recipes:["stone","a:b"]}}	{components:{"minecraft:recipes":["minecraft:stone","a:b"]}}	-530977945
+encw	inst	{components:{instrument:"ponder_goat_horn"}}	{components:{"minecraft:instrument":"minecraft:ponder_goat_horn"}}	1845946230
+encw	equip	{components:{equippable:{slot:"head",asset_id:"a:b",dispensable:0b,camera_overlay:"c:d"}}}	{components:{"minecraft:equippable":{asset_id:"a:b",camera_overlay:"c:d",dispensable:0b,slot:"head"}}}	385732208
+encw	equip1	{components:{equippable:{slot:"head",allowed_entities:["zombie"],equip_sound:"item.armor.equip_iron"}}}	{components:{"minecraft:equippable":{allowed_entities:"minecraft:zombie",equip_sound:"minecraft:item.armor.equip_iron",slot:"head"}}}	1111753672
+encw	cons	{components:{consumable:{consume_seconds:2f,animation:"drink",on_consume_effects:[{type:"apply_effects",effects:[{id:"speed",duration:5}],probability:0.5f},{type:"remove_effects",effects:"poison"},{type:"play_sound",sound:"entity.generic.eat"}]}}}	{components:{"minecraft:consumable":{animation:"drink",consume_seconds:2.0f,on_consume_effects:[{effects:[{duration:5,id:"minecraft:speed",show_icon:1b}],probability:0.5f,type:"minecraft:apply_effects"},{effects:"minecraft:poison",type:"minecraft:remove_effects"},{sound:"minecraft:entity.generic.eat",type:"minecraft:play_sound"}]}}}	-1494189428
+encw	cons0	{components:{consumable:{}}}	{components:{"minecraft:consumable":{}}}	604381060
+encw	death	{components:{death_protection:{death_effects:[{type:"clear_all_effects"}]}}}	{components:{"minecraft:death_protection":{death_effects:[{type:"minecraft:clear_all_effects"}]}}}	547639866
+encw	death0	{components:{death_protection:{}}}	{components:{"minecraft:death_protection":{}}}	-1439718072
+encw	weapon	{components:{weapon:{}}}	{components:{"minecraft:weapon":{}}}	-1924127006
+encw	weapon1	{components:{weapon:{item_damage_per_attack:2,disable_blocking_for_seconds:5f}}}	{components:{"minecraft:weapon":{disable_blocking_for_seconds:5.0f,item_damage_per_attack:2}}}	-518712951
+encw	ba0	{components:{blocks_attacks:{}}}	{components:{"minecraft:blocks_attacks":{}}}	-446189303
+encw	ba1	{components:{blocks_attacks:{damage_reductions:[{type:"in_fire",base:1f,factor:1f}],bypassed_by:"#bypasses_shield",block_sound:"item.shield.block",item_damage:{threshold:3f,base:1f,factor:1f}}}}	{components:{"minecraft:blocks_attacks":{block_sound:"minecraft:item.shield.block",bypassed_by:"#minecraft:bypasses_shield",damage_reductions:[{base:1.0f,factor:1.0f,type:"minecraft:in_fire"}],item_damage:{base:1.0f,factor:1.0f,threshold:3.0f}}}}	561562005
+encw	kin0	{components:{kinetic_weapon:{}}}	{components:{"minecraft:kinetic_weapon":{}}}	-1071820870
+encw	kin1	{components:{kinetic_weapon:{delay_ticks:4,damage_conditions:{max_duration_ticks:3,min_speed:1f}}}}	{components:{"minecraft:kinetic_weapon":{damage_conditions:{max_duration_ticks:3,min_speed:1.0f},delay_ticks:4}}}	697228362
+encw	pierce	{components:{piercing_weapon:{}}}	{components:{"minecraft:piercing_weapon":{}}}	-924451558
+encw	ar	{components:{attack_range:{max_reach:4f}}}	{components:{"minecraft:attack_range":{max_reach:4.0f}}}	39660199
+encw	use_effects	{components:{use_effects:{can_sprint:1b}}}	{components:{"minecraft:use_effects":{can_sprint:1b}}}	979609525
+encw	aa	{components:{attack_animation:{type:"stab",duration:3}}}	{components:{"minecraft:attack_animation":{duration:3,type:"stab"}}}	2027075106
+encw	aa0	{components:{attack_animation:{}}}	{components:{"minecraft:attack_animation":{}}}	1979266060
+encw	dres	{components:{damage_resistant:{types:"#is_fire"}}}	{components:{"minecraft:damage_resistant":{types:"#minecraft:is_fire"}}}	312272826
+encw	dtype	{components:{damage_type:"in_fire"}}	{components:{"minecraft:damage_type":"minecraft:in_fire"}}	-164590800
+encw	rep	{components:{repairable:{items:"#planks"}}}	{components:{"minecraft:repairable":{items:"#minecraft:planks"}}}	-1644769247
+encw	rep1	{components:{repairable:{items:["stone"]}}}	{components:{"minecraft:repairable":{items:"minecraft:stone"}}}	56349867
+encw	tstyle	{components:{tooltip_style:"a:b"}}	{components:{"minecraft:tooltip_style":"a:b"}}	-1462057984
+encw	bsound	{components:{break_sound:"entity.item.break"}}	{components:{"minecraft:break_sound":"minecraft:entity.item.break"}}	-1686265400
+encw	bsound_inl	{components:{break_sound:{sound_id:"a:b",range:3f}}}	{components:{"minecraft:break_sound":{range:3.0f,sound_id:"a:b"}}}	1877412293
+encw	vv	{components:{"villager/variant":"plains"}}	{components:{"minecraft:villager/variant":"minecraft:plains"}}	1020204650
+encw	wv	{components:{"wolf/variant":"pale"}}	{components:{"minecraft:wolf/variant":"minecraft:pale"}}	-1949166168
+encw	wsv	{components:{"wolf/sound_variant":"classic"}}	{components:{"minecraft:wolf/sound_variant":"minecraft:classic"}}	1601001118
+encw	cl	{components:{container_loot:{loot_table:"a:b",seed:3L}}}	{components:{"minecraft:container_loot":{loot_table:"a:b",seed:3L}}}	-296472624
+encw	cl0	{components:{container_loot:{loot_table:"a:b"}}}	{components:{"minecraft:container_loot":{loot_table:"a:b"}}}	-654460406
+encw	dye	{components:{dye:"red"}}	{components:{"minecraft:dye":"red"}}	1798115308
+encw	cmd	{components:{custom_model_data:{floats:[1f],flags:[1b],strings:["a"],colors:[3]}}}	{components:{"minecraft:custom_model_data":{colors:[3],flags:[1b],floats:[1.0f],strings:["a"]}}}	1927028185
+encw	cmd0	{components:{custom_model_data:{}}}	{components:{"minecraft:custom_model_data":{}}}	897530281
+encw	sulf	{components:{sulfur_cube_content:{id:"stone"}}}	{components:{"minecraft:sulfur_cube_content":{id:"minecraft:stone"}}}	941939860
+encw	rem	{components:{use_remainder:{id:"stone",count:3}}}	{components:{"minecraft:use_remainder":{count:3,id:"minecraft:stone"}}}	-371879124
+encw	rem1	{components:{use_remainder:"stone"}}	{components:{"minecraft:use_remainder":{id:"minecraft:stone"}}}	-461961521
+encw	iname	{components:{item_name:{translate:"a.b"}}}	{components:{"minecraft:item_name":{translate:"a.b"}}}	1410265939
+encw	iname_t	{components:{item_name:"plain"}}	{components:{"minecraft:item_name":"plain"}}	-1870155397
+encw	iname_s	{components:{item_name:{text:"x",bold:1b}}}	{components:{"minecraft:item_name":{bold:1b,text:"x"}}}	2068742041
+encw	tdisp	{components:{tooltip_display:{hide_tooltip:1b}}}	{components:{"minecraft:tooltip_display":{hide_tooltip:1b}}}	1910590779
+encw	tdisp0	{components:{tooltip_display:{}}}	{components:{"minecraft:tooltip_display":{}}}	1641019326
+encw	fox	{components:{"fox/variant":"snow"}}	{components:{"minecraft:fox/variant":"snow"}}	585564087
+encw	vf	{components:{villager_food:{nutrition:3}}}	{components:{"minecraft:villager_food":{nutrition:3}}}	-116846033
+encw	intang	{components:{intangible_projectile:{}}}	{components:{"minecraft:intangible_projectile":{}}}	-350655268
+encw	glider	{components:{glider:{}}}	{components:{"minecraft:glider":{}}}	1445128243
+encw	lode	{components:{lodestone_tracker:{target:{pos:[I;1,2,3],dimension:"overworld"}}}}	{components:{"minecraft:lodestone_tracker":{target:{dimension:"minecraft:overworld",pos:[I;1,2,3]}}}}	-1369904151
+encw	attr_disp	{components:{attribute_modifiers:[{type:"armor",id:"b",amount:1d,operation:"add_value",slot:"head",display:{type:"hidden"}}]}}	{components:{"minecraft:attribute_modifiers":[{amount:1.0d,display:{type:"hidden"},id:"minecraft:b",operation:"add_value",slot:"head",type:"minecraft:armor"}]}}	-987404954
+encw	pot_full	{components:{potion_contents:{potion:"swiftness",custom_name:"n",custom_effects:[{id:"speed",amplifier:300,duration:-1,ambient:1b,show_particles:0b}]}}}	{components:{"minecraft:potion_contents":{custom_effects:[{ambient:1b,amplifier:44b,duration:-1,id:"minecraft:speed",show_icon:0b,show_particles:0b}],custom_name:"n",potion:"minecraft:swiftness"}}}	-519411622
+encw	compost	{components:{compostable:{chance:0.5f}}}	ERROR
+encw	mobvis	{components:{mob_visibility:{}}}	ERROR
+encw	lock	{components:{lock:{predicates:{custom_data:{b:1,a:2}}}}}	{components:{"minecraft:lock":{predicates:{"minecraft:custom_data":"{a:2,b:1}"}}}}	-1377921279
+encw	fw	{components:{fireworks:{flight_duration:200b}}}	ERROR com.mojang.brigadier.exceptions.CommandSyntaxException: Failed to parse number 'Value out of range. Value:"200" Radix:10' at position 44: ...ation:200b<--[HERE]
+unlock	0_plain	{}	{id:"tripwire_hook"}	VALID true
+unlock	0_named	{}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	0_styled	{}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	0_data	{}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	0_stone	{}	{id:"stone"}	VALID true
+unlock	0_empty	{}	-	VALID true
+unlock	0_damaged	{}	{id:"diamond_sword",components:{damage:5}}	VALID true
+unlock	0_ench	{}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	0_box	{}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID true
+unlock	0_lk	{}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	0_book	{}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID true
+unlock	0_fw	{}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID true
+unlock	0_pot	{}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID true
+unlock	1_plain	{items:"tripwire_hook"}	{id:"tripwire_hook"}	VALID true
+unlock	1_named	{items:"tripwire_hook"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	1_styled	{items:"tripwire_hook"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	1_data	{items:"tripwire_hook"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	1_stone	{items:"tripwire_hook"}	{id:"stone"}	VALID false
+unlock	1_empty	{items:"tripwire_hook"}	-	VALID false
+unlock	1_damaged	{items:"tripwire_hook"}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	1_ench	{items:"tripwire_hook"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	1_box	{items:"tripwire_hook"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	1_lk	{items:"tripwire_hook"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	1_book	{items:"tripwire_hook"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	1_fw	{items:"tripwire_hook"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	1_pot	{items:"tripwire_hook"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	2_plain	{items:["tripwire_hook","stone"]}	{id:"tripwire_hook"}	VALID true
+unlock	2_named	{items:["tripwire_hook","stone"]}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	2_styled	{items:["tripwire_hook","stone"]}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	2_data	{items:["tripwire_hook","stone"]}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	2_stone	{items:["tripwire_hook","stone"]}	{id:"stone"}	VALID true
+unlock	2_empty	{items:["tripwire_hook","stone"]}	-	VALID false
+unlock	2_damaged	{items:["tripwire_hook","stone"]}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	2_ench	{items:["tripwire_hook","stone"]}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	2_box	{items:["tripwire_hook","stone"]}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	2_lk	{items:["tripwire_hook","stone"]}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	2_book	{items:["tripwire_hook","stone"]}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	2_fw	{items:["tripwire_hook","stone"]}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	2_pot	{items:["tripwire_hook","stone"]}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	3_plain	{items:["stone"]}	{id:"tripwire_hook"}	VALID false
+unlock	3_named	{items:["stone"]}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	3_styled	{items:["stone"]}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	3_data	{items:["stone"]}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	3_stone	{items:["stone"]}	{id:"stone"}	VALID true
+unlock	3_empty	{items:["stone"]}	-	VALID false
+unlock	3_damaged	{items:["stone"]}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	3_ench	{items:["stone"]}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	3_box	{items:["stone"]}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	3_lk	{items:["stone"]}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	3_book	{items:["stone"]}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	3_fw	{items:["stone"]}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	3_pot	{items:["stone"]}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	4_plain	{items:"#minecraft:swords"}	{id:"tripwire_hook"}	VALID false
+unlock	4_named	{items:"#minecraft:swords"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	4_styled	{items:"#minecraft:swords"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	4_data	{items:"#minecraft:swords"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	4_stone	{items:"#minecraft:swords"}	{id:"stone"}	VALID false
+unlock	4_empty	{items:"#minecraft:swords"}	-	VALID false
+unlock	4_damaged	{items:"#minecraft:swords"}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	4_ench	{items:"#minecraft:swords"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	4_box	{items:"#minecraft:swords"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	4_lk	{items:"#minecraft:swords"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	4_book	{items:"#minecraft:swords"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	4_fw	{items:"#minecraft:swords"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	4_pot	{items:"#minecraft:swords"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	5_plain	{components:{custom_name:"vault"}}	{id:"tripwire_hook"}	VALID false
+unlock	5_named	{components:{custom_name:"vault"}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	5_styled	{components:{custom_name:"vault"}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	5_data	{components:{custom_name:"vault"}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	5_stone	{components:{custom_name:"vault"}}	{id:"stone"}	VALID false
+unlock	5_empty	{components:{custom_name:"vault"}}	-	VALID false
+unlock	5_damaged	{components:{custom_name:"vault"}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	5_ench	{components:{custom_name:"vault"}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	5_box	{components:{custom_name:"vault"}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	5_lk	{components:{custom_name:"vault"}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	5_book	{components:{custom_name:"vault"}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	5_fw	{components:{custom_name:"vault"}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	5_pot	{components:{custom_name:"vault"}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	6_plain	{components:{custom_name:{text:"vault"}}}	{id:"tripwire_hook"}	VALID false
+unlock	6_named	{components:{custom_name:{text:"vault"}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	6_styled	{components:{custom_name:{text:"vault"}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	6_data	{components:{custom_name:{text:"vault"}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	6_stone	{components:{custom_name:{text:"vault"}}}	{id:"stone"}	VALID false
+unlock	6_empty	{components:{custom_name:{text:"vault"}}}	-	VALID false
+unlock	6_damaged	{components:{custom_name:{text:"vault"}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	6_ench	{components:{custom_name:{text:"vault"}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	6_box	{components:{custom_name:{text:"vault"}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	6_lk	{components:{custom_name:{text:"vault"}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	6_book	{components:{custom_name:{text:"vault"}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	6_fw	{components:{custom_name:{text:"vault"}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	6_pot	{components:{custom_name:{text:"vault"}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	7_plain	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"tripwire_hook"}	VALID false
+unlock	7_named	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	7_styled	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	7_data	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	7_stone	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"stone"}	VALID false
+unlock	7_empty	{components:{custom_name:{text:"vault",italic:0b}}}	-	VALID false
+unlock	7_damaged	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	7_ench	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	7_box	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	7_lk	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	7_book	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	7_fw	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	7_pot	{components:{custom_name:{text:"vault",italic:0b}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	8_plain	{components:{custom_name:'"vault"'}}	{id:"tripwire_hook"}	VALID false
+unlock	8_named	{components:{custom_name:'"vault"'}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	8_styled	{components:{custom_name:'"vault"'}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	8_data	{components:{custom_name:'"vault"'}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	8_stone	{components:{custom_name:'"vault"'}}	{id:"stone"}	VALID false
+unlock	8_empty	{components:{custom_name:'"vault"'}}	-	VALID false
+unlock	8_damaged	{components:{custom_name:'"vault"'}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	8_ench	{components:{custom_name:'"vault"'}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	8_box	{components:{custom_name:'"vault"'}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	8_lk	{components:{custom_name:'"vault"'}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	8_book	{components:{custom_name:'"vault"'}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	8_fw	{components:{custom_name:'"vault"'}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	8_pot	{components:{custom_name:'"vault"'}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	9_plain	{predicates:{custom_data:{a:1}}}	{id:"tripwire_hook"}	VALID false
+unlock	9_named	{predicates:{custom_data:{a:1}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	9_styled	{predicates:{custom_data:{a:1}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	9_data	{predicates:{custom_data:{a:1}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	9_stone	{predicates:{custom_data:{a:1}}}	{id:"stone"}	VALID false
+unlock	9_empty	{predicates:{custom_data:{a:1}}}	-	VALID false
+unlock	9_damaged	{predicates:{custom_data:{a:1}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	9_ench	{predicates:{custom_data:{a:1}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	9_box	{predicates:{custom_data:{a:1}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	9_lk	{predicates:{custom_data:{a:1}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	9_book	{predicates:{custom_data:{a:1}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	9_fw	{predicates:{custom_data:{a:1}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	9_pot	{predicates:{custom_data:{a:1}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	10_plain	{predicates:{custom_data:"{a:1}"}}	{id:"tripwire_hook"}	VALID false
+unlock	10_named	{predicates:{custom_data:"{a:1}"}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	10_styled	{predicates:{custom_data:"{a:1}"}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	10_data	{predicates:{custom_data:"{a:1}"}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	10_stone	{predicates:{custom_data:"{a:1}"}}	{id:"stone"}	VALID false
+unlock	10_empty	{predicates:{custom_data:"{a:1}"}}	-	VALID false
+unlock	10_damaged	{predicates:{custom_data:"{a:1}"}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	10_ench	{predicates:{custom_data:"{a:1}"}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	10_box	{predicates:{custom_data:"{a:1}"}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	10_lk	{predicates:{custom_data:"{a:1}"}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	10_book	{predicates:{custom_data:"{a:1}"}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	10_fw	{predicates:{custom_data:"{a:1}"}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	10_pot	{predicates:{custom_data:"{a:1}"}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	11_plain	{predicates:{custom_data:"{b:[2]}"}}	{id:"tripwire_hook"}	VALID false
+unlock	11_named	{predicates:{custom_data:"{b:[2]}"}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	11_styled	{predicates:{custom_data:"{b:[2]}"}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	11_data	{predicates:{custom_data:"{b:[2]}"}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	11_stone	{predicates:{custom_data:"{b:[2]}"}}	{id:"stone"}	VALID false
+unlock	11_empty	{predicates:{custom_data:"{b:[2]}"}}	-	VALID false
+unlock	11_damaged	{predicates:{custom_data:"{b:[2]}"}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	11_ench	{predicates:{custom_data:"{b:[2]}"}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	11_box	{predicates:{custom_data:"{b:[2]}"}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	11_lk	{predicates:{custom_data:"{b:[2]}"}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	11_book	{predicates:{custom_data:"{b:[2]}"}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	11_fw	{predicates:{custom_data:"{b:[2]}"}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	11_pot	{predicates:{custom_data:"{b:[2]}"}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	12_plain	{predicates:{custom_data:{a:1L}}}	{id:"tripwire_hook"}	VALID false
+unlock	12_named	{predicates:{custom_data:{a:1L}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	12_styled	{predicates:{custom_data:{a:1L}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	12_data	{predicates:{custom_data:{a:1L}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	12_stone	{predicates:{custom_data:{a:1L}}}	{id:"stone"}	VALID false
+unlock	12_empty	{predicates:{custom_data:{a:1L}}}	-	VALID false
+unlock	12_damaged	{predicates:{custom_data:{a:1L}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	12_ench	{predicates:{custom_data:{a:1L}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	12_box	{predicates:{custom_data:{a:1L}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	12_lk	{predicates:{custom_data:{a:1L}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	12_book	{predicates:{custom_data:{a:1L}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	12_fw	{predicates:{custom_data:{a:1L}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	12_pot	{predicates:{custom_data:{a:1L}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	13_plain	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"tripwire_hook"}	VALID false
+unlock	13_named	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	13_styled	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	13_data	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	13_stone	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"stone"}	VALID false
+unlock	13_empty	{components:{custom_data:{a:1,b:[1,2]}}}	-	VALID false
+unlock	13_damaged	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	13_ench	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	13_box	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	13_lk	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	13_book	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	13_fw	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	13_pot	{components:{custom_data:{a:1,b:[1,2]}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	14_plain	{count:3}	{id:"tripwire_hook"}	VALID false
+unlock	14_named	{count:3}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	14_styled	{count:3}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	14_data	{count:3}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	14_stone	{count:3}	{id:"stone"}	VALID false
+unlock	14_empty	{count:3}	-	VALID false
+unlock	14_damaged	{count:3}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	14_ench	{count:3}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	14_box	{count:3}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	14_lk	{count:3}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	14_book	{count:3}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	14_fw	{count:3}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	14_pot	{count:3}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	15_plain	{count:{min:2}}	{id:"tripwire_hook"}	VALID false
+unlock	15_named	{count:{min:2}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	15_styled	{count:{min:2}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	15_data	{count:{min:2}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	15_stone	{count:{min:2}}	{id:"stone"}	VALID false
+unlock	15_empty	{count:{min:2}}	-	VALID false
+unlock	15_damaged	{count:{min:2}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	15_ench	{count:{min:2}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	15_box	{count:{min:2}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	15_lk	{count:{min:2}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	15_book	{count:{min:2}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	15_fw	{count:{min:2}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	15_pot	{count:{min:2}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	16_plain	{count:{min:3.9d}}	{id:"tripwire_hook"}	VALID false
+unlock	16_named	{count:{min:3.9d}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	16_styled	{count:{min:3.9d}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	16_data	{count:{min:3.9d}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	16_stone	{count:{min:3.9d}}	{id:"stone"}	VALID false
+unlock	16_empty	{count:{min:3.9d}}	-	VALID false
+unlock	16_damaged	{count:{min:3.9d}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	16_ench	{count:{min:3.9d}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	16_box	{count:{min:3.9d}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	16_lk	{count:{min:3.9d}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	16_book	{count:{min:3.9d}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	16_fw	{count:{min:3.9d}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	16_pot	{count:{min:3.9d}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	17_plain	{predicates:{damage:{damage:5}}}	{id:"tripwire_hook"}	VALID false
+unlock	17_named	{predicates:{damage:{damage:5}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	17_styled	{predicates:{damage:{damage:5}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	17_data	{predicates:{damage:{damage:5}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	17_stone	{predicates:{damage:{damage:5}}}	{id:"stone"}	VALID false
+unlock	17_empty	{predicates:{damage:{damage:5}}}	-	VALID false
+unlock	17_damaged	{predicates:{damage:{damage:5}}}	{id:"diamond_sword",components:{damage:5}}	VALID true
+unlock	17_ench	{predicates:{damage:{damage:5}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	17_box	{predicates:{damage:{damage:5}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	17_lk	{predicates:{damage:{damage:5}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	17_book	{predicates:{damage:{damage:5}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	17_fw	{predicates:{damage:{damage:5}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	17_pot	{predicates:{damage:{damage:5}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	18_plain	{predicates:{damage:{durability:{max:2000}}}}	{id:"tripwire_hook"}	VALID false
+unlock	18_named	{predicates:{damage:{durability:{max:2000}}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	18_styled	{predicates:{damage:{durability:{max:2000}}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	18_data	{predicates:{damage:{durability:{max:2000}}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	18_stone	{predicates:{damage:{durability:{max:2000}}}}	{id:"stone"}	VALID false
+unlock	18_empty	{predicates:{damage:{durability:{max:2000}}}}	-	VALID false
+unlock	18_damaged	{predicates:{damage:{durability:{max:2000}}}}	{id:"diamond_sword",components:{damage:5}}	VALID true
+unlock	18_ench	{predicates:{damage:{durability:{max:2000}}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	18_box	{predicates:{damage:{durability:{max:2000}}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	18_lk	{predicates:{damage:{durability:{max:2000}}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	18_book	{predicates:{damage:{durability:{max:2000}}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	18_fw	{predicates:{damage:{durability:{max:2000}}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	18_pot	{predicates:{damage:{durability:{max:2000}}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	19_plain	{components:{damage:0}}	{id:"tripwire_hook"}	VALID false
+unlock	19_named	{components:{damage:0}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	19_styled	{components:{damage:0}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	19_data	{components:{damage:0}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	19_stone	{components:{damage:0}}	{id:"stone"}	VALID false
+unlock	19_empty	{components:{damage:0}}	-	VALID false
+unlock	19_damaged	{components:{damage:0}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	19_ench	{components:{damage:0}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	19_box	{components:{damage:0}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	19_lk	{components:{damage:0}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	19_book	{components:{damage:0}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	19_fw	{components:{damage:0}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	19_pot	{components:{damage:0}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	20_plain	{components:{damage:5}}	{id:"tripwire_hook"}	VALID false
+unlock	20_named	{components:{damage:5}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	20_styled	{components:{damage:5}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	20_data	{components:{damage:5}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	20_stone	{components:{damage:5}}	{id:"stone"}	VALID false
+unlock	20_empty	{components:{damage:5}}	-	VALID false
+unlock	20_damaged	{components:{damage:5}}	{id:"diamond_sword",components:{damage:5}}	VALID true
+unlock	20_ench	{components:{damage:5}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	20_box	{components:{damage:5}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	20_lk	{components:{damage:5}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	20_book	{components:{damage:5}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	20_fw	{components:{damage:5}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	20_pot	{components:{damage:5}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	21_plain	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"tripwire_hook"}	VALID false
+unlock	21_named	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	21_styled	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	21_data	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	21_stone	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"stone"}	VALID false
+unlock	21_empty	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	-	VALID false
+unlock	21_damaged	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	21_ench	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	21_box	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	21_lk	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	21_book	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	21_fw	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	21_pot	{predicates:{enchantments:[{enchantments:"sharpness",levels:{min:2}}]}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	22_plain	{predicates:{enchantments:[{}]}}	{id:"tripwire_hook"}	VALID false
+unlock	22_named	{predicates:{enchantments:[{}]}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	22_styled	{predicates:{enchantments:[{}]}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	22_data	{predicates:{enchantments:[{}]}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	22_stone	{predicates:{enchantments:[{}]}}	{id:"stone"}	VALID false
+unlock	22_empty	{predicates:{enchantments:[{}]}}	-	VALID false
+unlock	22_damaged	{predicates:{enchantments:[{}]}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	22_ench	{predicates:{enchantments:[{}]}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	22_box	{predicates:{enchantments:[{}]}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	22_lk	{predicates:{enchantments:[{}]}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	22_book	{predicates:{enchantments:[{}]}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	22_fw	{predicates:{enchantments:[{}]}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	22_pot	{predicates:{enchantments:[{}]}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	23_plain	{predicates:{enchantments:[]}}	{id:"tripwire_hook"}	VALID true
+unlock	23_named	{predicates:{enchantments:[]}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	23_styled	{predicates:{enchantments:[]}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	23_data	{predicates:{enchantments:[]}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	23_stone	{predicates:{enchantments:[]}}	{id:"stone"}	VALID true
+unlock	23_empty	{predicates:{enchantments:[]}}	-	VALID false
+unlock	23_damaged	{predicates:{enchantments:[]}}	{id:"diamond_sword",components:{damage:5}}	VALID true
+unlock	23_ench	{predicates:{enchantments:[]}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	23_box	{predicates:{enchantments:[]}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID true
+unlock	23_lk	{predicates:{enchantments:[]}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	23_book	{predicates:{enchantments:[]}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID true
+unlock	23_fw	{predicates:{enchantments:[]}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID true
+unlock	23_pot	{predicates:{enchantments:[]}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID true
+unlock	24_plain	{components:{enchantments:{sharpness:3}}}	{id:"tripwire_hook"}	VALID false
+unlock	24_named	{components:{enchantments:{sharpness:3}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	24_styled	{components:{enchantments:{sharpness:3}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	24_data	{components:{enchantments:{sharpness:3}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	24_stone	{components:{enchantments:{sharpness:3}}}	{id:"stone"}	VALID false
+unlock	24_empty	{components:{enchantments:{sharpness:3}}}	-	VALID false
+unlock	24_damaged	{components:{enchantments:{sharpness:3}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	24_ench	{components:{enchantments:{sharpness:3}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	24_box	{components:{enchantments:{sharpness:3}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	24_lk	{components:{enchantments:{sharpness:3}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	24_book	{components:{enchantments:{sharpness:3}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	24_fw	{components:{enchantments:{sharpness:3}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	24_pot	{components:{enchantments:{sharpness:3}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	25_plain	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"tripwire_hook"}	VALID false
+unlock	25_named	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	25_styled	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	25_data	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	25_stone	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"stone"}	VALID false
+unlock	25_empty	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	-	VALID false
+unlock	25_damaged	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	25_ench	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	25_box	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID true
+unlock	25_lk	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	25_book	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	25_fw	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	25_pot	{predicates:{container:{items:{contains:[{items:"tripwire_hook",predicates:{custom_data:{a:1}}}]}}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	26_plain	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"tripwire_hook"}	VALID false
+unlock	26_named	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	26_styled	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	26_data	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	26_stone	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"stone"}	VALID false
+unlock	26_empty	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	-	VALID false
+unlock	26_damaged	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	26_ench	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	26_box	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	26_lk	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	26_book	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	26_fw	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	26_pot	{components:{lock:{predicates:{custom_data:"{a:1}"}}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	27_plain	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"tripwire_hook"}	VALID false
+unlock	27_named	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	27_styled	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	27_data	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	27_stone	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"stone"}	VALID false
+unlock	27_empty	{components:{lock:{predicates:{custom_data:{a:1}}}}}	-	VALID false
+unlock	27_damaged	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	27_ench	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	27_box	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	27_lk	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	27_book	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	27_fw	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	27_pot	{components:{lock:{predicates:{custom_data:{a:1}}}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	28_plain	{predicates:{"custom_name":{}}}	{id:"tripwire_hook"}	VALID false
+unlock	28_named	{predicates:{"custom_name":{}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	28_styled	{predicates:{"custom_name":{}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	28_data	{predicates:{"custom_name":{}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	28_stone	{predicates:{"custom_name":{}}}	{id:"stone"}	VALID false
+unlock	28_empty	{predicates:{"custom_name":{}}}	-	VALID false
+unlock	28_damaged	{predicates:{"custom_name":{}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	28_ench	{predicates:{"custom_name":{}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	28_box	{predicates:{"custom_name":{}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	28_lk	{predicates:{"custom_name":{}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	28_book	{predicates:{"custom_name":{}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	28_fw	{predicates:{"custom_name":{}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	28_pot	{predicates:{"custom_name":{}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	29_plain	{predicates:{"minecraft:lock":{}}}	{id:"tripwire_hook"}	VALID false
+unlock	29_named	{predicates:{"minecraft:lock":{}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	29_styled	{predicates:{"minecraft:lock":{}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	29_data	{predicates:{"minecraft:lock":{}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	29_stone	{predicates:{"minecraft:lock":{}}}	{id:"stone"}	VALID false
+unlock	29_empty	{predicates:{"minecraft:lock":{}}}	-	VALID false
+unlock	29_damaged	{predicates:{"minecraft:lock":{}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	29_ench	{predicates:{"minecraft:lock":{}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	29_box	{predicates:{"minecraft:lock":{}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	29_lk	{predicates:{"minecraft:lock":{}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	29_book	{predicates:{"minecraft:lock":{}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	29_fw	{predicates:{"minecraft:lock":{}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	29_pot	{predicates:{"minecraft:lock":{}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	30_plain	{predicates:{custom_data:{}}}	{id:"tripwire_hook"}	VALID true
+unlock	30_named	{predicates:{custom_data:{}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	30_styled	{predicates:{custom_data:{}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	30_data	{predicates:{custom_data:{}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	30_stone	{predicates:{custom_data:{}}}	{id:"stone"}	VALID true
+unlock	30_empty	{predicates:{custom_data:{}}}	-	VALID true
+unlock	30_damaged	{predicates:{custom_data:{}}}	{id:"diamond_sword",components:{damage:5}}	VALID true
+unlock	30_ench	{predicates:{custom_data:{}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID true
+unlock	30_box	{predicates:{custom_data:{}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID true
+unlock	30_lk	{predicates:{custom_data:{}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	30_book	{predicates:{custom_data:{}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID true
+unlock	30_fw	{predicates:{custom_data:{}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID true
+unlock	30_pot	{predicates:{custom_data:{}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID true
+unlock	31_plain	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"tripwire_hook"}	VALID false
+unlock	31_named	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	31_styled	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	31_data	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	31_stone	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"stone"}	VALID false
+unlock	31_empty	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	-	VALID false
+unlock	31_damaged	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	31_ench	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	31_box	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	31_lk	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	31_book	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID true
+unlock	31_fw	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	31_pot	{predicates:{written_book_content:{author:"a",pages:{contains:["x"]}}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	32_plain	{predicates:{fireworks:{flight_duration:2}}}	{id:"tripwire_hook"}	VALID false
+unlock	32_named	{predicates:{fireworks:{flight_duration:2}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	32_styled	{predicates:{fireworks:{flight_duration:2}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	32_data	{predicates:{fireworks:{flight_duration:2}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	32_stone	{predicates:{fireworks:{flight_duration:2}}}	{id:"stone"}	VALID false
+unlock	32_empty	{predicates:{fireworks:{flight_duration:2}}}	-	VALID false
+unlock	32_damaged	{predicates:{fireworks:{flight_duration:2}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	32_ench	{predicates:{fireworks:{flight_duration:2}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	32_box	{predicates:{fireworks:{flight_duration:2}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	32_lk	{predicates:{fireworks:{flight_duration:2}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	32_book	{predicates:{fireworks:{flight_duration:2}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	32_fw	{predicates:{fireworks:{flight_duration:2}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID true
+unlock	32_pot	{predicates:{fireworks:{flight_duration:2}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	33_plain	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"tripwire_hook"}	VALID false
+unlock	33_named	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	33_styled	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	33_data	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	33_stone	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"stone"}	VALID false
+unlock	33_empty	{predicates:{potion_contents:{potions:"swiftness"}}}	-	VALID false
+unlock	33_damaged	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	33_ench	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	33_box	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	33_lk	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	33_book	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	33_fw	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	33_pot	{predicates:{potion_contents:{potions:"swiftness"}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID true
+unlock	34_plain	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"tripwire_hook"}	VALID false
+unlock	34_named	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	34_styled	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	34_data	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	34_stone	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"stone"}	VALID false
+unlock	34_empty	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	-	VALID false
+unlock	34_damaged	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	34_ench	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	34_box	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	34_lk	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	34_book	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	34_fw	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	34_pot	{predicates:{potion_contents:{effects:{contains:[{speed:{}}]}}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID true
+unlock	35_plain	{components:{max_stack_size:64}}	{id:"tripwire_hook"}	VALID true
+unlock	35_named	{components:{max_stack_size:64}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	35_styled	{components:{max_stack_size:64}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	35_data	{components:{max_stack_size:64}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	35_stone	{components:{max_stack_size:64}}	{id:"stone"}	VALID true
+unlock	35_empty	{components:{max_stack_size:64}}	-	VALID false
+unlock	35_damaged	{components:{max_stack_size:64}}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	35_ench	{components:{max_stack_size:64}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	35_box	{components:{max_stack_size:64}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	35_lk	{components:{max_stack_size:64}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID true
+unlock	35_book	{components:{max_stack_size:64}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	35_fw	{components:{max_stack_size:64}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID true
+unlock	35_pot	{components:{max_stack_size:64}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	36_plain	{components:{max_stack_size:100}}	{id:"tripwire_hook"}	INVALID true
+unlock	36_named	{components:{max_stack_size:100}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	36_styled	{components:{max_stack_size:100}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	36_data	{components:{max_stack_size:100}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	36_stone	{components:{max_stack_size:100}}	{id:"stone"}	INVALID true
+unlock	36_empty	{components:{max_stack_size:100}}	-	INVALID true
+unlock	36_damaged	{components:{max_stack_size:100}}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	36_ench	{components:{max_stack_size:100}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	36_box	{components:{max_stack_size:100}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	36_lk	{components:{max_stack_size:100}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	36_book	{components:{max_stack_size:100}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	36_fw	{components:{max_stack_size:100}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	36_pot	{components:{max_stack_size:100}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	37_plain	{items:"nope:x"}	{id:"tripwire_hook"}	INVALID true
+unlock	37_named	{items:"nope:x"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	37_styled	{items:"nope:x"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	37_data	{items:"nope:x"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	37_stone	{items:"nope:x"}	{id:"stone"}	INVALID true
+unlock	37_empty	{items:"nope:x"}	-	INVALID true
+unlock	37_damaged	{items:"nope:x"}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	37_ench	{items:"nope:x"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	37_box	{items:"nope:x"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	37_lk	{items:"nope:x"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	37_book	{items:"nope:x"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	37_fw	{items:"nope:x"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	37_pot	{items:"nope:x"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	38_plain	{items:["stone","nope:x"]}	{id:"tripwire_hook"}	INVALID false
+unlock	38_named	{items:["stone","nope:x"]}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID false
+unlock	38_styled	{items:["stone","nope:x"]}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID false
+unlock	38_data	{items:["stone","nope:x"]}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID false
+unlock	38_stone	{items:["stone","nope:x"]}	{id:"stone"}	INVALID true
+unlock	38_empty	{items:["stone","nope:x"]}	-	INVALID false
+unlock	38_damaged	{items:["stone","nope:x"]}	{id:"diamond_sword",components:{damage:5}}	INVALID false
+unlock	38_ench	{items:["stone","nope:x"]}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID false
+unlock	38_box	{items:["stone","nope:x"]}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID false
+unlock	38_lk	{items:["stone","nope:x"]}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID false
+unlock	38_book	{items:["stone","nope:x"]}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID false
+unlock	38_fw	{items:["stone","nope:x"]}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID false
+unlock	38_pot	{items:["stone","nope:x"]}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID false
+unlock	39_plain	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"tripwire_hook"}	INVALID true
+unlock	39_named	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	39_styled	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	39_data	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	39_stone	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"stone"}	INVALID false
+unlock	39_empty	{items:"tripwire_hook",components:{"nope:x":1}}	-	INVALID false
+unlock	39_damaged	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"diamond_sword",components:{damage:5}}	INVALID false
+unlock	39_ench	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID false
+unlock	39_box	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID false
+unlock	39_lk	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID false
+unlock	39_book	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID false
+unlock	39_fw	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID false
+unlock	39_pot	{items:"tripwire_hook",components:{"nope:x":1}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID false
+unlock	40_plain	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"tripwire_hook"}	INVALID true
+unlock	40_named	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	40_styled	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	40_data	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	40_stone	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"stone"}	INVALID false
+unlock	40_empty	{items:"tripwire_hook",predicates:{"nope:x":{}}}	-	INVALID false
+unlock	40_damaged	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"diamond_sword",components:{damage:5}}	INVALID false
+unlock	40_ench	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID false
+unlock	40_box	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID false
+unlock	40_lk	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID false
+unlock	40_book	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID false
+unlock	40_fw	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID false
+unlock	40_pot	{items:"tripwire_hook",predicates:{"nope:x":{}}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID false
+unlock	41_plain	{components:{damage:-1}}	{id:"tripwire_hook"}	INVALID true
+unlock	41_named	{components:{damage:-1}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	41_styled	{components:{damage:-1}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	41_data	{components:{damage:-1}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	41_stone	{components:{damage:-1}}	{id:"stone"}	INVALID true
+unlock	41_empty	{components:{damage:-1}}	-	INVALID true
+unlock	41_damaged	{components:{damage:-1}}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	41_ench	{components:{damage:-1}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	41_box	{components:{damage:-1}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	41_lk	{components:{damage:-1}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	41_book	{components:{damage:-1}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	41_fw	{components:{damage:-1}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	41_pot	{components:{damage:-1}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	42_plain	{count:{min:5,max:1}}	{id:"tripwire_hook"}	INVALID true
+unlock	42_named	{count:{min:5,max:1}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	42_styled	{count:{min:5,max:1}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	42_data	{count:{min:5,max:1}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	42_stone	{count:{min:5,max:1}}	{id:"stone"}	INVALID true
+unlock	42_empty	{count:{min:5,max:1}}	-	INVALID true
+unlock	42_damaged	{count:{min:5,max:1}}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	42_ench	{count:{min:5,max:1}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	42_box	{count:{min:5,max:1}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	42_lk	{count:{min:5,max:1}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	42_book	{count:{min:5,max:1}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	42_fw	{count:{min:5,max:1}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	42_pot	{count:{min:5,max:1}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	43_plain	{count:"x"}	{id:"tripwire_hook"}	INVALID true
+unlock	43_named	{count:"x"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	43_styled	{count:"x"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	43_data	{count:"x"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	43_stone	{count:"x"}	{id:"stone"}	INVALID true
+unlock	43_empty	{count:"x"}	-	INVALID true
+unlock	43_damaged	{count:"x"}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	43_ench	{count:"x"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	43_box	{count:"x"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	43_lk	{count:"x"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	43_book	{count:"x"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	43_fw	{count:"x"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	43_pot	{count:"x"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	44_plain	{components:"x"}	{id:"tripwire_hook"}	INVALID true
+unlock	44_named	{components:"x"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	44_styled	{components:"x"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	44_data	{components:"x"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	44_stone	{components:"x"}	{id:"stone"}	INVALID true
+unlock	44_empty	{components:"x"}	-	INVALID true
+unlock	44_damaged	{components:"x"}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	44_ench	{components:"x"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	44_box	{components:"x"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	44_lk	{components:"x"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	44_book	{components:"x"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	44_fw	{components:"x"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	44_pot	{components:"x"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	45_plain	{items:"tripwire_hook",junk:1}	{id:"tripwire_hook"}	VALID true
+unlock	45_named	{items:"tripwire_hook",junk:1}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID true
+unlock	45_styled	{items:"tripwire_hook",junk:1}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID true
+unlock	45_data	{items:"tripwire_hook",junk:1}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID true
+unlock	45_stone	{items:"tripwire_hook",junk:1}	{id:"stone"}	VALID false
+unlock	45_empty	{items:"tripwire_hook",junk:1}	-	VALID false
+unlock	45_damaged	{items:"tripwire_hook",junk:1}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	45_ench	{items:"tripwire_hook",junk:1}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	45_box	{items:"tripwire_hook",junk:1}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	45_lk	{items:"tripwire_hook",junk:1}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	45_book	{items:"tripwire_hook",junk:1}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	45_fw	{items:"tripwire_hook",junk:1}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	45_pot	{items:"tripwire_hook",junk:1}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	46_plain	{items:"#nope:tag"}	{id:"tripwire_hook"}	VALID false
+unlock	46_named	{items:"#nope:tag"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	46_styled	{items:"#nope:tag"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	46_data	{items:"#nope:tag"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	46_stone	{items:"#nope:tag"}	{id:"stone"}	VALID false
+unlock	46_empty	{items:"#nope:tag"}	-	VALID false
+unlock	46_damaged	{items:"#nope:tag"}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	46_ench	{items:"#nope:tag"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	46_box	{items:"#nope:tag"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	46_lk	{items:"#nope:tag"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	46_book	{items:"#nope:tag"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	46_fw	{items:"#nope:tag"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	46_pot	{items:"#nope:tag"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	47_plain	{predicates:{custom_data:"{"}}	{id:"tripwire_hook"}	INVALID true
+unlock	47_named	{predicates:{custom_data:"{"}}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	47_styled	{predicates:{custom_data:"{"}}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	47_data	{predicates:{custom_data:"{"}}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	47_stone	{predicates:{custom_data:"{"}}	{id:"stone"}	INVALID true
+unlock	47_empty	{predicates:{custom_data:"{"}}	-	INVALID true
+unlock	47_damaged	{predicates:{custom_data:"{"}}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	47_ench	{predicates:{custom_data:"{"}}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	47_box	{predicates:{custom_data:"{"}}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	47_lk	{predicates:{custom_data:"{"}}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	47_book	{predicates:{custom_data:"{"}}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	47_fw	{predicates:{custom_data:"{"}}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	47_pot	{predicates:{custom_data:"{"}}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+unlock	48_plain	{items:[]}	{id:"tripwire_hook"}	VALID false
+unlock	48_named	{items:[]}	{id:"tripwire_hook",components:{custom_name:"vault"}}	VALID false
+unlock	48_styled	{items:[]}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	VALID false
+unlock	48_data	{items:[]}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	VALID false
+unlock	48_stone	{items:[]}	{id:"stone"}	VALID false
+unlock	48_empty	{items:[]}	-	VALID false
+unlock	48_damaged	{items:[]}	{id:"diamond_sword",components:{damage:5}}	VALID false
+unlock	48_ench	{items:[]}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	VALID false
+unlock	48_box	{items:[]}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	VALID false
+unlock	48_lk	{items:[]}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	VALID false
+unlock	48_book	{items:[]}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	VALID false
+unlock	48_fw	{items:[]}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	VALID false
+unlock	48_pot	{items:[]}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	VALID false
+unlock	49_plain	{items:"minecraft:Stone"}	{id:"tripwire_hook"}	INVALID true
+unlock	49_named	{items:"minecraft:Stone"}	{id:"tripwire_hook",components:{custom_name:"vault"}}	INVALID true
+unlock	49_styled	{items:"minecraft:Stone"}	{id:"tripwire_hook",components:{custom_name:{text:"vault",italic:0b}}}	INVALID true
+unlock	49_data	{items:"minecraft:Stone"}	{id:"tripwire_hook",count:3,components:{custom_data:{a:1,b:[1,2]}}}	INVALID true
+unlock	49_stone	{items:"minecraft:Stone"}	{id:"stone"}	INVALID true
+unlock	49_empty	{items:"minecraft:Stone"}	-	INVALID true
+unlock	49_damaged	{items:"minecraft:Stone"}	{id:"diamond_sword",components:{damage:5}}	INVALID true
+unlock	49_ench	{items:"minecraft:Stone"}	{id:"diamond_sword",components:{enchantments:{sharpness:3}}}	INVALID true
+unlock	49_box	{items:"minecraft:Stone"}	{id:"shulker_box",components:{container:[{slot:0,item:{id:"tripwire_hook",components:{custom_data:{a:1}}}}]}}	INVALID true
+unlock	49_lk	{items:"minecraft:Stone"}	{id:"chest",components:{lock:{predicates:{custom_data:{a:1}}}}}	INVALID true
+unlock	49_book	{items:"minecraft:Stone"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
+unlock	49_fw	{items:"minecraft:Stone"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
+unlock	49_pot	{items:"minecraft:Stone"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true

@@ -1,5 +1,5 @@
 use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::{DataComponentImpl, read_data};
+use pumpkin_data::data_component_impl::{DataComponentImpl, read_whole_data};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -61,7 +61,7 @@ fn read_components(reader: &mut StringReader) -> Result<ComponentPatch, CommandS
             let start = reader.cursor();
             let tag = SnbtParser::parse_for_commands(reader)?;
             let end = reader.cursor();
-            let value = read_data(component, &tag).ok_or_else(|| {
+            let value = read_whole_data(component, &tag).ok_or_else(|| {
                 reader.set_cursor(start);
                 ERROR_MALFORMED_COMPONENT.create(
                     reader,
