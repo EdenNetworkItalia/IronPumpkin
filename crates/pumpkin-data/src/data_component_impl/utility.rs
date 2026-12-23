@@ -1,8 +1,9 @@
 use crate::data_component_impl::combat::SwingAnimationImpl;
 use crate::data_component_impl::{
     DataComponentImpl, get_f32_hash, get_i32_hash, get_str_hash, hash_ops, read_bool,
+    read_identifier,
 };
-use crate::item_stack::partial::{entries, field};
+use crate::item_stack::partial::{at_most, entries, field};
 use crate::map_decoration::MapDecorationType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -920,7 +921,7 @@ impl LodestoneTrackerImpl {
         let tracked = field(compound, "tracked", read_bool).unwrap_or(true);
         let target = field(compound, "target", |target| {
             let target = target.extract_compound()?;
-            let dimension = target.get_string("dimension")?.to_string();
+            let dimension = read_identifier(target.get("dimension")?)?;
             let pos = target.get_int_array("pos")?;
             if pos.len() != 3 {
                 return None;
@@ -1115,6 +1116,9 @@ pub struct FireworksImpl {
     pub explosions: Vec<FireworkExplosionImpl>,
 }
 impl FireworksImpl {
+    /// `Fireworks.MAX_EXPLOSIONS`.
+    pub const MAX_EXPLOSIONS: usize = 256;
+
     pub fn new(flight_duration: i32, explosions: Vec<FireworkExplosionImpl>) -> Self {
         Self {
             flight_duration,
@@ -1127,7 +1131,7 @@ impl FireworksImpl {
             .map_or(0, |duration| i32::from(duration as u8));
         let explosions = field(compound, "explosions", |tag| {
             Some(entries(
-                tag.extract_list()?,
+                at_most(tag.extract_list()?, Self::MAX_EXPLOSIONS, "explosion"),
                 "explosion",
                 FireworkExplosionImpl::read_data,
             ))
@@ -1369,7 +1373,7 @@ impl RecipesImpl {
         };
         Some(Self {
             recipes: Cow::Owned(entries(list, "recipe", |tag| {
-                tag.extract_string().map(|id| Cow::Owned(id.to_string()))
+                read_identifier(tag).map(Cow::Owned)
             })),
         })
     }

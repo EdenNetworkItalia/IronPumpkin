@@ -6,7 +6,7 @@ mod block_predicate;
 
 use self::block_predicate::{deserialize_adventure_predicate, serialize_adventure_predicate};
 use crate::codec::item_stack_seralizer::{
-    DecodedPatch, component_id, custom_component_type, item_component_counts,
+    DecodedPatch, added_components, component_id, custom_component_type, item_component_counts,
     read_custom_component, read_id, write_custom_components,
 };
 use crate::codec::var_int::VarInt;
@@ -1454,11 +1454,9 @@ fn serialize_item_stack_template(
     seq.write_var_int(&to_add)?;
     seq.write_var_int(&to_remove)?;
 
-    for (id, data) in &stack.patch {
-        if let Some(data) = data {
-            seq.write_var_int(&VarInt::from(id.to_id()))?;
-            serialize(*id, data.as_ref(), seq, ids)?;
-        }
+    for (id, data) in added_components(stack) {
+        seq.write_var_int(&VarInt::from(id.to_id()))?;
+        serialize(id, data, seq, ids)?;
     }
     write_custom_components(stack, ids, false, seq)?;
 
@@ -2769,17 +2767,11 @@ impl DataComponentCodec<Self> for BucketEntityDataImpl {
 
 impl DataComponentCodec<Self> for BlockEntityDataImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        let type_id = self
+            .block_entity_type()
+            .ok_or_else(|| WritingError::Message("Unknown block entity type".into()))?
+            as i32;
         let mut nbt = self.nbt.clone();
-        let type_id = if let Some(id) = nbt.get_string("id") {
-            let bare = id.strip_prefix("minecraft:").unwrap_or(id);
-            pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                .iter()
-                .position(|&name| name == bare)
-                .ok_or_else(|| WritingError::Message(format!("Unknown block entity type {id}")))?
-                as i32
-        } else {
-            0
-        };
         nbt.child_tags.remove("id");
         seq.write_var_int(&VarInt(type_id))?;
         seq.write_nbt(NbtTag::Compound(nbt))

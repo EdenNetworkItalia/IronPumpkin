@@ -1,5 +1,6 @@
+use crate::Block;
 use crate::data_component_impl::{DataComponentImpl, hash_ops, int_range, read_bool};
-use crate::item_stack::partial::{entries, field, text};
+use crate::item_stack::partial::{at_most, entries, field, left_out, text};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
@@ -72,12 +73,32 @@ fn write_text(text: &String) -> NbtTag {
     NbtTag::String(text.as_str().into())
 }
 
+/// Reads a text and cuts it to `max` UTF-16 units, as `String.length` counts them.
+fn read_bounded_text(tag: &NbtTag, max: usize) -> Option<String> {
+    let mut text = read_text(tag)?;
+    let mut units = 0;
+    let end = text.char_indices().find_map(|(index, c)| {
+        units += c.len_utf16();
+        (units > max).then_some(index)
+    });
+    if let Some(end) = end {
+        left_out(|| format!("cutting a text to {max} characters"));
+        text.truncate(end);
+    }
+    Some(text)
+}
+
 fn read_pages<T>(
     book: &NbtCompound,
+    max: usize,
     read: impl Fn(&NbtTag) -> Option<Filterable<T>>,
 ) -> Vec<Filterable<T>> {
     field(book, "pages", |tag| {
-        Some(entries(tag.extract_list()?, "page", read))
+        Some(entries(
+            at_most(tag.extract_list()?, max, "page"),
+            "page",
+            read,
+        ))
     })
     .unwrap_or_default()
 }
@@ -87,10 +108,14 @@ pub struct WritableBookContentImpl {
     pub pages: Vec<Filterable<String>>,
 }
 impl WritableBookContentImpl {
+    /// `WritableBookContent.MAX_PAGES`, and the bound of `PAGE_CODEC`.
+    pub const MAX_PAGES: usize = 100;
+    const MAX_PAGE_LENGTH: usize = 1024;
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         Some(Self {
-            pages: read_pages(tag.extract_compound()?, |page| {
-                Filterable::read(page, read_text)
+            pages: read_pages(tag.extract_compound()?, Self::MAX_PAGES, |page| {
+                Filterable::read(page, |text| read_bounded_text(text, Self::MAX_PAGE_LENGTH))
             }),
         })
     }
@@ -127,9 +152,16 @@ pub struct WrittenBookContentImpl {
     pub resolved: bool,
 }
 impl WrittenBookContentImpl {
+    /// `WrittenBookContent.TITLE_MAX_LENGTH`.
+    const MAX_TITLE_LENGTH: usize = 32;
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let book = tag.extract_compound()?;
-        let title = field(book, "title", |title| Filterable::read(title, read_text));
+        let title = field(book, "title", |title| {
+            Filterable::read(title, |text| {
+                read_bounded_text(text, Self::MAX_TITLE_LENGTH)
+            })
+        });
         let author = field(book, "author", |tag| {
             tag.extract_string().map(str::to_string)
         });
@@ -140,7 +172,7 @@ impl WrittenBookContentImpl {
             title: title.unwrap_or_else(|| Filterable::from(String::new())),
             author: author.unwrap_or_default(),
             generation: generation.unwrap_or(0),
-            pages: read_pages(book, read_component),
+            pages: read_pages(book, usize::MAX, read_component),
             resolved: field(book, "resolved", read_bool).unwrap_or(false),
         })
     }
@@ -196,7 +228,12 @@ impl DebugStickStateImpl {
         let compound = data.extract_compound()?;
         let property = |block: &str| {
             let name = field(compound, block, |tag| {
-                tag.extract_string().map(str::to_string)
+                let name = tag.extract_string()?;
+                Block::from_name(block)?
+                    .property_slots
+                    .iter()
+                    .any(|slot| slot.key.to_str() == name)
+                    .then(|| name.to_owned())
             })?;
             Some((block.to_string(), name))
         };

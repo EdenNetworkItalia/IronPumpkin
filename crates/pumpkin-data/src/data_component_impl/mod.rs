@@ -178,38 +178,41 @@ pub fn put_idor(nbt: &mut NbtCompound, key: &str, val: &IdOr<basic::SoundEvent>)
     }
 }
 
-pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::SoundEvent>> {
-    if let Some(sound) = nbt.get_string(key) {
-        let id = sound.strip_prefix("minecraft:").unwrap_or(sound);
-        return Some(Sound::from_name(id).map_or_else(
-            || {
-                IdOr::Value(basic::SoundEvent {
-                    sound_name: sound.to_string(),
-                    range: None,
-                })
-            },
-            IdOr::Id,
-        ));
-    }
-    field(nbt, key, |tag| {
-        let sound = tag.extract_compound()?;
-        Some(IdOr::Value(basic::SoundEvent {
-            sound_name: sound.get_string("sound_id")?.to_string(),
+/// Reads `Identifier.CODEC`, and keeps the text as it is.
+pub(crate) fn read_identifier(tag: &NbtTag) -> Option<String> {
+    let text = tag.extract_string()?;
+    component_predicate::parse_identifier(text).map(|_| text.to_owned())
+}
+
+/// Reads `SoundEvent.CODEC`: the id of a sound, or an inline sound event. A name that the registry
+/// does not have becomes an inline event, because it can be the sound of a resource pack.
+pub(crate) fn read_sound(tag: &NbtTag) -> Option<IdOr<basic::SoundEvent>> {
+    if let NbtTag::Compound(sound) = tag {
+        return Some(IdOr::Value(basic::SoundEvent {
+            sound_name: read_identifier(sound.get("sound_id")?)?,
             range: sound.get_numeric_float("range"),
-        }))
-    })
+        }));
+    }
+    let name = read_identifier(tag)?;
+    Some(
+        Sound::from_name(name.strip_prefix("minecraft:").unwrap_or(&name)).map_or(
+            IdOr::Value(basic::SoundEvent {
+                sound_name: name,
+                range: None,
+            }),
+            IdOr::Id,
+        ),
+    )
+}
+
+pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::SoundEvent>> {
+    field(nbt, key, read_sound)
 }
 
 pub fn get_idor(nbt: &NbtCompound, key: &str, default: Sound) -> IdOr<basic::SoundEvent> {
-    let read = |tag: &NbtTag| match tag {
-        NbtTag::String(sound) => {
-            Sound::from_name(sound.strip_prefix("minecraft:").unwrap_or(sound)).map(IdOr::Id)
-        }
-        NbtTag::Compound(sound) => Some(IdOr::Value(basic::SoundEvent {
-            sound_name: sound.get_string("sound_id")?.to_string(),
-            range: sound.get_numeric_float("range"),
-        })),
-        _ => None,
+    let read = |tag: &NbtTag| match read_sound(tag)? {
+        IdOr::Value(_) if tag.extract_string().is_some() => None,
+        sound => Some(sound),
     };
     field(nbt, key, read).unwrap_or(IdOr::Id(default))
 }

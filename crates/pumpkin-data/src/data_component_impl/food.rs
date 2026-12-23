@@ -2,12 +2,13 @@ use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, IDSet, IdOr, float_range, get_f32_hash, get_i32_hash, get_idor,
     get_optional_idor, get_str_hash, hash_ops, non_negative_float, non_negative_int,
-    positive_float, positive_int, put_idor, read_bool,
+    positive_float, positive_int, put_idor, read_bool, read_identifier,
 };
 use crate::effect::StatusEffect;
 use crate::item::Item;
 use crate::item_stack::ItemStack;
 use crate::item_stack::partial::{entries, field};
+use crate::potion::Potion;
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -747,7 +748,7 @@ impl UseCooldownImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let seconds = positive_float(compound.get_numeric_float("seconds")?)?;
-        let cooldown_group = compound.get_string("cooldown_group").map(|s| s.to_string());
+        let cooldown_group = field(compound, "cooldown_group", read_identifier);
         Some(Self {
             seconds,
             cooldown_group,
@@ -794,7 +795,7 @@ impl PotionContentsImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let potion_by_name = |name: &str| {
             let name = name.strip_prefix("minecraft:").unwrap_or(name);
-            crate::potion::Potion::from_name(name).map(|potion| i32::from(potion.id))
+            Potion::from_name(name).map(|potion| i32::from(potion.id))
         };
         if let Some(name) = tag.extract_string() {
             return Some(Self {
@@ -806,8 +807,9 @@ impl PotionContentsImpl {
         }
         let compound = tag.extract_compound()?;
         let potion_id = field(compound, "potion", |tag| {
+            let by_id = |id| Some(i32::from(Potion::from_id(u8::try_from(id).ok()?)?.id));
             tag.as_numeric_int()
-                .or_else(|| potion_by_name(tag.extract_string()?))
+                .map_or_else(|| potion_by_name(tag.extract_string()?), by_id)
         });
         let custom_effects = field(compound, "custom_effects", |tag| {
             Some(entries(

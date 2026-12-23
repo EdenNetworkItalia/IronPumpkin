@@ -8,6 +8,7 @@ use crate::data_component_impl::{
     DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, float_range, get_f32_hash,
     get_i32_hash, get_idor, get_optional_idor, get_str_hash, hash_ops, int_range,
     non_negative_float, non_negative_int, positive_float, positive_int, put_idor, read_bool,
+    read_identifier,
 };
 use crate::dynamic::DynamicTaggable;
 use crate::entity_type::EntityType;
@@ -185,9 +186,9 @@ impl AttributeModifiersImpl {
             let display = tag.extract_compound()?;
             match display.get_string("type")? {
                 "hidden" | "minecraft:hidden" => Some(ModifierDisplay::Hidden),
-                "override" | "minecraft:override" => Some(ModifierDisplay::Override(
-                    text(display.get("value")?)?,
-                )),
+                "override" | "minecraft:override" => {
+                    Some(ModifierDisplay::Override(text(display.get("value")?)?))
+                }
                 "default" | "minecraft:default" => Some(ModifierDisplay::Default),
                 _ => None,
             }
@@ -196,7 +197,7 @@ impl AttributeModifiersImpl {
             let modifier = entry.extract_compound()?;
             Some(Modifier {
                 r#type: attribute_from_name(modifier.get_string("type")?)?,
-                id: Cow::Owned(modifier.get_string("id")?.to_string()),
+                id: Cow::Owned(read_identifier(modifier.get("id")?)?),
                 amount: modifier
                     .get_numeric_double("amount")
                     .or_else(|| modifier.get_numeric_float("amount").map(f64::from))?,
@@ -763,7 +764,7 @@ impl EquippableImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let slot = EquipmentSlot::get_from_name(compound.get_string("slot")?)?;
-        let name = |tag: &NbtTag| tag.extract_string().map(|name| Cow::Owned(name.to_owned()));
+        let name = |tag: &NbtTag| read_identifier(tag).map(Cow::Owned);
         let flag = |name: &str, default: bool| field(compound, name, read_bool).unwrap_or(default);
         let asset_id = field(compound, "asset_id", name);
         let camera_overlay = field(compound, "camera_overlay", name);
@@ -1790,10 +1791,14 @@ pub struct TrimImpl {
 impl TrimImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        Some(Self {
+        let trim = Self {
             material: compound.get("material")?.clone(),
             pattern: compound.get("pattern")?.clone(),
-        })
+        };
+        if trim.material_enum().is_none() || trim.pattern_enum().is_none() {
+            left_out(|| "the trim has an unknown material or pattern".to_owned());
+        }
+        Some(trim)
     }
 
     #[must_use]

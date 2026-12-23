@@ -2,8 +2,10 @@ use crate::codec::data_component::{DataComponentCodec, deserialize, serialize};
 use crate::ser::{NetworkReadExt, NetworkWriteExt, ReadingError, WritingError};
 use crate::{EncodingKey, VarInt};
 use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::component_predicate::parse_identifier;
 use pumpkin_data::data_component_impl::{
-    CustomDataImpl, CustomNameImpl, DataComponentImpl, ItemNameImpl,
+    BlockEntityDataImpl, ContainerLootImpl, CustomDataImpl, CustomNameImpl, DataComponentImpl,
+    ItemModelImpl, ItemNameImpl, TooltipStyleImpl, TrimImpl, get,
 };
 use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeEntry};
@@ -25,6 +27,33 @@ pub struct ItemStackSerializer<'a>(pub Cow<'a, ItemStack>);
 /// a longer patch, and the item stack writers refuse to emit one.
 const MAX_COMPONENTS: i32 = 256;
 
+/// The added entries of the patch that a client gets. Some saved values keep an id that no client
+/// decodes, and one such value breaks the whole packet. The client does not get these.
+pub(crate) fn added_components(
+    stack: &ItemStack,
+) -> impl Iterator<Item = (DataComponent, &dyn DataComponentImpl)> {
+    stack.patch.iter().filter_map(|(id, data)| {
+        let data = data.as_deref()?;
+        let is_identifier = |id: &str| parse_identifier(id).is_some();
+        let decodes = match id {
+            DataComponent::ItemModel => is_identifier(&get::<ItemModelImpl>(data).id),
+            DataComponent::TooltipStyle => is_identifier(&get::<TooltipStyleImpl>(data).id),
+            DataComponent::ContainerLoot => {
+                is_identifier(&get::<ContainerLootImpl>(data).loot_table)
+            }
+            DataComponent::Trim => {
+                let trim = get::<TrimImpl>(data);
+                trim.material_enum().is_some() && trim.pattern_enum().is_some()
+            }
+            DataComponent::BlockEntityData => get::<BlockEntityDataImpl>(data)
+                .block_entity_type()
+                .is_some(),
+            _ => true,
+        };
+        decodes.then_some((*id, data))
+    })
+}
+
 /// The added and removed entry counts of a `DataComponentPatch`.
 pub(crate) fn item_component_counts(
     stack: &ItemStack,
@@ -35,7 +64,7 @@ pub(crate) fn item_component_counts(
         .iter()
         .filter(|(_, data)| data.is_none())
         .count();
-    let added = stack.patch.len() - removed + custom_components(stack, ids).len();
+    let added = added_components(stack).count() + custom_components(stack, ids).len();
     let count = |count: usize| {
         i32::try_from(count)
             .map_err(|_| WritingError::Message("Item stack patch is too large".into()))
@@ -190,11 +219,9 @@ fn serialize_item_stack_with_id(
             write.put_var_int(&to_add)?;
             write.put_var_int(&to_remove)?;
 
-            for (id, data) in &stack.patch {
-                if let Some(data) = data {
-                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
-                    serialize(*id, data.as_ref(), write, version.content_ids())?;
-                }
+            for (id, data) in added_components(stack) {
+                write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+                serialize(id, data, write, version.content_ids())?;
             }
             write_custom_components(stack, version.content_ids(), false, write)?;
 
@@ -256,14 +283,12 @@ fn serialize_length_prefixed_item_stack_with_id(
             write.put_var_int(&to_add)?;
             write.put_var_int(&to_remove)?;
 
-            for (id, data) in &stack.patch {
-                if let Some(data) = data {
-                    write.put_var_int(&VarInt(i32::from(id.to_id())))?;
-                    let mut comp_buf = Vec::new();
-                    serialize(*id, data.as_ref(), &mut comp_buf, version.content_ids())?;
-                    write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
-                    write.write_slice(&comp_buf)?;
-                }
+            for (id, data) in added_components(stack) {
+                write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+                let mut comp_buf = Vec::new();
+                serialize(id, data, &mut comp_buf, version.content_ids())?;
+                write.put_var_int(&VarInt::from(comp_buf.len() as i32))?;
+                write.write_slice(&comp_buf)?;
             }
             write_custom_components(stack, version.content_ids(), true, write)?;
 
@@ -286,23 +311,17 @@ fn serialize_item_cost_with_id(
     version: EncodingKey,
     write: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
-    let component_count = stack
-        .patch
-        .iter()
-        .filter(|(_, data)| data.is_some())
-        .count()
-        + custom_components(stack, version.content_ids()).len();
+    let component_count =
+        added_components(stack).count() + custom_components(stack, version.content_ids()).len();
     let component_count = i32::try_from(component_count)
         .map_err(|_| WritingError::Message("Too many item cost components".into()))?;
 
     write.put_var_int(&VarInt::from(item_id))?;
     write.put_var_int(&VarInt::from(stack.item_count))?;
     write.put_var_int(&VarInt(component_count))?;
-    for (id, data) in &stack.patch {
-        if let Some(data) = data {
-            write.put_var_int(&VarInt(i32::from(id.to_id())))?;
-            serialize(*id, data.as_ref(), write, version.content_ids())?;
-        }
+    for (id, data) in added_components(stack) {
+        write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+        serialize(id, data, write, version.content_ids())?;
     }
     write_custom_components(stack, version.content_ids(), false, write)
 }
@@ -826,11 +845,9 @@ impl ItemStackSerializer<'_> {
         write.put_var_int(&to_add)?;
         write.put_var_int(&to_remove)?;
 
-        for (id, data) in &self.0.patch {
-            if let Some(data) = data {
-                write.put_var_int(&VarInt(i32::from(id.to_id())))?;
-                serialize(*id, data.as_ref(), write, version.content_ids())?;
-            }
+        for (id, data) in added_components(&self.0) {
+            write.put_var_int(&VarInt(i32::from(id.to_id())))?;
+            serialize(id, data, write, version.content_ids())?;
         }
         write_custom_components(self.0.as_ref(), version.content_ids(), false, write)?;
 
@@ -1006,11 +1023,11 @@ impl ItemComponentHash {
         // The client holds the patch as a map, so a repeated component counts once and its
         // last entry wins.
         let mut patch = BTreeMap::new();
-        for (id, data) in &stack.patch {
-            patch.insert(
-                i32::from(id.to_id()),
-                data.as_ref().map(|data| data.get_hash()),
-            );
+        for (id, _) in stack.patch.iter().filter(|(_, data)| data.is_none()) {
+            patch.insert(i32::from(id.to_id()), None);
+        }
+        for (id, data) in added_components(stack) {
+            patch.insert(i32::from(id.to_id()), Some(data.get_hash()));
         }
         for (id, value) in custom_components(stack, ids) {
             patch.insert(

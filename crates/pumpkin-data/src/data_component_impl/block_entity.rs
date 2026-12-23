@@ -1,5 +1,5 @@
 use crate::data_component_impl::{DataComponentImpl, hash_ops};
-use crate::item_stack::partial::{entries, field};
+use crate::item_stack::partial::{entries, field, left_out};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
@@ -8,12 +8,24 @@ pub struct BlockEntityDataImpl {
     pub nbt: NbtCompound,
 }
 impl BlockEntityDataImpl {
+    /// The registry id of the block entity type.
+    #[must_use]
+    pub fn block_entity_type(&self) -> Option<usize> {
+        let id = self.nbt.get_string("id")?;
+        let id = id.strip_prefix("minecraft:").unwrap_or(id);
+        crate::block_properties::BLOCK_ENTITY_TYPES
+            .iter()
+            .position(|&name| name == id)
+    }
+
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        if let NbtTag::Compound(c) = tag {
-            Some(Self { nbt: c.clone() })
-        } else {
-            None
+        let data = Self {
+            nbt: tag.extract_compound()?.clone(),
+        };
+        if data.block_entity_type().is_none() {
+            left_out(|| "the data has no known block entity type".to_owned());
         }
+        Some(data)
     }
 }
 impl DataComponentImpl for BlockEntityDataImpl {
@@ -326,6 +338,7 @@ pub struct ContainerLootImpl {
 impl ContainerLootImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
+        super::basic::report_bad_identifier(compound.get("loot_table")?);
         let loot_table = compound.get_string("loot_table")?.to_string();
         let seed = compound.get_numeric_long("seed").unwrap_or(0);
         Some(Self { loot_table, seed })

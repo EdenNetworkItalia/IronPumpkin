@@ -2,7 +2,7 @@ use crate::banner_pattern::BannerPattern;
 use crate::data_component_impl::component_predicate::{Coded, item_predicate};
 use crate::data_component_impl::{
     DataComponentImpl, IDSet, IdOr, get_i32_hash, get_str_hash, hash_ops, int_range,
-    non_negative_int, positive_int, read_bool,
+    non_negative_int, positive_int, read_bool, read_identifier, read_sound,
 };
 use crate::item_stack::partial::{at_most, entries, field, left_out, text};
 use crate::sound::Sound;
@@ -11,6 +11,14 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use std::borrow::Cow;
+
+/// Reports the id of a component that has no value without it. The value keeps the id for the next
+/// save, and the client does not get the component.
+pub(super) fn report_bad_identifier(id: &NbtTag) {
+    if read_identifier(id).is_none() {
+        left_out(|| format!("the id {id:?} is not an identifier"));
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomDataImpl {
@@ -128,9 +136,7 @@ pub struct CustomNameImpl {
 }
 impl CustomNameImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        Some(Self {
-            name: text(data)?,
-        })
+        Some(Self { name: text(data)? })
     }
 }
 impl DataComponentImpl for CustomNameImpl {
@@ -185,6 +191,7 @@ pub struct ItemModelImpl {
 }
 impl ItemModelImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
+        report_bad_identifier(data);
         data.extract_string().map(|id| Self {
             id: Cow::Owned(id.to_string()),
         })
@@ -526,6 +533,7 @@ pub struct TooltipStyleImpl {
 }
 impl TooltipStyleImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
+        report_bad_identifier(data);
         data.extract_string().map(|id| Self { id: id.to_string() })
     }
 }
@@ -1004,23 +1012,11 @@ pub struct BreakSoundImpl {
 }
 impl BreakSoundImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let sound = if let Some(s) = data.extract_string() {
-            let name = s.strip_prefix("minecraft:").unwrap_or(s);
-            if let Some(sound) = Sound::from_name(name) {
-                IdOr::Id(sound)
-            } else {
-                IdOr::Value(SoundEvent {
-                    sound_name: s.to_string(),
-                    range: None,
-                })
-            }
-        } else if let Some(c) = data.extract_compound() {
-            let sound_name = c.get_string("sound_id")?.to_string();
-            let range = c.get_numeric_float("range");
-            IdOr::Value(SoundEvent { sound_name, range })
-        } else {
-            return None;
-        };
+        // A sound that does not decode leaves the item with the default sound.
+        let sound = read_sound(data).unwrap_or_else(|| {
+            left_out(|| "leaving out an invalid sound".to_owned());
+            IdOr::Id(Sound::EntityItemBreak)
+        });
         Some(Self { sound })
     }
 }
