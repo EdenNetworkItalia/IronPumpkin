@@ -1638,4 +1638,181 @@ mod layout_26_4 {
             chunk.section.get_block_biome(1, -64, 2)
         );
     }
+
+    fn retrogen(target: &str) -> NbtCompound {
+        let mut retrogen = NbtCompound::new();
+        retrogen.put_string("target_status", target.to_string());
+        retrogen.put_list(
+            "statuses_to_rerun",
+            vec![NbtTag::String("minecraft:biomes".into())],
+        );
+        retrogen
+    }
+
+    /// Older 26.4 builds kept the `retrogen` tag that fix 5116 adds to a 26.3
+    /// chunk, and saved the real status, which may be a later one, under `Status`.
+    #[test]
+    fn a_stale_retrogen_does_not_set_a_partial_chunk_back() {
+        let mut root = chunk_with_biome_palette().root_tag;
+        root.child_tags.remove("status");
+        root.put_string("Status", "minecraft:features".to_string());
+        root.put_compound("retrogen", retrogen("minecraft:terrain"));
+        let chunk = parse(root);
+        assert_eq!(chunk.status, ChunkStatus::Features);
+        let saved = chunk.internal_to_bytes();
+        let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
+        assert_eq!(reloaded.status, ChunkStatus::Features);
+    }
+
+    /// The same stale tag in a finished chunk of a pump world that is converted to Anvil.
+    #[test]
+    fn a_stale_retrogen_does_not_set_a_converted_pump_chunk_back() {
+        let chunk = ChunkData {
+            status: ChunkStatus::Full,
+            ..parse(chunk_with("minecraft:noise_biomes", false))
+        };
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_compound("retrogen", retrogen("minecraft:terrain"));
+        let pump = chunk.internal_to_pump_bytes().unwrap();
+        assert_eq!(
+            ChunkData::internal_from_bytes(&pump, POS).unwrap().status,
+            ChunkStatus::Full
+        );
+        let anvil = ChunkData::pump_to_anvil_bytes(&pump, POS).unwrap();
+        let converted = ChunkData::internal_from_bytes(&anvil, POS).unwrap();
+        assert_eq!(converted.status, ChunkStatus::Full);
+    }
+
+    /// A chunk of a world from before 1.18 whose upgrade below zero vanilla did not finish. Vanilla
+    /// goes on with it from any status and generates only the part below zero. This server
+    /// generates whole columns, so it must not start on the old blocks. The upgrade stays open for
+    /// vanilla.
+    #[test]
+    fn an_unfinished_below_zero_upgrade_keeps_its_blocks_and_stays_open() {
+        for status in ["minecraft:empty", "minecraft:biomes", "minecraft:carvers"] {
+            let mut root = chunk_with_biome_palette().root_tag;
+            root.child_tags.remove("status");
+            root.put_int("DataVersion", 4903);
+            root.put_string("Status", status.to_string());
+            let mut below_zero = NbtCompound::new();
+            below_zero.put_string("target_status", "minecraft:full".to_string());
+            below_zero.put("missing_bedrock", NbtTag::LongArray(vec![5]));
+            root.put_compound("below_zero_retrogen", below_zero);
+            let chunk = parse(root);
+            assert_eq!(chunk.status, ChunkStatus::Full, "{status}");
+            chunk.ensure_block_biomes(|_| None, 0);
+
+            let pump = chunk.internal_to_pump_bytes().unwrap();
+            let pump = ChunkData::pump_to_anvil_bytes(&pump, POS).unwrap();
+            for saved in [chunk.internal_to_bytes(), pump] {
+                let root = read_root(&saved);
+                assert_eq!(root.get_string("status"), Some("minecraft:noise_biomes"));
+                let retrogen = root.get_compound("retrogen").unwrap();
+                assert_eq!(retrogen.get_string("target_status"), Some("minecraft:full"));
+                assert_eq!(retrogen.get_bool("has_below_zero_retrogen"), Some(true));
+                assert_eq!(retrogen.get_long_array("missing_bedrock"), Some(&[5][..]));
+                let rerun = retrogen.get_list("statuses_to_rerun").unwrap();
+                assert!(rerun.contains(&NbtTag::String("minecraft:features".into())));
+                let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
+                assert_eq!(reloaded.status, ChunkStatus::Full);
+            }
+        }
+    }
+
+    /// Load, save, load, save, load for each layout and each status, in Anvil and in pump.
+    #[test]
+    fn each_layout_survives_two_saves() {
+        use ChunkStatus as S;
+        let old = |version: i32, status: &str| {
+            let mut root = chunk_with_biome_palette().root_tag;
+            root.child_tags.remove("status");
+            root.put_int("DataVersion", version);
+            root.put_string("Status", status.to_string());
+            root
+        };
+        let mut cases: Vec<(String, NbtCompound, S)> = Vec::new();
+        for (name, status) in [
+            ("minecraft:empty", S::Empty),
+            ("minecraft:structure_starts", S::Empty),
+            ("minecraft:structure_references", S::Empty),
+            ("minecraft:biomes", S::NoiseBiomes),
+            // Vanilla `MergeTerrainChunkStatusFix` starts the terrain of these two again.
+            ("minecraft:noise", S::NoiseBiomes),
+            ("minecraft:surface", S::NoiseBiomes),
+            ("minecraft:carvers", S::Terrain),
+            ("minecraft:features", S::Features),
+            ("minecraft:initialize_light", S::InitializeLight),
+            ("minecraft:light", S::Light),
+            ("minecraft:spawn", S::Spawn),
+            ("minecraft:full", S::Full),
+        ] {
+            cases.push((format!("26.3 {name}"), old(4903, name), status));
+        }
+        for (name, status) in [
+            ("minecraft:noise_biomes", S::NoiseBiomes),
+            ("minecraft:biomes", S::Biomes),
+            ("minecraft:terrain", S::Terrain),
+            ("minecraft:features", S::Features),
+            ("minecraft:initialize_light", S::InitializeLight),
+            ("minecraft:light", S::Light),
+            ("minecraft:spawn", S::Spawn),
+            ("minecraft:full", S::Full),
+        ] {
+            let version = WORLD_DATA_VERSION;
+            cases.push((format!("week {name}"), old(version, name), status));
+            if name == "minecraft:terrain" {
+                let mut root = old(version, name);
+                root.put_string("PumpkinTerrainStage", "surface".to_string());
+                cases.push(("week terrain stage".into(), root, status));
+            }
+            if name == "minecraft:full" {
+                cases.push(("vanilla full".into(), chunk_with(name, true), status));
+            } else {
+                cases.push((format!("vanilla {name}"), chunk_with(name, false), status));
+            }
+        }
+        let mut failures = Vec::new();
+        for (name, root, status) in cases {
+            let stage = root.get_string("PumpkinTerrainStage").map(str::to_owned);
+            for pump in [false, true] {
+                let mut chunk = parse(root.clone());
+                let mut blocks = block_biomes(&chunk, 0);
+                for save in 1..=2 {
+                    if chunk.status == S::Full && !pump {
+                        // As `Level::save_terrain`.
+                        chunk.ensure_block_biomes(|_| None, 0);
+                        blocks = blocks.or_else(|| block_biomes(&chunk, 0));
+                    }
+                    let bytes = if pump {
+                        chunk.internal_to_pump_bytes().unwrap()
+                    } else {
+                        chunk.internal_to_bytes()
+                    };
+                    chunk = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+                    let kept = chunk
+                        .preserved_tags
+                        .lock()
+                        .unwrap()
+                        .get_string("PumpkinTerrainStage")
+                        .map(str::to_owned);
+                    if chunk.status != status
+                        || noise_biomes(&chunk, 0) != pattern()
+                        || kept != stage
+                        || (!pump && block_biomes(&chunk, 0) != blocks)
+                    {
+                        failures.push(format!(
+                            "{name} pump={pump} save={save}: {:?} instead of {status:?}, noise {}, blocks {}, stage {kept:?}",
+                            chunk.status,
+                            noise_biomes(&chunk, 0) == pattern(),
+                            block_biomes(&chunk, 0) == blocks,
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
 }

@@ -696,25 +696,37 @@ const fn chunk_status_name(status: ChunkStatus) -> &'static str {
 }
 
 /// The status of a saved chunk. A chunk that waits for its block biomes has its real status in
-/// `retrogen` (vanilla `MoveNoiseBiomesFix`). The tag is taken out, or a later save would ask
-/// vanilla for that step again, unless it also holds the state of a below zero upgrade.
+/// `retrogen` (vanilla `MoveNoiseBiomesFix`). The tag is taken out, because a save writes a new one
+/// with the status of that time. Under `Status` an older build saved the real status, next to a tag
+/// that it had not updated.
+///
+/// The tag of a below zero upgrade stays: only vanilla can finish that upgrade. This server uses
+/// the chunk as it is. Its generation would replace the blocks of the old chunk.
 fn take_chunk_status(root_tag: &mut NbtCompound) -> ChunkStatus {
+    use pumpkin_nbt::tag::NbtTag;
+
+    let retrogen = match root_tag.child_tags.remove("retrogen") {
+        Some(NbtTag::Compound(retrogen)) if !root_tag.has("Status") => Some(retrogen),
+        _ => None,
+    };
     let status = root_tag
         .get_string("status")
         .or_else(|| root_tag.get_string("Status"))
         .unwrap_or("minecraft:empty");
-    let retrogen = root_tag
-        .get_compound("retrogen")
-        .filter(|_| status == NOISE_BIOMES_STATUS);
-    let Some(target_status) = retrogen.and_then(|tag| tag.get_string("target_status")) else {
-        return parse_chunk_status(status);
-    };
-    let target_status = parse_chunk_status(target_status);
-    let below_zero = retrogen.and_then(|tag| tag.get_bool("has_below_zero_retrogen"));
-    if below_zero != Some(true) {
-        root_tag.child_tags.remove("retrogen");
+    let waits = status == NOISE_BIOMES_STATUS;
+    let status = retrogen
+        .as_ref()
+        .filter(|retrogen| waits || is_below_zero_retrogen(retrogen))
+        .and_then(|retrogen| retrogen.get_string("target_status"))
+        .map_or_else(|| parse_chunk_status(status), parse_chunk_status);
+    if let Some(retrogen) = retrogen.filter(is_below_zero_retrogen) {
+        root_tag.put_compound("retrogen", retrogen);
     }
-    target_status
+    status
+}
+
+fn is_below_zero_retrogen(retrogen: &NbtCompound) -> bool {
+    retrogen.get_bool("has_below_zero_retrogen") == Some(true)
 }
 
 fn parse_chunk_status(name: &str) -> ChunkStatus {
@@ -1224,20 +1236,26 @@ impl ChunkData {
                 | ChunkStatus::StructureReferences
                 | ChunkStatus::NoiseBiomes
         );
-        if before_block_biomes || block_biomes_lock.is_some() {
+        let below_zero = match root_compound.child_tags.remove("retrogen") {
+            Some(NbtTag::Compound(retrogen)) => Some(retrogen).filter(is_below_zero_retrogen),
+            _ => None,
+        };
+        // Vanilla reads the tag of a below zero upgrade only in the second form.
+        let block_biomes = block_biomes_lock.as_ref().filter(|_| below_zero.is_none());
+        if before_block_biomes || block_biomes.is_some() {
             root_compound.put_string("status", status.to_string());
         } else {
             // The form of vanilla `MoveNoiseBiomesFix`. When vanilla loads the chunk, it computes
             // the block biomes from the noise biomes of the chunk and its neighbours, and keeps
             // everything else.
             root_compound.put_string("status", NOISE_BIOMES_STATUS.to_string());
-            if !root_compound.has("retrogen") {
-                let mut retrogen = NbtCompound::new();
-                retrogen.put_string("target_status", status.to_string());
+            let mut retrogen = below_zero.unwrap_or_default();
+            retrogen.put_string("target_status", status.to_string());
+            if !retrogen.has("statuses_to_rerun") {
                 let rerun = NbtTag::String(chunk_status_name(ChunkStatus::Biomes).into());
                 retrogen.put_list("statuses_to_rerun", vec![rerun]);
-                root_compound.put_compound("retrogen", retrogen);
             }
+            root_compound.put_compound("retrogen", retrogen);
         }
 
         let mut heightmaps_compound = NbtCompound::new();
@@ -1275,7 +1293,7 @@ impl ChunkData {
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes, or the noise biomes that they are computed from
-            if let Some(block_biomes) = block_biomes_lock.as_ref().and_then(|b| b.get(i)) {
+            if let Some(block_biomes) = block_biomes.and_then(|sections| sections.get(i)) {
                 let biomes = write_section_biomes(block_biomes.to_disk_nbt(), &biome_name);
                 section_comp.put_compound("biomes", biomes);
             } else {
@@ -2093,6 +2111,13 @@ impl ChunkData {
                 &mut block_entities_nbt,
                 &mut preserved_tags,
             );
+        }
+        // The binary status is the real one, as `Status` in `take_chunk_status`.
+        if preserved_tags
+            .get_compound("retrogen")
+            .is_some_and(|retrogen| !is_below_zero_retrogen(retrogen))
+        {
+            preserved_tags.child_tags.remove("retrogen");
         }
         let mut post_processing = PostProcessing::read(&preserved_tags);
         preserved_tags.child_tags.remove(POST_PROCESSING_TAG);
