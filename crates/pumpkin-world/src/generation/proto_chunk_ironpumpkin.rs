@@ -9,7 +9,11 @@ impl ProtoChunk {
             return saved.clone();
         }
         let chunk_pos = Vector2::new(self.x, self.z);
-        let mut starts = NbtCompound::new();
+        let unread = |name| {
+            let kept = self.unread_structures.get_compound(name);
+            kept.cloned().unwrap_or_default()
+        };
+        let mut starts = unread("starts");
         for (structure, instance) in &self.structure_starts {
             if let StructureInstance::Start(position) = instance
                 && StructureStart::from_position(*structure, chunk_pos, position).is_some()
@@ -20,7 +24,7 @@ impl ProtoChunk {
                 );
             }
         }
-        let mut references = NbtCompound::new();
+        let mut references = unread("References");
         for (structure, chunks) in &self.packed_structure_references {
             references.put(
                 &format!("minecraft:{}", structure.to_name()),

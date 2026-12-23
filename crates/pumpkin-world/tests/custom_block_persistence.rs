@@ -29,8 +29,9 @@ const LAMP: &str = "test:lamp";
 const CHUNKS: [Vector2<i32>; 2] = [Vector2::new(0, 0), Vector2::new(1, 0)];
 /// Two sections per chunk hold the lamp, so a per-section warning would show up twice per chunk.
 const LAMP_YS: [i32; 2] = [64, 0];
-const UNKNOWN_WARNING: &str = "is not registered: it loads as air";
-const PROPERTY_WARNING: &str = "has properties its schema does not know";
+const WARNING: &str = "which this server cannot use";
+const UNKNOWN_WARNING: &str = "has the block test:lamp";
+const PROPERTY_WARNING: &str = "has the block properties of test:lamp";
 
 /// Reruns this test in a child process for one server start and returns its log.
 fn start(phase: &str, world: &Path) -> String {
@@ -61,6 +62,7 @@ fn custom_blocks_persist_by_name_across_restarts() {
             "placeholder" => start_and_reload(&world, Registration::Placeholder),
             "changed" => start_with_changed_schema(&world),
             "unknown" => start_without_the_block(&world),
+            "returned" => start_after_the_mod_returned(&world),
             _ => panic!("unknown phase {phase}"),
         }
         return;
@@ -68,12 +70,12 @@ fn custom_blocks_persist_by_name_across_restarts() {
 
     let world = tempfile::tempdir().unwrap();
     let log = start("save", world.path());
-    assert!(!log.contains("in a chunk palette"), "{log}");
+    assert!(!log.contains(WARNING), "{log}");
     let saved = std::fs::read_to_string(world.path().join("save.palette")).unwrap();
 
     for phase in ["same", "shifted", "placeholder", "same"] {
         let log = start(phase, world.path());
-        assert!(!log.contains("in a chunk palette"), "{phase}:\n{log}");
+        assert!(!log.contains(WARNING), "{phase}:\n{log}");
         let palette =
             std::fs::read_to_string(world.path().join(format!("{phase}.palette"))).unwrap();
         assert_eq!(palette, saved, "{phase} saves a different palette");
@@ -86,7 +88,8 @@ fn custom_blocks_persist_by_name_across_restarts() {
 
     let log = start("unknown", world.path());
     assert_eq!(log.matches(UNKNOWN_WARNING).count(), 1, "{log}");
-    assert!(log.contains("Block test:lamp in a chunk palette"), "{log}");
+    let log = start("returned", world.path());
+    assert!(!log.contains(WARNING), "{log}");
 }
 
 fn lamp_definition() -> BlockDefinition {
@@ -390,7 +393,8 @@ fn start_with_changed_schema(world: &Path) {
     dynamic::freeze().unwrap();
 
     let placed = std::fs::read_to_string(world.join("placed.txt")).unwrap();
-    let loaded = placed_blocks(&load(world));
+    let chunks = load(world);
+    let loaded = placed_blocks(&chunks);
     for (before, after) in placed.lines().zip(loaded.lines()) {
         if !before.contains(LAMP) {
             assert_eq!(without_ids(before), without_ids(after));
@@ -401,21 +405,43 @@ fn start_with_changed_schema(world: &Path) {
         assert!(!after.contains("facing="), "{after}");
         assert_eq!(lit(before), lit(after), "{before} -> {after}");
     }
+    save(world, chunks);
 }
 
-/// No mod and no manifest entry: the lamp loads as air and the vanilla blocks stay.
+/// No mod and no manifest entry: a placeholder stands for the lamp, and the vanilla blocks stay.
+/// The chunks are saved again, in both formats.
 fn start_without_the_block(world: &Path) {
     dynamic::freeze().unwrap();
     assert!(Block::from_name(LAMP).is_none());
 
     let placed = std::fs::read_to_string(world.join("placed.txt")).unwrap();
-    let loaded = placed_blocks(&load(world));
-    let air = format!("{} minecraft:air []", BlockStateId::AIR.as_u16());
+    let chunks = load(world);
+    let loaded = placed_blocks(&chunks);
     for (before, after) in placed.lines().zip(loaded.lines()) {
         if before.contains(LAMP) {
-            assert!(after.ends_with(&air), "{after}");
+            assert!(after.ends_with(" ironpumpkin:unknown_block []"), "{after}");
         } else {
             assert_eq!(before, after);
         }
     }
+    for chunk in &chunks {
+        let pump = chunk.internal_to_pump_bytes().unwrap();
+        std::fs::write(world.join(format!("{}.pump", chunk.x)), pump).unwrap();
+    }
+    save(world, chunks);
+}
+
+/// Every lamp has its state again, in the region file and in the pump file.
+fn start_after_the_mod_returned(world: &Path) {
+    dynamic::register_block(lamp_definition()).unwrap();
+    dynamic::freeze().unwrap();
+    let placed = std::fs::read_to_string(world.join("placed.txt")).unwrap();
+    assert_eq!(placed_blocks(&load(world)), placed);
+
+    let pump = CHUNKS.map(|position| {
+        let bytes = std::fs::read(world.join(format!("{}.pump", position.x))).unwrap();
+        Arc::new(ChunkData::internal_from_pump_bytes(&bytes, position).unwrap())
+    });
+    assert_eq!(placed_blocks(&pump), placed);
+    assert!(pump.iter().all(|chunk| chunk.section.unread.is_empty()));
 }

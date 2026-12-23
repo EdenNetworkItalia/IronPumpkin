@@ -37,6 +37,7 @@ use super::{
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
 use crate::chunk::palette::{BlockPalette, SectionBiomePalette};
+use crate::chunk::unread::{PaletteLayer, UnreadPalettes};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::generator::StructureContext;
@@ -228,6 +229,8 @@ pub struct ProtoChunk {
     /// noise biomes give, because `/fillbiome` changes single blocks.
     pub(crate) block_biomes: Option<Box<[SectionBiomePalette]>>,
     pub(crate) flat_block_map: Vec<BlockStateId>,
+    /// See [`ChunkSections::unread`]. A section is counted from the bottom of this chunk.
+    pub(crate) unread: UnreadPalettes,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
     /// it can name a section that no longer emits, but never miss one that does.
     pub(crate) emitter_sections: SectionMask,
@@ -247,6 +250,9 @@ pub struct ProtoChunk {
     /// The `structures` tag of the chunk data this chunk resumed from, kept when its starts
     /// and references are not rebuilt so that saving does not drop them.
     saved_structure_data: Option<NbtCompound>,
+    /// The part of that tag that names structures this server does not have, kept when the starts
+    /// and references are rebuilt.
+    unread_structures: NbtCompound,
 
     height: u16,
     bottom_y: i8,
@@ -281,6 +287,7 @@ pub struct ProtoChunk {
 /// The chunk state a Wasm phase can change, including any vanilla work it delegates to.
 pub struct WorldgenPhaseSnapshot {
     pub(super) sections: Vec<Option<Box<[BlockStateId]>>>,
+    unread: UnreadPalettes,
     biomes: Box<[u8]>,
     heightmaps: [[i16; CHUNK_AREA]; 6],
     stage: StagedChunkEnum,
@@ -314,6 +321,7 @@ impl WorldgenPhaseSnapshot {
     pub fn new(chunk: &ProtoChunk) -> Self {
         Self {
             sections: vec![None; chunk.flat_block_map.len() / BlockPalette::VOLUME],
+            unread: chunk.unread.clone(),
             biomes: chunk.flat_biome_map.clone(),
             heightmaps: [
                 chunk.flat_surface_height_map,
@@ -396,6 +404,7 @@ impl WorldgenPhaseSnapshot {
                 dest.copy_from_slice(&blocks);
             }
         }
+        chunk.unread = self.unread;
         chunk.flat_biome_map = self.biomes;
         [
             chunk.flat_surface_height_map,
@@ -578,6 +587,7 @@ impl ProtoChunk {
             biome_mixer_seed,
             block_biomes: None,
             flat_block_map: Vec::new(),
+            unread: UnreadPalettes::default(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
             flat_biome_map: vec![
@@ -597,6 +607,7 @@ impl ProtoChunk {
             structure_references: Vec::new(),
             packed_structure_references: FxHashMap::default(),
             saved_structure_data: None,
+            unread_structures: NbtCompound::new(),
             height,
             bottom_y,
             generation_height,
@@ -758,6 +769,8 @@ impl ProtoChunk {
             proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
         }
         proto_chunk.stage = saved_stage;
+        // Also at the empty stage: an Anvil chunk of the structure stages starts there again.
+        proto_chunk.unread_structures = start::unread_structures(&chunk_data.structures);
         if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // The saved `structures` tag holds no pieces to place, so rebuild the starts and
             // references when resuming before features. Before the structure stages the tag is
@@ -798,6 +811,7 @@ impl ProtoChunk {
 
         let height = i32::from(self.height());
         let y_offset = section_data.min_y - i32::from(self.bottom_y());
+        self.unread = section_data.unread.with_blocks_moved(y_offset >> 4);
         for (section_idx, block_palette) in block_sections_guard.iter().enumerate() {
             let section_base_y = section_idx as i32 * 16;
 
@@ -1478,6 +1492,11 @@ impl ProtoChunk {
             }
         }
         self.flat_block_map[index] = block_state.id;
+        self.unread.forget(
+            PaletteLayer::Blocks,
+            (local_y >> 4) as usize,
+            PaletteLayer::Blocks.index(local_x as usize, (local_y & 15) as usize, local_z as usize),
+        );
 
         let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
         self.update_height_map_column(hm_index, local_x, local_y, local_z, y as i16, block_state);

@@ -19,8 +19,8 @@ pub enum ChunkConfig {
     Pump,
 }
 
-// IronPumpkin: the pump format saves block states by numeric id and has no structure starts, so a
-// world with registered blocks stays Anvil. The level converts its region files to this format.
+// IronPumpkin: a world stays Anvil by default. The level converts its region files to the
+// configured format.
 impl Default for ChunkConfig {
     fn default() -> Self {
         Self::Anvil(AnvilChunkConfig::default())

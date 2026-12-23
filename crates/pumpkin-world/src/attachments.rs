@@ -218,17 +218,6 @@ pub trait ChunkAttachmentCodec: Send + Sync {
 /// attachments of unknown types.
 pub static CHUNK_ATTACHMENT_CODEC: OnceLock<&'static dyn ChunkAttachmentCodec> = OnceLock::new();
 
-/// Logs once that the Pump chunk format drops the attachments of a chunk.
-pub(crate) fn warn_pump_drop(pos: (i32, i32)) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        tracing::warn!(
-            "The Pump chunk format does not save NeoForge attachments: the attachments of chunk \
-             {pos:?} and of later chunks are dropped. Use the Anvil or the Linear format."
-        );
-    });
-}
-
 /// Whether the NBT bytes of a chunk hold the attachment key, for the converter, which runs
 /// without the attachment codec.
 pub(crate) fn bytes_hold_attachments(nbt: &[u8]) -> bool {

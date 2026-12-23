@@ -353,7 +353,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
         }))
     }
 
-    fn bits_per_entry(&self) -> u8 {
+    pub(super) fn bits_per_entry(&self) -> u8 {
         match self {
             Self::Homogeneous(_) => 0,
             Self::Heterogeneous(data) => encompassing_bits(data.counts.len()),
@@ -515,6 +515,18 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             palette: palette.to_vec(),
             counts,
         }))
+    }
+
+    /// [`Self::from_palette_and_packed_data`] for a saved palette, where two entries can give one
+    /// value: two unknown names have the same stand-in. A palette of this container has each value
+    /// once.
+    fn from_saved_palette(palette: &[V], packed_data: &[i64], minimum_bits_per_entry: u8) -> Self {
+        let saved =
+            Self::from_palette_and_packed_data(palette, packed_data, minimum_bits_per_entry);
+        if (1..palette.len()).any(|i| palette[..i].contains(&palette[i])) {
+            return Self::from_fn(|x, y, z| saved.get(x, y, z));
+        }
+        saved
     }
 
     pub fn get(&self, x: usize, y: usize, z: usize) -> V {
@@ -784,7 +796,7 @@ impl<const DIM: usize> PalettedContainer<u8, DIM> {
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
 
-        Self::from_palette_and_packed_data(
+        Self::from_saved_palette(
             &palette,
             nbt.data.as_ref().unwrap_or(&Box::default()),
             BIOME_DISK_MIN_BITS,
@@ -1088,7 +1100,7 @@ impl BlockPalette {
     pub fn from_disk_nbt(nbt: ChunkSectionBlockStates) -> Self {
         let palette = nbt.palette;
 
-        Self::from_palette_and_packed_data(
+        Self::from_saved_palette(
             &palette,
             nbt.data.as_ref().unwrap_or(&Box::default()),
             BLOCK_DISK_MIN_BITS,
@@ -1199,14 +1211,16 @@ impl BlockPalette {
             },
         }
     }
+}
 
+impl<V: Hash + Eq + Copy + Default> PalettedContainer<V, 16> {
     pub(crate) fn read_pump_binary_v4(
         buf: &mut &[u8],
-        table: &[BlockStateId],
+        table: &[V],
     ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
-        let resolve = |idx: u16| -> Result<BlockStateId, super::ChunkParsingError> {
+        let resolve = |idx: u16| -> Result<V, super::ChunkParsingError> {
             table.get(idx as usize).copied().ok_or_else(|| {
                 super::ChunkParsingError::ErrorDeserializingChunk(format!(
                     "Block state table index {idx} out of bounds (len {})",
@@ -1251,7 +1265,7 @@ impl BlockPalette {
                     buf.advance(Self::VOLUME);
                     return Ok(Self::Homogeneous(palette[0]));
                 }
-                let mut indices = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut indices = Box::new([[[0u8; 16]; 16]; 16]);
                 let flat = indices.as_flattened_mut().as_flattened_mut();
                 flat.copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
@@ -1269,8 +1283,7 @@ impl BlockPalette {
                         "Unexpected EOF reading dense block palette".into(),
                     ));
                 }
-                let mut cube =
-                    Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut cube = Box::new([[[V::default(); 16]; 16]; 16]);
                 for slot in cube.as_flattened_mut().as_flattened_mut() {
                     *slot = resolve(buf.get_u16())?;
                 }
@@ -1282,14 +1295,11 @@ impl BlockPalette {
         }
     }
 
-    /// Two stored ids can map to one state: two unknown ids both load as air.
-    fn from_pump_indices(
-        indices: Box<[[[u8; Self::SIZE]; Self::SIZE]; Self::SIZE]>,
-        palette: Vec<BlockStateId>,
-    ) -> Self {
+    /// Two stored ids can map to one state: two unknown ids have the same stand-in.
+    fn from_pump_indices(indices: Box<AbstractCube<u8, 16>>, palette: Vec<V>) -> Self {
         let flat = indices.as_flattened().as_flattened();
         if (1..palette.len()).any(|i| palette[..i].contains(&palette[i])) {
-            let mut cube = Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+            let mut cube = Box::new([[[V::default(); 16]; 16]; 16]);
             for (slot, &idx) in cube
                 .as_flattened_mut()
                 .as_flattened_mut()
@@ -1314,7 +1324,7 @@ impl BlockPalette {
     /// `state` maps a stored id to the block state of this version.
     pub(crate) fn read_pump_binary(
         buf: &mut &[u8],
-        state: impl Fn(u16) -> BlockStateId,
+        state: impl Fn(u16) -> V,
     ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
@@ -1355,7 +1365,7 @@ impl BlockPalette {
                     buf.advance(Self::VOLUME);
                     return Ok(Self::Homogeneous(palette[0]));
                 }
-                let mut indices = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut indices = Box::new([[[0u8; 16]; 16]; 16]);
                 let flat = indices.as_flattened_mut().as_flattened_mut();
                 flat.copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
@@ -1373,8 +1383,7 @@ impl BlockPalette {
                         "Unexpected EOF reading dense block palette".into(),
                     ));
                 }
-                let mut cube =
-                    Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
+                let mut cube = Box::new([[[V::default(); 16]; 16]; 16]);
                 for slot in cube.as_flattened_mut().as_flattened_mut() {
                     *slot = state(buf.get_u16());
                 }
@@ -1448,14 +1457,16 @@ impl BiomePalette {
             }
         }
     }
+}
 
+impl<V: Hash + Eq + Copy + Default> PalettedContainer<V, 4> {
     pub(crate) fn read_pump_binary_v4(
         buf: &mut &[u8],
-        table: &[u8],
+        table: &[V],
     ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
-        let resolve = |idx: u16| -> Result<u8, super::ChunkParsingError> {
+        let resolve = |idx: u16| -> Result<V, super::ChunkParsingError> {
             table.get(idx as usize).copied().ok_or_else(|| {
                 super::ChunkParsingError::ErrorDeserializingChunk(format!(
                     "Biome table index {idx} out of bounds (len {})",
@@ -1501,8 +1512,7 @@ impl BiomePalette {
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
                 }
-                let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
-                let mut counts = vec![0u16; palette_len];
+                let mut cube = Box::new([[[V::default(); 4]; 4]; 4]);
                 for (slot, &idx) in cube
                     .as_flattened_mut()
                     .as_flattened_mut()
@@ -1515,20 +1525,17 @@ impl BiomePalette {
                         )));
                     };
                     *slot = biome_id;
-                    counts[idx as usize] += 1;
                 }
-                Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
-                    storage: PaletteStorage::Dense(cube),
-                    palette,
-                    counts,
-                })))
+                Ok(Self::from_cube(cube))
             }
             mode => Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unknown biome palette mode {mode}"
             ))),
         }
     }
+}
 
+impl BiomePalette {
     pub(super) fn read_pump_binary(
         buf: &mut &[u8],
         biome_ids: Option<&super::format::PumpBiomeIds>,
@@ -1644,13 +1651,13 @@ pub struct BeNetworkSerialization<V> {
 
 // TODO: Do our own testing; do we really need to handle network and disk serialization differently?
 pub type BlockPalette = PalettedContainer<BlockStateId, 16>;
-const BLOCK_DISK_MIN_BITS: u8 = 4;
+pub(super) const BLOCK_DISK_MIN_BITS: u8 = 4;
 const BLOCK_NETWORK_MIN_MAP_BITS: u8 = 4;
 const BLOCK_NETWORK_MAX_MAP_BITS: u8 = 8;
 pub(crate) const BLOCK_NETWORK_MAX_BITS: u8 = 16;
 
 pub type BiomePalette = PalettedContainer<u8, 4>;
-const BIOME_DISK_MIN_BITS: u8 = 0;
+pub(super) const BIOME_DISK_MIN_BITS: u8 = 0;
 const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
 pub(crate) const VANILLA_BIOME_BITS: u8 = 7;

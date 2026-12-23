@@ -335,3 +335,113 @@ fn a_replaced_block_leaves_no_block_entity() {
     assert_eq!(id(-11), Some("minecraft:chest"));
     assert_eq!(id(-10), None);
 }
+
+/// A chunk that generation resumes gets its known starts again. The start of an absent mod, and
+/// the references to it, stay as they are.
+#[test]
+fn an_unknown_start_survives_a_resume() {
+    use crate::chunk::ChunkData;
+    use crate::chunk::format::anvil::SingleChunkDataSerializer;
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::math::vector2::Vector2;
+
+    let seed = Seed(1_782_124_772_053_846_960);
+    let world_gen = get_world_gen(seed, Dimension::OVERWORLD, false, Vec::new(), String::new());
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    // The start chunk of a village.
+    let pos = Vector2::new(36, -126);
+    let generate = |mut proto: ProtoChunk| {
+        proto.step_to_biomes(generator);
+        proto.set_structure_starts(generator);
+        proto.set_structure_references(generator);
+        proto
+    };
+    let level_chunk = |proto: ProtoChunk| {
+        let mut staged = Chunk::Proto(Box::new(proto));
+        staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(chunk) = staged else {
+            unreachable!()
+        };
+        std::sync::Arc::into_inner(chunk).unwrap()
+    };
+    let mut chunk = level_chunk(generate(ProtoChunk::new(pos.x, pos.y, &world_gen)));
+    let mut tower = NbtCompound::new();
+    tower.put_int("height", 9);
+    let references = NbtTag::LongArray(vec![5, 6]);
+    for (part, tag) in [
+        ("starts", NbtTag::Compound(tower)),
+        ("References", references),
+    ] {
+        let mut kept = chunk.structures.get_compound(part).unwrap().clone();
+        kept.put("gone:tower", tag);
+        chunk.structures.put_compound(part, kept);
+    }
+
+    let resumed = ProtoChunk::from_chunk_data(&chunk, &world_gen);
+    assert_eq!(resumed.stage, StagedChunkEnum::StructureReferences);
+    assert_eq!(level_chunk(resumed).structures, chunk.structures);
+
+    // An Anvil file gives a chunk of the structure stages back as an empty one.
+    let reloaded = ChunkData::from_bytes(&chunk.to_bytes().unwrap(), pos).unwrap();
+    let resumed = ProtoChunk::from_chunk_data(&reloaded, &world_gen);
+    assert_eq!(resumed.stage, StagedChunkEnum::Empty);
+    let resumed = level_chunk(generate(resumed));
+    assert_eq!(resumed.structures, chunk.structures);
+    let known = resumed.structure_starts();
+    assert!(!known.is_empty() && known.iter().all(|start| start.chunk_pos == pos));
+}
+
+/// The raw blocks and biomes go through a proto chunk, and only a changed block loses its entry.
+#[test]
+fn unknown_blocks_survive_a_resume() {
+    use crate::chunk::ChunkData;
+    use crate::chunk::unread::PaletteLayer;
+    use crate::chunk_system::chunk_state::Chunk;
+    use crate::generation::proto_chunk::WorldgenPhaseSnapshot;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, dynamic};
+    use pumpkin_nbt::tag::NbtTag;
+
+    let _ = dynamic::freeze();
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let placeholder = dynamic::unknown_block().unwrap().default_state;
+    let lamp = NbtTag::String("gone:lamp".into());
+    let chunk = ChunkData::empty(0, 0);
+    for x in 0..3 {
+        chunk.set_block_absolute_y(x, 70, 5, placeholder.id);
+        assert!(chunk.section.put_unread_block(x, 70, 5, lamp.clone()));
+    }
+    let biome = NbtTag::String("minecraft:not_a_biome".into());
+    let cell = PaletteLayer::NoiseBiomes.index(1, 2, 3);
+    let unread = &chunk.section.unread;
+    unread.put(PaletteLayer::NoiseBiomes, 6, cell, biome.clone());
+
+    let mut proto = ProtoChunk::from_chunk_data(&chunk, &world_gen);
+    proto.set_block_state(0, 70, 5, Block::STONE.default_state);
+    // A phase that is rolled back gives the replaced block its entry again.
+    let mut snapshot = WorldgenPhaseSnapshot::new(&proto);
+    snapshot.set_block_state(&mut proto, 1, 70, 5, Block::STONE.default_state);
+    snapshot.restore(&mut proto, None);
+
+    let mut staged = Chunk::Proto(Box::new(proto));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(chunk) = staged else {
+        unreachable!()
+    };
+    let section = &chunk.section;
+    let kept = [0, 1, 2].map(|x| section.unread_block(x, 70, 5));
+    assert_eq!(kept, [None, Some(lamp.clone()), Some(lamp)]);
+    assert_eq!(section.get_block_absolute_y(1, 70, 5), Some(placeholder.id));
+    let kept = section.unread.get(PaletteLayer::NoiseBiomes, 6, cell);
+    assert_eq!(kept, Some(biome));
+}

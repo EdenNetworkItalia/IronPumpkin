@@ -77,7 +77,7 @@ fn chunk_palette_reads_both_key_shapes_and_bare_names() {
     ]);
     let result = extract_u16_array(&palette).expect("should extract palette");
     assert_eq!(
-        &*result,
+        &*result.values,
         &[
             repeater_state(),
             repeater_state(),
@@ -204,14 +204,16 @@ fn extract_u16_array_reads_the_26_3_bare_names() {
     let result = extract_u16_array(&list_tag).expect("should extract palette");
 
     assert_eq!(
-        result.as_ref(),
+        *result.values,
         [
             BlockStateId::AIR,
             Block::STONE.default_state.id,
             Block::GRASS_BLOCK.default_state.id,
-            BlockStateId::AIR,
+            unknown_block_state(),
         ]
     );
+    let missing = NbtTag::String("test:missing_bare_block".into());
+    assert_eq!(result.unread, [(3, missing)]);
 }
 
 #[test]
@@ -329,7 +331,7 @@ fn chunk_and_entity_writers_declare_the_world_data_version() {
 }
 
 #[test]
-fn extract_u8_array_maps_an_unknown_biome_to_plains_and_warns_once() {
+fn extract_u8_array_maps_an_unknown_biome_to_plains_and_keeps_it() {
     let name = "missing_bare_biome";
     let list_tag = NbtTag::List(vec![
         NbtTag::String(name.to_string().into()),
@@ -339,21 +341,21 @@ fn extract_u8_array_maps_an_unknown_biome_to_plains_and_warns_once() {
     ]);
     // Id 0 is badlands.
     assert_ne!(Biome::PLAINS.id, 0);
-    for _ in 0..3 {
-        let result = extract_u8_array(&list_tag)
-            .expect("should extract biome palette")
-            .expect("a list is a palette");
-        assert_eq!(
-            result.as_ref(),
-            [
-                Biome::PLAINS.id,
-                Biome::PLAINS.id,
-                Biome::THE_VOID.id,
-                Biome::PLAINS.id
-            ]
-        );
-    }
-    assert!(!first_report(&UNKNOWN_PALETTE_BIOMES, name));
+    let result = extract_u8_array(&list_tag)
+        .expect("should extract biome palette")
+        .expect("a list is a palette");
+    assert_eq!(
+        *result.values,
+        [
+            Biome::PLAINS.id,
+            Biome::PLAINS.id,
+            Biome::THE_VOID.id,
+            Biome::PLAINS.id
+        ]
+    );
+    let unread: Vec<_> = result.unread.iter().map(|(index, _)| *index).collect();
+    assert_eq!(unread, [0, 1, 3]);
+    assert_eq!(result.unread[0].1, NbtTag::String(name.into()));
     // A name of another namespace may be the biome of a plugin that registers it later.
     let foreign = NbtTag::List(vec![NbtTag::String(
         "test:missing_biome".to_string().into(),
@@ -361,26 +363,6 @@ fn extract_u8_array_maps_an_unknown_biome_to_plains_and_warns_once() {
     assert!(matches!(
         extract_u8_array(&foreign),
         Err(ChunkParsingError::MissingCustomBiome(missing)) if &*missing == "test:missing_biome"
-    ));
-}
-
-#[test]
-fn extract_u16_array_loads_an_unknown_bare_name_as_air_and_warns_once() {
-    let name = "test:missing_bare_block";
-    let list_tag = NbtTag::List(vec![
-        NbtTag::String(name.to_string().into()),
-        NbtTag::String("minecraft:stone".to_string().into()),
-    ]);
-    for _ in 0..3 {
-        let result = extract_u16_array(&list_tag).expect("should extract block palette");
-        assert_eq!(
-            result.as_ref(),
-            [BlockStateId::AIR, Block::STONE.default_state.id]
-        );
-    }
-    assert!(!first_report(
-        &crate::block::state_nbt::UNKNOWN_PALETTE_BLOCKS,
-        name
     ));
 }
 
