@@ -19,7 +19,7 @@ impl TrunkVineTreeDecorator {
                 let mut vine = VineLikeProperties::default(&Block::VINE);
                 vine.east = true;
                 let target = pos.west();
-                chunk.set_block_state(
+                chunk.set_block_state_in_chunk(
                     &target.0,
                     BlockState::from_id(vine.to_state_id(&Block::VINE)),
                 );
@@ -30,7 +30,7 @@ impl TrunkVineTreeDecorator {
                 let mut vine = VineLikeProperties::default(&Block::VINE);
                 vine.west = true;
                 let target = pos.east();
-                chunk.set_block_state(
+                chunk.set_block_state_in_chunk(
                     &target.0,
                     BlockState::from_id(vine.to_state_id(&Block::VINE)),
                 );
@@ -41,7 +41,7 @@ impl TrunkVineTreeDecorator {
                 let mut vine = VineLikeProperties::default(&Block::VINE);
                 vine.south = true;
                 let target = pos.north();
-                chunk.set_block_state(
+                chunk.set_block_state_in_chunk(
                     &target.0,
                     BlockState::from_id(vine.to_state_id(&Block::VINE)),
                 );
@@ -52,7 +52,7 @@ impl TrunkVineTreeDecorator {
                 let mut vine = VineLikeProperties::default(&Block::VINE);
                 vine.north = true;
                 let target = pos.south();
-                chunk.set_block_state(
+                chunk.set_block_state_in_chunk(
                     &target.0,
                     BlockState::from_id(vine.to_state_id(&Block::VINE)),
                 );

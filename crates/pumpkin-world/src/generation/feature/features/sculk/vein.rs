@@ -6,14 +6,12 @@ use pumpkin_data::BlockId;
 use pumpkin_data::BlockState;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::GlowLichenLikeProperties;
-use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::random::RandomImpl;
 
 use super::SculkLevel;
 use super::is_sculk_replaceable;
-use crate::generation::proto_chunk::{GenerationCache, ProtoChunk};
 
 /// The three multiface spread positions.
 #[derive(Debug, Clone, Copy)]
@@ -58,87 +56,6 @@ pub const DEFAULT_SPREAD_ORDER: [SpreadType; 3] = [
 pub struct VeinRules;
 
 impl VeinRules {
-    // Partial chunks already persist custom data across unload and resume.
-    /// Packed positions awaiting generation finalization in their owning chunk.
-    pub const PENDING_VEINS: &str = "pumpkin:sculk_vein_postprocessing";
-
-    pub(super) fn mark_for_postprocessing(chunk: &mut ProtoChunk, pos: BlockPos) {
-        match chunk.custom_data.child_tags.get_mut(Self::PENDING_VEINS) {
-            Some(NbtTag::LongArray(positions)) => {
-                // MultifaceSpreader marks each placed face. A later visit can see new outlets.
-                positions.push(pos.as_long());
-            }
-            _ => chunk
-                .custom_data
-                .put(Self::PENDING_VEINS, NbtTag::LongArray(vec![pos.as_long()])),
-        }
-    }
-
-    /// Discharge can leave a source behind, then the spreader can grow
-    /// a waterlogged sensor or shrieker in that same marked position.
-    #[must_use]
-    pub fn needs_water_tick(state: BlockStateId) -> bool {
-        state == Block::WATER.default_state.id
-            || (state.is_waterlogged()
-                && matches!(
-                    state.to_block_id(),
-                    BlockId::SCULK_VEIN | BlockId::SCULK_SENSOR | BlockId::SCULK_SHRIEKER
-                ))
-    }
-
-    pub(crate) fn postprocess(cache: &mut impl GenerationCache) {
-        let center = cache.get_center_chunk_mut();
-        let Some(NbtTag::LongArray(mut positions)) =
-            center.custom_data.child_tags.remove(Self::PENDING_VEINS)
-        else {
-            return;
-        };
-        // Preserve placement order within each section for adjacent wet veins.
-        positions.sort_by_key(|&packed| BlockPos::from_i64(packed).0.y >> 4);
-        for packed in positions {
-            let pos = BlockPos::from_i64(packed);
-            if !cache.get_center_chunk().contains_feature_position(pos) {
-                continue;
-            }
-            let Some(state) = cache.sculk_get(pos) else {
-                continue;
-            };
-            if Self::needs_water_tick(state) {
-                // Water must tick before shape updates. Keep the mark until the
-                // live world can run the fluid and lighting engines.
-                Self::mark_for_postprocessing(cache.get_center_chunk_mut(), pos);
-                continue;
-            }
-            if state.to_block_id() != BlockId::SCULK_VEIN {
-                continue;
-            }
-            let updated =
-                Self::supported_state(state, |face| Self::can_attach_to(cache, pos, face));
-            if updated != state {
-                cache.sculk_set(pos, updated.to_state());
-            }
-        }
-    }
-
-    /// Recompute only existing attachments, preserving waterlogging on surviving faces.
-    #[must_use]
-    pub fn supported_state(
-        state: BlockStateId,
-        supported: impl Fn(BlockDirection) -> bool,
-    ) -> BlockStateId {
-        let mut updated = state;
-        for face in BlockDirection::all() {
-            if Self::has_face(state, face) && !supported(face) {
-                updated = Self::with_face(updated, face, false);
-            }
-        }
-        if Self::has_any_face(updated) {
-            updated
-        } else {
-            BlockStateId::AIR
-        }
-    }
-
     /// Attempts to place sculk at a support block adjacent to `pos`.
     pub fn attempt_place_sculk(
         level: &mut dyn SculkLevel,
@@ -466,8 +383,7 @@ impl VeinRules {
             .is_some_and(|id| Self::supports_face(id.to_state(), face))
     }
 
-    #[must_use]
-    pub fn supports_face(neighbor: &BlockState, face: BlockDirection) -> bool {
+    fn supports_face(neighbor: &BlockState, face: BlockDirection) -> bool {
         let support = face.opposite();
         neighbor.is_side_solid(support) || neighbor.is_collision_face_full(support)
     }
@@ -529,44 +445,6 @@ mod tests {
     use super::*;
     use crate::generation::feature::features::sculk::test_utils::MockSculkLevel;
     use pumpkin_util::math::vector3::Vector3;
-
-    #[test]
-    fn discharged_water_keeps_the_spreaders_pending_tick() {
-        use crate::generation::get_world_gen;
-        use pumpkin_data::dimension::Dimension;
-        use pumpkin_util::world_seed::Seed;
-        let generator = get_world_gen(
-            Seed(1),
-            Dimension::OVERWORLD,
-            false,
-            Vec::new(),
-            String::new(),
-        );
-        let mut chunk = ProtoChunk::new(0, 0, &generator);
-        let pos = BlockPos::new(8, 64, 8);
-        chunk.sculk_set(pos, Block::WATER.default_state);
-        chunk.sculk_set(pos.north(), Block::STONE.default_state);
-        assert!(VeinRules::spread_same_space(&mut chunk, pos));
-        chunk.sculk_set(pos.north(), Block::SCULK.default_state);
-        VeinRules::on_discharged(&mut chunk, pos);
-        assert_eq!(chunk.sculk_get(pos), Some(Block::WATER.default_state.id));
-        let mut sensor = pumpkin_data::block_properties::SculkSensorLikeProperties::default(
-            &Block::SCULK_SENSOR,
-        );
-        sensor.waterlogged = true;
-        for state in [
-            Block::WATER.default_state.id,
-            sensor.to_state_id(&Block::SCULK_SENSOR),
-        ] {
-            chunk.sculk_set(pos, state.to_state());
-            VeinRules::postprocess(&mut chunk);
-            assert_eq!(chunk.sculk_get(pos), Some(state));
-            assert_eq!(
-                chunk.custom_data.get_long_array(VeinRules::PENDING_VEINS),
-                Some([pos.as_long()].as_slice())
-            );
-        }
-    }
 
     #[test]
     fn wet_veins_extend_and_replace_lichen_without_losing_source_water() {

@@ -164,7 +164,7 @@ impl MangroveRootPlacer {
                 block_registry,
             );
             let state = Self::apply_waterlogging(chunk, pos, state);
-            chunk.set_block_state(&pos.0, state);
+            chunk.set_block_state_in_chunk(&pos.0, state);
             placed.push(pos);
             return;
         }
@@ -173,7 +173,7 @@ impl MangroveRootPlacer {
         }
         let state = self.root_provider.get(random, pos, chunk, block_registry);
         let state = Self::apply_waterlogging(chunk, pos, state);
-        chunk.set_block_state(&pos.0, state);
+        chunk.set_block_state_in_chunk(&pos.0, state);
         placed.push(pos);
         if let Some(above) = &self.above_root_placement {
             let above_pos = pos.up();
@@ -183,7 +183,7 @@ impl MangroveRootPlacer {
                         .above_root_provider
                         .get(random, above_pos, chunk, block_registry);
                 let above_state = Self::apply_waterlogging(chunk, above_pos, above_state);
-                chunk.set_block_state(&above_pos.0, above_state);
+                chunk.set_block_state_in_chunk(&above_pos.0, above_state);
                 placed.push(above_pos);
             }
         }

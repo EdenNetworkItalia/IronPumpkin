@@ -30,6 +30,7 @@ use crate::{
         ChunkEntityData, ChunkReadingError, ChunkSerializingError,
         format::anvil::{SingleChunkDataSerializer, WORLD_DATA_VERSION},
         io::{Dirtiable, file_manager::PathFromLevelFolder},
+        post_processing::{POST_PROCESSING_TAG, PostProcessing},
     },
     generation::{
         section_coords,
@@ -107,7 +108,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     crate::attachments::ATTACHMENTS_NBT_KEY,
     // The `post_processing` field owns the marks: a preserved copy would bring back marks that
     // already ran.
-    crate::chunk::post_processing::POST_PROCESSING_TAG,
+    POST_PROCESSING_TAG,
 ];
 
 fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
@@ -1027,11 +1028,13 @@ impl ChunkData {
 
         let status = read_chunk_status(&root_tag);
 
-        let custom_data = root_tag
+        let mut custom_data = root_tag
             .get_compound("PumpkinCustomData")
             .or_else(|| root_tag.get_compound("BukkitValues"))
             .cloned()
             .unwrap_or_default();
+        let mut post_processing = PostProcessing::read(&root_tag);
+        post_processing.take_legacy_sculk_veins(&mut custom_data, section.min_y, section.count);
         let structures = root_tag
             .get_compound("structures")
             .cloned()
@@ -1056,9 +1059,7 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             structures,
             attachments: crate::attachments::Attachments::default(),
-            post_processing: std::sync::Mutex::new(
-                crate::chunk::post_processing::PostProcessing::read(&root_tag),
-            ),
+            post_processing: std::sync::Mutex::new(post_processing),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),
@@ -1327,10 +1328,16 @@ impl ChunkData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::lighting::SkyLightHeightMigration::persist_locked(self, &mut custom_data);
-        let preserved_tags = self
+        let mut preserved_tags = self
             .preserved_tags
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // The binary layout has no field for the marks: they travel as the vanilla root tag.
+        self.post_processing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .write(&mut preserved_tags);
 
         let ws = heightmap_lock
             .world_surface
@@ -1532,8 +1539,7 @@ impl ChunkData {
         }
 
         if has_preserved {
-            let bytes =
-                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), preserved_tags).write_unnamed();
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
@@ -1979,7 +1985,7 @@ impl ChunkData {
             Ok(nbt)
         };
 
-        let custom_data = if (flags & (1 << 4)) != 0 {
+        let mut custom_data = if (flags & (1 << 4)) != 0 {
             read_nbt(&mut buf, "custom data")?
         } else {
             NbtCompound::default()
@@ -2002,6 +2008,9 @@ impl ChunkData {
                 &mut preserved_tags,
             );
         }
+        let mut post_processing = PostProcessing::read(&preserved_tags);
+        preserved_tags.child_tags.remove(POST_PROCESSING_TAG);
+        post_processing.take_legacy_sculk_veins(&mut custom_data, section.min_y, section.count);
         let mut block_entities = FxHashMap::default();
         for nbt in block_entities_nbt {
             if let Some(x) = nbt.get_int("x")
@@ -2030,9 +2039,9 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(inhabited_time),
             custom_data: std::sync::Mutex::new(custom_data),
             attachments: crate::attachments::Attachments::default(),
-            // The pump format has no structure starts, references or post-processing marks.
+            // The pump format has no structure starts or references.
             structures: NbtCompound::new(),
-            post_processing: std::sync::Mutex::default(),
+            post_processing: std::sync::Mutex::new(post_processing),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: arc_swap::ArcSwapOption::empty(),

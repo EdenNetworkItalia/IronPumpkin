@@ -187,12 +187,9 @@ impl IglooPiece {
             self.template_position.y,
             self.template_position.z,
         ) as u64);
-        let mut context = ProcessorContext::new(
-            self.template_position,
-            self.place_settings.get_processors(),
-            &mut context_rng,
-        );
+        let mut context = ProcessorContext::new(self.template_position);
 
+        let mut placed = Vec::new();
         for block in &self.template.blocks {
             let palette_entry = &self.template.palette[block.state as usize];
 
@@ -237,7 +234,6 @@ impl IglooPiece {
             };
 
             let mut processed_state = Some(state);
-            let mut capped_idx = 0;
             for processor in self.place_settings.get_processors() {
                 let Some(current_state) = processed_state else {
                     break;
@@ -248,7 +244,6 @@ impl IglooPiece {
                     current_state,
                     &mut block_entity_nbt,
                     &mut context,
-                    &mut capped_idx,
                     &mut context_rng,
                 );
             }
@@ -257,7 +252,12 @@ impl IglooPiece {
                 continue;
             };
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, final_state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk,
+                &world_pos,
+                final_state,
+            );
+            placed.push(world_pos);
 
             let final_block = Block::from_id(final_state.id.to_block_id());
             let block_entity_id =
@@ -296,6 +296,8 @@ impl IglooPiece {
                 chunk.add_block_entity(placed_nbt);
             }
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
 
         crate::generation::structure::template::place_template_entities(
             chunk,
