@@ -1665,7 +1665,7 @@ mod layout_26_4 {
         root.put_compound("retrogen", retrogen("minecraft:terrain"));
         let chunk = parse(root);
         assert_eq!(chunk.status, ChunkStatus::Features);
-        let saved = chunk.internal_to_bytes();
+        let saved = chunk.internal_to_bytes().unwrap();
         let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
         assert_eq!(reloaded.status, ChunkStatus::Features);
     }
@@ -1711,7 +1711,7 @@ mod layout_26_4 {
             let bytes = if pump {
                 chunk.internal_to_pump_bytes().unwrap()
             } else {
-                chunk.internal_to_bytes()
+                chunk.internal_to_bytes().unwrap()
             };
             let reloaded = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
             reloaded.ensure_block_biomes(|_| None, 0);
@@ -1776,7 +1776,7 @@ mod layout_26_4 {
 
             let pump = chunk.internal_to_pump_bytes().unwrap();
             let pump = ChunkData::pump_to_anvil_bytes(&pump, POS).unwrap();
-            for saved in [chunk.internal_to_bytes(), pump] {
+            for saved in [chunk.internal_to_bytes().unwrap(), pump] {
                 let root = read_root(&saved);
                 assert_eq!(root.get_string("status"), Some("minecraft:noise_biomes"));
                 let retrogen = root.get_compound("retrogen").unwrap();
@@ -1858,7 +1858,7 @@ mod layout_26_4 {
                     let bytes = if pump {
                         chunk.internal_to_pump_bytes().unwrap()
                     } else {
-                        chunk.internal_to_bytes()
+                        chunk.internal_to_bytes().unwrap()
                     };
                     chunk = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
                     let kept = chunk
