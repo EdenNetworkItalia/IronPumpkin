@@ -82,7 +82,7 @@ fn entry(id: u16, name: &str) -> (i32, String) {
 /// No mod registers content: the snapshots hold the vanilla 26.4 registries in protocol id order
 /// (`--reports` `registries.json` of the 26.4 server jar) and the three attributes of
 /// `NeoForgeMod`, as a `NeoForge` server without mods lists them (run (b) of
-/// `tools/pumpkin-neoforge-client/captures/neoforge-26.3.0.64-beta/` is the 26.3 capture).
+/// `tools/pumpkin-neoforge-client/captures/neoforge-26.4.1.5-beta/`).
 fn without_content() {
     assert!(RegistrySyncPayloads::get().is_none(), "before the freeze");
     dynamic::freeze().unwrap();

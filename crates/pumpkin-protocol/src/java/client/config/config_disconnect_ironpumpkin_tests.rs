@@ -8,7 +8,7 @@ fn translatable_reason_is_network_nbt_with_key_and_argument() {
     #[allow(deprecated)]
     let reason = TextComponent::translate(
         "multiplayer.disconnect.incompatible",
-        [TextComponent::text("NeoForge 26.3.0.64-beta")],
+        [TextComponent::text("NeoForge 26.4.1.5-beta")],
     );
     let mut data = Vec::new();
     CConfigDisconnect::new(&reason)
@@ -27,5 +27,5 @@ fn translatable_reason_is_network_nbt_with_key_and_argument() {
     let Some([NbtTag::String(argument)]) = compound.get_list("with") else {
         panic!("unexpected with list: {compound:?}");
     };
-    assert_eq!(&**argument, "NeoForge 26.3.0.64-beta");
+    assert_eq!(&**argument, "NeoForge 26.4.1.5-beta");
 }

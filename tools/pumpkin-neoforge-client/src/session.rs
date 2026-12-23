@@ -82,6 +82,10 @@ const SPLIT_STATE_FIRST: u8 = 1;
 const COMMON_NETWORKING_VERSION: i32 = 1;
 
 const BRAND: &str = "minecraft:brand";
+/// `ModListPayload.TYPE`.
+const MOD_LIST: &str = "minecraft:mod_list";
+/// The body of `ModListPayload.createClient`: an empty map, also in a `NeoForge` client.
+const EMPTY_MOD_LIST: &[u8] = &[0];
 
 /// What to connect to and how to behave.
 #[derive(Debug, Clone)]
@@ -452,11 +456,12 @@ impl<'a> Session<'a> {
                     self.decoder.set_compression(threshold);
                     self.encoder.set_compression((threshold, COMPRESSION_LEVEL));
                 }
-                // ClientHandshakePacketListenerImpl.handleLoginFinished sends the brand and the
-                // client information right after the acknowledgement.
+                // ClientHandshakePacketListenerImpl.handleLoginFinished sends the brand, the mod
+                // list and the client information right after the acknowledgement.
                 let mut brand = Vec::new();
                 brand.write_string(&options.brand)?;
                 self.send_payload(BRAND, &brand).await?;
+                self.send_payload(MOD_LIST, EMPTY_MOD_LIST).await?;
                 self.send(&SClientInformationConfig {
                     locale: "en_us",
                     view_distance: 2,

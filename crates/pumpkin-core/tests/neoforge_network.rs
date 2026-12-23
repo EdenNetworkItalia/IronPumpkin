@@ -104,7 +104,7 @@ const COMMON_TO_CLIENT: &str = "nettest:common_to_client";
 const CONFIGURATION_TO_SERVER: &str = "nettest:configuration_to_server";
 const CONFIGURATION_TO_CLIENT: &str = "nettest:configuration_to_client";
 /// The version that `NeoForge` 26.3 puts in its `multiplayer.disconnect.incompatible` reasons.
-const NEOFORGE: &str = "NeoForge 26.3.0.64-beta";
+const NEOFORGE: &str = "NeoForge 26.4.1.5-beta";
 
 /// What the handlers received: the channel, the bytes, the player name or `-` without one, the
 /// protocol and the flow.
@@ -1465,6 +1465,42 @@ fn a_configuration_payload_on_an_unregistered_channel_reaches_the_plugin_event()
     // Scenario "Reply to a mod task": the answer finished the task without a kick.
     assert!(!connection.is_closed());
     assert_eq!(connection.configuration_tasks.current(), None);
+}
+
+/// A 26.4 client, vanilla or `NeoForge`, sends `minecraft:mod_list` with the empty map of
+/// `ModListPayload.createClient` right after the brand, so before the answer to the `NeoForge`
+/// probe. The connection stays open and the payload reaches the plugin event.
+#[test]
+fn the_mod_list_of_a_client_is_accepted_during_the_neoforge_probe() {
+    let server = registered();
+    let raw = Arc::new(ConfigurationEvents(Mutex::new(Vec::new())));
+    create_context(server, metadata("nettest-mod-list"))
+        .register_event_with::<ConfigCustomPayloadEvent, _>(
+            Arc::clone(&raw),
+            EventPriority::Normal,
+            false,
+            false,
+        );
+    let (mut connection, _client) = configuring_connection();
+    connection.neoforge_probe_pending = true;
+    RUNTIME.block_on(async {
+        connection
+            .handle_plugin_message(
+                server,
+                SPluginMessage {
+                    channel: "minecraft:mod_list",
+                    data: &[0],
+                },
+            )
+            .await
+            .unwrap();
+    });
+    assert!(!connection.is_closed());
+    let events = raw.0.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|channel| channel == "minecraft:mod_list"),
+        "{events:?}"
+    );
 }
 
 /// The licence task of [`LICENCE_TASK`], which waits for the answer.

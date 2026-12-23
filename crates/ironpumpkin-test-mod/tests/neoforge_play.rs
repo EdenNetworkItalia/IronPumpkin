@@ -198,7 +198,7 @@ fn neoforge_client_plays_a_script() {
         port,
         username: PLAYER.to_owned(),
         brand: "neoforge".to_owned(),
-        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.4.toml")).unwrap()),
         timeout: SESSION_TIMEOUT,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -247,7 +247,7 @@ fn neoforge_client_gets_the_data_maps_on_join_and_reload() {
         port,
         username: PLAYER.to_owned(),
         brand: "neoforge".to_owned(),
-        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.4.toml")).unwrap()),
         timeout: SESSION_TIMEOUT,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -348,7 +348,7 @@ fn neoforge_client_gets_the_spawn_data_between_the_spawn_packet_and_the_entity_d
         port,
         username: PLAYER.to_owned(),
         brand: "neoforge".to_owned(),
-        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.4.toml")).unwrap()),
         timeout: SESSION_TIMEOUT,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
