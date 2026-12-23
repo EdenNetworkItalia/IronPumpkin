@@ -95,7 +95,7 @@ impl OwnedRecipeResult {
             compound.put_string("id", self.item_id.clone());
             compound.put_int("count", i32::from(self.count));
             compound.put_compound("components", components.clone());
-            if let Some(stack) = ItemStack::read_item_stack(&compound) {
+            if let Some(stack) = ItemStack::read_whole_item_stack(&compound) {
                 return stack;
             }
         }

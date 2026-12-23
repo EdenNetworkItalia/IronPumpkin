@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 mod categories;
 pub mod nesting;
+pub mod partial;
 
 mod ironpumpkin;
 
@@ -1032,7 +1033,14 @@ impl ItemStack {
         stack
     }
 
-    /// One level of [`Self::read_item_stack`].
+    /// [`Self::read_item_stack`] without a partial result: `None` when a component does not load.
+    #[must_use]
+    pub fn read_whole_item_stack(compound: &NbtCompound) -> Option<Self> {
+        partial::whole(|| Self::read_item_stack(compound))
+    }
+
+    /// One level of [`Self::read_item_stack`]. A component that does not load is left out and the
+    /// stack keeps the others, as the partial result of vanilla `DataComponentPatch.CODEC`.
     fn read_item_stack_level(compound: &NbtCompound) -> Option<Self> {
         // Get ID, which is a string like "minecraft:diamond_sword"
         let full_id = compound.get_string("id")?;
@@ -1064,8 +1072,13 @@ impl ItemStack {
                     }
                     continue;
                 }
-                // 26.3 has no such component, and an unknown name fails the whole stack. Vanilla
-                // data fixers rewrite these keys before the stack codec runs.
+                let left_out = || {
+                    partial::left_out(|| {
+                        format!("A saved {full_id} loses its component {name}, which does not load")
+                    });
+                };
+                // 26.3 has no such component. Vanilla data fixers rewrite these keys before the
+                // stack codec runs.
                 match &**name {
                     // `MapColorComponentRemovalFix`.
                     "minecraft:map_color" | "!minecraft:map_color" => continue,
@@ -1075,27 +1088,32 @@ impl ItemStack {
                             DataComponent::AttackAnimation,
                             DataComponent::InteractAnimation,
                         ] {
-                            let value = if name.starts_with('!') {
-                                None
+                            if name.starts_with('!') {
+                                item_stack.patch.push((id, None));
+                            } else if let Some(value) = read_data(id, data) {
+                                item_stack.patch.push((id, Some(value)));
                             } else {
-                                Some(read_data(id, data)?)
-                            };
-                            item_stack.patch.push((id, value));
+                                left_out();
+                            }
                         }
                         continue;
                     }
                     _ => {}
                 }
-                if let Some(name) = name.strip_prefix("!") {
-                    let id = DataComponent::try_from_name(name)?;
-                    if id.is_persistent() {
-                        item_stack.patch.push((id, None));
-                    }
+                let removed = name.strip_prefix('!');
+                let Some(id) = DataComponent::try_from_name(removed.unwrap_or(name)) else {
+                    left_out();
+                    continue;
+                };
+                if !id.is_persistent() {
+                    continue;
+                }
+                if removed.is_some() {
+                    item_stack.patch.push((id, None));
+                } else if let Some(value) = read_data(id, data) {
+                    item_stack.patch.push((id, Some(value)));
                 } else {
-                    let id = DataComponent::try_from_name(name)?;
-                    if id.is_persistent() {
-                        item_stack.patch.push((id, Some(read_data(id, data)?)));
-                    }
+                    left_out();
                 }
             }
         }
