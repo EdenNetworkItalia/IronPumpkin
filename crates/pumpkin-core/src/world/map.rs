@@ -872,9 +872,7 @@ pub fn resolve_map_post_processing(
             }
         }
     }
-    stack
-        .patch
-        .retain(|(id, _)| *id != DataComponent::MapPostProcessing);
+    stack.remove_data_component(DataComponent::MapPostProcessing);
     stack.set_data_component(MapIdImpl { id: new_id });
     true
 }

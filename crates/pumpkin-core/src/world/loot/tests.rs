@@ -1676,3 +1676,28 @@ fn loot_modifiers_apply_potion_damage_name_bottle_instrument_and_enchantments() 
             .any(|(k, v)| k.as_ref() == "honey_level" && v.as_ref() == "0")
     );
 }
+
+/// `ItemStack.set` drops a value equal to the default of the item, also between two functions:
+/// a name of the book does not go along to the enchanted book.
+#[test]
+fn loot_functions_leave_no_default_value_in_the_patch() {
+    use pumpkin_data::data_component_impl::ItemNameImpl;
+
+    let items = |item: &str, functions: &str| {
+        let json = format!(
+            r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:{item}","functions":[{functions}]}}]}}]}}"#
+        );
+        generate_dynamic_loot(&parse_loot_table(&json).unwrap(), 1)
+    };
+    let book_name = r#"{"function":"minecraft:set_name","name":{"translate":"item.minecraft.book"},"target":"item_name"}"#;
+    let enchant =
+        r#"{"function":"minecraft:set_enchantments","enchantments":{"minecraft:wind_burst":2}}"#;
+    let undamaged = r#"{"function":"minecraft:set_damage","damage":1.0}"#;
+
+    assert!(items("book", book_name)[0].patch.is_empty());
+    assert!(items("iron_sword", undamaged)[0].patch.is_empty());
+    let enchanted = &items("book", &format!("{book_name},{enchant}"))[0];
+    assert_eq!(enchanted.item.id, Item::ENCHANTED_BOOK.id);
+    let name = enchanted.get_data_component::<ItemNameImpl>().unwrap();
+    assert_eq!(name.name, "item.minecraft.enchanted_book");
+}

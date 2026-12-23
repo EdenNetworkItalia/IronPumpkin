@@ -341,3 +341,24 @@ fn cursor_hash_follows_the_connection_mode_too() {
         );
     }
 }
+
+/// A shulker box with one stack inside. `ContainerImpl` equality decides whether the tracker
+/// sees the stack as unchanged (`ItemContainerContents.equals` in vanilla).
+fn filled_shulker_box() -> ItemStack {
+    let mut stack = ItemStack::new(1, &Item::SHULKER_BOX);
+    stack.set_data_component(pumpkin_data::data_component_impl::ContainerImpl {
+        items: vec![(0, ItemStack::new(5, &Item::STONE))],
+    });
+    stack
+}
+
+/// The tracker compares the last sent stack with `are_equal` at each tick, so a stack that is not
+/// equal to its own clone is sent again at each tick.
+#[test]
+fn an_unchanged_shulker_box_is_not_sent_again() {
+    let (mut handler, player) = synced_handler(ContentIds::Real, filled_shulker_box());
+    for _ in 0..4 {
+        handler.send_content_updates();
+    }
+    assert_eq!(player.slot_packets.load(Ordering::Relaxed), 0);
+}
