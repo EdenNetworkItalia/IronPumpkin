@@ -137,3 +137,28 @@ impl ChunkListener {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_release_keeps_the_requests_when_the_block_has_ended() {
+        let pos = ChunkPos::new(3, -2);
+        let listener = ChunkListener::new();
+        let mut request = listener.add_single_chunk_listener(pos);
+        let blocked = std::iter::once(pos).collect();
+
+        listener.cancel_blocked(&blocked, || false);
+        assert_eq!(
+            request.try_recv().err(),
+            Some(oneshot::error::TryRecvError::Empty)
+        );
+
+        listener.cancel_blocked(&blocked, || true);
+        assert_eq!(
+            request.try_recv().err(),
+            Some(oneshot::error::TryRecvError::Closed)
+        );
+    }
+}
