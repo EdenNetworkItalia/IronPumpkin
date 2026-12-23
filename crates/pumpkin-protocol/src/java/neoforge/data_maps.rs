@@ -173,7 +173,7 @@ mod tests {
         Identifier::parse(s).unwrap()
     }
 
-    /// The clientbound body of run (b), seq 91.
+    /// The clientbound body of run (b).
     fn captured() -> Vec<u8> {
         hex_fixture(include_str!("fixtures/run-b-known-registry-data-maps.hex"))
     }
@@ -193,14 +193,24 @@ mod tests {
             .collect();
         let expected = [
             (
+                "minecraft:game_event",
+                &["neoforge:vibration_frequencies"][..],
+            ),
+            (
                 "minecraft:block",
                 &[
                     "neoforge:transformables",
                     "neoforge:oxidizables",
                     "neoforge:waxables",
-                ][..],
+                    "neoforge:flammable",
+                ],
             ),
             ("minecraft:item", &[]),
+            (
+                "minecraft:block_transformer",
+                &["neoforge:block_transform_appenders"],
+            ),
+            ("minecraft:fluid", &["neoforge:fluid_temperatures"]),
             (
                 "minecraft:entity_type",
                 &[
@@ -209,16 +219,11 @@ mod tests {
                     "neoforge:parrot_imitations",
                 ],
             ),
-            ("minecraft:worldgen/biome", &["neoforge:villager_types"]),
-            ("minecraft:game_event", &["neoforge:vibration_frequencies"]),
             (
                 "minecraft:villager_profession",
                 &["neoforge:raid_hero_gifts"],
             ),
-            (
-                "minecraft:block_transformer",
-                &["neoforge:block_transform_appenders"],
-            ),
+            ("minecraft:worldgen/biome", &["neoforge:villager_types"]),
         ];
         let expected: Vec<(String, Vec<String>)> = expected
             .iter()
@@ -230,7 +235,7 @@ mod tests {
             })
             .collect();
         assert_eq!(decoded, expected);
-        assert_eq!(payload.data_maps.values().map(Vec::len).sum::<usize>(), 10);
+        assert_eq!(payload.data_maps.values().map(Vec::len).sum::<usize>(), 12);
         assert!(payload.data_maps.values().flatten().all(|m| !m.mandatory));
     }
 
@@ -367,7 +372,7 @@ mod tests {
 
     #[test]
     fn reply_decodes_captured_payload() {
-        // The serverbound body of run (b), seq 92: the client knows no data map.
+        // The reply of a client that knows no data map.
         let bytes = [0x00];
         let payload = decode_exact(&bytes, KnownRegistryDataMapsReplyPayload::read).unwrap();
         assert!(payload.data_maps.is_empty());

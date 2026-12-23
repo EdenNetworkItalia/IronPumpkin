@@ -176,7 +176,7 @@ fn free_port() -> u16 {
 /// The channel map of a `NeoForge` 26.3 client with the test mod.
 fn channels(dir: &Path) -> ChannelMap {
     let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/pumpkin-neoforge-client");
-    let mut text = std::fs::read_to_string(client.join("channels/neoforge-26.3.toml")).unwrap();
+    let mut text = std::fs::read_to_string(client.join("channels/neoforge-26.4.toml")).unwrap();
     text.push_str(&std::fs::read_to_string(client.join("channels/test-mod.toml")).unwrap());
     let path = dir.join("channels.toml");
     std::fs::write(&path, text).unwrap();

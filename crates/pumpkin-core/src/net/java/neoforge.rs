@@ -41,7 +41,7 @@ use crate::{
 
 /// The `NeoForge` version this server presents, in place of `NeoForgeVersion.getVersion()`: the
 /// version of the server the captures come from.
-pub const EMULATED_NEOFORGE_VERSION: &str = "26.3.0.64-beta";
+pub const EMULATED_NEOFORGE_VERSION: &str = "26.4.1.5-beta";
 
 /// The id of the probe ping. Its pong starts the vanilla configuration.
 const PROBE_PING_ID: i32 = 0;

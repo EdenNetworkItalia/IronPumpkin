@@ -1,31 +1,32 @@
-# The neoforge:frozen_registry payloads that IronPumpkin without native mods sends to a NeoForge
-# client, in order. The ids are 0..ids without gaps: `first` is the name at id 0, `last` the name
-# at id ids - 1. The counts and the first and last names equal run (b) of the NeoForge
-# 26.3.0.64-beta capture.
+# The neoforge:frozen_registry payloads that IronPumpkin (Minecraft 26.4.1) without native mods
+# sends to a NeoForge client, in order. The ids are 0..ids without gaps: `first` is the name at id
+# 0, `last` the name at id ids - 1. The entries are the vanilla 26.4.1 registries in protocol id
+# order, and the three attributes of NeoForgeMod after the vanilla ones. They equal run (b) of the
+# NeoForge 26.4.1.5-beta capture. tests/live_server.rs and tests/capture.rs read this file.
 
 [[registry]]
 name = "minecraft:block"
-ids = 1286
+ids = 1311
 first = "minecraft:air"
 last = "minecraft:firefly_bush"
 
 [[registry]]
 name = "minecraft:item"
-ids = 1658
+ids = 1686
 first = "minecraft:air"
 last = "minecraft:ominous_bottle"
 
 [[registry]]
 name = "minecraft:entity_type"
-ids = 161
+ids = 163
 first = "minecraft:acacia_boat"
 last = "minecraft:fishing_bobber"
 
 [[registry]]
 name = "minecraft:mob_effect"
-ids = 40
+ids = 41
 first = "minecraft:speed"
-last = "minecraft:breath_of_the_nautilus"
+last = "minecraft:freezing"
 
 [[registry]]
 name = "minecraft:attribute"
@@ -36,7 +37,7 @@ at = { 40 = "neoforge:swim_speed", 41 = "neoforge:creative_flight" }
 
 [[registry]]
 name = "minecraft:data_component_type"
-ids = 122
+ids = 123
 first = "minecraft:custom_data"
 last = "minecraft:cushion/color"
 

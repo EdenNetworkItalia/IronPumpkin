@@ -12,6 +12,7 @@ use pumpkin_data::block_properties::{
     TallSeagrassLikeProperties, WhiteBedLikeProperties,
 };
 use pumpkin_data::entity::MobCategory;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
@@ -674,9 +675,10 @@ pub fn may_create_fluid_source(world: &World, vanilla: bool) -> bool {
         })
 }
 
-/// Fires `CreateFluidSourceEvent` for the source at `pos` and returns whether it counts toward a
-/// new source. Without a handler it returns `vanilla`.
+/// Fires `CreateFluidSourceEvent` of the flowing `fluid` for the source at `pos` and returns
+/// whether it counts toward a new source. Without a handler it returns `vanilla`.
 pub fn create_fluid_source(
+    fluid: &'static Fluid,
     world: &Arc<World>,
     pos: &BlockPos,
     state: BlockStateId,
@@ -688,7 +690,13 @@ pub fn create_fluid_source(
     server
         .plugin_manager
         .fire_blocking_with(&server, || {
-            CreateFluidSourceEvent::new(world.clone(), *pos, BlockState::from_id(state), vanilla)
+            CreateFluidSourceEvent::new(
+                fluid,
+                world.clone(),
+                *pos,
+                BlockState::from_id(state),
+                vanilla,
+            )
         })
         .map_or(vanilla, |event| event.can_convert)
 }

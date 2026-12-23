@@ -211,11 +211,11 @@ Steps 1 to 10 are the mod loading. They run once per process, with the first ser
 13. It fires `ServerAboutToStartEvent`. Only native mods receive it. The datapack recipes and tags are not loaded yet.
 14. It loads the worlds. The other server events, such as `ServerStartingEvent`, fire after this step.
 
-The order of steps 2 to 9 is the order of `CommonModLoader.begin` and `CommonModLoader.load` in NeoForge 26.3. The trace of a NeoForge 26.3.0.64-beta dedicated server fires `RegisterPayloadHandlersEvent` after `FMLLoadCompleteEvent` and before the load of the Synced config. A mod has no `ModInit` after `init` returns, so it registers content, commands and handlers in `init`.
+The order of steps 2 to 9 is the order of `CommonModLoader.begin` and `CommonModLoader.load` in NeoForge 26.4. The trace of a NeoForge 26.4.1.5-beta dedicated server fires `RegisterPayloadHandlersEvent` after `FMLLoadCompleteEvent` and before the load of the Synced config. A mod has no `ModInit` after `init` returns, so it registers content, commands and handlers in `init`.
 
 ## Several servers in one process
 
-A host that embeds Pumpkin can start a server, stop it and start another one in the same process, as an integrated server opens one world after another. The split is that of NeoForge 26.3:
+A host that embeds Pumpkin can start a server, stop it and start another one in the same process, as an integrated server opens one world after another. The split is that of NeoForge 26.4:
 
 | Step | NeoForge | IronPumpkin |
 | :--- | :--- | :--- |
@@ -281,7 +281,7 @@ A dependency with `side = "CLIENT"` is ignored on the server.
 
 ## The mod id
 
-With a `neoforge.mods.toml`, the `modId` must match the FML 12.0.8 pattern `^(?=.{2,64}$)[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`. The `namespace` must match `^[a-z][a-z0-9_.-]{1,63}$`. A Java mod id has no `-`, so a registry namespace such as `hello-mod` goes in the `namespace` key.
+With a `neoforge.mods.toml`, the `modId` must match the FML 13.0.5 pattern `^(?=.{2,64}$)[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`. The `namespace` must match `^[a-z][a-z0-9_.-]{1,63}$`. A Java mod id has no `-`, so a registry namespace such as `hello-mod` goes in the `namespace` key.
 
 Without a `neoforge.mods.toml`, the id is `NativeMod::id`. It is not empty and uses only `a-z`, `0-9`, `_`, `.` and `-`.
 

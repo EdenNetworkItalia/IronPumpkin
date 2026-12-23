@@ -176,7 +176,7 @@ The loader drops a value of a synced map whose JSON is longer than 32767 charact
 
 ## Built-in data maps
 
-The host registers the eleven types of `NeoForgeDataMaps` in `data_maps::builtin`, so data packs and mods can give their values: `ACCEPTABLE_VILLAGER_DISTANCES`, `BLOCK_TRANSFORM_APPENDERS`, `MONSTER_ROOM_MOBS`, `OXIDIZABLES`, `PARROT_IMITATIONS`, `RAID_HERO_GIFTS`, `TRANSFORMABLES`, `VIBRATION_FREQUENCIES`, `VILLAGER_COMPOSTABLES`, `VILLAGER_TYPES` and `WAXABLES`.
+The host registers the 13 types of `NeoForgeDataMaps` in `data_maps::builtin`, so data packs and mods can give their values: `ACCEPTABLE_VILLAGER_DISTANCES`, `BLOCK_TRANSFORM_APPENDERS`, `FLAMMABLE`, `FLUID_TEMPERATURES`, `MONSTER_ROOM_MOBS`, `OXIDIZABLES`, `PARROT_IMITATIONS`, `RAID_HERO_GIFTS`, `TRANSFORMABLES`, `VIBRATION_FREQUENCIES`, `VILLAGER_COMPOSTABLES`, `VILLAGER_TYPES` and `WAXABLES`.
 
 The server gives the loader the default values of NeoForge as the first pack, so a data pack overrides them and `replace: true` or a `remove` entry hides them, as on NeoForge. The values come from the vanilla tables and data of the server. A server with no data pack that touches these maps behaves as vanilla.
 
@@ -199,6 +199,8 @@ A value of `OXIDIZABLES` or `WAXABLES` with `generate_block_transform` (the defa
 
 Limits:
 
+- The fire does not read `FLAMMABLE` yet: a value of a data pack or a mod loads and syncs, but the odds of a block stay the vanilla ones.
+- No behaviour reads `FLUID_TEMPERATURES`, as on NeoForge. A mod can read it.
 - A server without sculk vibration listeners does not use `VIBRATION_FREQUENCIES` yet: sculk sensors do not listen to game events, so no behaviour reads the frequency.
 - A block that is not in the copper family does not get random ticks from an `OXIDIZABLES` value, because the engine ticks only blocks that have a behaviour.
 - A block transform from a data map reads a `rule_based` provider (or a simple or `copy_properties` provider) with the `true`, `matching_blocks`, `matching_block_tag` and `all_of` predicates, and a vanilla sound. A predicate tag resolves as the server resolves it, so data pack tags count. The entry holds the default state of a block: a state with `properties` (except in the source of `copy_properties`), a provider that is a reference, another provider or predicate and a sound of a mod make the loader drop the transform with a warning that names the part. `consume_on_use` has no effect, and the loader warns when it is `false`.

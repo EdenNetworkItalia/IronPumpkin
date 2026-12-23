@@ -171,7 +171,7 @@ fn builtin_types_match_the_known_data_maps_of_neoforge() {
     let target = target();
     post_with(&[], target, true).unwrap();
     let ours = sync::known_data_maps(&read(target));
-    // The list that `NeoForge` 26.3.0.64-beta sends, captured in run (b).
+    // The list that `NeoForge` 26.4.1.5-beta sends, captured in run (b).
     let neoforge = pumpkin_core::net::java::configuration_payloads::known_registry_data_maps();
     let as_sets = |payload: &pumpkin_protocol::java::neoforge::KnownRegistryDataMapsPayload| {
         payload
@@ -189,7 +189,7 @@ fn builtin_types_match_the_known_data_maps_of_neoforge() {
     assert_eq!(as_sets(&ours), as_sets(&neoforge));
     let registered = read(target);
     let count: usize = registered.by_registry.values().map(Vec::len).sum();
-    assert_eq!(count, 11);
+    assert_eq!(count, 13);
     // `villager_compostables` is not synced, so it is not listed.
     assert!(
         registered.by_registry[&id("minecraft:item")]
@@ -1167,7 +1167,7 @@ fn review_builtin_network_forms_decode_as_the_neoforge_network_codecs() {
 }
 
 #[test]
-fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads() {
+fn review_a_neoforge_client_with_only_the_builtin_maps_gets_seven_empty_payloads() {
     // The built-in types hold their values in statics: no load of another test runs now.
     let _serial = super::consumers_tests::SERIAL
         .lock()
@@ -1176,7 +1176,7 @@ fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads()
     post_with(&[], target, true).unwrap();
     let registered = read(target);
     // `ClientRegistryManager.handleKnownDataMaps` replies with every map of the client, synced or
-    // not: here the eleven built-in types.
+    // not: here the 13 built-in types.
     let client: BTreeMap<Identifier, BTreeSet<Identifier>> = registered
         .by_registry
         .iter()
@@ -1200,6 +1200,7 @@ fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads()
             "minecraft:block",
             "minecraft:block_transformer",
             "minecraft:entity_type",
+            "minecraft:fluid",
             "minecraft:game_event",
             "minecraft:villager_profession",
             "minecraft:worldgen/biome"
@@ -1213,10 +1214,10 @@ fn review_a_neoforge_client_with_only_the_builtin_maps_gets_six_empty_payloads()
     );
     assert_eq!(
         decoded.iter().map(|(_, maps)| maps.len()).sum::<usize>(),
-        10
+        12
     );
     let bytes: usize = payloads.iter().map(Vec::len).sum();
-    assert_eq!(bytes, 429);
+    assert_eq!(bytes, 495);
 }
 
 #[test]
