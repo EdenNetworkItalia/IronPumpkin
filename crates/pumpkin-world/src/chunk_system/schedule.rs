@@ -68,6 +68,17 @@ enum BlockedStage {
     FailedNoise(std::sync::Weak<crate::generation::generator::WorldGenerator>),
 }
 
+impl BlockedStage {
+    fn holds(&self, level: &Level) -> bool {
+        match self {
+            Self::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
+            Self::FailedNoise(generator) => {
+                std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
+            }
+        }
+    }
+}
+
 pub struct GenerationSchedule {
     queue: BinaryHeap<TaskHeapNode>,
     graph: DAG,
@@ -1158,13 +1169,7 @@ impl GenerationSchedule {
             let Some(node) = self.graph.nodes.get_mut(task) else {
                 return false;
             };
-            let blocked = match reason {
-                BlockedStage::MissingBiome(name) => crate::biome::custom::id(name).is_none(),
-                BlockedStage::FailedNoise(generator) => {
-                    std::ptr::eq(generator.as_ptr(), Arc::as_ptr(&level.world_gen.load()))
-                }
-            };
-            if blocked {
+            if reason.holds(level) {
                 return true;
             }
             if node.in_degree == 0 && !node.in_queue {
@@ -1203,7 +1208,11 @@ impl GenerationSchedule {
                 edge = next.next;
             }
         }
-        self.listener.cancel_blocked(&blocked);
+        self.listener.cancel_blocked(&blocked, || {
+            self.blocked_stages
+                .values()
+                .all(|reason| reason.holds(level))
+        });
     }
 
     fn drop_node(&mut self, node: NodeKey) {
