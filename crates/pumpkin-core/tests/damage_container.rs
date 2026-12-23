@@ -24,6 +24,7 @@ use pumpkin_core::{
         item::ItemEntity,
         living::LivingEntity,
         passive::armadillo::{ArmadilloEntity, ArmadilloState},
+        projectile::snowball::SnowballEntity,
         r#type::from_type,
     },
     plugin::{
@@ -1043,4 +1044,38 @@ fn a_by_block_handler_that_kills_the_entity_gives_one_death_event() {
 
     assert_eq!(deaths.load(Ordering::SeqCst), 1, "one death event");
     assert!(!hurt, "the outer hit of a dead entity is cancelled");
+}
+
+/// `NeoForge` 26.4.1 `LivingEntity.java.patch`, `applyItemBlocking` ("Fall back to vanilla
+/// behavior"): a hit of zero damage whose type bypasses the shield is not blocked. A snowball
+/// is a weapon that a shield blocks at zero damage (`KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE`).
+#[test]
+fn a_zero_damage_that_bypasses_the_shield_is_not_blocked() {
+    let _serial = support::serial();
+    let snowball = SnowballEntity::new(Entity::new(
+        support::world(),
+        Vector3::new(720.5, 120.0, 45.5),
+        &EntityType::SNOWBALL,
+    ));
+    let snowball_hit = |x: f64, damage_type| {
+        let zombie = spawn(&EntityType::ZOMBIE, x);
+        raise_shield(&zombie);
+        living(&zombie).damage_with_context(
+            zombie.as_ref(),
+            0.0,
+            damage_type,
+            Some(Vector3::new(x, 120.0, 45.5)),
+            Some(&snowball),
+            None,
+        )
+    };
+
+    assert!(
+        !snowball_hit(720.5, DamageType::THROWN),
+        "the shield blocks the hit"
+    );
+    assert!(
+        snowball_hit(722.5, DamageType::MAGIC),
+        "magic bypasses the shield"
+    );
 }
