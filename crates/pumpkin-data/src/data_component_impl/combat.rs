@@ -1500,19 +1500,19 @@ impl Hash for KineticWeaponImpl {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum SwingAnimationType {
+    None = 0,
     #[default]
-    Whack = 0,
-    Stab = 1,
-    None = 2,
+    Whack = 1,
+    Stab = 2,
 }
 
 impl SwingAnimationType {
     #[must_use]
     pub fn from_id(id: i32) -> Option<Self> {
         match id {
-            0 => Some(Self::Whack),
-            1 => Some(Self::Stab),
-            2 => Some(Self::None),
+            0 => Some(Self::None),
+            1 => Some(Self::Whack),
+            2 => Some(Self::Stab),
             _ => None,
         }
     }
@@ -1573,29 +1573,19 @@ impl SwingAnimationImpl {
         duration: 6,
     };
 
+    /// Reads `SwingAnimation.CODEC`.
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        match data {
-            NbtTag::Compound(compound) => {
-                let animation_type = compound
-                    .get("type")
-                    .and_then(|tag| match tag {
-                        NbtTag::String(name) => SwingAnimationType::from_name(name),
-                        NbtTag::Int(id) => SwingAnimationType::from_id(*id),
-                        NbtTag::Byte(id) => SwingAnimationType::from_id(*id as i32),
-                        _ => None,
-                    })
-                    .unwrap_or(Self::DEFAULT.animation_type);
-                let duration = compound
-                    .get("duration")
-                    .and_then(|tag| tag.as_numeric_int())
-                    .unwrap_or(Self::DEFAULT.duration);
-                Some(Self {
-                    animation_type,
-                    duration,
-                })
-            }
-            _ => Some(Self::DEFAULT),
-        }
+        let compound = data.extract_compound()?;
+        Some(Self {
+            animation_type: field(compound, "type", |tag| {
+                SwingAnimationType::from_name(tag.extract_string()?)
+            })
+            .unwrap_or(Self::DEFAULT.animation_type),
+            duration: field(compound, "duration", |tag| {
+                non_negative_int(tag.as_numeric_int()?)
+            })
+            .unwrap_or(Self::DEFAULT.duration),
+        })
     }
 }
 
