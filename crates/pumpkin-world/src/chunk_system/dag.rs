@@ -75,6 +75,39 @@ impl DAG {
         }
     }
 
+    /// Removes the edges from `from` to the nodes that `release` names. Returns the nodes that no
+    /// longer wait for another node.
+    pub fn release_edges(
+        &mut self,
+        from: NodeKey,
+        release: impl Fn(&Node) -> bool,
+    ) -> Vec<NodeKey> {
+        let mut ready = Vec::new();
+        let mut kept = EdgeKey::null();
+        let mut cur_edge = self.nodes.get(from).map_or(EdgeKey::null(), |n| n.edge);
+        while let Some(edge) = self.edges.get_mut(cur_edge) {
+            let next = edge.next;
+            let to = edge.to;
+            if let Some(node) = self.nodes.get_mut(to)
+                && release(node)
+            {
+                node.in_degree -= 1;
+                if node.in_degree == 0 {
+                    ready.push(to);
+                }
+                self.edges.remove(cur_edge);
+            } else {
+                edge.next = kept;
+                kept = cur_edge;
+            }
+            cur_edge = next;
+        }
+        if let Some(node) = self.nodes.get_mut(from) {
+            node.edge = kept;
+        }
+        ready
+    }
+
     pub fn drop_edge_chain(&mut self, mut head: EdgeKey) {
         while !head.is_null() {
             if let Some(edge) = self.edges.remove(head) {

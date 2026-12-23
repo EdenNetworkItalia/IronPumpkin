@@ -80,6 +80,14 @@ impl ChunkListener {
             .is_empty()
     }
 
+    pub(super) fn has_request_for(&self, positions: &super::HashSetType<ChunkPos>) -> bool {
+        self.single
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|(pos, sender)| positions.contains(pos) && !sender.is_closed())
+    }
+
     /// Releases the requests for `blocked` positions. `still_blocked` runs under the lock of the
     /// requests: a request that follows the end of a block must stay.
     pub(super) fn cancel_blocked(

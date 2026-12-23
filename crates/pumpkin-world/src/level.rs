@@ -1224,7 +1224,8 @@ impl Level {
         recv.await
             .ok()?
             .inspect_err(|err| {
-                error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
+                // The chunk storage has logged the cause once.
+                debug!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
             })
             .ok()
     }
@@ -1241,7 +1242,10 @@ impl Level {
         match rx.recv().await {
             Some(LoadedData::Loaded(chunk)) => Ok((chunk, false)),
             Some(LoadedData::Error((_, err))) => Err(err),
-            _ => Err(ChunkReadingError::ChunkNotExist),
+            Some(LoadedData::Missing(_)) => Err(ChunkReadingError::ChunkNotExist),
+            None => Err(ChunkReadingError::IoError(std::io::Error::other(
+                "the read gave no result",
+            ))),
         }
     }
 
@@ -1336,13 +1340,8 @@ impl Level {
                                 }
                                 let _ = sender.send(Arc::downgrade(&chunk)).await;
                             }
-                            LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
-                                tracing::error!(
-                                    "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
-                                    pos.x,
-                                    pos.y
-                                );
-                            }
+                            // The stored chunk stays as it is. The storage has logged the cause.
+                            LoadedData::Error((_, err)) if !err.may_replace() => {}
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
                                 pending.positions.remove(&pos);
@@ -1407,17 +1406,9 @@ impl Level {
 
         let chunk = match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
-            Err(err) if err.is_unsupported_version() => {
-                error!(
-                    "Refusing to load entity chunk ({}, {}) (leaving stored chunk untouched): {err}",
-                    pos.x, pos.y
-                );
-                return None;
-            }
-            Err(err) => {
-                if !matches!(err, ChunkReadingError::ChunkNotExist) {
-                    warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
-                }
+            // The stored chunk stays as it is. The storage has logged the cause.
+            Err(err) if !err.may_replace() => return None,
+            Err(_) => {
                 let (tx, rx) = oneshot::channel();
                 match self.pending_entity_generations.entry(pos) {
                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {

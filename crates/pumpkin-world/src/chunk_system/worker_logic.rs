@@ -3,10 +3,9 @@ use super::generation_cache::Cache;
 use super::{ChunkPos, IOLock};
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
-use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{Dirtiable, FileIO, LoadedData, run_cpu};
 use crate::chunk::{ChunkParsingError, ChunkReadingError};
-use crate::level::Level;
+use crate::level::{Level, SyncChunk};
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
 use std::collections::hash_map::Entry;
@@ -28,9 +27,10 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
-    UnsupportedVersion {
-        pos: ChunkPos,
-        error: String,
+    /// The stored chunk does not load and must stay as it is.
+    Refused {
+        /// The cause can pass, so a later read can work.
+        retry: bool,
     },
 }
 
@@ -127,22 +127,68 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
-/// A new chunk for one that is not on disk or failed to load. As vanilla
-/// `ChunkMap.handleChunkLoadFailure`, a failure is reported and the chunk generates again.
-fn new_chunk<D: Send, E: std::error::Error>(
-    loaded: LoadedData<D, E>,
-    level: &Level,
-) -> (ChunkPos, RecvChunk) {
-    let pos = match loaded {
-        LoadedData::Missing(pos) => pos,
-        LoadedData::Error((pos, err)) => {
-            error!("Failed to load chunk {pos:?}, it generates again: {err}");
-            pos
+/// The answer to the scheduler for a chunk that did not load. As vanilla
+/// `ChunkMap.handleChunkLoadFailure`, a broken chunk generates again. The chunk storage has logged
+/// it and holds a copy of its data. Each other failure leaves the stored chunk alone.
+fn receive_failure(pos: ChunkPos, err: Option<ChunkReadingError>, level: &Level) -> RecvChunk {
+    match err {
+        Some(ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name))) => {
+            RecvChunk::MissingCustomBiome(name)
         }
-        LoadedData::Loaded(_) => unreachable!(),
+        Some(err) if !err.may_replace() => RecvChunk::Refused {
+            retry: !err.is_unsupported_version(),
+        },
+        _ => {
+            let chunk = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());
+            RecvChunk::IO(Chunk::Proto(Box::new(chunk)))
+        }
+    }
+}
+
+/// Sends a read chunk to the scheduler. `Err`: the scheduler has stopped.
+async fn deliver(
+    data: LoadedData<SyncChunk, ChunkReadingError>,
+    send: &crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
+    level: &Arc<Level>,
+) -> Result<ChunkPos, ()> {
+    let (pos, received) = match data {
+        LoadedData::Loaded(chunk) => {
+            let pos = ChunkPos::new(chunk.x, chunk.z);
+            let level = level.clone();
+            let received = match run_cpu(move || process_loaded_chunk(chunk, &level)).await {
+                Ok(processed) => RecvChunk::IO(processed),
+                Err(err) => RecvChunk::GenerationFailure {
+                    pos,
+                    stage: StagedChunkEnum::Empty,
+                    error: err.to_string(),
+                },
+            };
+            (pos, received)
+        }
+        LoadedData::Missing(pos) => (pos, receive_failure(pos, None, level)),
+        LoadedData::Error((pos, err)) => (pos, receive_failure(pos, Some(err), level)),
     };
-    let chunk = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());
-    (pos, RecvChunk::IO(Chunk::Proto(Box::new(chunk))))
+    send.send((pos, received)).map(|()| pos).map_err(|_| ())
+}
+
+/// Sends the rest of a batch to the scheduler. A chunk without an answer is refused, because the
+/// scheduler waits for each chunk of a batch.
+async fn deliver_rest(
+    mut results: tokio::sync::mpsc::Receiver<LoadedData<SyncChunk, ChunkReadingError>>,
+    mut waiting: Vec<ChunkPos>,
+    send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
+    level: Arc<Level>,
+) {
+    while let Some(data) = results.recv().await {
+        let Ok(pos) = deliver(data, &send, &level).await else {
+            return;
+        };
+        waiting.retain(|waiting| *waiting != pos);
+    }
+    for pos in waiting {
+        error!("The read of chunk {pos:?} gave no result");
+        let _ = send.send((pos, RecvChunk::Refused { retry: true }));
+    }
 }
 
 pub async fn io_read_work(
@@ -180,71 +226,48 @@ pub async fn io_read_work(
 
         let (t_send, mut t_recv) = tokio::sync::mpsc::channel(1000);
 
-        let batch_len = batch.len();
+        let mut waiting = batch.clone();
         let level_clone = level.clone();
 
-        let fetch_task = tokio::spawn(async move {
+        let mut fetch_task = tokio::spawn(async move {
             level_clone
                 .chunk_saver
                 .fetch_chunks(&level_clone.level_folder, &batch, t_send)
                 .await;
         });
 
-        for _ in 0..batch_len {
-            let Some(data) = t_recv.recv().await else {
+        // The fetch ends before the copies of damaged data. Another task waits for these: the
+        // scheduler blocks when all readers are busy.
+        let mut fetched = false;
+        while !waiting.is_empty() {
+            let data = if fetched {
+                t_recv.try_recv().ok()
+            } else {
+                tokio::select! {
+                    biased;
+                    data = t_recv.recv() => data,
+                    _ = &mut fetch_task => {
+                        fetched = true;
+                        continue;
+                    }
+                }
+            };
+            let Some(data) = data else {
                 break;
             };
-
-            match data {
-                Loaded(chunk) => {
-                    let pos = ChunkPos::new(chunk.x, chunk.z);
-                    let level = level.clone();
-                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
-                    let received = match result {
-                        Ok(processed) => RecvChunk::IO(processed),
-                        Err(err) => RecvChunk::GenerationFailure {
-                            pos,
-                            stage: StagedChunkEnum::Empty,
-                            error: err.to_string(),
-                        },
-                    };
-                    if send.send((pos, received)).is_err() {
-                        break;
-                    }
-                }
-                LoadedData::Error((
-                    pos,
-                    ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
-                )) => {
-                    if send
-                        .send((pos, RecvChunk::MissingCustomBiome(name)))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::UnsupportedVersion {
-                                pos,
-                                error: err.to_string(),
-                            },
-                        ))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                loaded @ (LoadedData::Missing(_) | LoadedData::Error(_)) => {
-                    if send.send(new_chunk(loaded, &level)).is_err() {
-                        break;
-                    }
-                }
-            }
+            let Ok(pos) = deliver(data, &send, &level).await else {
+                break;
+            };
+            waiting.retain(|waiting| *waiting != pos);
         }
-        let _ = fetch_task.await;
+        if !waiting.is_empty() {
+            level.chunk_system_tasks.spawn(deliver_rest(
+                t_recv,
+                waiting,
+                send.clone(),
+                level.clone(),
+            ));
+        }
     }
     debug!("io read thread stop");
 }
