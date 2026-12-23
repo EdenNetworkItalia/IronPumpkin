@@ -233,6 +233,9 @@ loot_tests! {
     jungle_pyramid_loot_matches_vanilla: "jungle_pyramid";
     mansion_loot_matches_vanilla: "mansion";
     end_city_loot_matches_vanilla: "end_city";
+    mineshaft_loot_matches_vanilla: "mineshaft";
+    stronghold_loot_matches_vanilla: "stronghold";
+    fortress_loot_matches_vanilla: "fortress";
     bastion_loot_matches_vanilla: "bastion_remnant";
     village_loot_matches_vanilla: "village_plains";
     trial_chambers_loot_matches_vanilla: "trial_chambers";
