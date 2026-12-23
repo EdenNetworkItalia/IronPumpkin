@@ -69,9 +69,7 @@ impl TridentEntity {
             .get_data_component::<IntangibleProjectileImpl>()
             .is_some()
         {
-            stack
-                .patch
-                .retain(|(id, _)| *id != DataComponent::IntangibleProjectile);
+            stack.remove_data_component(DataComponent::IntangibleProjectile);
             *pickup = ArrowPickup::CreativeOnly;
         }
         stack

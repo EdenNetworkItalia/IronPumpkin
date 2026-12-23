@@ -432,13 +432,18 @@ impl ItemEntity {
             if let Some(container) = stack.get_data_component::<ContainerImpl>()
                 && !container.items.is_empty()
             {
-                contents.extend(container.items.iter().map(|(_, item)| item.clone()));
+                contents.extend(
+                    container
+                        .items
+                        .iter()
+                        .map(|(_, item)| item.clone().create()),
+                );
                 stack.set_data_component(ContainerImpl { items: Vec::new() });
             }
             if let Some(bundle) = stack.get_data_component::<BundleContentsImpl>()
                 && !bundle.items.is_empty()
             {
-                contents.extend(bundle.items.iter().cloned());
+                contents.extend(bundle.items.iter().map(|item| item.clone().create()));
                 stack.set_data_component(BundleContentsImpl::EMPTY);
             }
             contents

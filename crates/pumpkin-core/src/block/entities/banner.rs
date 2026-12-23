@@ -56,8 +56,7 @@ impl BannerBlockEntity {
             {
                 continue;
             }
-            stack.patch.retain(|(existing, _)| *existing != id);
-            stack.patch.push((id, Some(component.clone_dyn())));
+            stack.set_data_component_dyn(id, component.clone_dyn());
         }
         stack.set_data_component(data.patterns.clone());
         if let Some(name) = &data.custom_name {
@@ -367,6 +366,21 @@ mod tests {
         loaded.collect_loot_components(&mut drop, None);
         assert!(expected.are_equal(&drop));
         Ok(())
+    }
+
+    /// A saved banner can hold a component equal to the default of the item. The picked banner
+    /// stacks with a new one.
+    #[test]
+    fn a_picked_banner_has_no_default_component_in_its_patch() {
+        let saved = pumpkin_nbt::snbt::parse_snbt(
+            r#"{components:{"minecraft:max_stack_size":16,"minecraft:rarity":"common"}}"#,
+        )
+        .unwrap();
+        let banner =
+            BannerBlockEntity::from_nbt(saved.extract_compound().unwrap(), BlockPos::new(2, 64, 2));
+        let mut picked = ItemStack::new(1, &Item::WHITE_BANNER);
+        banner.collect_clone_item_components(&mut picked);
+        assert!(picked.patch.is_empty());
     }
 
     #[test]

@@ -474,22 +474,9 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             current_encs.push((enc, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
         }
 
-        if let Some((_, data)) = stack
-            .patch
-            .iter_mut()
-            .find(|(id, _)| *id == DataComponent::Enchantments)
-        {
-            *data = Some(Box::new(EnchantmentsImpl {
-                enchantment: Cow::from(current_encs),
-            }));
-        } else {
-            stack.patch.push((
-                DataComponent::Enchantments,
-                Some(Box::new(EnchantmentsImpl {
-                    enchantment: Cow::from(current_encs),
-                })),
-            ));
-        }
+        stack.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::from(current_encs),
+        });
         Ok(())
     }
 
@@ -502,16 +489,9 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let mut stack = stack.lock().await;
         let enc = from_wit_enchantment(enchantment);
 
-        if let Some((_, Some(data))) = stack
-            .patch
-            .iter_mut()
-            .find(|(id, _)| *id == DataComponent::Enchantments)
-            && let Some(enc_impl) = data.as_mut_any().downcast_mut::<EnchantmentsImpl>()
-        {
-            let mut encs = enc_impl.enchantment.clone().into_owned();
-            encs.retain(|(e, _)| e.id != enc.id);
-            enc_impl.enchantment = Cow::from(encs);
-        }
+        stack.edit_data_component(|data: &mut EnchantmentsImpl| {
+            data.enchantment.to_mut().retain(|(e, _)| e.id != enc.id);
+        });
         Ok(())
     }
 
@@ -595,22 +575,9 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
                 current_encs.push((vanilla, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
             }
 
-            if let Some((_, data)) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::Enchantments)
-            {
-                *data = Some(Box::new(EnchantmentsImpl {
-                    enchantment: Cow::from(current_encs),
-                }));
-            } else {
-                stack.patch.push((
-                    DataComponent::Enchantments,
-                    Some(Box::new(EnchantmentsImpl {
-                        enchantment: Cow::from(current_encs),
-                    })),
-                ));
-            }
+            stack.set_data_component(EnchantmentsImpl {
+                enchantment: Cow::from(current_encs),
+            });
         }
 
         Ok(())
@@ -626,16 +593,12 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
 
         stack.remove_custom_data("pumpkin:enchantments", &enchantment_id);
 
-        if let Some(vanilla) = super::enchantment::find_vanilla_enchantment(&enchantment_id)
-            && let Some((_, Some(data))) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::Enchantments)
-            && let Some(enc_impl) = data.as_mut_any().downcast_mut::<EnchantmentsImpl>()
-        {
-            let mut encs = enc_impl.enchantment.clone().into_owned();
-            encs.retain(|(e, _)| e.id != vanilla.id);
-            enc_impl.enchantment = Cow::from(encs);
+        if let Some(vanilla) = super::enchantment::find_vanilla_enchantment(&enchantment_id) {
+            stack.edit_data_component(|data: &mut EnchantmentsImpl| {
+                data.enchantment
+                    .to_mut()
+                    .retain(|(e, _)| e.id != vanilla.id);
+            });
         }
 
         Ok(())
@@ -764,19 +727,11 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let mut stack = stack.lock().await;
         let attr = super::living_entity::from_wit_attribute(attribute);
 
-        if let Some(comp) = stack.get_data_component::<AttributeModifiersImpl>() {
-            let mut current_mods = comp.attribute_modifiers.clone().into_owned();
-            current_mods.retain(|m| m.r#type != attr);
-            if current_mods.is_empty() {
-                stack
-                    .patch
-                    .retain(|(id, _)| *id != DataComponent::AttributeModifiers);
-            } else {
-                stack.set_data_component(AttributeModifiersImpl {
-                    attribute_modifiers: Cow::Owned(current_mods),
-                });
-            }
-        }
+        stack.edit_data_component(|data: &mut AttributeModifiersImpl| {
+            data.attribute_modifiers
+                .to_mut()
+                .retain(|m| m.r#type != attr);
+        });
 
         Ok(())
     }
@@ -862,18 +817,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
         if let Some(name) = name {
-            if let Some((_, data)) = stack
-                .patch
-                .iter_mut()
-                .find(|(id, _)| *id == DataComponent::CustomName)
-            {
-                *data = Some(Box::new(CustomNameImpl { name }));
-            } else {
-                stack.patch.push((
-                    DataComponent::CustomName,
-                    Some(Box::new(CustomNameImpl { name })),
-                ));
-            }
+            stack.set_data_component(CustomNameImpl { name });
         } else {
             stack
                 .patch
@@ -970,11 +914,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let mut cursor = std::io::Cursor::new(value);
 
         if let Ok(component_impl) = deserialize(id, &mut cursor) {
-            if let Some((_, data)) = stack.patch.iter_mut().find(|(pid, _)| *pid == id) {
-                *data = Some(component_impl);
-            } else {
-                stack.patch.push((id, Some(component_impl)));
-            }
+            stack.set_data_component_dyn(id, component_impl);
         }
         Ok(())
     }
@@ -987,7 +927,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
         let id = from_wit_data_component(component);
-        stack.patch.retain(|(pid, _)| *pid != id);
+        stack.remove_data_component(id);
         Ok(())
     }
 
@@ -1039,5 +979,90 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             compound,
         ));
         Ok(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+    use pumpkin_data::item_stack::ItemStack;
+    use wasmtime::{Config, Engine, Store};
+
+    type Host = HasSelf<PluginHostState>;
+    type Stack = Arc<Mutex<ItemStack>>;
+
+    /// Runs `guest` with the accessor that a guest call of an async import gets.
+    async fn call(
+        stack: &Stack,
+        guest: impl AsyncFnOnce(
+            &Accessor<PluginHostState>,
+            &dyn Fn() -> Resource<ItemStackHandle>,
+        ) -> wasmtime::Result<()>,
+    ) -> wasmtime::Result<()> {
+        let mut config = Config::new();
+        config.wasm_component_model_async(true);
+        config.concurrency_support(true);
+        let mut store = Store::new(&Engine::new(&config)?, PluginHostState::new());
+        let handle: Resource<ItemStackHandle> = store.data_mut().add(stack.clone())?;
+        let handle = || Resource::new_borrow(handle.rep());
+        store
+            .run_concurrent(async |accessor| guest(accessor, &handle).await)
+            .await?
+    }
+
+    fn stack(item: &'static Item) -> Stack {
+        Arc::new(Mutex::new(ItemStack::new(1, item)))
+    }
+
+    /// `PatchedDataComponentMap.remove`: a removal for a component that the item has by default,
+    /// and no entry for another one.
+    #[tokio::test]
+    async fn remove_component_records_the_removal_of_a_default_component() -> wasmtime::Result<()> {
+        let sword = stack(&Item::IRON_SWORD);
+        call(&sword, async |guest, handle| {
+            let name = guest.add_res(pumpkin_util::text::TextComponent::text("blade"))?;
+            Host::set_custom_name(guest, handle(), Some(name)).await?;
+            for component in [
+                WitDataComponent::Tool,
+                WitDataComponent::CustomName,
+                WitDataComponent::DyedColor,
+            ] {
+                Host::remove_component(guest, handle(), component).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        let sword = sword.lock().await;
+        assert_eq!(sword.patch.len(), 1);
+        assert!(matches!(sword.patch[0], (DataComponent::Tool, None)));
+        assert!(!sword.has_data_component(DataComponent::Tool));
+        Ok(())
+    }
+
+    /// The last enchantment leaves no empty entry, so the stack equals a new one. The last
+    /// attribute modifier leaves an empty list, not the modifiers that the item has by default.
+    #[tokio::test]
+    async fn the_removal_of_the_last_entry_leaves_the_patch_clean() -> wasmtime::Result<()> {
+        let sword = stack(&Item::IRON_SWORD);
+        call(&sword, async |guest, handle| {
+            let sharpness = WitEnchantment::Sharpness;
+            Host::add_enchantment(guest, handle(), sharpness, 2).await?;
+            Host::remove_enchantment(guest, handle(), sharpness).await?;
+            Host::add_enchantment(guest, handle(), sharpness, 2).await?;
+            Host::remove_custom_enchantment(guest, handle(), "minecraft:sharpness".into()).await
+        })
+        .await?;
+        assert!(sword.lock().await.patch.is_empty());
+
+        call(&sword, async |guest, handle| {
+            for attribute in [WitAttribute::AttackDamage, WitAttribute::AttackSpeed] {
+                Host::remove_attribute_modifiers(guest, handle(), attribute).await?;
+            }
+            let left = Host::get_attribute_modifiers(guest, handle()).await?;
+            assert!(left.is_empty());
+            Ok(())
+        })
+        .await
     }
 }
