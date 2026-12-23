@@ -28,6 +28,9 @@ use tracing::{debug, error, info, trace, warn};
 /// changes arrive per ticket change, so this batches them to one tick.
 const DEPENDENCY_GC_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Time between the passes that unload chunks and retry the blocked stages.
+const UNLOAD_INTERVAL: Duration = Duration::from_secs(1);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TaskPriority {
     eff_level: i8,
@@ -1616,7 +1619,7 @@ impl GenerationSchedule {
             // and act as a brief memory cache if a player walks back into the chunk.
             // This must run even when the queue is empty: `garbage_collect_dependencies`
             // is what puts stale dependency holders into the queue in the first place.
-            if self.last_unload.elapsed() >= std::time::Duration::from_secs(1) {
+            if self.last_unload.elapsed() >= UNLOAD_INTERVAL {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
                 self.check_waiting_tasks();
@@ -1647,6 +1650,12 @@ impl GenerationSchedule {
                         self.queue_dirty = true;
                         break 'out2;
                     }
+                }
+
+                // Chunks that fail and start again can keep the queue filled for good, and the
+                // unload pass has to run all the same.
+                if self.last_unload.elapsed() >= UNLOAD_INTERVAL {
+                    break 'out2;
                 }
 
                 let Some(task) = self.queue.pop() else {
