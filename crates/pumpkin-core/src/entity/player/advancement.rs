@@ -1060,6 +1060,69 @@ mod tests {
         assert!(!pa.progress.map[adv].is_criterion_done("minecraft:taiga"));
     }
 
+    /// Vanilla `PlayerAdvancements` reads the file through `DataFixTypes.ADVANCEMENTS`.
+    #[tokio::test]
+    async fn an_advancement_file_of_an_older_version_is_upgraded() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let date = "2021-12-16 01:05:20 +0000";
+        // 2730 is Minecraft 1.17.1.
+        let file = serde_json::json!({
+            "DataVersion": 2730,
+            "minecraft:story/root": {"criteria": {"crafting_table": date}, "done": true},
+            "minecraft:nether/use_lodestone": {"criteria": {"use_lodestone": date}, "done": true},
+            "minecraft:husbandry/complete_catalogue": {
+                "criteria": {"textures/entity/cat/british_shorthair.png": date},
+                "done": false
+            },
+        });
+        std::fs::write(&pa.path, file.to_string()).unwrap();
+
+        pa.load().unwrap();
+
+        assert!(pa.progress.map[Advancement::STORY_ROOT].is_done());
+        assert!(pa.progress.map[Advancement::ADVENTURE_USE_LODESTONE].is_done());
+        assert!(
+            pa.progress.map[Advancement::HUSBANDRY_COMPLETE_CATALOGUE]
+                .is_criterion_done("minecraft:british_shorthair")
+        );
+        pa.save().await.unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "DataVersion": pumpkin_data::game_version::WORLD_VERSION,
+                "minecraft:story/root": {"criteria": {"crafting_table": date}, "done": true},
+                "minecraft:adventure/use_lodestone": {
+                    "criteria": {"use_lodestone": date},
+                    "done": true
+                },
+                "minecraft:husbandry/complete_catalogue": {
+                    "criteria": {"minecraft:british_shorthair": date},
+                    "done": false
+                },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_advancement_file_of_a_newer_version_is_not_changed() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let version = pumpkin_data::game_version::WORLD_VERSION + 1;
+        let newer = format!(r#"{{"DataVersion": {version}}}"#);
+        std::fs::write(&pa.path, &newer).unwrap();
+
+        assert!(matches!(pa.load(), Err(AdvancementDataError::Version(v)) if v == version));
+        assert!(pa.award(Advancement::STORY_ROOT, "crafting_table").awarded);
+        pa.save().await.unwrap();
+
+        assert_eq!(std::fs::read(&pa.path).unwrap(), newer.as_bytes());
+    }
+
     #[tokio::test]
     async fn legacy_advancement_file_is_migrated_to_vanilla_format() {
         let dir = tempdir().unwrap();
