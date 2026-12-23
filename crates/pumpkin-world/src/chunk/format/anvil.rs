@@ -820,6 +820,10 @@ pub trait SingleChunkDataSerializer: Send + Sync + Sized + Dirtiable + 'static {
         self.to_bytes()
     }
     fn position(&self) -> (i32, i32);
+    /// Called before the write of the chunk starts, and before its dirty mark is cleared.
+    fn write_started(&self) {}
+    /// Called after the write. A chunk that was not `written` is dirty again.
+    fn write_finished(&self, _written: bool) {}
 }
 
 #[cfg(test)]

@@ -300,7 +300,7 @@ fn palette_entries_equal_the_vanilla_26_3_compounds() {
 /// writes).
 #[test]
 fn chunk_and_entity_writers_declare_the_world_data_version() {
-    use std::sync::atomic::AtomicBool;
+    use pumpkin_util::math::vector2::Vector2;
 
     let data_version = |bytes: &[u8]| {
         let mut cursor = std::io::Cursor::new(bytes);
@@ -322,17 +322,9 @@ fn chunk_and_entity_writers_declare_the_world_data_version() {
         "carriedBlockState",
         crate::block::state_nbt::block_state_to_nbt(Block::STONE.default_state.id),
     );
-    let entities = ChunkEntityData {
-        x: 0,
-        z: 0,
-        data: std::sync::Mutex::new(vec![enderman]),
-        live: AtomicBool::new(false),
-        evicted: AtomicBool::new(false),
-        activation: std::sync::atomic::AtomicU64::new(0),
-        dirty: AtomicBool::new(false),
-    }
-    .to_bytes()
-    .unwrap();
+    let entities = ChunkEntityData::new(Vector2::new(0, 0), vec![enderman])
+        .to_bytes()
+        .unwrap();
     assert_eq!(data_version(&entities), Some(WORLD_DATA_VERSION));
 }
 

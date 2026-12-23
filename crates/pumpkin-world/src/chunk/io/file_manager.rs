@@ -184,6 +184,26 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         })
     }
 
+    /// Queues the chunks again after a write that failed.
+    fn finish_save(&self, chunks: FxHashMap<usize, Arc<D>>, written: bool) {
+        if written {
+            for chunk in chunks.values() {
+                chunk.write_finished(true);
+            }
+            return;
+        }
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (index, chunk) in chunks {
+            chunk.mark_dirty(true);
+            chunk.write_finished(false);
+            // A later save may already have queued a newer chunk at this position.
+            pending.entry(index).or_insert(chunk);
+        }
+    }
+
     async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
         let _save = self.save_lock.lock().await;
         if self
@@ -210,6 +230,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             chunks
                 .into_par_iter()
                 .map(|(index, chunk)| {
+                    chunk.write_started();
                     // A mutation during serialization must mark the chunk dirty again.
                     chunk.mark_dirty(false);
                     let nbt = R::serialize_chunk(&*chunk)
@@ -270,17 +291,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                 "chunk save task failed",
             )))
         });
-        if result.is_err() {
-            let mut pending = self
-                .pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (index, chunk) in retry {
-                chunk.mark_dirty(true);
-                // A later save may already have queued a newer chunk at this position.
-                pending.entry(index).or_insert(chunk);
-            }
-        }
+        self.finish_save(retry, result.is_ok());
         result
     }
 }
@@ -795,15 +806,9 @@ mod tests {
     }
 
     fn entity_chunk(x: i32) -> ChunkEntityData {
-        ChunkEntityData {
-            x,
-            z: 0,
-            data: Mutex::new(Vec::new()),
-            live: AtomicBool::new(false),
-            evicted: AtomicBool::new(false),
-            activation: std::sync::atomic::AtomicU64::new(0),
-            dirty: AtomicBool::new(true),
-        }
+        let chunk = ChunkEntityData::new(Vector2::new(x, 0), Vec::new());
+        chunk.mark_dirty(true);
+        chunk
     }
 
     struct FallibleChunk {
@@ -846,6 +851,14 @@ mod tests {
 
         fn position(&self) -> (i32, i32) {
             self.chunk.position()
+        }
+
+        fn write_started(&self) {
+            self.chunk.write_started();
+        }
+
+        fn write_finished(&self, written: bool) {
+            self.chunk.write_finished(written);
         }
     }
 
@@ -981,6 +994,60 @@ mod tests {
         assert!(region.read_chunk(1).unwrap().is_some());
     }
 
+    /// An empty write counts only when it reached the file: a write that fails leaves what the
+    /// chunk knows about its file as it was.
+    #[tokio::test]
+    async fn a_chunk_knows_what_its_file_holds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let uuid = uuid::Uuid::new_v4();
+        let uuids = std::iter::once(uuid).collect();
+        let mut record = pumpkin_nbt::compound::NbtCompound::new();
+        record.put_string("id", "minecraft:cow".into());
+        record.put_uuid("UUID", uuid);
+        let mut vehicle = pumpkin_nbt::compound::NbtCompound::new();
+        vehicle.put_list(
+            "Passengers",
+            vec![pumpkin_nbt::tag::NbtTag::Compound(record)],
+        );
+        let chunk = Arc::new(FallibleChunk {
+            chunk: entity_chunk(0),
+            fail: AtomicBool::new(false),
+        });
+        let mut seen = Vec::new();
+        for (records, fail) in [
+            (vec![vehicle.clone()], true),
+            (vec![vehicle], false),
+            (Vec::new(), true),
+            (Vec::new(), false),
+        ] {
+            *chunk.chunk.data.lock().unwrap() = records;
+            chunk.mark_dirty(true);
+            chunk.fail.store(fail, Ordering::Relaxed);
+            let saved = manager
+                .save_chunks(&folder, vec![(pos, chunk.clone())])
+                .await
+                .is_ok();
+            let stored = &chunk.chunk.stored;
+            assert!(!stored.is_writing());
+            assert_eq!(stored.is_empty(), !stored.holds_any(&uuids));
+            seen.push((saved, stored.is_empty(), chunk.is_dirty()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (false, true, true),
+                (true, false, false),
+                (false, false, true),
+                (true, true, false)
+            ],
+            "(saved, the file is empty, dirty)"
+        );
+    }
+
     #[tokio::test]
     async fn chunk_generated_and_deleted_across_lifecycle() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -994,15 +1061,8 @@ mod tests {
         assert!(!folder.entities_folder.join("r.0.0.mca").exists());
         assert!(!manager.delete_chunk(&folder, pos).await);
 
-        let chunk = Arc::new(ChunkEntityData {
-            x: pos.x,
-            z: pos.y,
-            data: Mutex::new(Vec::new()),
-            live: AtomicBool::new(false),
-            evicted: AtomicBool::new(false),
-            activation: std::sync::atomic::AtomicU64::new(0),
-            dirty: AtomicBool::new(true),
-        });
+        let chunk = Arc::new(ChunkEntityData::new(pos, Vec::new()));
+        chunk.mark_dirty(true);
         manager
             .save_chunks(&folder, vec![(pos, chunk)])
             .await

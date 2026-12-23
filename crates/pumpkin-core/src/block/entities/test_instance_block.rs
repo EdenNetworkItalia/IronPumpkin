@@ -11,6 +11,7 @@ use pumpkin_gametest::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
@@ -604,16 +605,20 @@ impl TestInstanceBlockBlockEntity {
         }
     }
 
-    pub fn place_structure(&self, world: &Arc<World>) -> bool {
+    /// Places the structure of the test. `Err` holds the message for the player.
+    pub fn place_structure(&self, world: &Arc<World>) -> Result<(), TextComponent> {
+        let no_structure = || {
+            self.positional_error_message(translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST_STRUCTURE)
+        };
         let Some(server) = world.server.upgrade() else {
-            return false;
+            return Err(no_structure());
         };
         let data = self.read_data();
         let Some(ref test_id) = data.test else {
-            return false;
+            return Err(no_structure());
         };
         let Some(test_instance) = lookup_test_instance(&server, test_id) else {
-            return false;
+            return Err(no_structure());
         };
 
         let loaded_template = load_or_cache_structure_template(world, &test_instance.structure);
@@ -623,7 +628,7 @@ impl TestInstanceBlockBlockEntity {
             None
         };
         if loaded_template.is_none() && empty_template.is_none() {
-            return false;
+            return Err(no_structure());
         }
 
         let source_size = if let Some(ref tpl) = loaded_template {
@@ -631,7 +636,7 @@ impl TestInstanceBlockBlockEntity {
         } else if let Some(ref empty) = empty_template {
             empty.size()
         } else {
-            return false;
+            return Err(no_structure());
         };
 
         let combined_rotation = test_instance
@@ -657,7 +662,13 @@ impl TestInstanceBlockBlockEntity {
             structure_pos.0.z + transformed_size.z + padding,
         );
 
-        clear_non_player_entities_in_bounds(world, test_min, test_max);
+        if let Err(chunk) = clear_non_player_entities_in_bounds(world, test_min, test_max) {
+            return Err(TextComponent::text(format!(
+                "The entities of chunk {}, {} are still loading. Try again.",
+                chunk.x, chunk.y
+            ))
+            .color_named(NamedColor::Red));
+        }
         clear_space_for_test_structure(world, self.position, test_min, test_max);
 
         if let Some(ref template) = loaded_template {
@@ -676,20 +687,22 @@ impl TestInstanceBlockBlockEntity {
             );
         }
 
-        true
+        Ok(())
     }
 
     pub fn reset_test(&self, world: &Arc<World>) -> Option<TextComponent> {
         self.remove_barriers(world);
         self.clear_error_markers();
-        let placed = self.place_structure(world);
-        let feedback = placed.then(|| {
+        if let Err(message) = self.place_structure(world) {
+            return Some(message);
+        }
+        let feedback = Some(
             TextComponent::translate(
                 translation::TEST_INSTANCE_BLOCK_RESET_SUCCESS,
                 vec![self.test_name_component()],
             )
-            .color_named(NamedColor::Green)
-        });
+            .color_named(NamedColor::Green),
+        );
         self.set_cleared();
         feedback
     }
@@ -740,10 +753,8 @@ impl TestInstanceBlockBlockEntity {
         if lookup_test_instance(&server, test_id).is_none() {
             return self.positional_error_message(translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST);
         }
-        if !self.place_structure(world) {
-            return self.positional_error_message(
-                translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST_STRUCTURE,
-            );
+        if let Err(message) = self.place_structure(world) {
+            return message;
         }
 
         self.clear_error_markers();
@@ -788,7 +799,24 @@ impl TestInstanceBlockBlockEntity {
     }
 }
 
-fn clear_non_player_entities_in_bounds(world: &World, min: BlockPos, max: BlockPos) {
+/// Removes the entities in the box. Removes nothing and returns the chunk when another loader makes
+/// the entities of a chunk live: it can wait for the tick thread, so this must not wait for it.
+pub(crate) fn clear_non_player_entities_in_bounds(
+    world: &Arc<World>,
+    min: BlockPos,
+    max: BlockPos,
+) -> Result<(), Vector2<i32>> {
+    for chunk_x in (min.0.x >> 4)..=((max.0.x - 1) >> 4) {
+        for chunk_z in (min.0.z >> 4)..=((max.0.z - 1) >> 4) {
+            let pos = Vector2::new(chunk_x, chunk_z);
+            if let Some(chunk) = world.level.get_entity_chunk_sync(&pos)
+                && !world.settle_entity_chunk(&chunk, true)
+            {
+                return Err(pos);
+            }
+        }
+    }
+
     let min_x = f64::from(min.0.x);
     let min_y = f64::from(min.0.y);
     let min_z = f64::from(min.0.z);
@@ -815,6 +843,7 @@ fn clear_non_player_entities_in_bounds(world: &World, min: BlockPos, max: BlockP
     for entity in to_remove {
         world.remove_entity(entity.as_ref());
     }
+    Ok(())
 }
 
 fn clear_space_for_test_structure(

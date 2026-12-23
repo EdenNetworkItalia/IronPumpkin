@@ -5,7 +5,7 @@ use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
-        ChunkData, ChunkEntityData, ChunkReadingError,
+        ChunkData, ChunkEntityData, ChunkReadingError, entity_record_uuids,
         io::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
@@ -44,6 +44,7 @@ use std::{
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
+use uuid::Uuid;
 // use tokio::runtime::Handle;
 use tokio::{
     select,
@@ -535,17 +536,7 @@ impl Level {
         let arc_chunk = self
             .loaded_entity_chunks
             .entry(pos)
-            .or_insert_with(|| {
-                Arc::new(ChunkEntityData {
-                    x: pos.x,
-                    z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    evicted: AtomicBool::new(false),
-                    activation: std::sync::atomic::AtomicU64::new(0),
-                    dirty: AtomicBool::new(false),
-                })
-            })
+            .or_insert_with(|| Arc::new(ChunkEntityData::new(pos, Vec::new())))
             .clone();
 
         if let Some((_, waiters)) = self.pending_entity_generations.remove(&pos) {
@@ -788,6 +779,8 @@ impl Level {
                     if !saved_chunk.live.load(Ordering::Acquire)
                         && saved_chunk.activation.load(Ordering::Acquire) == 0
                         && !saved_chunk.is_dirty()
+                        // The unload of these entities still has to rebuild their records.
+                        && !saved_chunk.has_snapshot()
                     {
                         saved_chunk.evicted.store(true, Ordering::Relaxed);
                         entry.remove();
@@ -1387,15 +1380,7 @@ impl Level {
     pub async fn get_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncEntityChunk {
         self.load_entity_chunk(pos).await.unwrap_or_else(|| {
             // Return an uncached empty chunk so callers cannot save over the stored chunk.
-            Arc::new(ChunkEntityData {
-                x: pos.x,
-                z: pos.y,
-                data: std::sync::Mutex::new(Vec::new()),
-                live: AtomicBool::new(false),
-                evicted: AtomicBool::new(false),
-                activation: std::sync::atomic::AtomicU64::new(0),
-                dirty: AtomicBool::new(false),
-            })
+            Arc::new(ChunkEntityData::new(pos, Vec::new()))
         })
     }
 
@@ -1429,18 +1414,7 @@ impl Level {
                     }
                 }
                 rx.await.unwrap_or_else(|_| {
-                    self.cache_entity_chunk(
-                        pos,
-                        Arc::new(ChunkEntityData {
-                            x: pos.x,
-                            z: pos.y,
-                            data: std::sync::Mutex::new(Vec::new()),
-                            live: AtomicBool::new(false),
-                            evicted: AtomicBool::new(false),
-                            activation: std::sync::atomic::AtomicU64::new(0),
-                            dirty: AtomicBool::new(false),
-                        }),
-                    )
+                    self.cache_entity_chunk(pos, Arc::new(ChunkEntityData::new(pos, Vec::new())))
                 })
             }
         };
@@ -1531,6 +1505,83 @@ impl Level {
             .save_chunks(&self.level_folder, entities)
             .await?;
         self.entity_saver.sync_regions(positions).await
+    }
+
+    /// The loaded entity chunks with records of entities that are in the world, see
+    /// [`ChunkEntityData::has_snapshot`].
+    #[must_use]
+    pub fn entity_chunks_with_snapshot(&self) -> Vec<Vector2<i32>> {
+        self.loaded_entity_chunks
+            .iter()
+            .filter(|chunk| chunk.has_snapshot())
+            .map(|chunk| *chunk.key())
+            .collect()
+    }
+
+    /// The loaded entity chunks whose region file holds one of these entities, or gets it with
+    /// the next write.
+    #[must_use]
+    pub fn entity_chunks_holding(&self, uuids: &FxHashSet<Uuid>) -> Vec<Vector2<i32>> {
+        let chunks: Vec<_> = self
+            .loaded_entity_chunks
+            .iter()
+            .map(|chunk| (*chunk.key(), chunk.value().clone()))
+            .collect();
+        chunks
+            .into_iter()
+            .filter(|(_, chunk)| {
+                chunk.stored.holds_any(uuids)
+                    || chunk.is_dirty() && {
+                        let mut queued = Vec::new();
+                        for record in chunk
+                            .data
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .iter()
+                        {
+                            entity_record_uuids(record, &mut queued);
+                        }
+                        queued.iter().any(|uuid| uuids.contains(uuid))
+                    }
+            })
+            .map(|(pos, _)| pos)
+            .collect()
+    }
+
+    /// Writes the changed entity chunks at `positions` to their region files.
+    pub async fn save_entity_chunks(
+        &self,
+        positions: &[Vector2<i32>],
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let chunks = positions
+            .iter()
+            .filter_map(|pos| Some((*pos, self.get_entity_chunk_sync(pos)?)))
+            .collect();
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await
+    }
+
+    /// Writes the changed entity chunks to their region files. With `sync`, the region files of all
+    /// loaded entity chunks are on the disk when it returns. A chunk that fails stays queued for
+    /// the next save.
+    pub async fn save_dirty_entity_chunks(
+        &self,
+        sync: bool,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        let chunks: Vec<_> = self
+            .loaded_entity_chunks
+            .iter()
+            .map(|chunk| (*chunk.key(), chunk.value().clone()))
+            .collect();
+        let positions: Vec<_> = chunks.iter().map(|(pos, _)| *pos).collect();
+        self.entity_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await?;
+        if sync {
+            self.entity_saver.sync_regions(&positions).await?;
+        }
+        Ok(())
     }
 
     /// Every save of terrain goes through here, because a full chunk needs its neighbours to
@@ -2188,17 +2239,7 @@ mod tests {
         let chunk = level
             .loaded_entity_chunks
             .entry(pos)
-            .or_insert_with(|| {
-                Arc::new(ChunkEntityData {
-                    x: pos.x,
-                    z: pos.y,
-                    data: std::sync::Mutex::new(Vec::new()),
-                    live: AtomicBool::new(false),
-                    evicted: AtomicBool::new(false),
-                    activation: std::sync::atomic::AtomicU64::new(0),
-                    dirty: AtomicBool::new(false),
-                })
-            })
+            .or_insert_with(|| Arc::new(ChunkEntityData::new(pos, Vec::new())))
             .clone();
         chunk.live.store(live, Ordering::Release);
         level.queue_entity_tick_update(pos);
