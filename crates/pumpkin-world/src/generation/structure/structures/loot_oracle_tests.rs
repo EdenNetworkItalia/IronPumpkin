@@ -222,4 +222,5 @@ loot_tests! {
     ocean_ruin_loot_matches_vanilla: "ocean_ruin";
     shipwreck_loot_matches_vanilla: "shipwreck";
     igloo_loot_matches_vanilla: "igloo";
+    ruined_portal_loot_matches_vanilla: "ruined_portal";
 }
