@@ -2088,7 +2088,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ironpumpkin-mods"
-version = "0.3.0+26.4-26.70"
+version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "arc-swap",
  "criterion",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "ironpumpkin-test-mod"
-version = "0.3.0+26.4-26.70"
+version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "hex",
  "ironpumpkin-mods",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "ironpumpkin-test-support"
-version = "0.3.0+26.4-26.70"
+version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "arc-swap",
  "pumpkin-config",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "parity-probe-rust"
-version = "0.3.0+26.4-26.70"
+version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "ironpumpkin-mods",
  "pumpkin",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-neoforge-client"
-version = "0.3.0+26.4-26.70"
+version = "0.3.0+26.4.1-26.70"
 dependencies = [
  "bytes",
  "clap",
