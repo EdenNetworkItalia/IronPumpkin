@@ -464,7 +464,8 @@ interface java-packets {
     clicked-item: inexpressible-host-type,
   }
   record game-rule-entry {
-    game-rule-key: string,
+    /// WARNING: Could not fully translate type `GameRule` to WIT
+    game-rule: inexpressible-host-type,
     value: string,
   }
   record s-set-game-rule {
@@ -1675,9 +1676,9 @@ interface java-packets {
     chunk-section: tuple<f64, f64, f64>,
     /// Suppress light updates (used in 1.16..=1.19.4)
     suppress-light-updates: bool,
-    /// Array of block updates: (`BlockPos`, `BlockStateId`)
+    /// Array of block updates: (`BlockPos`, `BlockStateId`), borrowed when sending.
     /// 
-    /// WARNING: Could not fully translate type `Vec < (BlockPos , BlockStateId) >` to WIT
+    /// WARNING: Could not fully translate type `Cow < 'a , [(BlockPos , BlockStateId)] >` to WIT
     updates: list<tuple<tuple<s32, s32, s32>, inexpressible-host-type>>,
   }
   record c-open-book {
