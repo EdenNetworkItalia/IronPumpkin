@@ -216,42 +216,109 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
     }
 }
 
-/// Vanilla `ChunkStatus.TERRAIN` runs noise, surface and carvers in one step
-/// (`ChunkPyramid`, `ChunkStatusTasks.buildTerrain`). A `terrain` chunk of vanilla or of an older
-/// server has no stage marker, and resumes after the carvers: a second surface pass overwrites
-/// the ores and stone blobs that its neighbours placed in it.
-#[test]
-fn a_terrain_chunk_without_a_stage_marker_resumes_after_the_carvers() {
+/// The blocks that differ between a chunk that never unloaded and one that a server before 26.4
+/// saved at `stage`, both finished up to the carvers. That server wrote the noise, surface and
+/// carver stages as `terrain`, with no marker.
+fn blocks_lost_by_a_26_3_resume(stage: StagedChunkEnum) -> Vec<(i32, i32, usize)> {
     use crate::chunk::ChunkData;
-    use crate::chunk_system::chunk_state::Chunk;
+    use crate::generation::proto_chunk::GenerationCache;
     use pumpkin_config::lighting::LightingEngineConfig;
-    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_data::Block;
+    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 
-    let generator = get_world_gen(
+    let world_gen = get_world_gen(
         Seed(0),
         Dimension::OVERWORLD,
         false,
         Vec::new(),
         String::new(),
     );
-    let mut proto = ProtoChunk::new(2, -1, &generator);
-    proto.stage = StagedChunkEnum::Carvers;
-    let mut chunk = Chunk::Proto(Box::new(proto));
-    chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
-    let Chunk::Level(data) = chunk else {
+    let WorldGenerator::Noise(generator) = &*world_gen else {
         unreachable!()
     };
-    data.preserved_tags
-        .lock()
-        .unwrap()
-        .child_tags
-        .remove("PumpkinTerrainStage");
+    let finish = |chunk: &mut ProtoChunk, stage: StagedChunkEnum, x: i32, z: i32| {
+        if chunk.stage == StagedChunkEnum::Noise && stage > StagedChunkEnum::Noise {
+            chunk.step_to_surface(generator, &surface_biomes(&world_gen, x, z));
+        }
+        if chunk.stage == StagedChunkEnum::Surface && stage > StagedChunkEnum::Surface {
+            chunk.step_to_carvers(generator);
+        }
+    };
+    let mut lost = Vec::new();
+    for (x, z) in [(0, 0), (1, 0), (2, 0), (3, 0), (0, 5), (7, 9)] {
+        let until_stage = || {
+            let mut chunk = ProtoChunk::new(x, z, &world_gen);
+            chunk.step_to_biomes(generator);
+            chunk.set_structure_starts(generator);
+            chunk.set_structure_references(generator);
+            chunk.step_to_noise(generator);
+            finish(&mut chunk, stage, x, z);
+            if stage == StagedChunkEnum::Carvers {
+                // Features of the neighbours: blobs in the stone and in the deepslate.
+                for y in [-40, -20, 20, 40] {
+                    for (bx, bz) in [(3, 4), (12, 9)] {
+                        let pos = Vector3::new(x * 16 + bx, y, z * 16 + bz);
+                        let block = GenerationCache::get_block_state(&chunk, &pos).to_block_id();
+                        if block == Block::STONE.id || block == Block::DEEPSLATE.id {
+                            chunk.set_block_state(pos.x, y, pos.z, Block::TUFF.default_state);
+                        }
+                    }
+                }
+            }
+            chunk
+        };
+        let mut never_unloaded = until_stage();
+        finish(&mut never_unloaded, StagedChunkEnum::Carvers, x, z);
 
-    let bytes = data.internal_to_bytes();
-    let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(2, -1)).unwrap();
-    let resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
+        let mut saved = Chunk::Proto(Box::new(until_stage()));
+        saved.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(saved) = saved else {
+            unreachable!()
+        };
+        saved
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .child_tags
+            .remove("PumpkinTerrainStage");
+        let bytes = saved.internal_to_bytes();
+        let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(x, z)).unwrap();
+        let mut resumed = ProtoChunk::from_chunk_data(&loaded, &world_gen);
+        finish(&mut resumed, StagedChunkEnum::Carvers, x, z);
 
-    assert_eq!(resumed.stage, StagedChunkEnum::Carvers);
+        let mut different = 0;
+        for bx in 0..16 {
+            for y in -64..320 {
+                for bz in 0..16 {
+                    let pos = Vector3::new(x * 16 + bx, y, z * 16 + bz);
+                    if GenerationCache::get_block_state(&resumed, &pos)
+                        != GenerationCache::get_block_state(&never_unloaded, &pos)
+                    {
+                        different += 1;
+                    }
+                }
+            }
+        }
+        if different > 0 {
+            lost.push((x, z, different));
+        }
+    }
+    lost
+}
+
+#[test]
+fn a_26_3_noise_chunk_still_gets_its_surface_and_carvers() {
+    assert_eq!(blocks_lost_by_a_26_3_resume(StagedChunkEnum::Noise), []);
+}
+
+#[test]
+fn a_26_3_surface_chunk_still_gets_its_carvers() {
+    assert_eq!(blocks_lost_by_a_26_3_resume(StagedChunkEnum::Surface), []);
+}
+
+#[test]
+fn a_26_3_carved_chunk_keeps_the_features_of_its_neighbours() {
+    assert_eq!(blocks_lost_by_a_26_3_resume(StagedChunkEnum::Carvers), []);
 }
 
 #[test]

@@ -678,9 +678,11 @@ impl ProtoChunk {
             saved_stage = match proto_chunk.preserved_tags.get_string("PumpkinTerrainStage") {
                 Some("noise") => StagedChunkEnum::Noise,
                 Some("surface") => StagedChunkEnum::Surface,
-                // Without a marker the chunk comes from vanilla or an older server, whose
-                // Terrain status covers noise, surface and carvers (`ChunkPyramid`).
-                _ => StagedChunkEnum::Carvers,
+                Some("carvers") => StagedChunkEnum::Carvers,
+                // A server before 26.4 saved the noise, surface and carver stages as one status.
+                // The surface pass puts the bedrock floor. The carvers can run twice.
+                _ if proto_chunk.has_bedrock_floor() => StagedChunkEnum::Surface,
+                _ => StagedChunkEnum::Noise,
             };
             proto_chunk
                 .preserved_tags
@@ -734,6 +736,16 @@ impl ProtoChunk {
             proto_chunk.saved_structure_data = Some(chunk_data.structures.clone());
         }
         proto_chunk
+    }
+
+    /// Whether the lowest layer holds bedrock.
+    fn has_bedrock_floor(&self) -> bool {
+        let y = i32::from(self.bottom_y());
+        (0..16).any(|x| {
+            (0..16).any(|z| {
+                self.get_block_state(&Vector3::new(x, y, z)).to_block_id() == Block::BEDROCK.id
+            })
+        })
     }
 
     /// Copies block states and biomes of every section below `height`.
@@ -1946,6 +1958,13 @@ impl ProtoChunk {
                     stone_depth_above += 1;
                     let stone_depth_below = y - min + 1;
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
+
+                    // Vanilla `ChunkTerrainBuilder.fillColumn` applies the rules to the solid blocks
+                    // of the noise only. In a resumed chunk the other blocks are features of the
+                    // neighbours, or the result of an earlier surface pass.
+                    if state_id != settings.default_block.id {
+                        continue;
+                    }
 
                     let new_state = try_apply_material_rule(
                         generator.surface_rule,
