@@ -13,13 +13,13 @@ of an IronPumpkin server that loads hello-mod.
 [[dependencies.hello_mod]]
 modId = "neoforge"
 type = "required"
-versionRange = "[26.3.0.64-beta,)"
+versionRange = "[26.4.1.5-beta,)"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.hello_mod]]
 modId = "minecraft"
 type = "required"
-versionRange = "[26.4]"
+versionRange = "[26.4.1]"
 ordering = "NONE"
 side = "BOTH"
