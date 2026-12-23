@@ -66,14 +66,18 @@ The server SHALL save the tickets of the controllers with each world, in the van
 - **THEN** the validation callback receives those tickets, and the next save holds them in the same form
 
 ### Requirement: Tickets of an absent mod
-A ticket of an absent mod SHALL stay in the save. It SHALL NOT keep a chunk loaded. NeoForge drops the tickets of a controller that is not registered, so this is a deliberate difference. Status: planned (task 6.16).
+When the server reads the tickets of a world, it SHALL drop each entry whose controller is not registered, before a validation callback runs. For each such entry it SHALL log this warning, with the controller id in place of `{}`: `Found chunk loading data for controller id {} which is currently not available or active - it will be removed from the level save.` Status: planned (task 6.16).
 
 #### Scenario: A removed mod
 - **WHEN** a world with tickets of `examplemod` loads in a modpack without it
-- **THEN** the world loads, no chunk stays loaded for those tickets, and the next save keeps them
+- **THEN** the world loads, the log has one warning per controller of `examplemod` in that world, no chunk loads for those tickets, and the next write of the ticket file has no entry for these controllers
+
+#### Scenario: The mod returns
+- **WHEN** the ticket file was written without `examplemod`, and the mod is in the pack again
+- **THEN** its validation callback does not run for the old tickets, and the mod must add them again
 
 ### Requirement: Validation callback
-On load, the controller callback SHALL receive the saved tickets and MAY remove a ticket. The server SHALL activate only the tickets that remain. A controller without a callback SHALL keep all its saved tickets. Status: planned (task 6.16).
+After the server reads the tickets of a world, it SHALL call the callback of each controller that has a saved ticket in that world. The callback SHALL receive the saved tickets of its controller only, and MAY remove a ticket. After all callbacks, the server SHALL activate the tickets that remain. A controller without a callback SHALL keep all its saved tickets. Status: planned (task 6.16).
 
 #### Scenario: Remove a stale ticket
 - **WHEN** the callback removes the ticket of a block that no longer exists
