@@ -1,6 +1,6 @@
 use std::{env, fs, io::ErrorKind, path::Path, sync::RwLock};
 
-use pumpkin_world::data::safe_file::{keep_unreadable, write_atomic};
+use pumpkin_world::data::safe_file::{keep_unreadable, mark_readable, write_atomic};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
@@ -67,7 +67,20 @@ pub trait LoadJSONConfiguration {
             Self::default()
         };
         let config = match fs::read_to_string(path) {
-            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|err| unreadable(&err)),
+            Ok(content) => match serde_json::from_str(&content) {
+                Ok(config) => {
+                    mark_readable(path);
+                    config
+                }
+                Err(err) => unreadable(&err),
+            },
+            Err(err) if err.kind() == ErrorKind::NotFound && path.is_symlink() => {
+                warn!(
+                    "{} is a link to a missing file. Using the default, which is not written",
+                    path.display()
+                );
+                Self::default()
+            }
             Err(err) if err.kind() == ErrorKind::NotFound => {
                 let content = Self::default();
 
@@ -159,5 +172,40 @@ mod tests {
             );
             assert_eq!(fs::read(&kept[0]).unwrap(), broken);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_keeps_the_unreadable_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("whitelist.json");
+        fs::write(&path, b"[{broken").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        WhitelistConfig::load_from(&path).save_to(&path);
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .any(|entry| fs::read(entry.unwrap().path()).unwrap() == b"[{broken")
+        );
+
+        // The administrator repairs the file and runs `/whitelist reload`.
+        fs::write(&path, b"[]").unwrap();
+        WhitelistConfig::load_from(&path).save_to(&path);
+        assert_eq!(fs::read(&path).unwrap(), b"[]");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_gets_no_default_file() {
+        let dir = tempdir().unwrap();
+        let (target, link) = (dir.path().join("target"), dir.path().join("whitelist.json"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        assert!(WhitelistConfig::load_from(&link).whitelist.is_empty());
+
+        assert!(link.is_symlink());
+        assert!(!target.exists());
     }
 }
