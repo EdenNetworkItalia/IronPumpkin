@@ -65,7 +65,7 @@ A mod SHALL register an ingredient serializer, with a stream encoder, as an entr
 - **THEN** a stack that matches either child matches the ingredient
 
 ### Requirement: Fluid ingredient types
-A mod SHALL register a fluid ingredient type, with a JSON decoder and a stream encoder, as an entry of the id table for `neoforge:fluid_ingredient_type`. The built-in types of NeoForge 26.4.1 SHALL exist without a mod. A decoded fluid ingredient SHALL answer whether a fluid stack matches. The freeze SHALL build the row `neoforge:fluid_ingredient_type` when a mod type exists. Only the recipes of mods hold a fluid ingredient. Status: planned (task 6.11).
+A mod SHALL register a fluid ingredient type, with a JSON decoder and a stream encoder, as an entry of the id table for `neoforge:fluid_ingredient_type`. The built-in types of NeoForge 26.4.1 SHALL exist without a mod. A decoded fluid ingredient SHALL answer whether a fluid stack, with its components, matches. The row `neoforge:fluid_ingredient_type` SHALL list the mod types after the built-in types. Only the recipes of mods hold a fluid ingredient. Status: planned (task 6.11).
 
 #### Scenario: A mod fluid ingredient
 - **WHEN** a recipe of a mod type decodes a fluid ingredient of the type `examplemod:hot`, which matches lava only
@@ -98,11 +98,11 @@ The server SHALL NOT send a mod recipe type by default. A mod SHALL list the mod
 - **THEN** the registration fails with an error
 
 ### Requirement: Recipe registry rows
-The freeze SHALL decide the sync rows of `recipe_type`, `recipe_serializer` and `neoforge:ingredient_serializer`. It SHALL decide them from the listed types and the registered serializers. A reload SHALL NOT change them. Status: planned (task 6.11).
+The rows of `recipe_type`, `recipe_serializer` and `neoforge:ingredient_serializer` SHALL list each mod entry that is registered at the freeze, also a recipe type that no mod lists for the recipe sync. A reload SHALL NOT change them. Status: planned (task 6.11).
 
 #### Scenario: Registry rows
-- **WHEN** a mod lists a recipe type and registers its serializer
-- **THEN** the sync sends the `recipe_type` and `recipe_serializer` rows with the vanilla names first
+- **WHEN** a mod registers a recipe type and its serializer
+- **THEN** the `recipe_type` and `recipe_serializer` rows have the built-in names first and the mod names after them
 
 #### Scenario: A reload with a new serializer name
 - **WHEN** a reload loads a recipe whose serializer no mod registered

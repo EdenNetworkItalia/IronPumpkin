@@ -55,7 +55,7 @@ The game rule values packet SHALL include the mod rules for a `Real` connection.
 - **THEN** the answer holds the vanilla rules only
 
 ### Requirement: Set a rule from the client
-The freeze SHALL build the `minecraft:game_rule` row when a mod rule exists, because the packet that sets a rule carries the registry id. The row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. It SHALL ignore an entry with an id that no rule has, and log it. For a `Display` connection it SHALL treat a mod id as an unknown id. Status: planned (task 6.15).
+The packet that sets a rule carries the registry id, so the `minecraft:game_rule` row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. It SHALL ignore an entry with an id that no rule has, and log it. For a `Display` connection it SHALL treat a mod id as an unknown id. Status: planned (task 6.15).
 
 #### Scenario: An operator sets a mod rule
 - **WHEN** an operator on a `Real` connection sends the packet with the id of `examplemod:machines_explode` and the value true

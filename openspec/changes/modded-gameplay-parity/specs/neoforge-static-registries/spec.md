@@ -58,7 +58,7 @@ A mod SHALL name the display entry of each particle type, potion and map decorat
 - **THEN** a `Display` connection receives `minecraft:water` for that potion
 
 ### Requirement: Point of interest types
-A mod SHALL register a point of interest type through the id table. The type SHALL work with `ExtendPoiTypesEvent` of M4. The POI storage SHALL keep the id of the type, and the POI save SHALL keep its name. The tags packet SHALL leave out mod point of interest ids on every connection. Status: planned (task 6.2).
+A mod SHALL register a point of interest type through the id table. The type SHALL work with `ExtendPoiTypesEvent` of M4. The POI storage SHALL keep the id of the type, and the POI save SHALL keep its name. The tags packet SHALL hold the mod point of interest ids on a `Real` connection only. Status: planned (task 6.2).
 
 #### Scenario: A mod POI type
 - **WHEN** a mod registers `examplemod:forge_station` and adds its block states in `ExtendPoiTypesEvent`
@@ -68,24 +68,35 @@ A mod SHALL register a point of interest type through the id table. The type SHA
 - **WHEN** the chunk saves and loads
 - **THEN** the point of interest keeps its mod type
 
-#### Scenario: No row
-- **WHEN** a mod registers a point of interest type
-- **THEN** the sync sends no `minecraft:point_of_interest_type` row
+#### Scenario: The row and the tags
+- **WHEN** a mod registers a point of interest type, a tag holds it, and a `Real` connection joins
+- **THEN** the `minecraft:point_of_interest_type` row lists the type, and the tags packet has its id
 
-### Requirement: Sync rows for carried ids
-The freeze SHALL build one sync row for each registry that NeoForge syncs and that a server packet carries mod ids of. The tags packet carries ids of `fluid` and `potion`. A registry without a mod entry SHALL get no row. A modpack without such entries SHALL send only the 7 base rows. Status: planned (task 6.2).
+### Requirement: Sync rows
+The registry sync SHALL send one row for each registry that NeoForge syncs, also for a registry without a mod entry. These are the 32 registries of `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, the 5 synced registries of NeoForge and each mod-defined registry with `sync(true)`. A registry that NeoForge does not sync SHALL get no row. Status: planned (task 6.2).
 
-#### Scenario: A row for a carried id
+#### Scenario: No mod content
+- **WHEN** a `Real` connection joins a server without mod content
+- **THEN** the sync sends 37 rows, and each row holds the names and the ids of a NeoForge `26.4.1.5-beta` server
+
+#### Scenario: A mod entry
 - **WHEN** a mod registers a particle type and a `Real` connection joins
-- **THEN** the client receives a `minecraft:particle_type` row with the vanilla names first and `examplemod:spark` last
+- **THEN** the `minecraft:particle_type` row has the vanilla names first and `examplemod:spark` last
 
-#### Scenario: A row for the tags packet
-- **WHEN** a mod registers a potion
-- **THEN** the sync sends a `minecraft:potion` row
+#### Scenario: A decoder registry
+- **WHEN** a mod registers a decoder entry in `loot_condition_type`
+- **THEN** the sync sends no row for that registry
 
-#### Scenario: No packet carries the id
-- **WHEN** a mod registers a decoder entry
-- **THEN** the sync sends no row for its registry
+### Requirement: Order of the sync rows
+The start payload and the row payloads SHALL have the order in which Java iterates the `HashMap` of `RegistryManager.snapshotSyncedRegistries`. The insertion order SHALL be the order of the root registry: the vanilla registries, then the registries of NeoForge, then the mod-defined registries in registration order. Status: planned (task 6.2).
+
+#### Scenario: The order of NeoForge
+- **WHEN** the test `sync_rows_match_the_neoforge_26_4_1_capture` compares the rows with the capture of a NeoForge `26.4.1.5-beta` server without mods
+- **THEN** the names in the start payload, the order of the row payloads, and each id and name in each row are equal
+
+#### Scenario: A larger map
+- **WHEN** mods add 12 synced registries, so the map has 49 entries
+- **THEN** the order is the one of a Java `HashMap` with 128 buckets
 
 ### Requirement: Rows list every mod
 A row SHALL list the entries of every mod that registers in that registry. A NeoForge client needs the client half of every mod with synced content. Status: planned (task 6.2).
@@ -95,15 +106,11 @@ A row SHALL list the entries of every mod that registers in that registry. A Neo
 - **THEN** the row lists that particle type
 
 ### Requirement: One id function
-A sync row and the packet encoders SHALL use the same id function. A row SHALL list the vanilla names, or the NeoForge built-in names for a registry that NeoForge owns, then the mod names in name order. The built-in names SHALL come from the generated lookups for a vanilla registry and from a NeoForge `26.4.1.5-beta` capture for a NeoForge registry. Status: planned (task 6.2).
+A sync row and the packet encoders SHALL use the same id function. A row SHALL list the built-in names of NeoForge `26.4.1.5-beta` first, then the mod names in name order. The built-in names are the vanilla names and the names that NeoForge adds, for example `neoforge:modid` in `command_argument_type`. Status: planned (task 6.2).
 
 #### Scenario: Ids match the packets
 - **WHEN** a test decodes a particle packet of a mod particle with the ids of the sync row
 - **THEN** the id resolves to the same particle
-
-#### Scenario: Built-in names
-- **WHEN** a test compares a row with a capture from a NeoForge `26.4.1.5-beta` dedicated server
-- **THEN** the built-in names have the order of the capture
 
 ### Requirement: Policy of id table registries
 For a `Display` connection, the encoders SHALL map a mod potion or map decoration type to its display entry. They SHALL map a mod particle type to an option-less vanilla particle. They SHALL leave a mod custom stat out of the statistics packet. They SHALL leave mod ids out of the tags packet. Status: planned (task 6.2).
@@ -173,18 +180,29 @@ A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in
 - **THEN** the enchantment loads and the effect runs
 
 ### Requirement: Holder set types
-A mod SHALL register a custom holder set type in a decoder registry next to the tag reader. The types `neoforge:any`, `neoforge:and`, `neoforge:or` and `neoforge:not` SHALL exist without a mod. The server SHALL write a custom holder set as the direct list of its members. The server SHALL send no row for `neoforge:holder_set_type`. Status: planned (task 6.13).
-
-#### Scenario: A custom holder set on the wire
-- **WHEN** the server sends a holder set of a mod holder set type
-- **THEN** the packet holds the list of its members
+A mod SHALL register a custom holder set type, with a decoder for data files and a stream codec, as an entry of the id table for `neoforge:holder_set_type`. The types `neoforge:any`, `neoforge:and`, `neoforge:or` and `neoforge:not` SHALL exist without a mod, with the ids 0 to 3. Status: planned (task 6.48).
 
 #### Scenario: A built-in type
 - **WHEN** a data file has a `neoforge:or` holder set of two tags
 - **THEN** the set holds the members of both tags
 
+### Requirement: Custom holder sets on the wire
+For a `Real` connection, the server SHALL write a custom holder set as the VarInt `-1 - id` of its type, then the data of the type. For a `Display` connection, it SHALL write the direct list of the members. The server SHALL read the same form from a `Real` connection. It SHALL refuse an id that no type has. Status: planned (task 6.48).
+
+#### Scenario: A NeoForge client
+- **WHEN** the server sends a component with a `neoforge:or` holder set of two tags to a `Real` connection
+- **THEN** the packet holds the VarInt -3, the VarInt 2 and the two tag holder sets
+
+#### Scenario: A vanilla client
+- **WHEN** the server sends the same component to a `Display` connection
+- **THEN** the packet holds the list of the member ids
+
+#### Scenario: A round trip
+- **WHEN** a `Real` connection sends the component back
+- **THEN** the server decodes the same holder set type and the same tags
+
 ### Requirement: Saves keep mod entries by name
-A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged. A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (task 6.2).
+A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged (owner, 2026-12-23). A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (task 6.2).
 
 #### Scenario: A removed mod
 - **WHEN** a world saved with a stat of `examplemod` loads in a modpack without `examplemod`
@@ -294,7 +312,7 @@ The registry data of a `Display` connection SHALL name vanilla dispense behaviou
 - **THEN** the registry data holds `examplemod:bolt` with `minecraft:drop_item`, and the client completes the configuration phase
 
 ### Requirement: Block sound sets
-A mod block SHALL name a block sound set by key, a vanilla key or a key of a mod data pack. A block with no key SHALL use the sound set of its display state. The step, place, break, hit and fall sounds of the server SHALL come from that set. The freeze SHALL fail when the vanilla sets and the mod sets exceed 255. The start SHALL fail when a block names a key that no enabled pack defines, with an error that names the block and the key. Status: planned (task 6.44).
+A mod block SHALL name a block sound set by key, a vanilla key or a key of a mod data pack. A block with no key SHALL use the sound set of its display state. The step, place, break, hit and fall sounds of the server SHALL come from that set. The freeze SHALL fail when the vanilla sets and the mod sets exceed 255. A block whose set is not loaded SHALL be silent, as with vanilla `BlockSoundSet.EMPTY`, and the server SHALL log the block and the key. Status: planned (task 6.44).
 
 #### Scenario: A mod sound set
 - **WHEN** a mod block names `examplemod:crystal`, and the pack of the mod defines that set with the mod sound `examplemod:crystal_step`
@@ -306,17 +324,21 @@ A mod block SHALL name a block sound set by key, a vanilla key or a key of a mod
 
 #### Scenario: A missing set
 - **WHEN** a mod block names a set that no pack defines
-- **THEN** the server does not start, and the error names the block and the key
+- **THEN** the server starts, logs the block and the key, and plays no sound for the block
 
 ### Requirement: Sounds of a sound set
-A sound set of a mod SHALL accept vanilla sound events and mod sound events. The start SHALL fail when a set names a sound with no registry entry, with an error that names the key of the set. Status: planned (task 6.44).
+A sound set SHALL accept a vanilla sound event, a mod sound event and an inline sound. An inline sound is an object with `sound_id` and an optional `range`. The server SHALL send an inline sound by name with its range. A set that names a sound event that no mod registers does not decode, so the server SHALL skip the set with a log line. Status: planned (task 6.44).
+
+#### Scenario: An inline sound
+- **WHEN** a set has the step sound `{"sound_id": "examplemod:hum", "range": 8.0}`, and no mod registers `examplemod:hum`
+- **THEN** a step on the block sends a sound packet with that name and the range 8.0
 
 #### Scenario: A sound with no entry
 - **WHEN** the set `examplemod:crystal` names the step sound `examplemod:missing`, which no mod registers
-- **THEN** the server does not start, and the error names `examplemod:crystal`
+- **THEN** the server logs `Failed to parse examplemod:crystal` with the cause, skips the set, and starts
 
 ### Requirement: Mod-defined registries
-A mod SHALL define its own registry, as `NewRegistryEvent#create(RegistryBuilder)` does in NeoForge. The registry SHALL accept entries from the owner mod and from other mods before the freeze. It SHALL freeze with the other mod registries. Entries SHALL get ids in name order. The registry SHALL exist on the server only. Status: planned (task 6.13).
+A mod SHALL define its own registry, as `NewRegistryEvent#create(RegistryBuilder)` does in NeoForge. The registry SHALL accept entries from the owner mod and from other mods before the freeze. It SHALL freeze with the other mod registries. Entries SHALL get ids in name order. Status: planned (task 6.13).
 
 #### Scenario: An addon registers into a base mod registry
 - **WHEN** a base mod defines `basemod:machine_types` and an addon mod registers `addon:press` into it
@@ -327,18 +349,22 @@ A mod SHALL define its own registry, as `NewRegistryEvent#create(RegistryBuilder
 - **THEN** the call fails with the frozen-registry error
 
 #### Scenario: No sync row
-- **WHEN** a `Real` connection joins a server with a mod-defined registry
+- **WHEN** a `Real` connection joins a server with a mod-defined registry without `sync(true)`
 - **THEN** the server sends no sync row for it
 
-### Requirement: Synced mod-defined registries are refused
-A registration with `sync(true)` SHALL fail at the freeze with a "not supported" error. The error SHALL name the mod and the registry. This limit is an open question of design.md. Status: planned (task 6.13).
+### Requirement: Synced mod-defined registries
+A mod-defined registry with `sync(true)` SHALL get a sync row with its names and ids, also when it has no entry. A payload of a mod SHALL be able to write the id of an entry, and that id SHALL be the one of the row. Status: planned (task 6.13).
 
-#### Scenario: A synced registration
-- **WHEN** a mod defines a registry with `sync(true)`
-- **THEN** the freeze fails with the "not supported" error
+#### Scenario: A synced registry
+- **WHEN** a mod defines `basemod:machine_types` with `sync(true)`, two mods add entries, and a `Real` connection joins
+- **THEN** the sync sends the row `basemod:machine_types` with all entries in name order
+
+#### Scenario: A Display connection
+- **WHEN** a `Display` connection joins the same server
+- **THEN** no packet names `basemod:machine_types`
 
 ### Requirement: Mod datapack registries
-A mod SHALL define a datapack registry with a name, a decoder and an optional network encoder before the freeze, as `NewDatapackRegistryEvent` does. The server SHALL load its files from `data/<namespace>/<registry namespace>/<registry path>/` of the enabled packs at startup, with the conditions. A reload SHALL keep the entries. A file that does not decode SHALL stop the start with an error that names the registry and the file. Status: planned (task 6.45).
+A mod SHALL define a datapack registry with a name, a decoder and an optional network encoder before the freeze, as `NewDatapackRegistryEvent` does. The server SHALL load its files from `data/<namespace>/<registry namespace>/<registry path>/` of the enabled packs at startup, with the conditions. A reload SHALL keep the entries. The server SHALL skip a file that does not decode, with a log line. Status: planned (task 6.45).
 
 #### Scenario: Read an entry
 - **WHEN** a mod defines the registry `examplemod:spell`, and a pack has `data/examplemod/examplemod/spell/fireball.json`
@@ -346,16 +372,20 @@ A mod SHALL define a datapack registry with a name, a decoder and an optional ne
 
 #### Scenario: A file that does not decode
 - **WHEN** the file of an entry of `examplemod:spell` does not decode
-- **THEN** the server does not start, and the error names the registry and the file
+- **THEN** the server logs the registry and the file, skips the entry, and starts
 
 ### Requirement: Sync of mod datapack registries
-In the configuration phase, the server SHALL send the entries of a mod datapack registry with a network encoder to a `Real` connection. It SHALL send no data of the registry to a `Display` connection. Status: planned (task 6.45).
+In the configuration phase, the server SHALL send the entries of a mod datapack registry with a network encoder to a `Real` connection. It SHALL send the full content of each loaded entry and no skipped entry, so both sides have the same ids. It SHALL send no data of the registry to a `Display` connection. Status: planned (task 6.45).
 
 #### Scenario: A synced registry
 - **WHEN** a `Real` connection joins and the registry has a network encoder
 - **THEN** the registry data of the configuration phase holds `examplemod:spell` with the entry `examplemod:fireball`
 
-#### Scenario: A vanilla client
+#### Scenario: A skipped entry
+- **WHEN** the server skipped `examplemod:broken`, and the registry also has `examplemod:fireball`
+- **THEN** the registry data holds `examplemod:fireball` only, and its id is the same on the server and on the client
+
+#### Scenario: A client without NeoForge
 - **WHEN** a `Display` connection joins the same server
 - **THEN** no packet names `examplemod:spell`, and the client completes the configuration phase
 
