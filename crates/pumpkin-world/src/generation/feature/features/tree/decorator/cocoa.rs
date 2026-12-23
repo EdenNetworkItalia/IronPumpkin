@@ -35,7 +35,7 @@ impl CocoaTreeDecorator {
                             facing,
                         };
                         let state_id = props.to_state_id(&Block::COCOA);
-                        chunk.set_block_state(&cocoa_pos.0, BlockState::from_id(state_id));
+                        chunk.set_block_state_in_chunk(&cocoa_pos.0, BlockState::from_id(state_id));
                         decorations.push(cocoa_pos);
                     }
                 }
