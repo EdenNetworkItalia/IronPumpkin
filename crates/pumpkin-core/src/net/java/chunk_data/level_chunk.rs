@@ -114,9 +114,10 @@ impl<'a> CChunkData<'a> {
                     let entity = block_entity_from_nbt(&nbt)?;
                     let mut tag = entity.update_tag(block_state_at(chunk, position))?;
                     if update_tag_source(entity.resource_location()) == UpdateTagSource::SavedData
-                        && let Some(attachments) = nbt.get_compound(ATTACHMENTS_NBT_KEY)
+                        && let Some(attachments) =
+                            crate::plugin::attachments::saved_for_client(entity.as_ref(), &nbt)
                     {
-                        tag.put_compound(ATTACHMENTS_NBT_KEY, attachments.clone());
+                        tag.put_compound(ATTACHMENTS_NBT_KEY, attachments);
                     }
                     Some(tag)
                 })
@@ -557,32 +558,6 @@ mod tests {
                 assert!(tag.is_some(), "{name} has no update tag");
             }
         }
-    }
-
-    #[test]
-    fn saved_attachments_go_out_only_with_a_saved_data_update_tag() {
-        let mut attachments = NbtCompound::new();
-        attachments.put_int("examplemod:charge", 7);
-        let sign_pos = BlockPos::new(1, 64, 1);
-        let mut sign = saved_sign(sign_pos, "line");
-        sign.put_compound(ATTACHMENTS_NBT_KEY, attachments.clone());
-        let campfire_pos = BlockPos::new(2, 64, 2);
-        let mut campfire = saved("minecraft:campfire", campfire_pos);
-        campfire.put_compound(ATTACHMENTS_NBT_KEY, attachments.clone());
-        let chunk = chunk_with(vec![sign, campfire]);
-        let packet = packet_of(&chunk, &[]);
-        assert_eq!(
-            entry(&packet, sign_pos)
-                .tag
-                .get_compound(ATTACHMENTS_NBT_KEY),
-            Some(&attachments)
-        );
-        assert!(
-            entry(&packet, campfire_pos)
-                .tag
-                .get_compound(ATTACHMENTS_NBT_KEY)
-                .is_none()
-        );
     }
 
     #[test]

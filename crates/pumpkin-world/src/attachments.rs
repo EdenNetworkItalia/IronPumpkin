@@ -7,10 +7,11 @@
 
 use std::{
     any::Any,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    fmt::Display,
+    sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError},
 };
 
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 
 use crate::chunk::ChunkData;
 
@@ -32,10 +33,71 @@ pub fn new_cell(value: AttachmentValue) -> AttachmentCell {
     Arc::new(Mutex::new(value))
 }
 
+/// The key of a saved value without entries, once a type saves a value beside it.
+const UNREAD_VALUE_KEY: &str = "ironpumpkin:unread";
+
+/// The saved attachments of a holder that the server cannot use, for the next save: the entries
+/// of absent mods and the entries that do not read. No mod and no client gets them.
+#[derive(Clone, Default)]
+pub struct UnreadAttachments {
+    entries: Unread<NbtCompound>,
+    /// A saved value of the holder that is not a compound, or a compound without entries.
+    value: Option<Box<NbtTag>>,
+}
+
+impl UnreadAttachments {
+    /// Keeps the entry `name` as it was saved.
+    pub fn keep(&mut self, name: &str, tag: NbtTag) {
+        self.entries.keep(name, tag);
+    }
+
+    /// Drops the entry `name`, which the game replaced or removed.
+    pub fn remove(&mut self, name: &str) {
+        self.entries.remove(name);
+    }
+
+    /// Keeps the whole saved value of a holder, which no type reads.
+    pub fn keep_saved(&mut self, saved: &NbtTag) {
+        match saved {
+            NbtTag::Compound(entries) if !entries.is_empty() => {
+                for (name, tag) in &entries.child_tags {
+                    self.keep(name, tag.clone());
+                }
+            }
+            value => self.value = Some(Box::new(value.clone())),
+        }
+    }
+
+    /// Whether nothing is kept.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.value.is_none()
+    }
+
+    /// The value to save for a holder whose types write `typed`, `None` for no key.
+    #[must_use]
+    pub fn saved(&self, typed: Option<NbtCompound>) -> Option<NbtTag> {
+        if self.is_empty() {
+            return typed.map(NbtTag::Compound);
+        }
+        let mut out = typed.unwrap_or_default();
+        self.entries.write_into(&mut out);
+        match self.value.as_deref() {
+            Some(value) if out.is_empty() => return Some(value.clone()),
+            Some(NbtTag::Compound(empty)) if empty.is_empty() => {}
+            Some(value) if !out.has(UNREAD_VALUE_KEY) => out.put(UNREAD_VALUE_KEY, value.clone()),
+            _ => {}
+        }
+        Some(NbtTag::Compound(out))
+    }
+}
+
 /// The attachments of one holder, by the index of their attachment type.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct AttachmentMap {
     entries: Vec<(u32, AttachmentCell)>,
+    /// What the holder saves beside the values of its types.
+    pub unread: UnreadAttachments,
 }
 
 impl AttachmentMap {
@@ -90,7 +152,7 @@ impl AttachmentMap {
         self.get(index).is_some()
     }
 
-    /// Whether the map has no value.
+    /// Whether the map has no value. The kept entries do not count.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -163,21 +225,65 @@ impl Attachments {
         }
     }
 
-    /// A slot that shares the cells of this one: a proto chunk that becomes a full chunk, or
-    /// the reverse, keeps its attachments.
+    /// A slot that shares the cells of this one and has the same kept entries: a proto chunk
+    /// that becomes a full chunk, or the reverse, keeps its attachments.
     #[must_use]
     pub fn share(&self) -> Self {
-        let cells = self.cells();
-        if cells.is_empty() {
-            return Self::default();
-        }
-        let mut map = AttachmentMap::default();
-        for (index, cell) in cells {
-            map.insert(index, cell);
-        }
+        let map = self
+            .lock()
+            .as_ref()
+            .filter(|map| !map.is_empty() || !map.unread.is_empty())
+            .cloned();
         Self {
-            map: Mutex::new(Some(Box::new(map))),
+            map: Mutex::new(map),
             sync: Mutex::new(()),
+        }
+    }
+
+    /// Keeps the saved value of a holder that no type reads.
+    pub fn keep_saved(&self, saved: &NbtTag) {
+        self.lock()
+            .get_or_insert_with(Box::default)
+            .unread
+            .keep_saved(saved);
+    }
+
+    /// Gives the holder the kept entries of the holder that it replaces.
+    pub fn keep_unread(&self, unread: UnreadAttachments) {
+        if !unread.is_empty() {
+            self.lock().get_or_insert_with(Box::default).unread = unread;
+        }
+    }
+
+    /// The kept entries of the holder.
+    #[must_use]
+    pub fn unread(&self) -> UnreadAttachments {
+        self.lock()
+            .as_ref()
+            .map_or_else(UnreadAttachments::default, |map| map.unread.clone())
+    }
+
+    /// The value to save for the holder, whose types write `typed`. `None` for no key.
+    #[must_use]
+    pub fn saved(&self, typed: Option<NbtCompound>) -> Option<NbtTag> {
+        match self.lock().as_ref() {
+            Some(map) => map.unread.saved(typed),
+            None => typed.map(NbtTag::Compound),
+        }
+    }
+
+    /// Adds the kept entries to the attachments that the types wrote into `nbt`.
+    pub fn save_unread(&self, nbt: &mut NbtCompound) {
+        let unread = self.unread();
+        if unread.is_empty() {
+            return;
+        }
+        let typed = match nbt.child_tags.remove(ATTACHMENTS_NBT_KEY) {
+            Some(NbtTag::Compound(typed)) => Some(typed),
+            _ => None,
+        };
+        if let Some(saved) = unread.saved(typed) {
+            nbt.put(ATTACHMENTS_NBT_KEY, saved);
         }
     }
 
@@ -214,8 +320,7 @@ pub trait ChunkAttachmentCodec: Send + Sync {
 /// The codec of chunk attachments, set once by `ironpumpkin-mods`.
 ///
 /// It is set at the freeze of the attachment types, when a mod registered one. Without it,
-/// chunks save no attachment and drop the saved ones on load, as `NeoForge` drops the
-/// attachments of unknown types.
+/// a chunk keeps its saved attachments as they are and saves them again.
 pub static CHUNK_ATTACHMENT_CODEC: OnceLock<&'static dyn ChunkAttachmentCodec> = OnceLock::new();
 
 /// Logs once that the Pump chunk format drops the attachments of a chunk.
@@ -238,19 +343,53 @@ pub(crate) fn bytes_hold_attachments(nbt: &[u8]) -> bool {
 
 /// Writes the attachments of `chunk` into its NBT root.
 pub(crate) fn write_chunk(chunk: &ChunkData, root: &mut NbtCompound) {
-    if let Some(codec) = CHUNK_ATTACHMENT_CODEC.get()
-        && let Some(nbt) = codec.write(chunk)
-    {
-        root.put_compound(ATTACHMENTS_NBT_KEY, nbt);
+    let typed = CHUNK_ATTACHMENT_CODEC
+        .get()
+        .and_then(|codec| codec.write(chunk));
+    if let Some(saved) = chunk.attachments.saved(typed) {
+        root.put(ATTACHMENTS_NBT_KEY, saved);
     }
 }
 
 /// Reads the attachments of `chunk` from its NBT root.
 pub(crate) fn read_chunk(chunk: &ChunkData, root: &NbtCompound) {
-    if let Some(codec) = CHUNK_ATTACHMENT_CODEC.get()
-        && let Some(nbt) = root.get_compound(ATTACHMENTS_NBT_KEY)
-    {
-        codec.read(chunk, nbt);
+    let Some(saved) = root.get(ATTACHMENTS_NBT_KEY) else {
+        return;
+    };
+    match (CHUNK_ATTACHMENT_CODEC.get(), saved) {
+        (Some(codec), NbtTag::Compound(entries)) if !entries.is_empty() => {
+            codec.read(chunk, entries);
+        }
+        (codec, _) => {
+            chunk.attachments.keep_saved(saved);
+            report_kept(
+                saved,
+                codec.is_some(),
+                format_args!("chunk {}, {}", chunk.x, chunk.z),
+            );
+        }
+    }
+}
+
+/// Logs a saved value of a holder that stays as it is, because it is not a compound or because
+/// no type exists. Without types every holder is such a case, so that is logged once.
+pub fn report_kept(saved: &NbtTag, has_types: bool, place: impl Display) {
+    static WARNED: Once = Once::new();
+    if matches!(saved, NbtTag::Compound(entries) if entries.is_empty()) {
+        return;
+    }
+    if has_types {
+        tracing::error!(
+            "The saved NeoForge attachments of {place} are not a compound: they stay in the \
+             save, unused"
+        );
+    } else {
+        WARNED.call_once(|| {
+            tracing::warn!(
+                "No mod registers an attachment type: the saved NeoForge attachments, first \
+                 those of {place}, stay in the save, unused. This is logged once."
+            );
+        });
     }
 }
 

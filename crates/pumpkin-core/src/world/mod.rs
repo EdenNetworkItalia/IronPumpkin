@@ -10074,7 +10074,7 @@ impl World {
     ) -> Option<NbtCompound> {
         let mut tag = block_entity.update_tag(state)?;
         if update_tag_source(block_entity.resource_location()) == UpdateTagSource::SavedData {
-            crate::plugin::attachments::write_block_entity(self, block_entity, &mut tag);
+            crate::plugin::attachments::write_update_tag(self, block_entity, &mut tag);
         }
         Some(tag)
     }

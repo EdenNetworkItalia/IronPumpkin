@@ -133,7 +133,28 @@ fn mark_visited(
 
 A type with a serializer is saved with its holder under the `neoforge:attachments` key, one compound per type name, as on NeoForge. An entity saves it in its NBT, a player in its player data, a block entity in its NBT inside the chunk, and a chunk at the top level of the chunk NBT. A level saves to `data/neoforge/data_attachments.dat` in its dimension folder, the file of `LevelAttachmentsSavedData`. A type without a serializer does not survive a save. A serializer that returns `false` from `write` saves nothing for the value.
 
-A key of an unknown type, a type without a serializer and a value that fails to read are logged and skipped, so a world keeps loading when a mod is removed. A holder without attachments allocates nothing and writes no key, and a server without attachment types runs no attachment code.
+A holder without attachments allocates nothing and writes no key.
+
+## Saved values that the server cannot use
+
+NeoForge logs and drops an entry that it cannot use, so the next save of the holder loses it. IronPumpkin keeps it, on every holder:
+
+- an entry of a type that no mod registers, for example after a mod is removed;
+- an entry of a type without a serializer, and an entry with an invalid key;
+- an entry that its serializer does not read, or that is not an NBT compound. NeoForge reads such a value as an empty compound;
+- the whole `neoforge:attachments` value, when it is not a compound, or when no mod registers any attachment type.
+
+A kept entry is inactive. No mod or plugin reads it, `has_data` is `false` for it, and no client gets it, neither from the attachment sync nor from a block entity update tag. The server writes it back unchanged, and it reads again when its mod returns. A kept entry goes away only in these cases:
+
+- `set_data`, `get_data` or `with_data` gives the type a new value. The new value replaces the entry.
+- `remove_data` removes it.
+- A death or a mob conversion, for a type that is registered, has a serializer and has no copy on death, because its value does not survive them either. The server cannot know the rules of an absent type, so the new player or the new mob keeps its entry.
+
+The server logs each kept entry when it reads the holder. Without any attachment type, it logs this once.
+
+A level file that does not read, or that has no `data` compound, is copied to `data_attachments_corrupted_<time>.dat` before the next save writes over it. The server reads the `_old` copy of the last save when there is one. Without any attachment type, the server does not open or write the file.
+
+The Pump chunk format is the exception: it saves no chunk attachments, kept or not.
 
 ## Copy on death
 

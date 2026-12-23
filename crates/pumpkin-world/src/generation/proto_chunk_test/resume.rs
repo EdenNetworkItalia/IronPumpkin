@@ -599,6 +599,10 @@ fn attachments_survive_chunk_data_resume() {
         .lock()
         .get_or_insert_with(Box::default)
         .insert(4, new_cell(Box::new(9i32)));
+    // An entry that no type reads, which a save keeps.
+    chunk_data
+        .attachments
+        .keep_saved(&pumpkin_nbt::tag::NbtTag::Int(7));
 
     let resumed = ProtoChunk::from_chunk_data(&chunk_data, &world_gen);
     let mut staged_again = Chunk::Proto(Box::new(resumed));
@@ -608,6 +612,10 @@ fn attachments_survive_chunk_data_resume() {
     };
     let cell = chunk_again.attachments.cell(4).unwrap();
     assert_eq!(cell.lock().unwrap().downcast_ref::<i32>(), Some(&9));
+    assert_eq!(
+        chunk_again.attachments.saved(None),
+        Some(pumpkin_nbt::tag::NbtTag::Int(7))
+    );
 }
 
 /// Vanilla `SerializableChunkData` writes `block_ticks` and `fluid_ticks` of a proto chunk
