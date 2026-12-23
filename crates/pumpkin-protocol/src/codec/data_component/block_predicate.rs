@@ -346,10 +346,10 @@ mod tests {
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_nbt::snbt::parse_snbt;
 
-    /// A predicate that the vanilla 26.3 server code encoded: its saved form (`AdventureModePredicate.CODEC`
+    /// A predicate that the vanilla 26.4.1 server code encoded: its saved form (`AdventureModePredicate.CODEC`
     /// over `NbtOps`, printed), the bytes of `AdventureModePredicate.STREAM_CODEC` and the hash
     /// of `TypedDataComponent.encodeValue` over `HashOps.CRC32C_INSTANCE`. Each value comes
-    /// from a run of the vanilla server jar (sha1 33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c)
+    /// from a run of the vanilla server jar (sha1 20079a472e74225dc17f924ae69eb7710b372f58)
     /// with bootstrapped built-in registries, on a predicate parsed from its saved form (or built
     /// with `DataComponentMatchers.Builder` for `any_value`).
     struct Vanilla {
@@ -430,12 +430,12 @@ mod tests {
 
     /// `any_value` with an "any value" check on each of the 15 components that share their
     /// name with a predicate type, built with `DataComponentMatchers.Builder.any`.
-    const ANY_15_WIRE: &str = "01000000000f00030a00000d0a00002d0a0000350a0000000a00004d0a0000340a0000460a0000470a0000380a0000390a0000100a00003a0a0000420a0000580a00";
+    const ANY_15_WIRE: &str = "01000000000f00030a00000d0a00002e0a0000360a0000000a00004e0a0000350a0000470a0000480a0000390a00003a0a0000100a00003b0a0000430a0000590a00";
     const ANY_15_HASH: i32 = 1_505_073_925;
 
     /// The bytes that the fork writes for `ANY_15_WIRE`: the same entries in name order. The
     /// vanilla decoder reads them to the saved form and the hash of `ANY_15_WIRE`.
-    const ANY_15_FORK_WIRE: &str = "01000000000f00100a0000340a00004d0a0000000a0000030a00000d0a0000460a0000470a0000420a0000350a00002d0a00003a0a0000580a0000380a0000390a00";
+    const ANY_15_FORK_WIRE: &str = "01000000000f00100a0000350a00004e0a0000000a0000030a00000d0a0000470a0000480a0000430a0000360a00002e0a00003b0a0000590a0000390a00003a0a00";
 
     fn unhex(hex: &str) -> Vec<u8> {
         (0..hex.len())

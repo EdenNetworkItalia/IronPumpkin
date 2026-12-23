@@ -1654,7 +1654,7 @@ mod tests {
             );
         }
 
-        /// The hashes are those of the vanilla 26.3 server code (`HashOps.CRC32C_INSTANCE` over
+        /// The hashes are those of the vanilla 26.4.1 server code (`HashOps.CRC32C_INSTANCE` over
         /// `AdventureModePredicate.CODEC`) for `{nbt:"{}"}`, `{state:{}}` and `{}`.
         /// `NbtPredicate.CODEC` saves the compound as its SNBT string, and
         /// `DataComponentMatchers.CODEC` omits empty `components` and `predicates`.

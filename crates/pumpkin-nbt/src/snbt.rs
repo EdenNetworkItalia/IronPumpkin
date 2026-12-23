@@ -337,7 +337,7 @@ mod tests {
     }
 
     /// Each line of the fixture is a float (`f`) or a double (`d`) by its bits in hex, then the
-    /// text of `Float.toString` or `Double.toString` as the JVM of the vanilla 26.3 server
+    /// text of `Float.toString` or `Double.toString` as the JVM of the vanilla 26.4.1 server
     /// (Java 25) prints it. The values cover subnormals, decimal ties, the range limits, powers
     /// of ten, `Infinity`, `NaN` and random bits. A finite value reads back as the same bits.
     #[test]
@@ -426,7 +426,7 @@ mod tests {
     }
 
     /// The expected tags are what vanilla `TagParser.parseFully` gives for the same text, run
-    /// on the 26.3 server classes.
+    /// on the 26.4.1 server classes.
     #[test]
     fn reads_what_tag_parser_reads() {
         let uuid = NbtTag::IntArray(vec![

@@ -432,7 +432,7 @@ impl Registry {
         }
     }
 
-    /// Whether the registry has this tag. Vanilla 26.3 has tags only in the registries of
+    /// Whether the registry has this tag. Vanilla 26.4.1 has tags only in the registries of
     /// [`RegistryKey`], so a tag of another registry is missing.
     fn has_tag(self, tag: &str) -> bool {
         let key = match self {
@@ -641,7 +641,7 @@ mod tests {
     use super::*;
 
     /// Each line is a predicate type, the SNBT of a value, and what the codec of the type on the
-    /// vanilla 26.3 server classes gives for it: `OK` with the value that it writes back, or
+    /// vanilla 26.4.1 server classes gives for it: `OK` with the value that it writes back, or
     /// `ERROR`. The cases that need a missing tag are left out: the harness lookup creates
     /// every tag it is asked for, where a server registry has only the tags that it loaded.
     #[test]
@@ -670,7 +670,7 @@ mod tests {
     }
 
     /// `HolderSetCodec` fails with "Missing tag" when the registry of the server has no such tag
-    /// (`MappedRegistry.get(TagKey)` reads the bound tags only). Vanilla 26.3 has no tags of
+    /// (`MappedRegistry.get(TagKey)` reads the bound tags only). Vanilla 26.4.1 has no tags of
     /// trim materials or villager types.
     #[test]
     fn a_missing_tag_is_an_error() {
