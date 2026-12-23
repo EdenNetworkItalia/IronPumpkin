@@ -2,74 +2,156 @@
 
 ## Purpose
 
-Lets a ported mod register fluids with the behaviour of `BaseFlowingFluid` and `FluidType`: the still and flowing pair, flow, buckets, cauldron content and the interaction with entities.
+Lets a ported mod register fluids with the behaviour of the NeoForge 26.4.1 `BaseFlowingFluid` and `IFluidExtension`: one fluid per liquid, flow, contact rules, buckets, cauldron content and the interaction with entities.
 
 ## ADDED Requirements
 
-### Requirement: Register a fluid pair
-A mod SHALL register a still fluid and a flowing fluid as a pair before the freeze. The pair SHALL take a `FluidType`, a fluid block, the slope find distance, the level decrease per block, the explosion resistance and the tick rate. The values SHALL default to the `BaseFlowingFluid` defaults of NeoForge. At the freeze, the pair SHALL get ids after the vanilla fluids, in name order. Status: planned (wave 3).
+### Requirement: Register a fluid
+A mod SHALL register one fluid per liquid before the freeze. A fluid SHALL have the state properties `source` and `level`, as `FlowingFluid` of 26.4.1 has. No second fluid SHALL exist for the flowing states. The registration SHALL take the full name, the properties, the behaviour, an optional liquid block name and a display fluid, which is water or lava. At the freeze, the mod fluids SHALL get ids after the 3 vanilla fluids, in name order. Status: planned (wave 3).
 
-#### Scenario: Register a pair
-- **WHEN** a mod registers `examplemod:brine` and `examplemod:flowing_brine` with a fluid block
-- **THEN** both fluids exist after the freeze, and every vanilla fluid keeps its id
+#### Scenario: Register a fluid
+- **WHEN** a mod registers `examplemod:brine` with the liquid block `examplemod:brine`
+- **THEN** one fluid `examplemod:brine` exists after the freeze, `empty`, `water` and `lava` keep the ids 0, 1 and 2, and no fluid `examplemod:flowing_brine` exists
+
+#### Scenario: A fluid with no block
+- **WHEN** a mod registers a fluid with no liquid block
+- **THEN** the freeze succeeds, tanks can hold the fluid, and no block state holds it
 
 #### Scenario: Fluid tags
 - **WHEN** a mod adds `examplemod:brine` to the tag `minecraft:water`
-- **THEN** the code that tests the tag treats the fluid as water
+- **THEN** each check of that tag is true for the fluid
+
+### Requirement: Liquid block
+The registration of a fluid with a liquid block name SHALL also register that block. The block SHALL have the property `level` with the values 0 to 15, no outline shape and no drops. Level 0 SHALL be the source. The levels 1 to 7 SHALL be the amounts 7 to 1. The levels 8 to 15 SHALL be the falling state with amount 8. Each block state SHALL emit the light of the property `light_emission`. The registration SHALL fail when another registration already uses the block name. Status: planned (wave 3).
+
+#### Scenario: Block states and fluid states
+- **WHEN** a test reads the fluid state of each of the 16 block states of `examplemod:brine`
+- **THEN** each result names `examplemod:brine` with the source flag, the amount and the falling flag that vanilla `LiquidBlock` gives for the same level
+
+#### Scenario: Not water
+- **WHEN** code asks for the fluid of a block state of `examplemod:brine`
+- **THEN** the answer is `examplemod:brine`, not water
+
+### Requirement: Fluid properties
+A fluid registration SHALL take these properties with these defaults.
+
+| Property | Default | Source |
+|:--|:--|:--|
+| `bucket_item` | none | `Fluid.Properties` |
+| `pickup_sound` | none | `Fluid.Properties` |
+| `explosion_resistance` | 0 | `Fluid.Properties` |
+| `random_ticks` | false | `Fluid.Properties` |
+| `drag` | 1.0 | `Fluid.Properties` |
+| `fall_distance_multiplier` | 0.0 | `Fluid.Properties` |
+| `pathfindable` | false | `Fluid.Properties` |
+| `dripstone_transfer_probability` | none | `Fluid.Properties` |
+| `can_push_entity` | true | `ExtendedFluidProperties` |
+| `can_drown` | true | `ExtendedFluidProperties` |
+| `can_extinguish` | false | `ExtendedFluidProperties` |
+| `can_hydrate` | false | `ExtendedFluidProperties` |
+| `supports_boating` | false | `ExtendedFluidProperties` |
+| `item_movement_multiplier` | 0.99 | `ExtendedFluidProperties` |
+| `path_type` | `WATER` | `ExtendedFluidProperties` |
+| `adjacent_path_type` | `WATER_BORDER` | `ExtendedFluidProperties` |
+| `light_emission` | 0 | `ExtendedFluidProperties` |
+| `rarity` | common | `ExtendedFluidProperties` |
+| `drip_info` (filled cauldron block, particle) | none | `ExtendedFluidProperties` |
+| `sounds` | empty map | `ExtendedFluidProperties` |
+
+The registration SHALL fail for a `light_emission` above 15. Status: planned (wave 3).
+
+#### Scenario: Defaults
+- **WHEN** a mod registers a fluid with no property values
+- **THEN** each property has the default of the table
+
+#### Scenario: Light out of range
+- **WHEN** a mod registers a fluid with `light_emission` 16
+- **THEN** the registration fails with an error that names the fluid
+
+### Requirement: Fluid behaviour
+A fluid registration SHALL take a behaviour, a trait object whose methods have these defaults of `BaseFlowingFluid`, `Fluid` and `IFluidExtension`.
+
+| Method | Default |
+|:--|:--|
+| `slope_find_distance` | 4 |
+| `drop_off` | 1 |
+| `tick_delay` | 5 |
+| `flow_scale` | 0.0 |
+| `can_convert_to_source` | false |
+| `can_be_replaced_with` | true only for the direction down and a different fluid |
+| `before_destroying_block` | does nothing: the engine drops the loot of the block after it |
+| `random_tick` | does nothing |
+| `entity_inside` | does nothing |
+| `move_entity` | false: the engine moves the entity |
+| `set_item_movement` | the fluid movement of an item with `item_movement_multiplier` |
+| `bucket` | one item of `bucket_item` |
+| `is_vaporized_on_placement` | false |
+| `on_vaporize` | the sound and the smoke of water in the Nether |
+
+The flow parameters SHALL be methods that receive the world, because 26.4.1 has no flow parameter properties. A method outside this table SHALL NOT exist until a ported mod needs it. Status: planned (wave 3).
+
+#### Scenario: Default behaviour
+- **WHEN** a mod registers a fluid with the default behaviour
+- **THEN** each method gives the default of the table
+
+#### Scenario: A flow parameter per dimension
+- **WHEN** a behaviour returns the drop off 1 in the Nether and 2 in the Overworld
+- **THEN** the fluid spreads 7 blocks on a flat floor in the Nether and 3 blocks in the Overworld
 
 ### Requirement: Bucket and cauldron links
-A fluid MAY declare a bucket link and a cauldron link. A fluid MAY have neither. The freeze SHALL fail when a declared link has a missing target or a wrong target. The error SHALL name the mod and the fluid. Status: planned (wave 3).
+A fluid MAY declare a bucket item and a cauldron link. A fluid MAY have neither. The freeze SHALL fail when a declared link has a target that does not exist. The freeze SHALL fail when the bucket item is not a filled bucket of that fluid. The error SHALL name the mod, the fluid and the target. Status: planned (wave 3).
 
 #### Scenario: A missing bucket
-- **WHEN** a fluid pair declares a bucket item that no mod registers
+- **WHEN** a fluid declares a bucket item that no mod registers
 - **THEN** the freeze fails with an error that names the mod, the fluid and the bucket
 
 #### Scenario: No links
-- **WHEN** a fluid declares no bucket and no cauldron link
+- **WHEN** a fluid declares no bucket item and no cauldron link
 - **THEN** the freeze succeeds
 
 ### Requirement: Shared flow code
-The shared flow code SHALL take the registration id from the fluid, not from a fixed list. It SHALL NOT treat every fluid as water in the replace rule. Status: planned (wave 3).
+The block registry SHALL accept a fluid behaviour for an id that it gets at run time. The replace rule SHALL ask the fluid in the target position, with the state of that fluid, the world, the position, the incoming fluid and the direction. Status: planned (wave 3).
 
 #### Scenario: A fluid that is not water
-- **WHEN** the replace rule runs for a flowing fluid that is not water
-- **THEN** it applies the rule of that fluid
+- **WHEN** a flowing fluid that is not water reaches a position with another fluid
+- **THEN** the rule of the fluid in that position decides
 
 #### Scenario: Water and lava
-- **WHEN** the vanilla water and lava flow tests run
+- **WHEN** the water and lava flow tests run
 - **THEN** they give the vanilla results
 
 ### Requirement: Flow
-A mod fluid SHALL flow, spread and decay as vanilla fluid code does with the parameters of the mod. A fluid whose type allows source conversion SHALL create a source between two sources. A mod fluid SHALL be replaced only from above and not by the same fluid. Status: planned (wave 3).
+A mod fluid SHALL flow, spread and decay as vanilla `FlowingFluid` does with the parameters of its behaviour. The server SHALL fire `CreateFluidSourceEvent` for each neighbour source, with the answer of `can_convert_to_source` as the vanilla result. Status: planned (wave 3).
 
 #### Scenario: Spread on flat ground
-- **WHEN** a player places a source of a fluid with slope find distance 4 and level decrease 1 on a flat floor
+- **WHEN** a player places a source of a fluid with the default behaviour on a flat floor
 - **THEN** the fluid spreads 7 blocks with decreasing levels
 
 #### Scenario: Source creation
-- **WHEN** the type allows source conversion and two sources flank a flowing block on solid ground
+- **WHEN** `can_convert_to_source` returns true and two sources flank a flowing block on solid ground
 - **THEN** the flowing block becomes a source
 
+#### Scenario: No source creation by default
+- **WHEN** two sources of a fluid with the default behaviour flank a flowing block on solid ground
+- **THEN** the flowing block stays a flowing block
+
 ### Requirement: Fluid contact rules
-Contact rules between a mod fluid and water or lava SHALL follow the NeoForge `FluidInteractionRegistry`, under the scope rule. Without demand, the inventory row SHALL be `not supported` with the reason. Status: planned (wave 3).
+A mod SHALL register a contact rule for a fluid, as `FluidInteractionRegistry.addInteraction` does. A rule SHALL have a condition and a result. The condition SHALL receive the world, the position of the fluid, the position of the neighbour and the state of the fluid. The server SHALL check the rules of a fluid when its liquid block is placed and when a neighbour changes. It SHALL check the neighbour above and the 4 horizontal neighbours, and SHALL run the first rule that matches. When a rule runs, the server SHALL NOT schedule the fluid tick. The rules of vanilla SHALL stay in the vanilla code and SHALL run before the mod rules. Status: planned (wave 3).
 
-#### Scenario: The scope rule decides
-- **WHEN** no mod of the reference modpack registers a contact rule
-- **THEN** the inventory row says `not supported` with the reason "no mod of the reference modpack uses it"
+#### Scenario: A mod fluid and lava
+- **WHEN** a mod registers a rule that turns `examplemod:brine` next to lava into stone, and lava flows next to a brine block
+- **THEN** the brine block becomes stone and the server fires the block form event
 
-### Requirement: Fluid type
-A mod SHALL define a `FluidType` with the members that the engine reads: viscosity, the swim, drown and extinguish rules, the motion scale and the bucket item. The members SHALL have the NeoForge defaults. The server SHALL use these values where vanilla uses the properties of water and lava. Status: planned (wave 3).
+#### Scenario: A rule on a vanilla fluid
+- **WHEN** a mod registers a rule on lava with the neighbour `examplemod:brine`, and a player places lava next to brine
+- **THEN** the lava block becomes the block of the rule
 
-#### Scenario: Defaults
-- **WHEN** a mod defines a type without values
-- **THEN** the type has viscosity 1000 and motion scale 0.014
-
-#### Scenario: A bucket item
-- **WHEN** a type names its bucket item
-- **THEN** the empty bucket uses that item to pick up the fluid
+#### Scenario: Vanilla rules
+- **WHEN** lava touches water, lava touches blue ice over soul soil, or water touches blue ice
+- **THEN** the result is the vanilla block, with or without mod rules
 
 ### Requirement: Buckets
-The vanilla empty bucket SHALL ask the fluid of the target block for its bucket through one helper call after its vanilla arms. A filled bucket of a mod fluid SHALL be an item behaviour. That behaviour SHALL place the fluid and play the sound of the type. A placement SHALL return an empty bucket. Status: planned (wave 3).
+The vanilla empty bucket SHALL ask the fluid of a source block for its bucket through one helper call after its vanilla arms. It SHALL play `pickup_sound` when the fluid has one. A filled bucket of a mod fluid SHALL be an item behaviour that names its fluid. That behaviour SHALL place a source, play the bucket empty sound of the `sounds` map, or the vanilla sound when the map has none, and return an empty bucket. A dispenser SHALL place and pick up a mod fluid with the same code. Status: planned (wave 3).
 
 #### Scenario: Place a fluid
 - **WHEN** a player uses a bucket of `examplemod:brine` on a block
@@ -79,75 +161,152 @@ The vanilla empty bucket SHALL ask the fluid of the target block for its bucket 
 - **WHEN** a player uses an empty bucket on a source of a mod fluid
 - **THEN** the source is gone and the player holds the bucket of that fluid
 
+#### Scenario: A fluid with no bucket
+- **WHEN** a player uses an empty bucket on a source of a mod fluid with no bucket item
+- **THEN** the source stays and the player holds the empty bucket
+
+#### Scenario: Vaporize
+- **WHEN** `is_vaporized_on_placement` returns true for the position
+- **THEN** no fluid appears, `on_vaporize` runs, and the player holds an empty bucket
+
 #### Scenario: Vanilla buckets
 - **WHEN** a player uses an empty bucket on water or lava
 - **THEN** the player gets the vanilla bucket
 
-### Requirement: Entity interaction, water-like fluids
-An entity in a water-like mod fluid SHALL swim, sink, drown, lose fire and move as in water. The server SHALL use the viscosity, swim, drown, extinguish and motion scale values of the type. Status: planned (wave 3).
+### Requirement: Entity fluid trackers
+The entity fluid scan SHALL keep one tracker for each fluid that the entity touches, as `EntityFluidInteraction` does. A tracker SHALL hold the height, the flag for the eyes, and the current. A mod fluid SHALL NOT count as water or lava. The scan SHALL push the entity with `flow_scale` of each fluid whose `can_push_entity` is true. An entity that touches only vanilla fluids SHALL allocate nothing for mod fluids. Status: planned (wave 3).
 
-#### Scenario: Swim
-- **WHEN** a player enters a water-like fluid whose type allows swimming
-- **THEN** the player swims
+#### Scenario: Not in water
+- **WHEN** an entity stands in `examplemod:brine` only
+- **THEN** the entity is not in water, not in lava, and has a tracker for `examplemod:brine` with the height
 
-#### Scenario: Drown
-- **WHEN** a type forbids drowning and a player stays under the fluid
-- **THEN** the air supply of the player does not drop
-
-#### Scenario: Extinguish
-- **WHEN** a burning entity enters a fluid whose type can extinguish
-- **THEN** the fire stops
-
-### Requirement: Entity fluid scan
-A per-fluid scan SHALL start only when a ported mod needs a fluid that is not water-like. The entity code SHALL keep a fast path for entities that touch only generated fluids. The entity tick bench SHALL show no significant regression. Status: planned (wave 3); the scan: planned (wave 6).
+#### Scenario: Two fluids
+- **WHEN** an entity touches water and `examplemod:brine` at the same time
+- **THEN** each fluid has its own height and its own push
 
 #### Scenario: The performance guardrail
-- **WHEN** the entity tick bench runs in a modpack with a mod fluid and no entity in it
-- **THEN** the bench reports no significant regression
+- **WHEN** the entity tick bench runs with a registered mod fluid and no entity in it
+- **THEN** the bench reports no significant regression against the baseline
+
+### Requirement: Entity effects of a mod fluid
+A mod fluid SHALL act on an entity as NeoForge 26.4.1 defines it:
+- a living entity moves with the water movement, unless it is in lava or `move_entity` returns true;
+- a living entity whose eyes are in the fluid loses air when `can_drown` is true, and keeps its air when it is false;
+- a burning entity stops burning when `can_extinguish` is true;
+- the fall distance is multiplied by `fall_distance_multiplier`, and the smallest value of the touched fluids applies;
+- a player swims when the fluid is in the tag `minecraft:swimmable`;
+- a player mines at the reduced speed when the fluid at the eyes is in the tag `minecraft:water`;
+- `entity_inside` runs once per tick for each touched fluid.
+
+Status: planned (wave 3).
+
+#### Scenario: Swim
+- **WHEN** a sprinting player is under the surface of a fluid in the tag `minecraft:swimmable`
+- **THEN** the player swims
+
+#### Scenario: No swim by default
+- **WHEN** a sprinting player is under the surface of a mod fluid that is not in the tag `minecraft:swimmable`
+- **THEN** the player does not swim and moves with the water movement
+
+#### Scenario: Drown
+- **WHEN** a player stays under a fluid with `can_drown` false
+- **THEN** the air supply of the player does not drop
+
+#### Scenario: Drown by default
+- **WHEN** a player stays under a fluid with the default properties
+- **THEN** the air supply drops and the player takes drown damage, as in water
+
+#### Scenario: Extinguish
+- **WHEN** a burning entity enters a fluid with `can_extinguish` true
+- **THEN** the fire stops
+
+#### Scenario: Fall into a fluid
+- **WHEN** a player falls 20 blocks into a mod fluid with the default properties
+- **THEN** the player takes no fall damage
+
+#### Scenario: Custom movement
+- **WHEN** `move_entity` returns true
+- **THEN** the engine applies no other fluid movement in that tick
+
+### Requirement: Boats, items, plants and paths
+The code outside the living entities SHALL use the properties of a mod fluid:
+- a boat floats when `supports_boating` is true;
+- an item entity moves with `set_item_movement` of its highest fluid;
+- farmland and sugar cane count a fluid with `can_hydrate` true as water;
+- the path finder reads `path_type` for a position in the fluid and `adjacent_path_type` for a position next to it.
+
+Status: planned (wave 3).
+
+#### Scenario: A boat
+- **WHEN** a boat is on a source of a fluid with `supports_boating` true
+- **THEN** the boat floats
+
+#### Scenario: A boat on another fluid
+- **WHEN** a boat is on a source of a fluid with the default properties
+- **THEN** the boat sinks
+
+#### Scenario: Farmland
+- **WHEN** a fluid with `can_hydrate` true is within the water range of farmland
+- **THEN** the farmland gets wet
+
+#### Scenario: An item
+- **WHEN** an item entity is in a mod fluid with the default behaviour
+- **THEN** it moves as an item in water does, with the multiplier 0.99
 
 ### Requirement: Cauldron content and transfer
-A mod SHALL link a cauldron block to a fluid, a volume and an optional level property. The registration SHALL reject a duplicate block, a duplicate fluid, an amount of 0 and a level property that does not start at 1. The cauldron code and the fluid handler of a cauldron block SHALL read one content table. A bucket SHALL fill and empty a linked cauldron. Status: planned (wave 3).
+A mod SHALL link a cauldron block to a fluid, a volume and an optional level property. The registration SHALL reject a duplicate block, a duplicate fluid, a volume of 0 and a level property that does not start at 1. The cauldron code and the fluid handler of a cauldron block SHALL read one content table. The table SHALL hold the vanilla empty, water and lava cauldrons. A bucket SHALL fill and empty a linked cauldron. Status: planned (wave 3).
 
 #### Scenario: Fill a cauldron
-- **WHEN** a player uses a bucket of a mod fluid on a cauldron that a mod links to that fluid
-- **THEN** the cauldron holds the fluid and the player holds an empty bucket
+- **WHEN** a player uses a bucket of a mod fluid on an empty cauldron, and a mod links a cauldron block to that fluid
+- **THEN** the block becomes the linked cauldron and the player holds an empty bucket
 
 #### Scenario: A duplicate link
 - **WHEN** a mod links a cauldron block that another link already uses
 - **THEN** the registration fails
 
 #### Scenario: A wrong cauldron target
-- **WHEN** a fluid declares a cauldron link to a block that is not a cauldron
+- **WHEN** a fluid declares a cauldron link to a block that no mod registers
 - **THEN** the freeze fails with an error that names the mod and the fluid
 
 #### Scenario: A pipe
-- **WHEN** a mod block asks the fluid handler of a linked cauldron and inserts a volume
-- **THEN** the cauldron level changes by that volume
+- **WHEN** a mod block asks the fluid handler of a linked cauldron and inserts one full volume
+- **THEN** the cauldron is full and the handler reports the inserted volume
+
+### Requirement: Cauldron drip
+A source of a fluid with `drip_info` and `dripstone_transfer_probability` SHALL drip through a stalactite into an empty cauldron. The chance per random tick SHALL be `dripstone_transfer_probability`. The cauldron SHALL become the filled cauldron block of `drip_info`. Status: planned (wave 3).
+
+#### Scenario: A drip fills a cauldron
+- **WHEN** a source of a fluid with `drip_info` and the probability 1.0 is above a stalactite over an empty cauldron, and the stalactite gets a random tick
+- **THEN** the cauldron becomes the filled cauldron of that fluid
+
+#### Scenario: No drip info
+- **WHEN** a source of a fluid with no `drip_info` is above the stalactite
+- **THEN** the cauldron stays empty
 
 ### Requirement: Registry sync
-The freeze SHALL build the `fluid` row when a mod fluid exists, because the tags packet carries fluid ids. The row SHALL list the vanilla names first, then the mod names in name order. The server SHALL NOT send a `neoforge:fluid_type` row, because no packet carries its id. Status: planned (wave 3).
+The freeze SHALL build the `fluid` row when a mod fluid exists, because the tags packet and the fluid stacks of mod payloads carry fluid ids. The row SHALL list `empty`, `water` and `lava` first, then the mod names in name order. The server SHALL NOT send a row `neoforge:fluid_type`, because NeoForge 26.4.1 has no such registry. Status: planned (wave 3).
 
 #### Scenario: A row with a mod fluid
-- **WHEN** a modpack has a mod fluid
-- **THEN** the sync sends the `fluid` row
-
-#### Scenario: No fluid type row
-- **WHEN** a modpack has a mod fluid
-- **THEN** the sync sends no `neoforge:fluid_type` row
+- **WHEN** a modpack has the mod fluid `examplemod:brine` and no other
+- **THEN** the sync sends the `fluid` row with 4 names, and `examplemod:brine` has the id 3
 
 #### Scenario: No mod fluid
 - **WHEN** a modpack has no mod fluid
 - **THEN** the sync sends no `fluid` row
 
 ### Requirement: Policy for Display connections
-For a `Display` connection, the encoders SHALL map a mod fluid to a vanilla display fluid. The tags packet SHALL leave out the mod fluid ids. A mod fluid block SHALL show the block state display of M2. Status: planned (wave 3).
+For a `Display` connection, the id function SHALL map a mod fluid to its display fluid. The tags packet SHALL leave out the mod fluid ids. Each level of the liquid block SHALL show the same level of the liquid block of the display fluid. Status: planned (wave 3).
 
 #### Scenario: A Display connection
-- **WHEN** a `Display` connection loads a chunk with a mod fluid
-- **THEN** the client sees the display fluid and no packet holds a mod fluid id
+- **WHEN** a `Display` connection loads a chunk with a flowing mod fluid whose display fluid is lava
+- **THEN** the client sees lava with the same level, and no packet holds a mod fluid id
+
+#### Scenario: A Real connection
+- **WHEN** a `Real` connection loads the same chunk
+- **THEN** the chunk packet holds the real state ids of the liquid block
 
 ### Requirement: Saves keep mod fluids
-A chunk SHALL save a fluid tick with the full name of a mod fluid. A chunk that holds a tick of an unregistered fluid SHALL load. The load SHALL drop that tick, as vanilla does. Status: planned (wave 3).
+A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil format and in the Pump format. A chunk that holds a tick of an unregistered fluid SHALL load. The load SHALL drop that tick, as vanilla does. Status: planned (wave 3).
 
 #### Scenario: A pending tick
 - **WHEN** a mod fluid has a scheduled tick and the chunk saves and reloads
@@ -158,8 +317,8 @@ A chunk SHALL save a fluid tick with the full name of a mod fluid. A chunk that 
 - **THEN** the chunk loads and the tick is dropped
 
 ### Requirement: Fluid spread event
-The fluid spread event SHALL carry the positions and the block of the spread. Status: M4 wave 10 (#190).
+The fluid spread event SHALL carry the positions and the block of the spread for a mod fluid. Status: planned (wave 3).
 
 #### Scenario: A flow event
 - **WHEN** a mod fluid flows into a block
-- **THEN** the event names that fluid, the source position, the target position and the target block
+- **THEN** the event names the liquid block of that fluid, the source position, the target position and the target block

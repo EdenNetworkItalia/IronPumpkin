@@ -7,11 +7,12 @@ IronPumpkin is a fork of the Pumpkin Minecraft server. It merges upstream Pumpki
 Terms:
 - A native mod is a Rust crate that links against `ironpumpkin-mods`. A modpack includes it.
 - A ported mod is a NeoForge mod. A native mod replaces its server half.
-- The client half of a ported mod is the original NeoForge jar on a NeoForge 26.3 client.
+- The client half of a ported mod is the original NeoForge jar on a NeoForge 26.4.1 client.
+- The target is Minecraft 26.4.1 (protocol 779, data version 5141, data pack format 129) and NeoForge `26.4.1.5-beta`. A Java class name without a tree name in this file means that version.
 - A Wasm plugin is a v0.2 Pumpkin plugin. It is not a mod.
 - The freeze is the one point at startup where the mod tables close and get their ids. It runs after the startup hook in which mods register their content, and before the first world loads (`crates/pumpkin-core/src/server/mod.rs:457`). A data pack reload does not freeze again.
 - The inventory is the set of tables in `openspec/changes/neoforge-shaped-plugin-api/design.md`. Its section "How the generator classifies a row" defines the statuses `supported`, `planned`, `not supported` and `client-only`.
-- The demand of a row is the number of mods of the reference modpack scan that use it on the server. The scan is `openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md`, and the Mods column of `mapping-table.md` in the same folder gives the demand per row.
+- The demand of a row is the number of mods of the reference modpack scan that use it on the server. The scan reads jars for Minecraft 21.1. When a member has a new name in 26.4.1, `tools/modpack-scan/extension_moves.tsv` maps the names, so the demand stays with the row. The scan is `openspec/changes/neoforge-shaped-plugin-api/modpack-usage.md`, and the Mods column of `mapping-table.md` in the same folder gives the demand per row.
 - Group (a): a static registry whose entries hold an id and data, with no server behaviour.
 - Group (b): a static registry whose entries hold an id and a server behaviour in a Rust trait object.
 - Group (c): a static registry that needs an engine change (`research/generic-registries.md` sections 1.1 to 1.3).
@@ -20,20 +21,20 @@ Terms:
 
 M4 gives native mods the NeoForge events and APIs over the content kinds that the M2 content registry backs. These kinds are blocks, items, entity types, tags, data component types, sound events, mob effects and attributes. The inventory marks 140 rows `planned` with the prefix `M5 engine extension:`. Each of these rows needs an extension point that the engine lacks. Task 2.41 of M4 (#184) adds one row per extension interface hook. The hooks with no engine call site get the same prefix. They are in addition to the 140 rows.
 
-M4 wave 10 owns four vanilla parity fixes that parts of this change need (M4 tasks.md, tasks 2.48 to 2.51):
+M4 wave 10 landed four vanilla parity fixes that parts of this change build on (M4 tasks.md, tasks 2.48 to 2.51):
 - #189 adds the vanilla placement modifiers `cuboid`, `random_chance` and `randomly_selected` to world generation.
 - #190 saves the vanilla forced chunks, and it fixes the positions and the block of the fluid spread event.
 - #191 sends the vanilla recipe sync, cooks data pack cooking recipes, and reads `"#tag"` ingredient strings.
 - #192 sends the vanilla update tag of each block entity in the chunk packet, not its saved NBT.
 
-The research for this change is in `research/` of this folder, one file per area. Its `path:line` pointers are valid at master `db6227715`. An implementer checks them against the current tree. The labels "option A", "K1", "T1" and "S1" name the options of the research file that a decision cites.
+The research for this change is in `research/` of this folder, one file per area. Its text and its `path:line` pointers describe master `db6227715` and Minecraft 26.3. Where a research file and this design differ, this design is right. The `path:line` pointers of this design and of tasks.md are valid at commit `a21655223`, the merged 26.4.1 tree. A later commit can move a line, so an implementer searches the named function. The labels "option A", "K1", "T1" and "S1" name the options of the research file that a decision cites.
 
 | File | Area |
 |:--|:--|
 | `research/block-entities-menus.md` | block entity types, menu types, data slots |
 | `research/generic-registries.md` | the 76 static registries, item abilities, mod-defined registries |
 | `research/recipes-conditions.md` | recipes, ingredients, `neoforge:conditions`, game rules |
-| `research/fluids.md` | fluids, `FluidType`, flow, buckets, cauldrons, entity interaction |
+| `research/fluids.md` | the 26.3 fluid model; only its sections on the Pumpkin flow code, buckets and cauldrons still help |
 | `research/worldgen-tickets.md` | world generation, biome modifiers, chunk tickets, #135 |
 
 The 140 rows map to the decisions below. The `fluid` and `game_rule` rows of the static registry table belong to the Fluids and Game rules decisions.
@@ -55,7 +56,7 @@ The 140 rows map to the decisions below. The `fluid` and `game_rule` rows of the
 
 **Goals:**
 - Each `M5 engine extension:` row of the inventory ends `supported`, with a test, or `not supported`, with the reason.
-- A NeoForge 26.3 client with the client half of a ported mod sees the mod content of each new kind. The registry sync carries the ids, and the payloads have the NeoForge 26.3 wire shape.
+- A NeoForge 26.4.1 client with the client half of a ported mod sees the mod content of each new kind. The registry sync carries the ids, and the payloads have the NeoForge 26.4.1 wire shape.
 - A vanilla client gets a defined result for each new kind. A NeoForge client needs the client half of every mod with synced content, as on NeoForge.
 - A world keeps the data of a mod that the pack no longer has, as M2 does for blocks.
 - A server with no mod content runs at most one compare or one empty check at each call site that this change adds to an upstream file, and at most two at a hook call site. The performance guardrail holds.
@@ -127,7 +128,7 @@ Under the scope rule, the group (c) registries outside world generation are `com
 - NeoForge syncs the registry;
 - a server packet carries a mod id of the registry. The tags packet counts: it carries the ids of `fluid`, `point_of_interest_type`, `potion` and `game_event` (`RegistryKey::NETWORK_KEYS`). `game_event` has no demand, so it gets no row.
 
-A row and the packet encoders use the same id function. The tags packet leaves out mod `point_of_interest_type` ids on every connection, so that registry needs no row. A row lists the vanilla names, or the NeoForge built-in names for a registry that NeoForge owns, then the mod names in name order. The order of the built-in names comes from the generated lookups for a vanilla registry, and from a NeoForge 26.3 capture for a NeoForge registry. A capture test against a NeoForge 26.3 server checks the built-in names and their order before a row ships.
+A row and the packet encoders use the same id function. The tags packet leaves out mod `point_of_interest_type` ids on every connection, so that registry needs no row. A row lists the vanilla names, or the NeoForge built-in names for a registry that NeoForge owns, then the mod names in name order. The order of the built-in names comes from the generated lookups for a vanilla registry, and from a NeoForge `26.4.1.5-beta` capture for a NeoForge registry. A capture test against a NeoForge `26.4.1.5-beta` server checks the built-in names and their order before a row ships.
 
 Reason: the client takes the ids from the row (`RegistryManager.java:177-188`). A row whose ids differ from the ids that the encoders write breaks the client without an error.
 
@@ -168,7 +169,7 @@ Rejected alternatives:
 
 ### Item abilities, special plantables and farmland water
 
-`ItemAbility` is a named value. A mod can add new values. One function `can_perform_action(stack, ability)` replaces the identity and tag checks of the vanilla abilities at their call sites (`research/generic-registries.md` section 3.1). The function carries the vanilla answers. An item behaviour can answer for a mod item. `SpecialPlantable` (8 mods) is a trait object on the item. The villager farming code and the villager pickup check call it (`HarvestFarmland.java:123`, `Villager.java:772`), with the `neoforge:villager_farmlands` tag of M4 #183. Sheep and snow golems keep their own shears check, as NeoForge 26.3 does (`Sheep.java:149`). `FarmlandWaterManager` (2 mods) is a ticket store that `is_water_nearby` reads. `IMinecartCollisionHandler` (no mod) is `not supported` under the scope rule.
+`ItemAbility` is a named value. A mod can add new values. One function `can_perform_action(stack, ability)` replaces the identity and tag checks of the vanilla abilities at their call sites (`research/generic-registries.md` section 3.1). The function carries the vanilla answers. An item behaviour can answer for a mod item. `SpecialPlantable` (8 mods) is a trait object on the item. The villager farming code and the villager pickup check call it (`HarvestFarmland.java:123`, `Villager.java:772`), with the `neoforge:villager_farmlands` tag of M4 #183. Sheep and snow golems keep their own shears check, as NeoForge 26.4.1 does (`Sheep.java`, `isShears`). `FarmlandWaterManager` (2 mods) is a ticket store that `is_water_nearby` reads. `IMinecartCollisionHandler` (no mod) is `not supported` under the scope rule.
 
 Rejected alternative: an ability check inside each item behaviour. The vanilla checks stay spread over about 12 sites, and a mod item cannot answer for a vanilla ability.
 
@@ -196,7 +197,7 @@ Rejected alternatives:
 
 ### Data conditions
 
-One module evaluates `neoforge:conditions` (`research/recipes-conditions.md` section 2.4, option A). Each loader for which NeoForge evaluates conditions calls it once after the JSON parse. The loaders run in two passes: tags first, so `tag_empty` sees the tags of every pack. The condition types are the NeoForge 26.3 set: `always`, `never`, `registered`, `mod_loaded`, `tag_empty`, `feature_flags_enabled`, `and`, `or`, `not`. `mod_loaded` reads the native mod list (`crates/pumpkin-core/src/plugin/startup.rs:46`) and does not see Wasm plugins, because the NeoForge `ModList` holds mods only. `registered` answers from the Pumpkin lookup of the named registry; for a registry without a lookup it is false, with a warning. `feature_flags_enabled` reads the enabled feature flags of the server in every loader, because Pumpkin has one fixed flag set. A file whose condition fails does not load. The data map and loot modifier loaders call the same function. A mod condition type registers in a decoder registry.
+One module evaluates `neoforge:conditions` (`research/recipes-conditions.md` section 2.4, option A). Each loader for which NeoForge evaluates conditions calls it once after the JSON parse. The loaders run in two passes: tags first, so `tag_empty` sees the tags of every pack. The condition types are the NeoForge 26.4.1 set: `always`, `never`, `registered`, `mod_loaded`, `tag_empty`, `feature_flags_enabled`, `and`, `or`, `not`. `mod_loaded` reads the native mod list (`crates/pumpkin-core/src/plugin/startup.rs:46`) and does not see Wasm plugins, because the NeoForge `ModList` holds mods only. `registered` answers from the Pumpkin lookup of the named registry; for a registry without a lookup it is false, with a warning. `feature_flags_enabled` reads the enabled feature flags of the server in every loader, because Pumpkin has one fixed flag set. A file whose condition fails does not load. The data map and loot modifier loaders call the same function. A mod condition type registers in a decoder registry.
 
 Rejected alternatives:
 - A condition check inside each loader: about 15 copies of the same logic.
@@ -226,20 +227,115 @@ Rejected alternatives:
 
 ### Fluids
 
-A new content kind holds the still and flowing pair, with leaked `Fluid` values and fallthrough lookups (`research/fluids.md` section 4.1, option A). The cost is one change to the codegen template of `fluid.rs`. One generic flowing fluid runs the existing `FlowingFluid` code with the parameters of the mod (`BaseFlowingFluid.Properties`). Task 6.17 first fixes the shared flow code (`research/fluids.md` section 4.3): the fluid registration takes its id from the fluid, not from a fixed list, and the replace rule stops treating every fluid as water (`flowing_trait.rs:59`, `physics.rs:14-22`). #190 fixes the flow event. The contact rules between a mod fluid and water or lava follow the NeoForge `FluidInteractionRegistry` under the scope rule.
+The model is the one of 26.4.1: one fluid per liquid with the state properties `source` and `level` (`FlowingFluid.java:53-60`). `FluidType` and the still and flowing pair do not exist in this version. The report in `research/fluids.md` describes the 26.3 model, so this section replaces its sections on the pair, `FluidType` and ids.
 
-`FluidType` is a trait object with the members that the engine reads: viscosity, the swim, drown and extinguish rules, the motion scale and the bucket item. A mod that needs another member gets it when a task adds the engine read.
+#### Registration
 
-The vanilla empty bucket asks the fluid of the target block for its bucket, through one helper call after its vanilla arms in `bucket.rs`. A filled mod bucket is an item behaviour. `cauldron.rs` reads the cauldron content table through one helper. The fluid handler of a cauldron block reads the same table; task 6.22 adds that handler to the M4 capabilities if they have none. The NeoForge transfer handlers of the `transfer.fluid` package (bucket and cauldron wrappers) build on this table in wave 3. The freeze rejects a declared bucket or cauldron link whose target is missing or wrong. A fluid can have neither link, as on NeoForge.
+A fluid registration of `ironpumpkin-mods` has three parts:
+- a definition: the full name, an optional liquid block name, a display fluid (water or lava);
+- the properties: the vanilla `Fluid.Properties` and the NeoForge `ExtendedFluidProperties`, as one plain struct with the defaults of the fluid spec;
+- the behaviour: a trait `FluidLogic` whose methods have the defaults of `BaseFlowingFluid`, `Fluid` and `IFluidExtension`.
 
-Entity interaction comes in two steps. In step one, a water-like mod fluid (`isWaterLike`) runs the water branches with the values of its `FluidType`. Step two is a per-fluid scan, as vanilla `EntityFluidInteraction` does. It starts only when a ported mod needs a fluid that is not water-like. The entity scan keeps a fast path when it sees only generated fluids. The entity tick bench measures it.
+The trait has only the methods that a mod of the reference scan overrides and that the server calls. The scan of the 414 jars gives the demand: `canBeReplacedWith` 7 mods, `beforeDestroyingBlock` 6, `getTickDelay` 6, `getSlopeFindDistance` 5, `getDropOff` 5, `canConvertToSource` 8, `getBucket(FluidStack)` 4, `isVaporizedOnPlacement` 5, `onVaporize` 4, `move` 2, `setItemMovement` 2, `randomTick` 1. Overrides of `getNewLiquid`, `spreadTo`, `tick`, `getFlow`, `getHeight`, `getOwnHeight`, `getShape` and `createFluidStateDefinition` come from 1 or 2 mods with an own fluid state. They change the flow algorithm itself. They stay out, and the inventory names them `not supported` with this reason.
 
-The `fluid` registry gets a sync row when a mod fluid exists, because the tags packet carries fluid ids. `neoforge:fluid_type` gets no row, because no packet carries its id.
+The numbers of the scan come from 21.1 jars, where a mod overrides these members on `FluidType` or on `BaseFlowingFluid`. The 26.4.1 members have the same names on `Fluid`.
+
+#### Content kind
+
+`ContentKind::Fluid` is a new kind in `crates/pumpkin-data/src/dynamic.rs:174`. A new module `dynamic_fluids.rs` of `pumpkin-data` holds the leaked `Fluid` values and three lookups: by full name, by id and by block state. The generated lookups `from_registry_key`, `from_id` and `from_state_id` (`tools/pumpkin-codegen/src/fluid.rs`) call them in the arm that returns `None` today. The hand-written `crates/pumpkin-data/src/fluid.rs` changes at these places:
+- `Fluid` gets a reference to the property struct. The generated constants fill it with the vanilla values.
+- `FlowingFluidProperties::to_state_id` uses `BlockStateId::new_vanilla`, which refuses a mod state. It uses the checked constructor `BlockStateId::new` for a mod fluid.
+- `Fluid::of_block_state` answers water for each liquid state that `from_state_id` does not know. This stays correct only when the mod lookup runs first, so the lookup order is: generated, mod, water.
+- `to_resource_location` adds the `minecraft:` prefix to each name. It adds the prefix only to a name without a namespace.
+
+The registration also registers the liquid block through `dynamic::register_block`, with the one property `level` (0 to 15) and the liquid flag. The 16 states are consecutive, so `liquid_block_source` plus the level gives the state, as for water. The freeze takes the display state of level n from level n of the display fluid.
+
+Ids: `empty` 0, `water` 1, `lava` 2, then the mod fluids in name order. `Fluid` gets a function that maps an id for `ContentIds::Real` and `ContentIds::Display`. The tags packet uses it. A fluid state on the wire is a block state, so the chunk packet needs no fluid code. Mod payloads that carry a fluid stack use the same function.
+
+#### Flow
+
+`FluidRegistry` entries come from `BlockRegistry::register_fluid`, which reads fixed ids from `FluidMetadata::ids()` (`crates/pumpkin-core/src/block/registry.rs:617`). A second function registers a behaviour for one id that the caller gives. One type `ModFlowingFluid` implements `FluidBehaviour` and `FlowingFluid` (`crates/pumpkin-core/src/block/fluid/flowing_trait.rs:31`) and calls the `FluidLogic` of its fluid. The methods `flow`, `get_level_decrease_per_block`, `get_flow_speed` and `get_max_flow_distance` already take the world, so the mod values need no change of their callers.
+
+Vanilla asks the fluid in the target position whether another fluid can replace it (`Fluid.canBeReplacedWith` with the `FluidState` of the target). Pumpkin has no such call: `can_be_replaced` in `physics.rs` reads block tags only, and `apply_spread` compares levels. Task 6.17 adds the method to `FluidBehaviour` with the water and lava rules, and calls it before the spread.
+
+#### Contact rules
+
+9 mods of the scan call `FluidInteractionRegistry.addInteraction`, so the rules are in scope. The registry is a frozen map from a fluid id to a list of rules in registration order. The check runs from `placed` and `on_neighbor_update` of `ModFlowingFluid`. For rules that a mod adds to water or lava, `water.rs` and `lava.rs` get one call after their `receive_neighbor_fluids`. The vanilla rules stay in these two files. The order of NeoForge is one list with the built-in rules first, so the result is the same, except when a mod rule and a vanilla rule match different neighbours: then NeoForge takes the first neighbour in the order above, north, south, west, east, and this design takes the vanilla rule. The gain is that the vanilla path stays an upstream file.
+
+#### Buckets
+
+`bucket.rs` compares item ids. Three sites need one helper call after their vanilla arms:
+- the pickup of a source (`identify_fluid_pickup`): the helper returns the stack of `FluidLogic::bucket`;
+- the fluid of a filled bucket (`bucket_content`): the helper reads the fluid of the mod bucket item;
+- the placement (`try_place_liquid`): it writes `Block::LAVA` or `Block::WATER` today. It writes the source state of the fluid instead, for vanilla fluids too.
+
+`bucket_evaporates` asks `is_vaporized_on_placement` for a mod fluid. The dispenser uses `dispense_filled_bucket_at` and the pickup function of `bucket.rs`, so it gets the mod fluids with no edit of its own for these two calls. The mod bucket item needs the vanilla dispense behaviour of a filled bucket: see the decision "Dispense behaviours".
+
+#### Entities
+
+Vanilla 26.4.1 keeps one tracker per fluid (`EntityFluidInteraction.java`). Pumpkin does not have this class. `Entity::update_fluid_interaction` (`crates/pumpkin-core/src/entity/mod.rs:3573`) keeps two slots, and it puts each fluid that is not lava into the water slot. Without a change, each mod fluid is water: it splashes, extinguishes, and resets the fall distance.
+
+The change keeps the two slots for the vanilla fluids and adds a small list of trackers for mod fluids. The loop of the scan selects the slot by fluid id: water, lava, or a mod tracker. An empty list allocates nothing. The trackers and all rules on them live in a new IronPumpkin file `crates/pumpkin-core/src/entity/mod_fluid.rs`. The upstream files get call sites:
+
+| Site at `a21655223` | Call |
+|:--|:--|
+| `entity/mod.rs:3573` scan and push | select the slot, push with `flow_scale`, apply `fall_distance_multiplier` |
+| `entity/mod.rs:4869` `is_submerged_in` | eyes in a mod fluid |
+| `entity/living.rs:2463-2510` jump | jump in a mod fluid |
+| `entity/living.rs:2628`, `:2831` travel | `move_entity`, then the water movement |
+| `entity/living.rs:4510-4546` air | `can_drown` |
+| `entity/player.rs:2825` swim, mining speed | the tags `minecraft:swimmable` and `minecraft:water` |
+
+`Entity::is_in_water` stays true only for the fluid `minecraft:water`, as `Entity.isInWater` of 26.4.1 (`Entity.java:1647`). The rules read tags where vanilla reads tags. This gives a ported mod the vanilla way to make its fluid swimmable: it adds the fluid to `minecraft:swimmable`.
+
+The consumers outside the living entities are a second task, because they touch other files: `vehicle/boat.rs:195` and `:509`, `item.rs:491`, `farmland.rs:257`, the sugar cane survival check and the path type of `ai/pathfinder/pathfinding_context.rs:121`.
+
+#### Cauldrons and transfer
+
+The cauldron content table maps a block to a fluid, a volume and an optional level property, as `CauldronFluidContent` does. 1 mod of the scan registers content (`RegisterCauldronFluidContentEvent`), and mods with pipes read the table through the fluid handler. The table is in `ironpumpkin-mods`. `cauldron.rs` reads it through one hook function that `pumpkin-core` owns, because `pumpkin-core` cannot depend on `ironpumpkin-mods`. The bucket and cauldron handlers of the `transfer.fluid` package use the same table.
+
+The stalactite drip has the two vanilla fluids in an enum (`CauldronDripFluid`, `crates/pumpkin-core/src/block/blocks/speleothem.rs:57`). It gets a third variant for a mod fluid. 1 mod of the scan sets the drip information.
+
+#### Milk
+
+10 mods of the scan call `NeoForgeMod.enableMilkFluid()`. The call `fluids::enable_milk()` of `ironpumpkin-mods` registers the fluid `minecraft:milk` with no liquid block and with the vanilla milk bucket as its bucket item. NeoForge owns this name in the `minecraft` namespace, so an internal function registers it and the public registration still refuses that namespace. The lookup by name accepts a name with and without the prefix `minecraft:`, because the save code strips it (`crates/pumpkin-world/src/chunk/format/mod.rs:551`). A second call does nothing.
+
+#### Out of scope
+
+- The data map `neoforge:fluid_temperatures`: it is new in 26.4.1, so the scan cannot show a use, and no Pumpkin code reads a temperature.
+- Viscosity, density and temperature: the server of NeoForge 26.4.1 has no such property.
 
 Rejected alternatives:
-- Mod arms in `bucket.rs` for each mod fluid: a change in an upstream file per mod.
-- The full `FluidType` surface: members that no engine code reads.
-- A per-fluid entity scan in step one: it changes upstream hot paths for a need that no ported mod has shown.
+- A pair of fluids, still and flowing: 26.4.1 has no flowing id, so the client drops the entry and the tag ids do not match.
+- A fluid whose liquid block is an M2 typed block of type `minecraft:water`: each check for the water block type then takes it for water.
+- Mod fluids in the water slot of the entity scan (the state of the code without a change): a default NeoForge fluid does not extinguish, push or splash.
+- A port of the whole `EntityFluidInteraction` class in place of the two slots: more than 40 files read `touching_water` and `water_height`, so each upstream merge would conflict.
+- The full `IFluidExtension` surface: methods that no server code calls or that no mod overrides.
+
+### Dispense behaviours
+
+26.4.1 has no `DispenserBlock.registerBehavior`. An item has the component `dispense_behavior`, which names an entry of the synced datapack registry `minecraft:dispense_behavior`. An entry is a list of behaviours, and each has a `type` of the static registry `minecraft:dispense_behavior_type` (`DispenseBehavior.java:14-16`, 24 vanilla types). The dispenser runs the list until one behaviour succeeds or stops (`DispenserBlock.java:77-88`). The scan shows 23 mods that call `registerBehavior` and 5 that call `registerProjectileBehavior`, so the replacement is in scope.
+
+Pumpkin has the vanilla lists as generated code: `behavior_kinds` maps a registry key to a list of `DispenseBehaviorKind` (`crates/pumpkin-data/src/generated/dispense_behavior.rs`), and `run_behaviors` walks it (`crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs:351`). The change has three parts:
+- `dispense_behavior_type` becomes a decoder registry in `pumpkin-core`. An entry is a name, a JSON decoder and a trait object with the methods `execute`, `play_success_sound`, `play_failure_sound` and `play_animation`. The last three have the vanilla defaults. `neoforge:fluid_container` is a built-in entry, because `DispenseFluidContainer` is now such a type.
+- The directory `dispense_behavior` of the data packs loads at startup. An entry of a pack replaces the generated list of the same key. A list can mix vanilla types and mod types. A vanilla type decodes to its `DispenseBehaviorKind`; `shoot_projectile` and `transform_block` take their values from the JSON.
+- `run_behaviors` asks the loaded table first and the generated table second. A server with no pack entry pays one check of an empty table.
+
+A mod item names its behaviour in its default components, as each other component. An item with no component gets `minecraft:default`, as vanilla `Item` gives it.
+
+The registry entries go to the client in the configuration phase as NBT with the `type` names. A `Real` client has the types of its mods. A `Display` client disconnects on an unknown type, so the encoder replaces each behaviour of a mod type by `minecraft:drop_item` for that connection. The client does not run dispensers, so nothing visible changes.
+
+Rejected alternatives:
+- A Rust call `register_behavior(item, behaviour)` as in 26.3: the client half of the ported mod ships the 26.4.1 data files, and a second source for the same fact can differ from them.
+- A sync row for `dispense_behavior_type`: NeoForge does not sync it, because the registry data carries names.
+
+### Block sound sets
+
+26.4.1 replaces `SoundType` objects with the synced datapack registry `minecraft:block_sound_set`, and a block names a key (`BlockBehaviour.Properties.sound`). In the scan 12 mods construct a `DeferredSoundType` and 8 construct a `SoundType`. Pumpkin loads the files of the registry (`crates/pumpkin-core/src/data/datapack/dynamic_registry_loader.rs:105`), but a block state holds a `u8` index into the generated table `SOUND_TYPES` (`crates/pumpkin-data/src/block_state.rs:32`), and a mod block copies the index of its display state (`crates/pumpkin-data/src/dynamic.rs:973`).
+
+`BlockDefinition` gets an optional sound set key. `None` keeps the copy from the display state. A key of a vanilla set gives its index. A key of a mod gets an index after the generated table at the freeze, and the loaded registry fills the entry at startup. `BlockState::get_sound_type` reads the mod table when the index is above the generated count. The index stays a `u8`, and the value 255 means silent, so the freeze fails with `RegistryError::RangeExceeded` when the vanilla and the mod sets exceed 255. The freeze also fails for a key that no pack defines. A `Display` client plays the sounds of the display block for its own actions, and it gets the sound packets of the server by name.
+
+Rejected alternative: the key as a string in each block state. The step sound reads it for each moving entity.
 
 ### World generation
 
@@ -337,7 +433,7 @@ When a wave is planned, the orchestrator writes one issue per task. The issue fi
 ## Verification
 
 - Each kind has a test mod entry in `crates/ironpumpkin-test-mod`. Its test registers, uses, saves and reloads the entry.
-- Each new registry sync row has a test through the headless client `tools/pumpkin-neoforge-client`, and a capture from a NeoForge 26.3.0.64-beta dedicated server checks its names and order.
+- Each new registry sync row has a test through the headless client `tools/pumpkin-neoforge-client`, and a capture from a NeoForge `26.4.1.5-beta` dedicated server checks its names and order.
 - Each new play-phase payload and the chunk packet have an in-process byte test against the stream codec of the decompiled NeoForge or vanilla source. The headless client does not decode chunk data or open menus.
 - Each new kind has a test with a `Display` connection.
 - Task 6.39 ports one mod of the reference modpack into `examples/modpack`. It is the mod with the fewest server classes whose kinds this change supports. The pack builds and boots from the modpack blueprint, the template crate that the unit CI builds.
