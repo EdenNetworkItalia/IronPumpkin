@@ -324,7 +324,7 @@ impl Server {
                 error!("Failed to load the world data in {}!", world_path.display());
                 error!("{error}");
                 error!(
-                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Restore {LEVEL_DAT_FILE_NAME} from {LEVEL_DAT_BACKUP_FILE_NAME}, which also holds a copy of the world seed, or move the world folder aside to start a new world."
+                    "Refusing to continue: a default world would generate different terrain on top of the existing region files. Neither {LEVEL_DAT_FILE_NAME} nor {LEVEL_DAT_BACKUP_FILE_NAME} can be used. Restore {LEVEL_DAT_FILE_NAME} from a backup, or move the world folder aside to start a new world."
                 );
                 error!("Failed to load the world data! See the logs for more info.");
                 return Err(error);
