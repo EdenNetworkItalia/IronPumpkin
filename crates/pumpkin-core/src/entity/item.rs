@@ -1078,13 +1078,26 @@ impl EntityBase for ItemEntity {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, atomic::Ordering};
+
     use super::ItemEntity;
+    use crate::entity::EntityBase;
+    use crate::entity::ai::test_support;
+    use crate::entity::player::advancement::ActiveCriterionListener;
+    use crate::entity::player::advancement::predicate::{
+        CriterionConditions, EntityPredicate, TagOrIdMatcher,
+    };
+    use pumpkin_data::Advancement;
     use pumpkin_data::data_component_impl::{CustomDataImpl, CustomNameImpl};
+    use pumpkin_data::dimension::Dimension;
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
     use pumpkin_data::{Enchantment, damage::DamageType};
+    use pumpkin_inventory::screen_handler::InventoryPlayer;
     use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
     use pumpkin_util::text::TextComponent;
+    use pumpkin_world::chunk::ChunkData;
 
     #[test]
     fn different_counts_merge_up_to_max_stack() {
@@ -1139,5 +1152,74 @@ mod tests {
         let star = ItemStack::new(1, &Item::NETHER_STAR);
         assert!(!star.can_be_hurt_by(DamageType::EXPLOSION));
         assert!(star.can_be_hurt_by(DamageType::LAVA));
+    }
+
+    /// Vanilla `LivingEntity.createItemStackToDrop` sets the thrower of an item that is thrown from
+    /// the hand, and `ServerPlayer.onItemPickup` triggers `thrown_item_picked_up_by_player` with
+    /// it. An item that a full inventory drops has no thrower.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_picked_up_item_has_the_player_that_threw_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let (thrower, _thrower_peer) =
+            test_support::java_sound_recipient(&server, &world, "Thrower")?;
+        thrower.get_entity().set_pos(Vector3::new(8.0, 64.0, 8.0));
+        let advancement = Advancement::HUSBANDRY_ALLAY_DELIVER_ITEM_TO_PLAYER;
+
+        for (name, thrown) in [("Finder", false), ("Clicker", true), ("Catcher", true)] {
+            let (picker, _picker_peer) = test_support::java_sound_recipient(&server, &world, name)?;
+            let mut advancements = picker.advancements.lock().unwrap();
+            advancements.set_player(&picker);
+            // The vanilla criterion with a player in place of the allay.
+            advancements.active_listeners.insert(
+                "minecraft:thrown_item_picked_up_by_player",
+                vec![ActiveCriterionListener {
+                    advancement,
+                    criterion: "allay_deliver_item_to_player",
+                    conditions: Arc::new(CriterionConditions::ThrownItemPickedUpByPlayer(
+                        EntityPredicate {
+                            entity_type: Some(TagOrIdMatcher {
+                                patterns: vec!["minecraft:player".to_owned()],
+                            }),
+                            ..EntityPredicate::default()
+                        },
+                    )),
+                }],
+            );
+            drop(advancements);
+
+            let stack = ItemStack::new(3, &Item::STONE);
+            if name == "Catcher" {
+                thrower.inventory.set_held_item(stack);
+                thrower.drop_held_item(true);
+            } else {
+                InventoryPlayer::drop_item(&*thrower, stack, thrown);
+            }
+            let dropped = world
+                .entities
+                .load()
+                .iter()
+                .find(|entity| entity.get_item_entity().is_some())
+                .cloned()
+                .ok_or("no item in the world")?;
+            let item = dropped.get_item_entity().ok_or("not an item")?;
+            assert_eq!(
+                item.get_thrower(),
+                thrown.then_some(thrower.gameprofile.id),
+                "{name}"
+            );
+            item.pickup_delay.store(0, Ordering::Relaxed);
+            dropped.on_player_collision(&picker);
+
+            assert!(item.get_entity().is_removed(), "{name}");
+            assert_eq!(picker.has_advancement(advancement), thrown, "{name}");
+        }
+        Ok(())
     }
 }
