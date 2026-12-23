@@ -10,18 +10,16 @@
 //! The depth of work counts the chain of causes across all stores. Work that a guest call defers
 //! has the depth of that call. A root guest call that deferred work causes, on the drain thread,
 //! has the depth of that work plus one: the root admission reads it
-//! ([`pumpkin_plugin_runtime::ON_ROOT_ADMITTED`]) from this thread, or from the packet send that
-//! the work made, when the connection writer fires the event later. A root call that no deferred work causes
-//! has depth 0, and a nested call keeps the depth of its root. Thus two plugins that answer each
+//! ([`pumpkin_plugin_runtime::ROOT_CAUSE_DEPTH`]) from this thread, or from the packet send that
+//! the work made, when the connection writer fires the event later. A root call that no deferred
+//! work causes has depth 0. The reentry chain carries the depth, so a nested call and work that
+//! outlives the root keep the depth of the root. Thus two plugins that answer each
 //! other's work stop at the limit, and unrelated work does not add depth.
 
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use pumpkin_core::plugin::guest_call;
@@ -43,10 +41,6 @@ struct Inner {
     draining: bool,
 }
 
-/// The depth of the root guest call that holds the root admission. Only one root call runs at a
-/// time across all stores, and a nested call keeps the depth of its root.
-static ROOT_DEPTH: AtomicUsize = AtomicUsize::new(0);
-
 /// The depth of a root guest call that the code admits: one more than the deferred work that
 /// causes it, or 0 when no deferred work does. The work runs on this thread, or sent a packet
 /// whose event the writer fires: see [`guest_call::cause_depth`].
@@ -54,15 +48,10 @@ fn admitted_depth() -> usize {
     guest_call::cause_depth().map_or(0, |depth| depth + 1)
 }
 
-/// Records the depth of the root call that this thread admits.
-fn on_root_admitted() {
-    ROOT_DEPTH.store(admitted_depth(), Ordering::Release);
-}
-
-/// Installs the hook that records the depth of each root call. Call it before the first store
+/// Installs the hook that gives each root call its depth. Call it before the first store
 /// starts.
 pub fn install_depth_hook() {
-    let _ = pumpkin_plugin_runtime::ON_ROOT_ADMITTED.set(on_root_admitted);
+    let _ = pumpkin_plugin_runtime::ROOT_CAUSE_DEPTH.set(admitted_depth);
 }
 
 /// See the [module documentation](self).
@@ -81,7 +70,7 @@ impl DeferredQueue {
         run: impl FnOnce() + Send + 'static,
     ) {
         let label = label.into();
-        let depth = ROOT_DEPTH.load(Ordering::Acquire);
+        let depth = pumpkin_plugin_runtime::current_cause_depth();
         if depth >= MAX_DEFERRED_DEPTH {
             error!(
                 "Dropped the deferred host work `{label}`: it exceeds the depth of {MAX_DEFERRED_DEPTH}"

@@ -24,8 +24,9 @@ pub const DETACHED_ADMISSION_GRACE: Duration = Duration::from_secs(5);
 
 static NEXT_ROOT_ADMISSION_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Runs on the thread that admits a root call, after the permit (an `IronPumpkin` hook).
-pub static ON_ROOT_ADMITTED: OnceLock<fn()> = OnceLock::new();
+/// Gives the [`ReentryContext::cause_depth`] of a root call, on the thread that asks for its
+/// admission (an `IronPumpkin` hook).
+pub static ROOT_CAUSE_DEPTH: OnceLock<fn() -> usize> = OnceLock::new();
 
 #[derive(Clone, Debug)]
 pub struct RootAdmission {
@@ -86,6 +87,9 @@ impl RootAdmission {
             admission_id: self.state.id,
             chain_id: self.state.next_chain_id.fetch_add(1, Ordering::Relaxed),
             depth: 0,
+            cause_depth: ROOT_CAUSE_DEPTH
+                .get()
+                .map_or(0, |cause_depth| cause_depth()),
             packet_writer: None,
         }
     }
@@ -119,9 +123,6 @@ impl RootAdmission {
             .await
             .map_err(|_| wasmtime::Error::msg("Wasm plugin root admission is closed"))?;
         let acquired_at = Instant::now();
-        if let Some(hook) = ON_ROOT_ADMITTED.get() {
-            hook();
-        }
         tracing::trace!(
             wasm_plugin_admission_id = context.admission_id,
             wasm_plugin_chain_id = context.chain_id,
@@ -289,6 +290,9 @@ pub struct ReentryContext {
     pub admission_id: u64,
     pub chain_id: u64,
     pub depth: usize,
+    /// How many pieces of deferred host work led to the root of this chain. Every context of the
+    /// chain has the value of its root, also after the chain lost its admission.
+    pub cause_depth: usize,
     pub packet_writer: Option<PacketWriter>,
 }
 
@@ -393,6 +397,12 @@ pub fn current_packet_writer() -> Option<u64> {
     waiting_callbacks()
         .contains(&writer.callback)
         .then_some(writer.id)
+}
+
+/// The [`ReentryContext::cause_depth`] of the running guest call, or 0 outside of one.
+#[must_use]
+pub fn current_cause_depth() -> usize {
+    ReentryContext::current().map_or(0, |context| context.cause_depth)
 }
 
 /// The context a scope runs in, and whether an import already consumed its depth level.

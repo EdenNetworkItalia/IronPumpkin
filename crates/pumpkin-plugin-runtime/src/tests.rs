@@ -24,8 +24,9 @@ use wasmtime::{
 
 use super::{
     DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
-    RuntimeSpawner, SpawnError, SpawnFuture,
+    ROOT_CAUSE_DEPTH, RuntimeSpawner, SpawnError, SpawnFuture,
     chain::{ReentryContext, RootAdmission, before_root_release, scope},
+    current_cause_depth,
 };
 
 struct TestHostState;
@@ -1340,6 +1341,62 @@ async fn detached_work_loses_the_admission_after_its_grace() {
     );
 
     for store in [importing, other, later] {
+        store
+            .shutdown(|_| Box::pin(async { Ok(()) }))
+            .await
+            .expect("shut down test store");
+    }
+}
+
+tokio::task_local! {
+    static TEST_CAUSE_DEPTH: usize;
+}
+
+/// Work that outlives its root keeps the cause depth of that root, also after its chain lost the
+/// admission and a root with another cause runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_work_keeps_the_cause_depth_of_its_root() {
+    ROOT_CAUSE_DEPTH.get_or_init(|| || TEST_CAUSE_DEPTH.try_with(|depth| *depth).unwrap_or(0));
+    let policy = LegacySyncReentry::with_detached_grace(Duration::from_millis(100));
+    let importing = legacy_store(test_store(), &policy).await;
+    let later = legacy_store(test_store(), &policy).await;
+    let (gate, gate_open) = std::sync::mpsc::channel::<()>();
+    let (done, finished) = tokio::sync::oneshot::channel();
+
+    let handle = importing.handle();
+    let root = importing.call_guest(move |_| {
+        Box::pin(async move {
+            let import = handle.spawn_blocking_in_active_context(move || {
+                let _ = gate_open.recv();
+                let _ = done.send(current_cause_depth());
+            });
+            assert!(
+                timeout(Duration::from_millis(10), import).await.is_err(),
+                "the blocking work is still waiting for its gate"
+            );
+            Ok(current_cause_depth())
+        })
+    });
+    let root_depth = TEST_CAUSE_DEPTH.scope(7, root).await.expect("root call");
+    assert_eq!(root_depth, 7);
+
+    let later_depth = timeout(
+        Duration::from_secs(2),
+        later.call_guest(|_| Box::pin(async { Ok(current_cause_depth()) })),
+    )
+    .await
+    .expect("detached work kept the admission past its grace")
+    .expect("later root");
+    assert_eq!(later_depth, 0);
+
+    gate.send(()).expect("open the blocking work's gate");
+    let detached_depth = timeout(Duration::from_secs(5), finished)
+        .await
+        .expect("blocking work did not finish")
+        .expect("blocking work result");
+    assert_eq!(detached_depth, 7);
+
+    for store in [importing, later] {
         store
             .shutdown(|_| Box::pin(async { Ok(()) }))
             .await

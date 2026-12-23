@@ -4,7 +4,7 @@ mod lifecycle;
 mod policy;
 mod spawn;
 
-pub use chain::{ON_ROOT_ADMITTED, current_packet_writer};
+pub use chain::{ROOT_CAUSE_DEPTH, current_cause_depth, current_packet_writer};
 pub use executor::{
     LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
 };
