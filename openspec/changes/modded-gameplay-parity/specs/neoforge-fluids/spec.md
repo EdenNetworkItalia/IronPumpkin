@@ -119,7 +119,7 @@ The flow parameters SHALL be methods that receive the world, because 26.4.1 has 
 - **THEN** the fluid spreads 7 blocks on a flat floor in the Nether and 3 blocks in the Overworld
 
 ### Requirement: Bucket and cauldron links
-A fluid MAY declare a bucket item and a cauldron link. A fluid MAY have neither. The freeze SHALL fail when a declared link has a target that does not exist. The freeze SHALL fail when the bucket item is a mod item that is not a filled bucket of that fluid. The error SHALL name the mod, the fluid and the target. Status: planned (tasks 6.20 and 6.22).
+A fluid MAY declare a bucket item and a cauldron link. A fluid MAY have neither. The freeze SHALL fail when a declared link has a target that does not exist. The freeze SHALL fail when the bucket item is a mod item that is not a filled bucket of that fluid. The error SHALL name the mod, the fluid and the target (owner, 2026-12-23). Status: planned (tasks 6.20 and 6.22).
 
 #### Scenario: A missing bucket
 - **WHEN** a fluid declares a bucket item that no mod registers
@@ -208,11 +208,21 @@ The server SHALL ask the behaviour of a mod fluid for its height in the world, f
 - **THEN** the ray does not hit the fluid
 
 ### Requirement: Fluid contact rules
-A mod SHALL register a contact rule for a fluid, as `FluidInteractionRegistry.addInteraction` does. A rule SHALL have a condition and a result. The condition SHALL receive the world, the position of the fluid, the position of the neighbour and the state of the fluid. The rules of vanilla SHALL stay in the vanilla code and SHALL run before the mod rules. Status: planned (task 6.19).
+A mod SHALL register a contact rule for a fluid, as `FluidInteractionRegistry.addInteraction` does. A rule SHALL have a condition and a result. The condition SHALL receive the world, the position of the fluid, the position of the neighbour and the state of the fluid. Each fluid SHALL have one list of rules. The lists of water and lava SHALL start with the three rules of NeoForge. Status: planned (task 6.19).
 
-#### Scenario: Vanilla rules
-- **WHEN** lava touches water, lava touches blue ice over soul soil, or water touches blue ice
-- **THEN** the result is the vanilla block, with or without mod rules
+#### Scenario: The rules of NeoForge
+- **WHEN** a fluid touches a neighbour of the table
+- **THEN** the block of the fluid becomes the result
+
+| Fluid | Condition | Result |
+|:--|:--|:--|
+| lava | the neighbour has the fluid `minecraft:water` | obsidian for a source, cobblestone for a flowing block, with the fizz event |
+| lava | the block below the lava is soul soil and the neighbour is blue ice | basalt, with the fizz event |
+| water | the neighbour is blue ice at the same height | brittle ice, with no fizz event |
+
+#### Scenario: A mod fluid in the water tag
+- **WHEN** lava touches a mod fluid that is in the tag `minecraft:water`, and no mod rule matches
+- **THEN** the lava stays, because the rule compares the fluid and not the tag
 
 ### Requirement: Contact rule checks
 The server SHALL check the rules of a fluid when its liquid block is placed and when a neighbour changes. It SHALL check the neighbour above and the 4 horizontal neighbours, and SHALL stop at the first match. For each neighbour in the order above, north, south, west, east, the server SHALL test the rules in registration order. When a rule runs, the server SHALL NOT schedule the fluid tick. Status: planned (task 6.19).
@@ -224,6 +234,14 @@ The server SHALL check the rules of a fluid when its liquid block is placed and 
 #### Scenario: A rule on a vanilla fluid
 - **WHEN** a mod registers a rule on lava with the neighbour `examplemod:brine`, and a player places lava next to brine
 - **THEN** the lava block becomes the block of the rule
+
+#### Scenario: Two neighbours
+- **WHEN** lava has brine to the north and water to the south, and a mod rule on lava matches brine
+- **THEN** the mod rule runs, because north comes before south
+
+#### Scenario: Two rules for one neighbour
+- **WHEN** lava has water to the north only, and a mod rule on lava also matches water
+- **THEN** the rule of NeoForge runs, because it comes first in the list
 
 ### Requirement: Buckets
 The vanilla empty bucket SHALL ask the fluid of a source block for its bucket through one helper call after its vanilla arms. It SHALL play `pickup_sound` when the fluid has one. A dispenser SHALL place and pick up a mod fluid with the same code. Status: planned (task 6.20).
@@ -265,6 +283,25 @@ The server SHALL ask the behaviour for the description, the description id and t
 #### Scenario: Own sound
 - **WHEN** a behaviour returns a mod sound for the bucket empty action, and the `sounds` map is empty
 - **THEN** a bucket of the fluid plays that sound
+
+### Requirement: Fluid resources with components
+A fluid resource SHALL be a fluid with a data component patch, as `FluidResource` and `FluidStack` of NeoForge are. It SHALL accept vanilla components and mod components. Two resources SHALL be equal when the fluid and the components are equal. A fluid handler SHALL keep the components when it stores, moves and saves a resource. The behaviour methods `bucket`, `is_vaporized_on_placement`, `on_vaporize`, `description` and `description_id` SHALL receive the resource. Status: planned (task 6.47).
+
+#### Scenario: Two resources of one fluid
+- **WHEN** a tank holds `examplemod:potion_fluid` with the potion component `minecraft:swiftness`, and a pipe inserts the same fluid with the component `minecraft:healing`
+- **THEN** the tank refuses the insertion
+
+#### Scenario: Save and load
+- **WHEN** a tank with a component on its fluid saves and loads
+- **THEN** the resource has the same fluid and the same component
+
+#### Scenario: A name from a component
+- **WHEN** the `description` of a behaviour reads the potion component of the resource
+- **THEN** two resources with different potions have different names
+
+#### Scenario: A plain fluid
+- **WHEN** a mod makes a resource from `minecraft:water`
+- **THEN** its component patch is empty, and it equals each other plain water resource
 
 ### Requirement: Entity fluid trackers
 The entity fluid scan SHALL keep one tracker for each fluid that the entity touches, as `EntityFluidInteraction` does. A tracker SHALL hold the height, the flag for the eyes, and the current. A mod fluid SHALL NOT count as water or lava. The scan SHALL push the entity with `flow_scale` of each fluid whose `can_push_entity` is true. An entity that touches only vanilla fluids SHALL allocate nothing for mod fluids. Status: planned (task 6.21).
@@ -418,15 +455,15 @@ A source of a fluid with `drip_info` and `dripstone_transfer_probability` SHALL 
 - **THEN** the cauldron stays empty
 
 ### Requirement: Registry sync
-The freeze SHALL build the `fluid` row when a mod fluid exists, because the tags packet and the fluid stacks of mod payloads carry fluid ids. The row SHALL list `empty`, `water` and `lava` first, then the mod names in name order. The server SHALL NOT send a row `neoforge:fluid_type`, because NeoForge 26.4.1 has no such registry. Status: planned (task 6.18).
+The tags packet and the fluid stacks of mod payloads carry fluid ids. The `fluid` row SHALL list `empty`, `water` and `lava` first, then the mod names in name order. The server SHALL NOT send a row `neoforge:fluid_type`, because NeoForge 26.4.1 has no such registry. Status: planned (task 6.18).
 
 #### Scenario: A row with a mod fluid
 - **WHEN** a modpack has the mod fluid `examplemod:brine` and no other
-- **THEN** the sync sends the `fluid` row with 4 names, and `examplemod:brine` has the id 3
+- **THEN** the `fluid` row has 4 names, and `examplemod:brine` has the id 3
 
 #### Scenario: No mod fluid
 - **WHEN** a modpack has no mod fluid
-- **THEN** the sync sends no `fluid` row
+- **THEN** the `fluid` row has the 3 vanilla names
 
 ### Requirement: Milk
 A mod SHALL enable the fluid `minecraft:milk` with one call before the freeze, as `NeoForgeMod.enableMilkFluid` does. The fluid SHALL have no liquid block, and its bucket item SHALL be `minecraft:milk_bucket`. A second call SHALL do nothing. The use of a milk bucket by a player SHALL stay as in vanilla. Status: planned (task 6.18).
