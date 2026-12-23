@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -12,12 +12,12 @@ use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::{OnceCell, mpsc};
-use tracing::error;
+use tracing::{debug, error};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
     chunk::{
-        ChunkReadingError, ChunkWritingError,
+        ChunkParsingError, ChunkReadingError, ChunkWritingError,
         format::{
             anvil::{AnvilRegion, CHUNK_COUNT, SingleChunkDataSerializer},
             linear::LinearV2File,
@@ -27,10 +27,17 @@ use crate::{
     level::LevelFolder,
 };
 
-use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io};
+use super::{
+    FileIO, LoadedData, RegionFile, quarantine::keep_record, region_chunk_index, region_of,
+    run_cpu, run_io,
+};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Held for each copy of damaged data. One copy at a time leaves the threads of the `ChunkIO` pool
+/// to the loads, and two readers of the same data cannot make two copies.
+pub(crate) static COPYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) trait PathFromLevelFolder {
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
@@ -54,6 +61,32 @@ struct RegionEntry<R, D> {
     hashes: Box<[AtomicU64]>,
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
+    /// The file is intact, or a copy of it is safe.
+    writable: AtomicBool,
+    /// The last error of the region, and of each chunk by index, so that each is logged once.
+    logged: Mutex<LoggedErrors>,
+}
+
+#[derive(Default)]
+struct LoggedErrors {
+    region: Option<String>,
+    chunks: FxHashMap<usize, String>,
+}
+
+/// A chunk as the region file holds it, with the hash of its last save.
+struct Stored<Raw> {
+    pos: Vector2<i32>,
+    raw: Result<Option<Raw>, ChunkReadingError>,
+    hash: u64,
+}
+
+/// The stored data of a chunk that does not read.
+struct Unread<Raw> {
+    pos: Vector2<i32>,
+    err: ChunkReadingError,
+    /// `None` when the region file lost the chunk.
+    raw: Option<Raw>,
+    hash: u64,
 }
 
 impl<R: RegionFile, D> RegionEntry<R, D> {
@@ -66,6 +99,39 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             state: OnceCell::new(),
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
+            writable: AtomicBool::new(false),
+            logged: Mutex::new(LoggedErrors::default()),
+        }
+    }
+
+    fn logged(&self) -> std::sync::MutexGuard<'_, LoggedErrors> {
+        self.logged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Logs an error of the whole region, unless the last one was the same.
+    fn log_region_error(&self, err: String) {
+        let mut logged = self.logged();
+        if logged.region.as_ref() != Some(&err) {
+            error!("Region file {}: {err}", self.path.display());
+            logged.region = Some(err);
+        }
+    }
+
+    /// Logs why a stored chunk stays as it is, unless the last read gave the same error.
+    fn log_refused(&self, pos: Vector2<i32>, err: &ChunkReadingError) {
+        let err = err.to_string();
+        let mut logged = self.logged();
+        let last = logged.chunks.entry(region_chunk_index(pos)).or_default();
+        if *last != err {
+            error!(
+                "Chunk ({}, {}) of {} does not load, and its stored data stays as it is: {err}",
+                pos.x,
+                pos.y,
+                self.path.display()
+            );
+            *last = err;
         }
     }
 
@@ -85,6 +151,161 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             })
             .await
             .map(|_| ())
+    }
+
+    /// Copies a damaged region file. No lock of the region is held meanwhile, because a copy of
+    /// a large file takes seconds.
+    async fn keep_region(&self) -> std::io::Result<()> {
+        let Some(guard) = self.state().map(|state| {
+            state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .file
+                .guard()
+                .clone()
+        }) else {
+            return Ok(());
+        };
+        if !guard.needs_copy() {
+            return Ok(());
+        }
+        let _copying = COPYING.lock().await;
+        run_io(move || guard.keep())
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    /// Opens the region for a change: afterwards the file is intact, or a copy of it is safe.
+    async fn open_for_write(self: &Arc<Self>) -> Result<(), ChunkReadingError>
+    where
+        D: Send + Sync + 'static,
+    {
+        self.open().await?;
+        if self.writable.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let entry = self.clone();
+        run_io(move || {
+            entry.state().map_or(Ok(()), |state| {
+                state
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .file
+                    .check_before_write()
+            })
+        })
+        .await
+        .unwrap_or_else(|err| Err(std::io::Error::other(err)))
+        .map_err(ChunkReadingError::IoError)?;
+        self.keep_region()
+            .await
+            .map_err(ChunkReadingError::IoError)?;
+        self.writable.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Copies the stored bytes of a chunk that does not read, and answers its read: a new chunk
+    /// may take its place only after the copy.
+    async fn keep_unread(&self, unread: Unread<R::Raw>) -> LoadedData<Arc<D>, ChunkReadingError>
+    where
+        D: Send + Sync,
+    {
+        let Unread {
+            pos,
+            err,
+            raw,
+            hash,
+        } = unread;
+        let answer = match raw {
+            Some(raw) => self.keep_record(pos, err, raw).await.map(Some),
+            None => self
+                .keep_region()
+                .await
+                .map(|()| None)
+                .map_err(ChunkReadingError::IoError),
+        };
+        let index = region_chunk_index(pos);
+        let err = match answer {
+            Ok(err) => {
+                // Forget the hash of the lost data, so that an equal new chunk is saved too.
+                // Another reader of the same chunk may have done it.
+                let unchanged = matches!(
+                    self.hashes[index].compare_exchange(
+                        hash,
+                        0,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed
+                    ),
+                    Ok(_) | Err(0)
+                );
+                let pending = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&index);
+                if unchanged && !pending {
+                    return err.map_or(LoadedData::Missing(pos), |err| {
+                        LoadedData::Error((pos, err))
+                    });
+                }
+                ChunkReadingError::IoError(std::io::Error::other(
+                    "the chunk was saved during this read",
+                ))
+            }
+            Err(err) => err,
+        };
+        self.log_refused(pos, &err);
+        LoadedData::Error((pos, err))
+    }
+
+    async fn answer_unread(
+        self: Arc<Self>,
+        unread: Vec<Unread<R::Raw>>,
+        stream: mpsc::Sender<LoadedData<Arc<D>, ChunkReadingError>>,
+    ) where
+        D: Send + Sync,
+    {
+        for chunk in unread {
+            let answer = self.keep_unread(chunk).await;
+            if stream.send(answer).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Gives back `err` once the record of the chunk has a copy.
+    async fn keep_record(
+        &self,
+        pos: Vector2<i32>,
+        err: ChunkReadingError,
+        raw: R::Raw,
+    ) -> Result<ChunkReadingError, ChunkReadingError> {
+        let path = self.path.clone();
+        let kept = {
+            let _copying = COPYING.lock().await;
+            run_io(move || keep_record(&path, pos, &R::stored_parts(&raw)))
+                .await
+                .unwrap_or_else(|err| Err(std::io::Error::other(err)))
+        };
+        let region = self.path.display();
+        match kept {
+            Ok(Some(kept)) => error!(
+                "Chunk ({}, {}) of {region} does not read: {err}. A new chunk takes its place. The stored data is kept as {}",
+                pos.x,
+                pos.y,
+                kept.display()
+            ),
+            Ok(None) => debug!(
+                "Chunk ({}, {}) of {region} does not read: {err}. An earlier copy holds its data",
+                pos.x, pos.y
+            ),
+            Err(copy_err) => {
+                return Err(ChunkReadingError::IoError(std::io::Error::other(format!(
+                    "{err}, and no copy of its data can be made: {copy_err}"
+                ))));
+            }
+        }
+        Ok(err)
     }
 
     /// Only valid after `open` succeeded.
@@ -165,6 +386,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                         .and_then(|nbt| D::from_bytes(&nbt, pos));
                     match loaded {
                         Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
+                        // The chunk still waits for its save, so nothing may take its place.
+                        Err(err) if err.may_replace() => LoadedData::Error((
+                            pos,
+                            ChunkReadingError::IoError(std::io::Error::other(err.to_string())),
+                        )),
                         Err(err) => LoadedData::Error((pos, err)),
                     }
                 })
@@ -204,20 +430,76 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         }
     }
 
-    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
-        let _save = self.save_lock.lock().await;
-        if self
+    fn has_pending(&self) -> bool {
+        !self
             .pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
-        {
+    }
+
+    /// Reads a chunk from its stored bytes. `Err` is a chunk that needs a copy of them first.
+    fn decode(
+        &self,
+        stored: Stored<R::Raw>,
+    ) -> Result<LoadedData<Arc<D>, ChunkReadingError>, Unread<R::Raw>> {
+        let Stored { pos, raw, hash } = stored;
+        let index = region_chunk_index(pos);
+        let (raw, err) = match raw {
+            Ok(None) => return Ok(LoadedData::Missing(pos)),
+            Ok(Some(raw)) => {
+                let chunk = R::decode_chunk(raw.clone()).and_then(|nbt| {
+                    let chunk = D::from_bytes(&nbt, pos)?;
+                    // Keep a hash a concurrent save already recorded.
+                    let _ = self.hashes[index].compare_exchange(
+                        0,
+                        xxh64(&nbt, 0),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                    Ok(chunk)
+                });
+                match chunk {
+                    Ok(chunk) => {
+                        self.logged().chunks.remove(&index);
+                        return Ok(LoadedData::Loaded(Arc::new(chunk)));
+                    }
+                    Err(err) => (Some(raw), err),
+                }
+            }
+            Err(err) => (None, err),
+        };
+        if err.may_replace() {
+            return Err(Unread {
+                pos,
+                err,
+                raw,
+                hash,
+            });
+        }
+        // The scheduler reports a chunk that waits for its biome.
+        if !matches!(
+            err,
+            ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(_))
+        ) {
+            self.log_refused(pos, &err);
+        }
+        Ok(LoadedData::Error((pos, err)))
+    }
+
+    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
+        if !self.has_pending() {
             return Ok(());
         }
-        self.open().await.map_err(|err| match err {
+        // Before the save lock, which the reads of the region wait for.
+        self.open_for_write().await.map_err(|err| match err {
             ChunkReadingError::IoError(err) => ChunkWritingError::IoError(err),
             err => ChunkWritingError::IoError(std::io::Error::other(err.to_string())),
         })?;
+        let _save = self.save_lock.lock().await;
+        if !self.has_pending() {
+            return Ok(());
+        }
         let chunks = std::mem::take(
             &mut *self
                 .pending
@@ -416,8 +698,9 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             return entries;
         }
         join_all(entries.iter().map(|entry| async {
-            if let Err(err) = entry.save_pending(self.config.clone()).await {
-                error!("Failed saving pending chunks: {err}");
+            match entry.save_pending(self.config.clone()).await {
+                Ok(()) => entry.logged().region = None,
+                Err(err) => entry.log_region_error(format!("its chunks wait for a save: {err}")),
             }
         }))
         .await;
@@ -473,11 +756,16 @@ where
                     return;
                 }
                 if let Err(err) = entry.open().await {
-                    error!("Failed to open region file {}: {err}", path.display());
+                    entry.log_region_error(format!("it does not open: {err}"));
                     for pos in disk_chunks {
-                        let err = ChunkReadingError::IoError(std::io::Error::other(
-                            "region file could not be opened",
-                        ));
+                        let err = match err {
+                            ChunkReadingError::UnsupportedRegionVersion(version) => {
+                                ChunkReadingError::UnsupportedRegionVersion(version)
+                            }
+                            _ => ChunkReadingError::IoError(std::io::Error::other(
+                                "region file could not be opened",
+                            )),
+                        };
                         if stream.send(LoadedData::Error((pos, err))).await.is_err() {
                             return;
                         }
@@ -486,56 +774,61 @@ where
                 }
 
                 let read_entry = entry.clone();
-                let Ok(raw_chunks) = run_io(move || {
-                    let Some(state) = read_entry.state() else {
-                        return Vec::new();
-                    };
+                let positions = disk_chunks.clone();
+                let read = run_io(move || {
+                    let state = read_entry.state()?;
                     let state = state
                         .read()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    disk_chunks
-                        .into_iter()
-                        .map(|pos| (pos, state.file.read_chunk(region_chunk_index(pos))))
-                        .collect::<Vec<_>>()
+                    let read = |pos| {
+                        let index = region_chunk_index(pos);
+                        Stored {
+                            pos,
+                            raw: state.file.read_chunk(index),
+                            hash: read_entry.hashes[index].load(Ordering::Relaxed),
+                        }
+                    };
+                    Some(disk_chunks.into_iter().map(read).collect::<Vec<_>>())
                 })
-                .await
-                else {
+                .await;
+                drop(save);
+                let Ok(Some(raw_chunks)) = read else {
                     error!("Region read task failed for {}", path.display());
+                    for pos in positions {
+                        let err = std::io::Error::other("the read of the region file failed");
+                        let answer = LoadedData::Error((pos, ChunkReadingError::IoError(err)));
+                        if stream.send(answer).await.is_err() {
+                            return;
+                        }
+                    }
                     return;
                 };
-                drop(save);
 
                 let (tx, mut rx) = mpsc::channel(raw_chunks.len().max(1));
+                let decode_entry = entry.clone();
                 rayon::spawn(move || {
-                    raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
-                        let loaded = match nbt {
-                            Ok(None) => LoadedData::Missing(pos),
-                            Ok(Some(raw)) => match R::decode_chunk(raw) {
-                                Err(err) => LoadedData::Error((pos, err)),
-                                Ok(nbt) => {
-                                    // Keep a hash a concurrent save already recorded.
-                                    let _ = entry.hashes[region_chunk_index(pos)].compare_exchange(
-                                        0,
-                                        xxh64(&nbt, 0),
-                                        Ordering::Relaxed,
-                                        Ordering::Relaxed,
-                                    );
-                                    match D::from_bytes(&nbt, pos) {
-                                        Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
-                                        Err(err) => LoadedData::Error((pos, err)),
-                                    }
-                                }
-                            },
-                            Err(err) => LoadedData::Error((pos, err)),
-                        };
-                        let _ = tx.blocking_send(loaded);
+                    raw_chunks.into_par_iter().for_each(|stored| {
+                        let _ = tx.blocking_send(decode_entry.decode(stored));
                     });
                 });
 
-                while let Some(item) = rx.recv().await {
-                    if stream.send(item).await.is_err() {
+                let mut unread = Vec::new();
+                while let Some(decoded) = rx.recv().await {
+                    let answer = match decoded {
+                        Ok(answer) => answer,
+                        Err(chunk) => {
+                            unread.push(chunk);
+                            continue;
+                        }
+                    };
+                    if stream.send(answer).await.is_err() {
                         return;
                     }
+                }
+                if !unread.is_empty() {
+                    // The caller goes on with the next chunks while the copies are made. The
+                    // stream stays open until each chunk has its answer.
+                    tokio::spawn(entry.answer_unread(unread, stream));
                 }
             }
         });
@@ -657,6 +950,12 @@ where
             self.entry(region, path.clone())
         };
 
+        if (entry.state().is_some() || path.exists())
+            && let Err(err) = entry.open_for_write().await
+        {
+            entry.log_region_error(format!("a chunk is not deleted: {err}"));
+            return false;
+        }
         let _save = entry.save_lock.lock().await;
         let removed_pending = entry
             .pending
@@ -670,7 +969,7 @@ where
             return removed_pending;
         }
         if let Err(err) = entry.open().await {
-            error!("Failed to open region file {}: {err}", path.display());
+            entry.log_region_error(format!("it does not open: {err}"));
             return removed_pending;
         }
 

@@ -1057,3 +1057,6 @@ async fn a_cell_change_does_not_depend_on_an_earlier_save() {
     assert_eq!(changed(true), cell);
     level.shutdown().await;
 }
+
+#[path = "level_failsafe_tests.rs"]
+mod failsafe;

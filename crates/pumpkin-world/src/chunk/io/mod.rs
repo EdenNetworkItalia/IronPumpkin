@@ -1,4 +1,4 @@
-use std::{error, fs::File, path::Path, time::Duration};
+use std::{error, fs::File, path::Path, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use pumpkin_util::math::vector2::Vector2;
@@ -9,8 +9,12 @@ use crate::level::LevelFolder;
 pub mod converter;
 pub mod file_manager;
 mod pool;
+pub(crate) mod quarantine;
+#[cfg(test)]
+mod quarantine_tests;
 
 pub(crate) use pool::{init_io_pool, run_cpu, run_io};
+pub use quarantine::RegionGuard;
 
 /// The result of loading a chunk data.
 ///
@@ -101,7 +105,7 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// A chunk prepared for `stage_chunk`, built in parallel by `encode_chunk`.
     type Encoded: Send + 'static;
     /// A chunk as `read_chunk` found it, turned into NBT in parallel by `decode_chunk`.
-    type Raw: Send + 'static;
+    type Raw: Clone + Send + 'static;
 
     /// How long staged chunks may wait before the region is written out. Formats that rewrite
     /// the whole file on every write wait so several saves share one write.
@@ -112,8 +116,17 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     fn file_name(region: Vector2<i32>) -> String;
 
     /// Opens the region at `path`. A missing file is an empty region; it is created on the
-    /// first flush.
+    /// first flush. A damaged file opens with the chunks that it still has, and its guard holds
+    /// the damage.
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError>;
+
+    /// Every change of the file goes through this guard.
+    fn guard(&self) -> &Arc<RegionGuard>;
+
+    /// Looks for damage that costs too much to find in `open` and that a write makes permanent.
+    fn check_before_write(&self) -> std::io::Result<()> {
+        Ok(())
+    }
 
     /// Returns whether the chunk at `index` exists in this region without reading its payload.
     fn has_chunk(&self, index: usize) -> bool;
@@ -122,10 +135,15 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool>;
 
     /// Reads the chunk at `index`, or returns `None` when it was never saved.
+    ///
+    /// `RegionIsInvalid` means that a damaged file may have lost the chunk and has no copy yet.
     fn read_chunk(&self, index: usize) -> Result<Option<Self::Raw>, ChunkReadingError>;
 
-    /// Returns the uncompressed NBT of a chunk from `read_chunk`.
+    /// Returns the uncompressed NBT of a chunk from `read_chunk`. An error is never an IO error.
     fn decode_chunk(raw: Self::Raw) -> Result<Bytes, ChunkReadingError>;
+
+    /// The bytes of a chunk from `read_chunk` as they are stored, with their file extension.
+    fn stored_parts(raw: &Self::Raw) -> Vec<(&'static str, Bytes)>;
 
     fn serialize_chunk<D: crate::chunk::format::anvil::SingleChunkDataSerializer>(
         chunk: &D,
@@ -149,6 +167,14 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 #[must_use]
 pub const fn region_chunk_index(chunk: Vector2<i32>) -> usize {
     ((chunk.y & 31) * 32 + (chunk.x & 31)) as usize
+}
+
+/// The position of the chunk at `index` of a region.
+pub(crate) const fn chunk_of(region: Vector2<i32>, index: usize) -> Vector2<i32> {
+    Vector2::new(
+        region.x * 32 + (index % 32) as i32,
+        region.y * 32 + (index / 32) as i32,
+    )
 }
 
 #[must_use]
