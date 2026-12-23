@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Path;
 
 #[test]
 fn poi_records_store_the_vanilla_pos_array() {
@@ -20,7 +21,7 @@ fn poi_records_store_the_vanilla_pos_array() {
         encoder.finish().unwrap()
     };
     let read_position = |compressed: &[u8]| {
-        let data = PoiRegion::decompress_chunk_data(compressed).unwrap();
+        let data = PoiRegion::decompress_chunk_data(compressed, &mut false).unwrap();
         let record = &data.sections["4"].records[0];
         (record.pos(), record.poi_type.clone(), record.free_tickets)
     };
@@ -48,7 +49,7 @@ fn poi_records_store_the_vanilla_pos_array() {
     let mut vanilla = NbtCompound::new();
     vanilla.put("pos", NbtTag::IntArray(vec![12, 70, -3]));
     vanilla.put_string("type", "minecraft:meeting".to_string());
-    let data = PoiRegion::decompress_chunk_data(&section(vanilla)).unwrap();
+    let data = PoiRegion::decompress_chunk_data(&section(vanilla), &mut false).unwrap();
     let written = PoiRegion::compress_chunk_data(&data).unwrap();
     let mut uncompressed = Vec::new();
     ZlibDecoder::new(&written[..])
@@ -67,4 +68,249 @@ fn poi_records_store_the_vanilla_pos_array() {
     let record = records[0].extract_compound().unwrap();
     assert_eq!(record.get_int_array("pos"), Some(&[12, 70, -3][..]));
     assert!(record.get_int("x").is_none());
+}
+
+/// Records in the chunks (0, 0) and (1, 0) of region (0, 0). The save puts the first chunk in
+/// sector 2 and the second in sector 3.
+const FIRST: BlockPos = BlockPos(Vector3::new(1, 64, 1));
+const SECOND: BlockPos = BlockPos(Vector3::new(17, 64, 1));
+const ADDED: BlockPos = BlockPos(Vector3::new(33, 64, 1));
+
+/// The bytes of a region file as the server writes it.
+fn written_region(folder: &Path) -> Vec<u8> {
+    let mut storage = PoiStorage::new(folder.to_path_buf());
+    storage.add_portal(FIRST);
+    storage.add_portal(SECOND);
+    storage.save_all().unwrap();
+    std::fs::read(folder.join("r.0.0.mca")).unwrap()
+}
+
+fn positions(folder: &Path) -> Vec<BlockPos> {
+    let mut region = PoiRegion::load(&folder.join("r.0.0.mca"))
+        .unwrap()
+        .get_all()
+        .into_iter()
+        .map(PoiEntry::pos)
+        .collect::<Vec<_>>();
+    region.sort_unstable_by_key(|pos| pos.0.x);
+    region
+}
+
+fn kept_copies(folder: &Path) -> Vec<Vec<u8>> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_string_lossy().contains("_corrupted_"))
+        .map(|entry| std::fs::read(entry.path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_broken_poi_region_is_copied() {
+    type Damage = fn(&mut Vec<u8>);
+    let cases: [(&str, Damage, &[BlockPos]); 6] = [
+        ("cut header", |bytes| bytes.truncate(100), &[]),
+        (
+            "sector entry past the end",
+            |bytes| bytes[..4].copy_from_slice(&[0, 0xFF, 0xFF, 1]),
+            &[SECOND],
+        ),
+        (
+            "zeroed location table",
+            |bytes| bytes[..SECTOR_SIZE].fill(0),
+            &[],
+        ),
+        (
+            "compressed record",
+            |bytes| bytes[3 * SECTOR_SIZE + 5..][..8].fill(0xFF),
+            &[FIRST],
+        ),
+        (
+            "compression type",
+            |bytes| bytes[3 * SECTOR_SIZE + 4] = 9,
+            &[FIRST],
+        ),
+        (
+            "cut end",
+            |bytes| bytes.truncate(bytes.len() - SECTOR_SIZE),
+            &[FIRST],
+        ),
+    ];
+    for (name, damage, still_read) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = written_region(dir.path());
+        damage(&mut bytes);
+        std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+
+        let mut storage = PoiStorage::new(dir.path().to_path_buf());
+        storage.add_portal(ADDED);
+        storage.save_all().unwrap();
+
+        assert_eq!(kept_copies(dir.path()), [bytes], "{name}");
+        let mut expected = still_read.to_vec();
+        expected.push(ADDED);
+        assert_eq!(positions(dir.path()), expected, "{name}");
+    }
+}
+
+/// `PoiRecord.Packed.CODEC` requires `pos` and `type`. A record without one is not invented, and
+/// the file that held it is kept.
+#[test]
+fn a_poi_record_that_does_not_read_is_copied() {
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    let mut no_pos = NbtCompound::new();
+    no_pos.put_string("type", "minecraft:meeting".to_string());
+    let mut no_type = NbtCompound::new();
+    no_type.put("pos", NbtTag::IntArray(vec![2, 64, 2]));
+    let mut good = NbtCompound::new();
+    good.put("pos", NbtTag::IntArray(vec![1, 64, 1]));
+    good.put_string("type", "minecraft:meeting".to_string());
+
+    let mut section = NbtCompound::new();
+    section.put_list(
+        "Records",
+        [no_pos, no_type, good].map(NbtTag::Compound).to_vec(),
+    );
+    let mut sections = NbtCompound::new();
+    sections.put_compound("4", section);
+    let mut root = NbtCompound::new();
+    root.put_compound("Sections", sections);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    pumpkin_nbt::Nbt::from(root)
+        .write_to_writer(&mut encoder)
+        .unwrap();
+    let compressed = encoder.finish().unwrap();
+
+    let mut bytes = vec![0; 3 * SECTOR_SIZE];
+    bytes[..4].copy_from_slice(&[0, 0, 2, 1]);
+    bytes[HEADER_SIZE..][..4].copy_from_slice(&(compressed.len() as u32 + 1).to_be_bytes());
+    bytes[HEADER_SIZE + 4] = COMPRESSION_ZLIB;
+    bytes[HEADER_SIZE + 5..][..compressed.len()].copy_from_slice(&compressed);
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+
+    assert_eq!(positions(dir.path()), [FIRST]);
+    assert_eq!(kept_copies(dir.path()), [bytes]);
+}
+
+/// A crash between the two renames of a save leaves only the `_old` copy.
+#[test]
+fn a_poi_region_that_has_only_its_old_copy_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    written_region(dir.path());
+    std::fs::rename(
+        dir.path().join("r.0.0.mca"),
+        dir.path().join("r.0.0.mca_old"),
+    )
+    .unwrap();
+
+    assert_eq!(positions(dir.path()), [FIRST, SECOND]);
+}
+
+#[test]
+fn a_poi_region_with_no_record_left_stays_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    written_region(dir.path());
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    assert!(storage.remove(&FIRST) && storage.remove(&SECOND));
+    storage.save_all().unwrap();
+
+    assert_eq!(positions(dir.path()), []);
+    assert!(kept_copies(dir.path()).is_empty());
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Root writes into every folder, so the two tests below cannot make a write fail for it.
+#[cfg(unix)]
+fn read_only_folder_is_writable(folder: &Path) -> bool {
+    set_mode(folder, 0o555);
+    let probe = folder.join("probe");
+    let writable = std::fs::write(&probe, []).is_ok();
+    if writable {
+        set_mode(folder, 0o755);
+    }
+    writable
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_poi_write_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = written_region(dir.path());
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(ADDED);
+    if read_only_folder_is_writable(dir.path()) {
+        return;
+    }
+
+    let result = storage.save_all();
+    set_mode(dir.path(), 0o755);
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(dir.path().join("r.0.0.mca")).unwrap(), bytes);
+    // The record is not lost: the next save writes it.
+    storage.save_all().unwrap();
+    assert_eq!(positions(dir.path()), [FIRST, SECOND, ADDED]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_poi_region_without_a_copy_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = written_region(dir.path());
+    bytes[3 * SECTOR_SIZE + 4] = 9;
+    std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+    if read_only_folder_is_writable(dir.path()) {
+        return;
+    }
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(ADDED);
+    let result = storage.save_all();
+    set_mode(dir.path(), 0o755);
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(dir.path().join("r.0.0.mca")).unwrap(), bytes);
+}
+
+/// A read error that can pass is not corruption: no copy, no write, and the next save reads again.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_poi_region_is_not_saved_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = written_region(dir.path());
+    let path = dir.path().join("r.0.0.mca");
+    set_mode(&path, 0o200);
+    if std::fs::read(&path).is_ok() {
+        return; // Root reads every file.
+    }
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(ADDED);
+    let result = storage.save_all();
+    set_mode(&path, 0o600);
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(kept_copies(dir.path()).is_empty());
+    storage.save_all().unwrap();
+    assert_eq!(positions(dir.path()), [FIRST, SECOND, ADDED]);
+}
+
+#[test]
+fn a_shared_poi_storage_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = std::sync::Mutex::new(PoiStorage::new(dir.path().to_path_buf()));
+    storage.lock().unwrap().add_portal(FIRST);
+
+    PoiStorage::save_shared(&storage).unwrap();
+
+    assert_eq!(positions(dir.path()), [FIRST]);
 }

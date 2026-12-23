@@ -1,6 +1,7 @@
 use rustc_hash::FxHashMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tracing::{info, warn};
 
 use flate2::Compression;
@@ -14,6 +15,9 @@ use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
 use crate::chunk::format::anvil::WORLD_DATA_VERSION;
+use crate::data::safe_file::{
+    keep_unreadable, mark_readable, old_path, try_exists_with_old, write_replacing,
+};
 mod record;
 mod section_pos;
 
@@ -88,6 +92,8 @@ pub struct PoiRegion {
     /// Track which chunks are dirty
     dirty_chunks: rustc_hash::FxHashSet<(i32, i32)>,
     dirty: bool,
+    /// The file did not read for a reason that can pass. A save reads it first.
+    unread: bool,
 }
 
 impl PoiRegion {
@@ -234,8 +240,12 @@ impl PoiRegion {
         encoder.finish()
     }
 
-    /// Decompress chunk data from bytes
-    fn decompress_chunk_data(compressed: &[u8]) -> std::io::Result<PoiChunkData> {
+    /// Decompress chunk data from bytes. `left_out` is set when the result lacks a part of the
+    /// chunk, because that part does not read.
+    fn decompress_chunk_data(
+        compressed: &[u8],
+        left_out: &mut bool,
+    ) -> std::io::Result<PoiChunkData> {
         let mut decoder = ZlibDecoder::new(compressed);
         let mut uncompressed = Vec::new();
         decoder.read_to_end(&mut uncompressed)?;
@@ -252,34 +262,29 @@ impl PoiRegion {
 
         if let Some(sec_tag) = nbt.get_compound("Sections") {
             for (sec_key, tag) in &sec_tag.child_tags {
-                if let pumpkin_nbt::tag::NbtTag::Compound(sec_comp) = tag {
-                    let valid = sec_comp.get_byte("Valid").unwrap_or(1);
-                    let mut records = Vec::new();
-                    if let Some(pumpkin_nbt::tag::NbtTag::List(rec_list)) = sec_comp.get("Records")
-                    {
+                let pumpkin_nbt::tag::NbtTag::Compound(sec_comp) = tag else {
+                    *left_out = true;
+                    continue;
+                };
+                let valid = sec_comp.get_byte("Valid").unwrap_or(1);
+                let mut records = Vec::new();
+                match sec_comp.get("Records") {
+                    Some(pumpkin_nbt::tag::NbtTag::List(rec_list)) => {
                         for rec_t in rec_list {
-                            if let pumpkin_nbt::tag::NbtTag::Compound(rc) = rec_t {
-                                // Pumpkin wrote `x`, `y` and `z` before it wrote `pos`.
-                                let [x, y, z] = match rc.get_int_array("pos") {
-                                    Some(&[x, y, z]) => [x, y, z],
-                                    _ => ["x", "y", "z"].map(|key| rc.get_int(key).unwrap_or(0)),
-                                };
-                                records.push(PoiEntry {
-                                    x,
-                                    y,
-                                    z,
-                                    poi_type: rc
-                                        .get_string("type")
-                                        .unwrap_or(POI_TYPE_NETHER_PORTAL)
-                                        .to_string(),
-                                    free_tickets: rc.get_int("free_tickets").unwrap_or(0),
-                                });
+                            if let Some(entry) = Self::read_record(rec_t) {
+                                records.push(entry);
+                            } else {
+                                *left_out = true;
                             }
                         }
                     }
-                    sections.insert(sec_key.to_string(), PoiSectionData { valid, records });
+                    Some(_) => *left_out = true,
+                    None => {}
                 }
+                sections.insert(sec_key.to_string(), PoiSectionData { valid, records });
             }
+        } else if nbt.get("Sections").is_some() {
+            *left_out = true;
         }
 
         Ok(PoiChunkData {
@@ -288,19 +293,55 @@ impl PoiRegion {
         })
     }
 
+    /// `PoiRecord.Packed.CODEC` requires the position and the type.
+    fn read_record(tag: &pumpkin_nbt::tag::NbtTag) -> Option<PoiEntry> {
+        let pumpkin_nbt::tag::NbtTag::Compound(record) = tag else {
+            return None;
+        };
+        // Pumpkin wrote `x`, `y` and `z` before it wrote `pos`.
+        let [x, y, z] = match record.get_int_array("pos") {
+            Some(&[x, y, z]) => [x, y, z],
+            _ => [
+                record.get_int("x")?,
+                record.get_int("y")?,
+                record.get_int("z")?,
+            ],
+        };
+        Some(PoiEntry {
+            x,
+            y,
+            z,
+            poi_type: record.get_string("type")?.to_string(),
+            free_tickets: record.get_int("free_tickets").unwrap_or(0),
+        })
+    }
+
+    /// Writes the region with [`write_replacing`], if it changed.
+    ///
+    /// # Errors
+    /// The file cannot be written, it did not read and still does not, or it is damaged and has no
+    /// copy. The file stays as it is.
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
-        if !self.dirty {
+        let Some(file) = self.take_file(path)? else {
             return Ok(());
+        };
+        write_region(path, &file).inspect_err(|_| self.dirty = true)
+    }
+
+    /// The content of the file of a region that changed. The region is clean then: a write that
+    /// fails must mark it dirty again.
+    fn take_file(&mut self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        if self.unread {
+            self.read_again(path)?;
+        }
+        if !self.dirty {
+            return Ok(None);
         }
 
-        if self.sections.values().all(FxHashMap::is_empty) {
-            // Don't save empty regions, delete the file if it exists
-            if path.exists() {
-                std::fs::remove_file(path)?;
-            }
-            self.dirty = false;
-            self.dirty_chunks.clear();
-            return Ok(());
+        // A region that never had a record needs no file.
+        if self.sections.values().all(FxHashMap::is_empty) && !try_exists_with_old(path)? {
+            self.mark_clean();
+            return Ok(None);
         }
 
         // Build all chunk data
@@ -356,74 +397,94 @@ impl PoiRegion {
             }
         }
 
-        // Write file
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let mut file = Vec::with_capacity(current_sector as usize * SECTOR_SIZE);
+        for entry in location_table.iter().chain(&timestamp_table) {
+            file.extend_from_slice(&entry.to_be_bytes());
         }
-
-        let mut file = std::fs::File::create(path)?;
-
-        // Write location table
-        for loc in &location_table {
-            file.write_all(&loc.to_be_bytes())?;
-        }
-
-        // Write timestamp table
-        for ts in &timestamp_table {
-            file.write_all(&ts.to_be_bytes())?;
-        }
-
-        // Write chunk data
         for data in &sector_data {
-            file.write_all(data)?;
+            file.extend_from_slice(data);
         }
+        self.mark_clean();
+        Ok(Some(file))
+    }
 
-        self.dirty = false;
-        self.dirty_chunks.clear();
+    /// Reads a file that did not read before, and puts the records of the meantime on it.
+    fn read_again(&mut self, path: &Path) -> std::io::Result<()> {
+        let mut read = Self::load(path)?;
+        let added = std::mem::take(&mut self.sections);
+        for entry in added.into_values().flat_map(FxHashMap::into_values) {
+            read.add(entry);
+        }
+        *self = read;
         Ok(())
     }
 
+    /// Reads a region file. A damaged file gets a `_corrupted_` copy before anything can write
+    /// it, and the records that read are returned.
+    ///
+    /// # Errors
+    /// The file cannot be read. That can pass, so it is no damage.
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        if !path.exists() {
-            return Ok(Self::new());
-        }
+        // A crash between the two renames of a save leaves the `_old` copy only.
+        let old = old_path(path);
+        let source = if !path.try_exists()? && old.try_exists()? {
+            old.as_path()
+        } else {
+            path
+        };
+        let file_data = match std::fs::read(source) {
+            Ok(file_data) => file_data,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Self::new()),
+            Err(err) => return Err(err),
+        };
 
-        let file_data = std::fs::read(path)?;
-        if file_data.len() < HEADER_SIZE {
-            return Ok(Self::new());
+        let mut damage = None;
+        let region = Self::parse(&file_data, &mut damage);
+        match damage {
+            Some(damage) => keep_unreadable(source, &damage),
+            None => mark_readable(source),
         }
+        Ok(region)
+    }
 
+    /// `damage` gets a part of the file that does not read.
+    fn parse(file_data: &[u8], damage: &mut Option<String>) -> Self {
         let mut region = Self::new();
+        if file_data.len() < HEADER_SIZE {
+            if !file_data.is_empty() {
+                *damage = Some("the header is cut".to_string());
+            }
+            return region;
+        }
+
+        // A save writes sectors only for the entries of the table.
+        let table = &file_data[..SECTOR_SIZE];
+        if file_data.len() > HEADER_SIZE && table.iter().all(|byte| *byte == 0) {
+            *damage = Some("the location table is empty".to_string());
+        }
 
         // Parse location table
-        for index in 0..CHUNK_COUNT {
-            let offset = index * 4;
-            let location = u32::from_be_bytes([
-                file_data[offset],
-                file_data[offset + 1],
-                file_data[offset + 2],
-                file_data[offset + 3],
-            ]);
+        for (index, location) in table.as_chunks::<4>().0.iter().enumerate() {
+            let location = u32::from_be_bytes(*location);
+            if location == 0 {
+                continue;
+            }
+            let mut broken = |cause: &dyn std::fmt::Display| {
+                *damage = Some(format!("chunk entry {index}: {cause}"));
+            };
 
             let sector_offset = (location >> 8) as usize;
             let sector_count = (location & 0xFF) as usize;
-
-            if sector_offset == 0 || sector_count == 0 {
-                continue;
-            }
-
             let byte_offset = sector_offset * SECTOR_SIZE;
-            let byte_end = byte_offset + sector_count * SECTOR_SIZE;
-
-            if byte_end > file_data.len() {
-                continue;
-            }
 
             // Read chunk data
-            let chunk_bytes = &file_data[byte_offset..byte_end];
-            if chunk_bytes.len() < 5 {
+            let Some(chunk_bytes) = file_data
+                .get(byte_offset..byte_offset + sector_count * SECTOR_SIZE)
+                .filter(|_| byte_offset >= HEADER_SIZE && sector_count > 0)
+            else {
+                broken(&"the sectors are not in the file");
                 continue;
-            }
+            };
 
             let length = u32::from_be_bytes([
                 chunk_bytes[0],
@@ -431,15 +492,14 @@ impl PoiRegion {
                 chunk_bytes[2],
                 chunk_bytes[3],
             ]) as usize;
-            let compression = chunk_bytes[4];
 
-            if compression != COMPRESSION_ZLIB || length < 1 || length > chunk_bytes.len() - 4 {
+            if chunk_bytes[4] != COMPRESSION_ZLIB || length < 1 || length > chunk_bytes.len() - 4 {
+                broken(&"the length or the compression is invalid");
                 continue;
             }
 
-            let compressed = &chunk_bytes[5..5 + length - 1];
-
-            match Self::decompress_chunk_data(compressed) {
+            let mut left_out = false;
+            match Self::decompress_chunk_data(&chunk_bytes[5..5 + length - 1], &mut left_out) {
                 Ok(chunk_data) => {
                     for (_section_key, section) in chunk_data.sections {
                         for entry in section.records {
@@ -452,16 +512,62 @@ impl PoiRegion {
                                 .insert(key, entry);
                         }
                     }
+                    if left_out {
+                        broken(&"a section or a record does not read");
+                    }
                 }
-                Err(e) => {
-                    warn!("Failed to parse POI chunk at index {index}: {e}");
-                }
+                Err(err) => broken(&err),
             }
         }
 
-        region.dirty = false;
-        Ok(region)
+        region
     }
+}
+
+fn write_region(path: &Path, file: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_replacing(path, file)
+}
+
+/// The new content of a region file.
+struct RegionFile {
+    region: (i32, i32),
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+fn with_path(path: &Path, err: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), format!("{}: {err}", path.display()))
+}
+
+/// Writes the files. `failed` gets each region whose file stayed as it was.
+fn write_files(
+    files: Vec<RegionFile>,
+    mut result: std::io::Result<()>,
+    mut failed: impl FnMut((i32, i32)),
+) -> std::io::Result<()> {
+    let mut saved = 0;
+    for file in files {
+        // One region that cannot be written does not hold back the others.
+        match write_region(&file.path, &file.bytes) {
+            Ok(()) => saved += 1,
+            Err(err) => {
+                failed(file.region);
+                result = Err(with_path(&file.path, &err));
+            }
+        }
+    }
+
+    if saved > 0 {
+        info!("Saved {saved} POI region(s)");
+    }
+    result
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn poi_type_string(poi_type: PoiType) -> String {
@@ -532,6 +638,8 @@ pub struct PoiStorage {
     folder: PathBuf,
     /// Loaded regions, keyed by (`region_x`, `region_z`)
     regions: FxHashMap<(i32, i32), PoiRegion>,
+    /// Held during a save, so that an earlier content cannot replace a later one.
+    saving: Arc<Mutex<()>>,
 }
 
 impl PoiStorage {
@@ -540,6 +648,7 @@ impl PoiStorage {
         Self {
             folder: poi_folder,
             regions: FxHashMap::default(),
+            saving: Arc::default(),
         }
     }
 
@@ -556,11 +665,15 @@ impl PoiStorage {
     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
         let path = self.region_path(rx, rz);
         self.regions.entry((rx, rz)).or_insert_with(|| {
-            PoiRegion::load(&path).unwrap_or_else(|e| {
-                if path.exists() {
-                    warn!("Failed to load POI region {}: {}", path.display(), e);
+            PoiRegion::load(&path).unwrap_or_else(|err| {
+                warn!(
+                    "Failed to read POI region {}: {err}. It is not written before it reads",
+                    path.display()
+                );
+                PoiRegion {
+                    unread: true,
+                    ..PoiRegion::new()
                 }
-                PoiRegion::new()
             })
         })
     }
@@ -973,22 +1086,55 @@ impl PoiStorage {
         best.map(|(pos, poi_type, _)| (pos, poi_type))
     }
 
+    /// Writes the regions that changed.
+    ///
+    /// # Errors
+    /// A region file cannot be written. It stays as it is, and the next save tries again.
     pub fn save_all(&mut self) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.folder)?;
+        let (files, result) = self.take_files();
+        write_files(files, result, |region| self.mark_dirty(region))
+    }
 
-        let mut saved = 0;
-        for ((rx, rz), region) in &mut self.regions {
+    /// [`Self::save_all`] for a storage that the tick thread locks: the files are written without
+    /// that lock.
+    ///
+    /// # Errors
+    /// See [`Self::save_all`].
+    pub fn save_shared(storage: &Mutex<Self>) -> std::io::Result<()> {
+        let saving = lock(storage).saving.clone();
+        let _saving = lock(&saving);
+        let (files, result) = lock(storage).take_files();
+        write_files(files, result, |region| lock(storage).mark_dirty(region))
+    }
+
+    /// The files of the regions that changed, and the last failure.
+    fn take_files(&mut self) -> (Vec<RegionFile>, std::io::Result<()>) {
+        let mut files = Vec::new();
+        let mut result = Ok(());
+        for (&(rx, rz), region) in &mut self.regions {
+            let path = self.folder.join(format!("r.{rx}.{rz}.mca"));
             if region.is_dirty() {
-                let path = self.folder.join(format!("r.{rx}.{rz}.mca"));
-                region.save(&path)?;
-                saved += 1;
+                match region.take_file(&path) {
+                    Ok(Some(bytes)) => files.push(RegionFile {
+                        region: (rx, rz),
+                        path,
+                        bytes,
+                    }),
+                    Ok(None) => {}
+                    Err(err) => result = Err(with_path(&path, &err)),
+                }
+            } else if region.unread {
+                // A failure leaves it unread. The first one is in the log.
+                let _ = region.read_again(&path);
             }
         }
+        (files, result)
+    }
 
-        if saved > 0 {
-            info!("Saved {saved} POI region(s)");
+    fn mark_dirty(&mut self, region: (i32, i32)) {
+        if let Some(region) = self.regions.get_mut(&region) {
+            region.dirty = true;
         }
-        Ok(())
     }
 
     /// Get count of loaded regions
