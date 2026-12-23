@@ -6,7 +6,8 @@ use crate::{
         World,
         game_event::{GameEventContext, GameEventListener, redstone_strength_for_distance},
         vibration::{
-            VibrationData, VibrationInfo, is_occluded, is_valid_vibration, tick_block_listener,
+            VibrationData, VibrationInfo, frequency_of, is_occluded, is_valid_vibration,
+            tick_block_listener,
         },
     },
 };
@@ -58,12 +59,7 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
             BlockId::SCULK_SENSOR
         };
         state.to_block().id == expected
-            && SculkSensorBlock::can_receive(
-                world,
-                &self.position,
-                state,
-                event.vibration_frequency(),
-            )
+            && SculkSensorBlock::can_receive(world, &self.position, state, frequency_of(event))
     }
 
     pub(crate) fn step(&self, world: &World, entity: &dyn EntityBase) {
@@ -158,8 +154,7 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
             .map(VibrationData::read_nbt)
             .unwrap_or_default();
         // Other listeners can persist registered events that have no sensor frequency.
-        let supported =
-            |event: &VibrationInfo| (1..=15).contains(&event.event.vibration_frequency());
+        let supported = |event: &VibrationInfo| (1..=15).contains(&frequency_of(event.event));
         vibration.current = vibration.current.filter(supported);
         vibration.candidate = vibration.candidate.filter(|(event, _)| supported(event));
         Self {
@@ -204,7 +199,7 @@ impl<const CALIBRATED: bool> BlockEntity for Sensor<CALIBRATED> {
                     world,
                     self,
                     power,
-                    event.event.vibration_frequency(),
+                    frequency_of(event.event),
                     source.as_ref(),
                 );
             },
@@ -1452,6 +1447,30 @@ mod tests {
             [(Some(2.0), 12, Some(13)), (Some(3.0), 10, Some(13))]
         );
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// `NeoForge` `VibrationSystem.getGameEventFrequency` reads the data map only.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sensor_reads_the_vibration_frequency_data_map()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::plugin::data_maps::builtin::{BuiltinDataMaps, set_builtin};
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        load_chunks(&world);
+        let pos = BlockPos::new(8, 64, 8);
+        let block = &Block::SCULK_SENSOR;
+        world.set_block_state(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL);
+        let mut maps = BuiltinDataMaps::vanilla();
+        maps.vibration_frequencies.remove(&GameEvent::BlockPlace);
+        set_builtin(maps);
+        world.emit_game_event(GameEvent::BlockPlace.name(), pos.up().to_centered_f64());
+        let saved = world.get_block_entity_nbt(&pos).ok_or("missing sensor")?;
+        set_builtin(BuiltinDataMaps::vanilla());
+        let heard = selected_event(&saved).is_some();
+        server.shutdown().await;
+        assert!(!heard, "an event without a data map value has frequency 0");
         Ok(())
     }
 }

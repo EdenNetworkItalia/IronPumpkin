@@ -114,7 +114,7 @@ impl AlterGroundTreeDecorator {
                 self.provider
                     .get_optional(block_registry, chunk, random, cursor)
             {
-                chunk.set_block_state(&cursor.0, replace_with);
+                chunk.set_block_state_in_chunk(&cursor.0, replace_with);
                 decorations.push(cursor);
                 break;
             }

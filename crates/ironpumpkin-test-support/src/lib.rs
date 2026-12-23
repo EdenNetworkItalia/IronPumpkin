@@ -56,8 +56,12 @@ static DIR_LOCK: OnceLock<File> = OnceLock::new();
 
 /// The directory for the files of tests. Cargo sets `CARGO_TARGET_TMPDIR` for the run of a test
 /// binary. Another runner may not set it, so the fallback is `<target>/tmp` from the path of the
-/// test binary, `<target>/<profile>/deps/<binary>`.
+/// test binary, `<target>/<profile>/deps/<binary>`. On Android the runner copies the binary out
+/// of the target directory, so the directory is the one of the device.
 fn target_tmpdir(binary: &Path) -> PathBuf {
+    if cfg!(target_os = "android") {
+        return std::env::temp_dir().join("ironpumpkin-tests");
+    }
     std::env::var_os("CARGO_TARGET_TMPDIR").map_or_else(
         || binary.ancestors().nth(3).unwrap().join("tmp"),
         PathBuf::from,

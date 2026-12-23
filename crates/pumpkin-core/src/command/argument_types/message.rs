@@ -9,8 +9,18 @@ use crate::command::argument_types::entity_selector::parser::{
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
+use crate::command::errors::error_types::CommandErrorType;
 use crate::command::string_reader::StringReader;
+use pumpkin_data::translation;
 use pumpkin_util::text::TextComponent;
+
+/// The longest message, in UTF-16 units.
+const MAX_MESSAGE_LENGTH: usize = 256;
+
+const TOO_LONG_ERROR_TYPE: CommandErrorType<2> = CommandErrorType::new(
+    translation::java::ARGUMENT_MESSAGE_TOO_LONG,
+    translation::java::ARGUMENT_MESSAGE_TOO_LONG,
+);
 
 /// A selector inside a message, with the byte range of its text.
 struct Part {
@@ -72,6 +82,14 @@ impl Message {
         reader: &mut StringReader,
         allow_selectors: bool,
     ) -> Result<Self, CommandSyntaxError> {
+        let length = reader.remaining_part().encode_utf16().count();
+        if length > MAX_MESSAGE_LENGTH {
+            return Err(TOO_LONG_ERROR_TYPE.create_without_context(
+                TextComponent::text(length.to_string()),
+                TextComponent::text(MAX_MESSAGE_LENGTH.to_string()),
+            ));
+        }
+
         let text = reader.remaining_part().to_owned();
         if !allow_selectors {
             reader.set_cursor(reader.total_length());
@@ -300,6 +318,39 @@ mod tests {
                 panic!("level {level:?}: {} private messages", payloads.len());
             };
             assert_eq!(contains(payload, SELECTOR), !resolved, "level {level:?}");
+        }
+        Ok(())
+    }
+
+    /// Vanilla `MessageArgument.Message.parseText` refuses more than 256 characters with
+    /// `argument.message.too_long`, counted by `StringReader.getRemainingLength` in UTF-16 units.
+    /// The parse comes before the command, so the limit holds for a source of any level.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_has_at_most_256_utf_16_units() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load().first().cloned().ok_or("no world")?;
+        let (speaker, _speaker_peer) = java_sound_recipient(&server, &world, "Speaker")?;
+        let dispatcher = server.command_dispatcher.load();
+
+        for level in [PermissionLvl::Zero, PermissionLvl::Two] {
+            speaker.permission_lvl.store(level);
+            let source = speaker.get_command_source(&server).with_silent();
+            let run = |message: String| {
+                dispatcher
+                    .execute_input(&format!("me {message}"), &source)
+                    .map_err(|error| error.message.get_text())
+            };
+            // Two UTF-8 bytes and one UTF-16 unit, then four bytes and two units.
+            for longest in ["\u{e8}".repeat(256), "\u{1f600}".repeat(128)] {
+                let result = run(longest.clone());
+                assert!(result.is_ok(), "level {level:?}: {result:?}");
+                assert_eq!(
+                    run(longest + "a"),
+                    Err("Chat message was too long (257 > maximum 256 characters)".to_owned()),
+                    "level {level:?}"
+                );
+            }
         }
         Ok(())
     }

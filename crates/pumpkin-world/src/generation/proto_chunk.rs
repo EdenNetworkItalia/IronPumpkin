@@ -75,6 +75,20 @@ use crate::tick::{ScheduledTick, TickPriority};
 #[path = "proto_chunk_ironpumpkin.rs"]
 mod ironpumpkin;
 
+/// Vanilla `BlockBehaviour.Properties.postProcess`.
+///
+/// The position that world generation marks for post-processing when it places `state` at
+/// `pos`. Brown and red mushrooms mark themselves (`Blocks.postProcessSelf`), soul sand and
+/// magma blocks mark the block above (`Blocks.postProcessAbove`). The other blocks mark nothing.
+#[must_use]
+pub fn post_process_pos(state: &BlockState, pos: &Vector3<i32>) -> Option<Vector3<i32>> {
+    match state.id.to_block_id() {
+        BlockId::BROWN_MUSHROOM | BlockId::RED_MUSHROOM => Some(*pos),
+        BlockId::SOUL_SAND | BlockId::MAGMA_BLOCK => Some(Vector3::new(pos.x, pos.y + 1, pos.z)),
+        _ => None,
+    }
+}
+
 pub trait GenerationCache: HeightLimitView + BlockAccessor {
     /// A single proto chunk masks world coordinates into its local block array.
     /// Regional caches already route accesses to the owning chunk.
@@ -94,7 +108,19 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
     fn get_block_light_level(&self, pos: &BlockPos) -> u8;
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    /// Vanilla `ChunkAccess.setBlockState` on the chunk that holds `pos`, without the marks of
+    /// [`Self::set_block_state`]. Vanilla `OreFeature` writes this way (`BulkSectionAccess`),
+    /// and so do the writers with flag 16 (`UPDATE_KNOWN_SHAPE`): `TreeFeature` and the
+    /// decorators of `FallenTreeFeature`.
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
+    /// Vanilla `WorldGenRegion.setBlock` without flag 16: sets the block, then marks the
+    /// position that the `postProcess` property of the block names.
+    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+        self.set_block_state_in_chunk(pos, block_state);
+        if let Some(mark) = post_process_pos(block_state, pos) {
+            self.mark_pos_for_post_processing(&mark);
+        }
+    }
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     /// Vanilla `WorldGenRegion.addFreshEntity`: stores the entity in the chunk that holds `pos`,
     /// the block position of the entity. The chunk spawns it when it is complete.
@@ -678,9 +704,11 @@ impl ProtoChunk {
             saved_stage = match proto_chunk.preserved_tags.get_string("PumpkinTerrainStage") {
                 Some("noise") => StagedChunkEnum::Noise,
                 Some("surface") => StagedChunkEnum::Surface,
-                // Without a marker the chunk comes from vanilla or an older server, whose
-                // Terrain status covers noise, surface and carvers (`ChunkPyramid`).
-                _ => StagedChunkEnum::Carvers,
+                Some("carvers") => StagedChunkEnum::Carvers,
+                // A server before 26.4 saved the noise, surface and carver stages as one status.
+                // The surface pass puts the bedrock floor. The carvers can run twice.
+                _ if proto_chunk.has_bedrock_floor() => StagedChunkEnum::Surface,
+                _ => StagedChunkEnum::Noise,
             };
             proto_chunk
                 .preserved_tags
@@ -734,6 +762,16 @@ impl ProtoChunk {
             proto_chunk.saved_structure_data = Some(chunk_data.structures.clone());
         }
         proto_chunk
+    }
+
+    /// Whether the lowest layer holds bedrock.
+    fn has_bedrock_floor(&self) -> bool {
+        let y = i32::from(self.bottom_y());
+        (0..16).any(|x| {
+            (0..16).any(|z| {
+                self.get_block_state(&Vector3::new(x, y, z)).to_block_id() == Block::BEDROCK.id
+            })
+        })
     }
 
     /// Copies block states and biomes of every section below `height`.
@@ -1721,18 +1759,24 @@ impl ProtoChunk {
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
                     let index = volume.index_unchecked(x, y, z);
-                    let block_state = noise_sampler
-                        .sample_block_state(
-                            ore_random_deriver,
-                            &Vector3::new(block_x, block_y, block_z),
-                            densities.density[index],
-                            densities.vein_sample(index).as_ref(),
-                            surface_height_estimate_sampler,
-                        )
-                        .unwrap_or(generator.default_block);
+                    let (block_state, schedule_fluid_update) = noise_sampler.sample_block_state(
+                        ore_random_deriver,
+                        &Vector3::new(block_x, block_y, block_z),
+                        densities.density[index],
+                        densities.vein_sample(index).as_ref(),
+                        surface_height_estimate_sampler,
+                    );
+                    let block_state = block_state.unwrap_or(generator.default_block);
                     // Noise is the first stage to place blocks, so air is already there.
                     if block_state.id != BlockStateId::AIR {
                         self.set_block_state(block_x, block_y, block_z, block_state);
+                        // Vanilla `NoiseBasedChunkGenerator.doFill`: a fluid between two
+                        // aquifers flows when the chunk becomes full.
+                        if schedule_fluid_update
+                            && Fluid::of_block_state(block_state.id).id != Fluid::EMPTY.id
+                        {
+                            self.mark_pos_for_post_processing(block_x, block_y, block_z);
+                        }
                     }
                 }
             }
@@ -1947,6 +1991,13 @@ impl ProtoChunk {
                     let stone_depth_below = y - min + 1;
                     context.init_vertical(stone_depth_above, stone_depth_below, y, fluid_height);
 
+                    // Vanilla `ChunkTerrainBuilder.fillColumn` applies the rules to the solid blocks
+                    // of the noise only. In a resumed chunk the other blocks are features of the
+                    // neighbours, or the result of an earlier surface pass.
+                    if state_id != settings.default_block.id {
+                        continue;
+                    }
+
                     let new_state = try_apply_material_rule(
                         generator.surface_rule,
                         self,
@@ -1956,6 +2007,10 @@ impl ProtoChunk {
 
                     if let Some(state) = new_state {
                         self.set_block_state(x, y, z, state);
+                        // Vanilla `ChunkTerrainBuilder.fillColumn`: a rule that sets a fluid.
+                        if Fluid::of_block_state(state.id).id != Fluid::EMPTY.id {
+                            self.mark_pos_for_post_processing(x, y, z);
+                        }
                     }
                 }
                 if let Some(this_biome) = this_biome
@@ -2083,6 +2138,7 @@ impl ProtoChunk {
                 }
             }
         }
+        super::blender::generate_border_ticks(cache);
 
         cache.get_center_chunk_mut().stage = StagedChunkEnum::Features;
     }
@@ -2676,7 +2732,7 @@ impl GenerationCache for ProtoChunk {
     fn get_fluid_and_fluid_state(&self, pos: &Vector3<i32>) -> (&'static Fluid, FluidState) {
         Fluid::fluid_state_of(GenerationCache::get_block_state(self, pos))
     }
-    fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
+    fn set_block_state_in_chunk(&mut self, pos: &Vector3<i32>, block_state: &BlockState) {
         Self::set_block_state(self, pos.x, pos.y, pos.z, block_state);
     }
     fn add_block_entity(&mut self, _pos: &Vector3<i32>, nbt: NbtCompound) {

@@ -116,7 +116,6 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
-    pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
     /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
     tick_dispatches: Mutex<usize>,
@@ -235,23 +234,6 @@ pub struct LevelFolder {
     pub poi_folder: PathBuf,
 }
 
-/// Defers unload of a generated vein's owner while its pending work is
-/// recorded, or of a neighboring chunk while water can flow into it.
-pub struct VeinOwner<'a> {
-    level: &'a Level,
-    pos: Vector2<i32>,
-}
-
-impl Drop for VeinOwner<'_> {
-    fn drop(&mut self) {
-        self.level
-            .finishing_veins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.pos);
-    }
-}
-
 /// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a>(&'a Level);
 
@@ -261,15 +243,14 @@ impl Drop for UnloadHold<'_> {
     }
 }
 
-/// The unload checks, locked so the scheduler can unpublish a chunk before any of them change.
+/// The unload check, locked so the scheduler can unpublish a chunk before it changes.
 pub(crate) struct UnloadGate<'a> {
-    veins: std::sync::MutexGuard<'a, FxHashSet<Vector2<i32>>>,
     tick_dispatches: std::sync::MutexGuard<'a, usize>,
 }
 
 impl UnloadGate<'_> {
-    pub(crate) fn defers(&self, pos: Vector2<i32>) -> bool {
-        *self.tick_dispatches > 0 || self.veins.contains(&pos)
+    pub(crate) fn defers(&self) -> bool {
+        *self.tick_dispatches > 0
     }
 }
 
@@ -491,7 +472,6 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
-            finishing_veins: Mutex::default(),
             tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             scheduled_chunks: Arc::default(),
@@ -1590,26 +1570,6 @@ impl Level {
         self.loaded_chunks.contains_key(coordinates)
     }
 
-    /// Reserve before checking identity. The scheduler checks this set and
-    /// removes the published chunk in the same critical section.
-    /// Returns None if already reserved or no longer published with this
-    /// identity. Drop the reservation before awaiting other work.
-    #[must_use = "keep the reservation until the generated water update completes"]
-    pub fn reserve_vein_owner(&self, owner: &SyncChunk) -> Option<VeinOwner<'_>> {
-        let pos = Vector2::new(owner.x, owner.z);
-        if !self
-            .finishing_veins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(pos)
-        {
-            return None;
-        }
-        let guard = VeinOwner { level: self, pos };
-        (self.read_chunk_sync(&pos, |loaded| Arc::ptr_eq(loaded, owner)) == Some(true))
-            .then_some(guard)
-    }
-
     fn lock_tick_dispatches(&self) -> std::sync::MutexGuard<'_, usize> {
         self.tick_dispatches
             .lock()
@@ -1629,13 +1589,8 @@ impl Level {
         *self.lock_tick_dispatches() > 0
     }
 
-    /// Locks vein reservations before tick dispatches, the order every caller uses.
     pub(crate) fn unload_gate(&self) -> UnloadGate<'_> {
         UnloadGate {
-            veins: self
-                .finishing_veins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
             tick_dispatches: self.lock_tick_dispatches(),
         }
     }

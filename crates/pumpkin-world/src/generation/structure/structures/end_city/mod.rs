@@ -100,6 +100,7 @@ impl EndCityTemplatePiece {
         random: &mut RandomGenerator,
         chunk_box: &BlockBox,
     ) {
+        let mut placed = Vec::new();
         for block in &self.descriptor.template.blocks {
             let palette = &self.descriptor.template.palette[block.state as usize];
             if matches!(
@@ -118,9 +119,14 @@ impl EndCityTemplatePiece {
             else {
                 continue;
             };
-            chunk.set_block_state(position.x, position.y, position.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &position, state,
+            );
+            placed.push(position);
             Self::place_block_entity(chunk, palette, block.nbt.as_ref(), position, random);
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
 
         for block in &self.descriptor.template.blocks {
             let palette = &self.descriptor.template.palette[block.state as usize];

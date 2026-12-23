@@ -737,6 +737,9 @@ impl BannerPatternsImpl {
         for tag in list {
             let layer = tag.extract_compound()?;
             let pattern = match layer.get("pattern")? {
+                // IronPumpkin 26.3 saved the patterns of a banner from the creative inventory
+                // without a name. Only the layer is lost, not the banner.
+                NbtTag::String(id) if id.is_empty() => continue,
                 NbtTag::String(id) => BannerPatternHolder::Reference(BannerPattern::from_name(id)?),
                 NbtTag::Compound(value) => BannerPatternHolder::Inline {
                     asset_id: Identifier::parse(value.get_string("asset_id")?).ok()?,

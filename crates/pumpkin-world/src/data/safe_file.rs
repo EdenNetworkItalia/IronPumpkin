@@ -10,8 +10,11 @@ use std::{
     fs::{self, File},
     io::{self, Cursor, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use pumpkin_nbt::{
@@ -34,6 +37,24 @@ pub enum ReadError {
 
 /// The number of saves in this process, for the name of a temporary file.
 static SAVES: AtomicU64 = AtomicU64::new(0);
+
+/// Held for the renames of one save. The renames of two saves of one file must not interleave.
+static REPLACING: Mutex<()> = Mutex::new(());
+
+/// Renames a file. As vanilla `Util.runWithRetries` it tries 10 times: on Windows a virus scanner
+/// or a backup that has the file open denies the rename for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(denied) if denied.kind() == ErrorKind::PermissionDenied && attempt < 10 => {
+                std::thread::sleep(Duration::from_millis(attempt * 5));
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
 
 /// The path of the previous copy of a file: `<name>.dat` gives `<name>.dat_old`.
 #[must_use]
@@ -215,14 +236,15 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn replace_file(target: &Path, new: &Path) -> io::Result<()> {
+    let _replacing = REPLACING.lock().unwrap_or_else(PoisonError::into_inner);
     let old = old_path(target);
-    let had_target = match fs::rename(target, &old) {
+    let had_target = match rename(target, &old) {
         Ok(()) => true,
         Err(rename_error) if rename_error.kind() == ErrorKind::NotFound => false,
         Err(rename_error) => return Err(rename_error),
     };
-    if let Err(rename_error) = fs::rename(new, target) {
-        if had_target && let Err(restore_error) = fs::rename(&old, target) {
+    if let Err(rename_error) = rename(new, target) {
+        if had_target && let Err(restore_error) = rename(&old, target) {
             error!(
                 "Failed to restore {} from {}: {restore_error}",
                 target.display(),

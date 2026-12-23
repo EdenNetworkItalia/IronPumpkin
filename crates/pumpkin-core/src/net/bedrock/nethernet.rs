@@ -521,4 +521,96 @@ mod scoreboard_tests {
         client.clear_player();
         Ok(())
     }
+
+    struct RecordDepth(tokio::sync::mpsc::UnboundedSender<Option<usize>>);
+
+    impl EventRwHandler<PacketSentEvent> for RecordDepth {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            let _ = self.0.send(crate::plugin::guest_call::cause_depth());
+            Box::pin(async {})
+        }
+    }
+
+    /// A packet that deferred work sends keeps the depth of the work, as
+    /// `JavaClient::outgoing_transform` does. Without it `MAX_DEFERRED_DEPTH` never stops a
+    /// handler that answers a scoreboard packet with a score change.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scoreboard_packet_keeps_the_depth_of_its_cause()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("an overworld")?;
+        let client = test_client(&server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: uuid::Uuid::from_u128(3),
+                name: "depth".to_owned(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        client.set_player(player);
+        let mut queue = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("an outgoing packet queue")?;
+        let (sent, mut depths) = tokio::sync::mpsc::unbounded_channel();
+        server.plugin_manager.register_blocking(
+            Arc::new(RecordDepth(sent)),
+            EventPriority::Normal,
+            None,
+        );
+        let packet = CRemoveObjective {
+            objective_name: "kills".to_owned(),
+        };
+
+        crate::plugin::guest_call::run_deferred_work(5, || {
+            client.try_enqueue_client_packet(&packet);
+        });
+        assert_eq!(
+            depths.try_recv()?,
+            Some(5),
+            "control: an ordinary Bedrock send"
+        );
+        queue.try_recv()?;
+
+        crate::plugin::guest_call::run_deferred_work(5, || {
+            client.try_enqueue_scoreboard_packet(&packet);
+        });
+        let queued = queue.try_recv()?;
+        client.prepare_queued_packet(&queued).await;
+        let depth = depths.try_recv()?;
+        client.clear_player();
+        client.session.close().await;
+        world.level.shutdown().await;
+        assert_eq!(depth, Some(5), "a scoreboard send");
+        Ok(())
+    }
 }

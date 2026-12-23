@@ -203,8 +203,10 @@ impl EquipmentTable {
         else {
             return;
         };
-        let items = table.generate_loot_with_context(
-            rand::random(),
+        // Vanilla `EquipmentUser.equip(EquipmentTable, LootParams)` passes the seed 0.
+        let items = crate::world::loot::roll_loot(
+            &table,
+            0,
             &LootContextParameters {
                 world: Some(world),
                 this_entity: Some(entity),

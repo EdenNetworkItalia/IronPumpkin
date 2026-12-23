@@ -21,6 +21,11 @@ use uuid::Uuid;
 
 pub const PARTICLE_SEND_DISTANCE: f64 = 32.0;
 
+/// The frequency of the data map `neoforge:vibration_frequencies`, 1 to 15, or 0 without one.
+pub fn frequency_of(event: GameEvent) -> u8 {
+    crate::plugin::data_maps::builtin::game_event_frequency(event) as u8
+}
+
 #[derive(Clone)]
 pub struct VibrationInfo {
     pub(crate) event: GameEvent,
@@ -122,7 +127,7 @@ impl VibrationData {
             *tick == time
                 && (info.distance < previous.distance
                     || (info.distance == previous.distance
-                        && info.event.vibration_frequency() > previous.event.vibration_frequency()))
+                        && frequency_of(info.event) > frequency_of(previous.event)))
         }) {
             self.candidate = Some((info, time));
         }

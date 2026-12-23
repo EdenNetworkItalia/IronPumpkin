@@ -407,7 +407,7 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
             crate::generation::proto_chunk::GenerationCache::get_block_state(self, pos),
         )
     }
-    fn set_block_state(
+    fn set_block_state_in_chunk(
         &mut self,
         pos: &pumpkin_util::math::vector3::Vector3<i32>,
         block_state: &pumpkin_data::BlockState,
@@ -1031,13 +1031,16 @@ fn center_on_sculk_destination(cache: &mut crate::chunk_system::Cache, generator
     }
 }
 
+/// Vanilla `MultifaceSpreader.SpreadConfig.placeBlock` marks each placed face in the chunk that
+/// owns it, and `LevelChunk.postProcessGeneration` checks the support later. No generation stage
+/// changes the vein, and a save in either format keeps the marks.
 #[test]
-fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
+fn sculk_vein_marks_stay_for_the_full_chunk() {
     use crate::chunk::ChunkData;
     use crate::chunk_system::{Chunk, ChunkPos, StagedChunkEnum};
     use crate::generation::feature::features::sculk::{SculkLevel, vein::VeinRules};
     use pumpkin_config::lighting::LightingEngineConfig;
-    use pumpkin_data::{Block, block_properties::GlowLichenLikeProperties};
+    use pumpkin_data::Block;
     use pumpkin_util::math::position::BlockPos;
 
     let generator = get_world_gen(
@@ -1047,89 +1050,46 @@ fn sculk_vein_rechecks_neighbor_support_after_decoration_and_resume() {
         Vec::new(),
         String::new(),
     );
-    let single = BlockPos::new(1, -48, 0);
+    let dry = BlockPos::new(1, -48, 0);
     let wet = BlockPos::new(4, -48, 0);
-    let replaced = BlockPos::new(7, -48, 0);
     for encode in [
         |chunk: &ChunkData| Ok(chunk.internal_to_bytes()),
         ChunkData::internal_to_pump_bytes as fn(&ChunkData) -> _,
     ] {
-        for support_removed_first in [false, true] {
-            let mut cache = sculk_decoration_cache(&generator);
-            cache.sculk_set(wet, Block::WATER.default_state);
-            cache.sculk_set(wet.down(), Block::STONE.default_state);
-            for pos in [single, wet, replaced] {
-                // A neighboring corridor can carve away the support before or after spread.
-                cache.sculk_set(pos.north(), Block::DEEPSLATE.default_state);
-                if support_removed_first {
-                    cache.sculk_set(pos.north(), Block::CAVE_AIR.default_state);
-                }
-                VeinRules::attempt_spread_vein(&mut cache, pos, None, None);
-                if !support_removed_first {
-                    assert!(VeinRules::has_face(
-                        cache.sculk_get(pos).unwrap(),
-                        pumpkin_data::BlockDirection::North
-                    ));
-                }
-            }
-            let unmarked = BlockPos::new(10, -48, 0);
-            let mut plain = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
-            plain.north = true;
-            let plain = plain.to_state_id(&Block::SCULK_VEIN);
-            cache.sculk_set(unmarked, plain.to_state());
-            cache.sculk_set(replaced, Block::STONE.default_state);
-            center_on_sculk_destination(&mut cache, &generator);
-            let lighting = LightingEngineConfig::Full;
-            cache.chunks[4].upgrade_to_level_chunk(&Dimension::OVERWORLD, &lighting);
-            let Chunk::Level(data) = &cache.chunks[4] else {
-                unreachable!()
-            };
-            let saved = encode(data).unwrap();
-            let resumed = ChunkData::internal_from_bytes(&saved, ChunkPos::new(0, 0)).unwrap();
-            cache.chunks[4] =
-                Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(&resumed, &generator)));
-            cache.advance(
-                StagedChunkEnum::Lighting,
-                &generator,
-                &TestBlockRegistry,
-                &lighting,
-            );
-            // A feature two chunks north can still change the support after Lighting.
-            for pos in [single, wet, replaced] {
-                cache.sculk_set(pos.north(), Block::CAVE_AIR.default_state);
-            }
-            for chunk in &mut cache.chunks {
-                chunk.get_proto_chunk_mut().stage = StagedChunkEnum::Lighting;
-            }
-            cache.advance(
-                StagedChunkEnum::Spawn,
-                &generator,
-                &TestBlockRegistry,
-                &lighting,
-            );
-            assert_eq!(cache.sculk_get(unmarked), Some(plain));
-            assert_eq!(cache.sculk_get(single), Some(Block::AIR.default_state.id));
-            assert_eq!(
-                cache.sculk_get(replaced),
-                Some(Block::STONE.default_state.id)
-            );
-            let mut expected = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
-            // Vanilla marks each successful face placement, even at the same position.
-            let faces = if support_removed_first { 1 } else { 2 };
-            assert_eq!(
-                cache.chunks[4]
-                    .get_proto_chunk_mut()
-                    .custom_data
-                    .get_long_array(VeinRules::PENDING_VEINS),
-                Some(&[wet.as_long(); 2][..faces])
-            );
-            expected.north = !support_removed_first;
-            expected.down = true;
-            expected.waterlogged = true;
-            assert_eq!(
-                cache.sculk_get(wet),
-                Some(expected.to_state_id(&Block::SCULK_VEIN))
-            );
+        let mut cache = sculk_decoration_cache(&generator);
+        cache.sculk_set(wet, Block::WATER.default_state);
+        cache.sculk_set(wet.down(), Block::STONE.default_state);
+        for pos in [dry, wet] {
+            cache.sculk_set(pos.north(), Block::DEEPSLATE.default_state);
+            VeinRules::attempt_spread_vein(&mut cache, pos, None, None);
         }
+        let veins = [dry, wet].map(|pos| cache.sculk_get(pos));
+        center_on_sculk_destination(&mut cache, &generator);
+        let lighting = LightingEngineConfig::Full;
+        cache.chunks[4].upgrade_to_level_chunk(&Dimension::OVERWORLD, &lighting);
+        let Chunk::Level(data) = &cache.chunks[4] else {
+            unreachable!()
+        };
+        let saved = encode(data).unwrap();
+        let resumed = ChunkData::internal_from_bytes(&saved, ChunkPos::new(0, 0)).unwrap();
+        cache.chunks[4] = Chunk::Proto(Box::new(ProtoChunk::from_chunk_data(&resumed, &generator)));
+        for pos in [dry, wet] {
+            cache.sculk_set(pos.north(), Block::CAVE_AIR.default_state);
+        }
+        for chunk in &mut cache.chunks {
+            chunk.get_proto_chunk_mut().stage = StagedChunkEnum::Lighting;
+        }
+        cache.advance(
+            StagedChunkEnum::Spawn,
+            &generator,
+            &TestBlockRegistry,
+            &lighting,
+        );
+        assert_eq!([dry, wet].map(|pos| cache.sculk_get(pos)), veins);
+        let center = cache.chunks[4].get_proto_chunk_mut();
+        assert!(center.custom_data.is_empty());
+        let marks: Vec<_> = center.post_processing.positions(0, 0, -4).collect();
+        // The wet vein has two faces: vanilla marks each placement, also at the same position.
+        assert_eq!(marks, [dry, wet, wet]);
     }
 }

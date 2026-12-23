@@ -38,7 +38,7 @@ impl AttachedToLogsTreeDecorator {
             let placement_pos = log_pos.offset(direction.to_offset());
 
             if random.next_f32() <= self.probability && chunk.is_air(&placement_pos.0) {
-                chunk.set_block_state(
+                chunk.set_block_state_in_chunk(
                     &placement_pos.0,
                     self.block_provider
                         .get(random, placement_pos, chunk, block_registry),

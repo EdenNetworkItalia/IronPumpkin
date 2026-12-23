@@ -303,6 +303,7 @@ impl StructurePieceBase for ShipwreckPiece {
 
         // Place non-marker blocks
         let box_limit = self.piece.bounding_box;
+        let mut placed = Vec::new();
         for block in &self.template.blocks {
             let palette_entry = &self.template.palette[block.state as usize];
 
@@ -349,7 +350,10 @@ impl StructurePieceBase for ShipwreckPiece {
                 }
             }
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &world_pos, state,
+            );
+            placed.push(world_pos);
 
             let final_block = pumpkin_data::Block::from_id(state.id.to_block_id());
             let block_entity_id =
@@ -388,6 +392,9 @@ impl StructurePieceBase for ShipwreckPiece {
                 chunk.add_block_entity(placed_nbt);
             }
         }
+
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
 
         // Process data markers
         for block in &self.template.blocks {
