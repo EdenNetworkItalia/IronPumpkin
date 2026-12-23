@@ -307,6 +307,71 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn saved_sculk_veins_flow_and_lose_the_faces_without_support()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Vanilla `postProcessGeneration` ticks the water of a waterlogged vein, then
+        // `MultifaceBlock.updateShape` removes each face without support. A vein without a face
+        // is air. The marks come from the custom data key of an old save.
+        use pumpkin_data::block_properties::{GlowLichenLikeProperties, WaterLikeProperties};
+        use pumpkin_nbt::tag::NbtTag;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let center = ChunkData::empty(0, 0);
+        let stone = Block::STONE.default_state.id;
+        let vein = |north, down, waterlogged| {
+            let mut properties = GlowLichenLikeProperties::default(&Block::SCULK_VEIN);
+            properties.north = north;
+            properties.down = down;
+            properties.waterlogged = waterlogged;
+            properties.to_state_id(&Block::SCULK_VEIN)
+        };
+        let half = BlockPos::new(4, 64, 4);
+        let lost = BlockPos::new(8, 64, 8);
+        let wet = BlockPos::new(12, 64, 12);
+        let wet_lost = BlockPos::new(2, 80, 2);
+        for (pos, state) in [
+            (half, vein(true, true, false)),
+            (half.down(), stone),
+            (lost, vein(true, false, false)),
+            (wet, vein(true, false, true)),
+            (wet.north(), stone),
+            (wet_lost, vein(true, false, true)),
+        ] {
+            place(&center, pos.0.x, pos.0.y, pos.0.z, state, false);
+        }
+        center.custom_data.lock().unwrap().put(
+            "pumpkin:sculk_vein_postprocessing",
+            NbtTag::LongArray(
+                [half, lost, wet, wet_lost]
+                    .map(|pos| pos.as_long())
+                    .to_vec(),
+            ),
+        );
+        let bytes = center.internal_to_bytes();
+        let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(0, 0))?;
+        run_marks_of(&world, Vector2::new(0, 0), std::sync::Arc::new(loaded));
+
+        let states = [half, lost, wet, wet_lost, wet.down(), wet_lost.down()]
+            .map(|pos| world.get_block_state_id(&pos));
+        world.level.shutdown().await;
+        let air = Block::AIR.default_state.id;
+        let falling = WaterLikeProperties { level: 8 }.to_state_id(&Block::WATER);
+        assert_eq!(
+            states,
+            [
+                vein(false, true, false),
+                air,
+                vein(true, false, true),
+                air,
+                falling,
+                falling
+            ]
+        );
+        Ok(())
+    }
+
     /// The world of the oracle captures: air from y 60 to 72, stone elsewhere.
     fn cave_state(y: i32) -> BlockStateId {
         if (60..=72).contains(&y) {
@@ -626,8 +691,9 @@ mod tests {
                 for z in 0..16 {
                     for y in -64..320 {
                         let pos = BlockPos::new((chunk_pos.x << 4) + x, y, (chunk_pos.y << 4) + z);
-                        let fluid = Fluid::of_block_state(world.get_block_state_id(&pos)).id;
-                        if fluid == Fluid::FLOWING_WATER.id || fluid == Fluid::FLOWING_LAVA.id {
+                        let state = world.get_block_state_id(&pos);
+                        let fluid = Fluid::of_block_state(state);
+                        if fluid.id != Fluid::EMPTY.id && !fluid.is_source(state) {
                             count += 1;
                         }
                     }
