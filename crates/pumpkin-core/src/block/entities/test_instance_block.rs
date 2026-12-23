@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation::java as translation;
@@ -11,10 +12,12 @@ use pumpkin_gametest::{
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::world::BlockFlags;
+use tracing::error;
 
 use crate::block::entities::structure_block::{
     StructurePlacementSettings, load_or_cache_structure_template, parse_structure_identifier,
@@ -22,7 +25,9 @@ use crate::block::entities::structure_block::{
 };
 use crate::entity::player::Player;
 use crate::server::Server;
-use crate::server::server_test_manager::{GameTestQueueEntry, enqueue_game_test, stop_game_tests};
+use crate::server::server_test_manager::{
+    ENTITY_LOAD_LIMIT, GameTestQueueEntry, enqueue_game_test, stop_game_tests,
+};
 use crate::world::World;
 
 use super::BlockEntity;
@@ -657,7 +662,9 @@ impl TestInstanceBlockBlockEntity {
             structure_pos.0.z + transformed_size.z + padding,
         );
 
-        clear_non_player_entities_in_bounds(world, test_min, test_max);
+        if !clear_non_player_entities_in_bounds(world, test_min, test_max) {
+            return false;
+        }
         clear_space_for_test_structure(world, self.position, test_min, test_max);
 
         if let Some(ref template) = loaded_template {
@@ -788,7 +795,34 @@ impl TestInstanceBlockBlockEntity {
     }
 }
 
-fn clear_non_player_entities_in_bounds(world: &World, min: BlockPos, max: BlockPos) {
+/// Removes the entities in the box and returns `true`. Returns `false` when the entities of a chunk
+/// did not load in [`ENTITY_LOAD_LIMIT`]: the loader can wait for this thread.
+pub(crate) fn clear_non_player_entities_in_bounds(
+    world: &Arc<World>,
+    min: BlockPos,
+    max: BlockPos,
+) -> bool {
+    let deadline = Instant::now() + ENTITY_LOAD_LIMIT;
+    for chunk_x in (min.0.x >> 4)..=((max.0.x - 1) >> 4) {
+        for chunk_z in (min.0.z >> 4)..=((max.0.z - 1) >> 4) {
+            let Some(chunk) = world
+                .level
+                .get_entity_chunk_sync(&Vector2::new(chunk_x, chunk_z))
+            else {
+                continue;
+            };
+            while !world.settle_entity_chunk(&chunk, true) {
+                if Instant::now() >= deadline {
+                    error!(
+                        "The entities of chunk {chunk_x}, {chunk_z} did not load for a GameTest"
+                    );
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
     let min_x = f64::from(min.0.x);
     let min_y = f64::from(min.0.y);
     let min_z = f64::from(min.0.z);
@@ -815,6 +849,7 @@ fn clear_non_player_entities_in_bounds(world: &World, min: BlockPos, max: BlockP
     for entity in to_remove {
         world.remove_entity(entity.as_ref());
     }
+    true
 }
 
 fn clear_space_for_test_structure(

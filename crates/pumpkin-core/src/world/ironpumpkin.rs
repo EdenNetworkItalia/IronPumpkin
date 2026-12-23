@@ -188,6 +188,20 @@ impl World {
             .map_err(|err| err.to_string())
     }
 
+    /// Makes the saved entities of the chunk live, and returns whether no activation runs. Another
+    /// loader that fires the spawn events holds the activation, and its entities are live only
+    /// once it lets go: then call this again. With `only_full`, a chunk that is not full keeps its
+    /// saved entities.
+    pub(crate) fn settle_entity_chunk(
+        self: &Arc<Self>,
+        chunk: &pumpkin_world::level::SyncEntityChunk,
+        only_full: bool,
+    ) -> bool {
+        let held = chunk.activation.load(Ordering::Acquire) != 0;
+        self.activate_saved_entities(chunk, only_full);
+        !held && chunk.activation.load(Ordering::Acquire) == 0
+    }
+
     /// Takes a ride and its only player apart and the ride out of the world, as
     /// `PlayerList.remove` does. Returns `false` when something else removed the root before.
     pub(crate) fn remove_ride(&self, root: &Arc<dyn EntityBase>, player: &Player) -> bool {
