@@ -752,6 +752,34 @@ impl BiomePalette {
 /// Noise biomes and block biomes share the disk codec: vanilla `Strategy.createForNoiseBiomes` and
 /// `createForBiomes` differ only in the size of the cube.
 impl<const DIM: usize> PalettedContainer<u8, DIM> {
+    pub(crate) fn collect_pump_v4_biomes(
+        &self,
+        table: &mut Vec<u8>,
+        index_map: &mut FxHashMap<u8, u16>,
+    ) {
+        let mut insert = |id: u8| {
+            if !index_map.contains_key(&id)
+                && let Ok(idx) = u16::try_from(table.len())
+            {
+                index_map.insert(id, idx);
+                table.push(id);
+            }
+        };
+        match self {
+            Self::Homogeneous(id) => insert(*id),
+            Self::Heterogeneous(data) => {
+                for &id in &data.palette {
+                    insert(id);
+                }
+                if let PaletteStorage::Dense(cube) = &data.storage {
+                    for &id in cube.as_flattened().as_flattened() {
+                        insert(id);
+                    }
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn from_disk_nbt(nbt: ChunkSectionBiomes) -> Self {
         let palette = nbt.palette;
@@ -1384,34 +1412,6 @@ impl BiomePalette {
                         for &idx in indices.as_flattened().as_flattened() {
                             out.put_u8(data.palette.get(idx as usize).copied().unwrap_or(0));
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    pub(crate) fn collect_pump_v4_biomes(
-        &self,
-        table: &mut Vec<u8>,
-        index_map: &mut FxHashMap<u8, u16>,
-    ) {
-        let mut insert = |id: u8| {
-            if !index_map.contains_key(&id)
-                && let Ok(idx) = u16::try_from(table.len())
-            {
-                index_map.insert(id, idx);
-                table.push(id);
-            }
-        };
-        match self {
-            Self::Homogeneous(id) => insert(*id),
-            Self::Heterogeneous(data) => {
-                for &id in &data.palette {
-                    insert(id);
-                }
-                if let PaletteStorage::Dense(cube) = &data.storage {
-                    for &id in cube.as_flattened().as_flattened() {
-                        insert(id);
                     }
                 }
             }

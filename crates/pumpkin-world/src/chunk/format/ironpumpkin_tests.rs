@@ -1686,6 +1686,69 @@ mod layout_26_4 {
         assert_eq!(converted.status, ChunkStatus::Full);
     }
 
+    /// `/fillbiome` changes single blocks. A pump save keeps them, as an Anvil save does.
+    #[test]
+    fn a_filled_box_survives_a_pump_save() {
+        let chunk = ChunkData {
+            status: ChunkStatus::Full,
+            ..parse(chunk_with("minecraft:noise_biomes", false))
+        };
+        chunk.ensure_block_biomes(|_| None, 0);
+        let y = chunk.section.min_y;
+        let changed =
+            chunk
+                .section
+                .fill_block_biomes(3..=6, y + 3..=y + 6, 3..=6, Biome::OCEAN.id, |_| true);
+        assert!(changed > 0);
+        let expected = block_biomes(&chunk, 0).unwrap();
+        for pump in [false, true] {
+            let bytes = if pump {
+                chunk.internal_to_pump_bytes().unwrap()
+            } else {
+                chunk.internal_to_bytes()
+            };
+            let reloaded = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
+            reloaded.ensure_block_biomes(|_| None, 0);
+            let found = block_biomes(&reloaded, 0).unwrap();
+            let different = found.iter().zip(&expected).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                different, 0,
+                "blocks that differ, pump={pump}, filled {changed}"
+            );
+        }
+    }
+
+    /// A pump save of a chunk whose block biomes follow from the noise biomes stores none. A
+    /// conversion from Anvil keeps them, because they can hold a change of single blocks.
+    #[test]
+    fn a_pump_save_stores_block_biomes_only_when_they_can_differ() {
+        let chunk = parse(chunk_with("minecraft:noise_biomes", false));
+        let plain = chunk.internal_to_pump_bytes().unwrap();
+        chunk.ensure_block_biomes(|_| None, 0);
+        assert_eq!(chunk.internal_to_pump_bytes().unwrap(), plain);
+
+        let pump = {
+            let vanilla = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
+            vanilla.internal_to_pump_bytes().unwrap()
+        };
+        let vanilla = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
+        for bytes in [
+            pump.clone(),
+            ChunkData::pump_to_anvil_bytes(&pump, VANILLA_POS).unwrap(),
+        ] {
+            let read = ChunkData::internal_from_bytes(&bytes, VANILLA_POS).unwrap();
+            assert_eq!(read.section.count, vanilla.section.count);
+            for section in 0..vanilla.section.count {
+                assert_eq!(
+                    block_biomes(&read, section),
+                    block_biomes(&vanilla, section)
+                );
+            }
+            let preserved = read.preserved_tags.lock().unwrap();
+            assert!(!preserved.has("PumpkinBlockBiomes"));
+        }
+    }
+
     /// A chunk of a world from before 1.18 whose upgrade below zero vanilla did not finish. Vanilla
     /// goes on with it from any status and generates only the part below zero. This server
     /// generates whole columns, so it must not start on the old blocks. The upgrade stays open for

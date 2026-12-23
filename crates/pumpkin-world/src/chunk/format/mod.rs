@@ -122,6 +122,8 @@ fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
 }
 
 mod ironpumpkin;
+mod pump_block_biomes;
+use pump_block_biomes::{PUMP_BLOCK_BIOMES_TAG, pump_block_biomes, read_pump_block_biomes};
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -1051,6 +1053,7 @@ impl ChunkData {
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             block_biomes: RwLock::new(has_block_biomes.then(|| block_biomes.into_boxed_slice())),
+            keep_block_biomes: AtomicBool::new(has_block_biomes),
             min_y,
         };
 
@@ -1421,6 +1424,11 @@ impl ChunkData {
             .block_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_biomes_lock = self
+            .section
+            .block_biomes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let biome_lock = self
             .section
             .biome_sections
@@ -1455,16 +1463,6 @@ impl ChunkData {
             .as_deref()
             .filter(|a| a.len() == ChunkHeightmaps::LONGS);
         let has_custom = !custom_data.is_empty();
-        let has_preserved = !preserved_tags.is_empty();
-
-        let mut flags = u8::from(is_light_correct);
-        if has_custom {
-            flags |= 1 << 4;
-        }
-        // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
-        if has_preserved {
-            flags |= 1 << 5;
-        }
 
         let status_u8 = match self.status {
             ChunkStatus::Empty => 0,
@@ -1491,6 +1489,27 @@ impl ChunkData {
         for i in 0..self.section.count {
             block_lock[i].collect_pump_v4_states(&mut block_state_table, &mut block_state_index);
             biome_lock[i].collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
+        }
+        if let Some(sections) = block_biomes_lock.as_ref()
+            && self.section.keep_block_biomes.load(Ordering::Relaxed)
+        {
+            for section in sections {
+                section.collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
+            }
+            preserved_tags.put_list(
+                PUMP_BLOCK_BIOMES_TAG,
+                pump_block_biomes(sections, &biome_lock, &biome_index),
+            );
+        }
+
+        let has_preserved = !preserved_tags.is_empty();
+        let mut flags = u8::from(is_light_correct);
+        if has_custom {
+            flags |= 1 << 4;
+        }
+        // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
+        if has_preserved {
+            flags |= 1 << 5;
         }
 
         let mut block_tick_table: Vec<&'static Block> = Vec::new();
@@ -1926,13 +1945,14 @@ impl ChunkData {
 
         let (random_tick_sections, randomly_ticking_mask) =
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
-        let section = ChunkSections {
+        let mut section = ChunkSections {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             block_biomes: RwLock::new(None),
+            keep_block_biomes: AtomicBool::new(false),
             min_y,
         };
         let light_engine = ChunkLight {
@@ -2118,6 +2138,18 @@ impl ChunkData {
             .is_some_and(|retrogen| !is_below_zero_retrogen(retrogen))
         {
             preserved_tags.child_tags.remove("retrogen");
+        }
+        if let Some(pumpkin_nbt::tag::NbtTag::List(stored)) =
+            preserved_tags.child_tags.remove(PUMP_BLOCK_BIOMES_TAG)
+            && let Some((_, biome_table, _, _)) = &v4_tables
+        {
+            let sections = section
+                .biome_sections
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sections = read_pump_block_biomes(&stored, sections, biome_table);
+            section.keep_block_biomes = AtomicBool::new(sections.is_some());
+            section.block_biomes = RwLock::new(sections);
         }
         let mut post_processing = PostProcessing::read(&preserved_tags);
         preserved_tags.child_tags.remove(POST_PROCESSING_TAG);

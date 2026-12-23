@@ -250,6 +250,9 @@ pub struct ChunkSections {
     /// full chunk from disk or [`ChunkData::ensure_block_biomes`] sets it. From then on it is the
     /// biome of the chunk, and `biome_sections` follows it. Lock it before `biome_sections`.
     pub block_biomes: RwLock<Option<Box<[SectionBiomePalette]>>>,
+    /// Whether `block_biomes` can differ from what the noise biomes give: single biomes changed, or
+    /// a file had them. The pump format stores them only then.
+    pub keep_block_biomes: AtomicBool,
     pub min_y: i32,
 }
 
@@ -598,6 +601,7 @@ impl ChunkSections {
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             block_biomes: RwLock::new(None),
+            keep_block_biomes: AtomicBool::new(false),
             min_y,
         }
     }
@@ -624,6 +628,7 @@ impl ChunkSections {
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             block_biomes: RwLock::new(None),
+            keep_block_biomes: AtomicBool::new(false),
             min_y,
         }
     }
@@ -873,6 +878,7 @@ impl ChunkSections {
                     }
                 }
             }
+            self.keep_block_biomes.store(true, Ordering::Relaxed);
         }
         if let Some(section) = self
             .biome_sections
@@ -957,6 +963,9 @@ impl ChunkSections {
                     }
                 }
             }
+        }
+        if changed > 0 {
+            self.keep_block_biomes.store(true, Ordering::Relaxed);
         }
         changed
     }

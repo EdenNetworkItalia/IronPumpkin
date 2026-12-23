@@ -322,6 +322,7 @@ impl Chunk {
 
         let structures = proto_chunk.structure_data();
         let mut sections = Self::build_level_sections(&proto_chunk, dimension);
+        sections.keep_block_biomes = proto_chunk.block_biomes.is_some().into();
         sections.block_biomes = proto_chunk.block_biomes.take().into();
         let block_entities = proto_chunk.take_pending_block_entities();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
