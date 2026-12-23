@@ -1650,7 +1650,16 @@ impl GameTestWorld for ServerGameTestWorld {
             self.world.update_active_chunks();
             for pos in chunks {
                 let chunk = self.world.level.get_entity_chunk(pos).await;
-                self.world.activate_entity_chunk(&chunk);
+                // Another loader that fires the spawn events holds the activation, and its
+                // entities are live only once it lets go.
+                loop {
+                    let held = chunk.activation.load(Ordering::Acquire) != 0;
+                    self.world.activate_entity_chunk(&chunk);
+                    if !held && chunk.activation.load(Ordering::Acquire) == 0 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
             }
         }
 
@@ -2183,6 +2192,12 @@ impl GameTestWorld for ServerGameTestWorld {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::world as create_world;
+    use crate::entity::r#type::from_type;
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
@@ -2350,6 +2365,101 @@ mod tests {
             full,
             "the clear activated a chunk that is not registered as full"
         );
+        Ok(())
+    }
+
+    /// Holds each spawn until the test releases it.
+    struct HeldSpawn {
+        entered: std::sync::mpsc::Sender<()>,
+        release: StdMutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl EventRwHandler<EntitySpawnEvent> for HeldSpawn {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv();
+            })
+        }
+    }
+
+    /// Vanilla `TestInstanceBlockEntity.removeEntities` sees every entity of the test: a clear
+    /// waits for the loader that fires the spawn events of a chunk of the test.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn clearing_test_entities_waits_for_a_running_activation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector2::new(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos, ChunkData::empty_sync(0, 0));
+        let cow = from_type(
+            &EntityType::COW,
+            Vector3::new(8.5, 65.0, 8.5),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        let mut record = NbtCompound::new();
+        cow.write_nbt(&mut record);
+        let chunk = world.level.get_entity_chunk(pos).await;
+        chunk.data.lock().unwrap().push(record);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        server
+            .plugin_manager
+            .register_blocking::<EntitySpawnEvent, _>(
+                Arc::new(HeldSpawn {
+                    entered: entered_tx,
+                    release: StdMutex::new(release_rx),
+                }),
+                EventPriority::Normal,
+                None,
+            );
+        let loader = {
+            let (world, chunk) = (world.clone(), chunk.clone());
+            tokio::task::spawn_blocking(move || {
+                world
+                    .activate_entity_chunk(&chunk)
+                    .map(|loaded| loaded.len())
+            })
+        };
+        tokio::task::spawn_blocking(move || entered_rx.recv()).await??;
+
+        // It lives to the end: its drop frees the chunk, and the unload revokes the activation.
+        let adapter = Arc::new(ServerGameTestWorld {
+            world: world.clone(),
+            forced_chunks: StdMutex::new(HashSet::new()),
+            simulated_players: StdMutex::new(Vec::new()),
+        });
+        let mut clear = {
+            let adapter = adapter.clone();
+            tokio::spawn(async move {
+                adapter
+                    .clear_non_player_entities(&BlockPos::new(0, 64, 0), &BlockPos::new(16, 80, 16))
+                    .await
+            })
+        };
+        // A clear that does not wait ends here, before the cow is live.
+        let early = tokio::time::timeout(Duration::from_millis(500), &mut clear).await;
+        release_tx.send(())?;
+        let loaded = loader.await?;
+        match early {
+            Ok(result) => result??,
+            Err(_) => clear.await??,
+        }
+
+        let left = world.entities.load().len();
+        server.shutdown().await;
+        assert_eq!(loaded, Some(1));
+        assert_eq!(left, 0, "the clear missed an entity that was loading");
         Ok(())
     }
 }
