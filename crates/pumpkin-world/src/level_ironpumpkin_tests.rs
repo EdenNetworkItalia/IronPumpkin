@@ -22,7 +22,7 @@ fn saved_chunk(pos: Vector2<i32>, structures: Option<NbtCompound>) -> (Vector2<i
     if let Some(structures) = structures {
         root.put("structures", NbtTag::Compound(structures));
     }
-    let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+    let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
     let chunk = ChunkData::from_bytes(&bytes, pos).expect("saved chunk parses");
     chunk.mark_dirty(true);
     (pos, Arc::new(chunk))

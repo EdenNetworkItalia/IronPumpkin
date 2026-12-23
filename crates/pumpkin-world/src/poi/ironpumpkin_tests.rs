@@ -15,7 +15,7 @@ fn poi_records_store_the_vanilla_pos_array() {
         root.put_compound("Sections", sections);
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder
-            .write_all(&pumpkin_nbt::Nbt::from(root).write())
+            .write_all(&pumpkin_nbt::Nbt::from(root).write().unwrap())
             .unwrap();
         encoder.finish().unwrap()
     };

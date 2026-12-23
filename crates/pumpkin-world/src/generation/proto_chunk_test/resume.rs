@@ -247,7 +247,7 @@ fn a_terrain_chunk_without_a_stage_marker_resumes_after_the_carvers() {
         .child_tags
         .remove("PumpkinTerrainStage");
 
-    let bytes = data.internal_to_bytes();
+    let bytes = data.internal_to_bytes().unwrap();
     let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(2, -1)).unwrap();
     let resumed = ProtoChunk::from_chunk_data(&loaded, &generator);
 

@@ -130,7 +130,7 @@ impl SingleChunkDataSerializer for ChunkData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        self.internal_to_bytes()
     }
 
     #[inline]
@@ -1067,12 +1067,15 @@ impl ChunkData {
         Ok(chunk)
     }
 
-    pub fn internal_to_bytes(&self) -> Bytes {
+    pub fn internal_to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
         self.to_anvil_bytes(crate::biome::custom::name)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn to_anvil_bytes(&self, biome_name: impl Fn(u8) -> Option<Box<str>>) -> Bytes {
+    fn to_anvil_bytes(
+        &self,
+        biome_name: impl Fn(u8) -> Option<Box<str>>,
+    ) -> Result<Bytes, ChunkSerializingError> {
         use pumpkin_nbt::tag::NbtTag;
 
         fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
@@ -1281,6 +1284,7 @@ impl ChunkData {
 
         let nbt = pumpkin_nbt::Nbt::from(root_compound);
         nbt.write()
+            .map_err(ChunkSerializingError::ErrorSerializingChunk)
     }
 
     pub fn internal_to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
@@ -1520,20 +1524,25 @@ impl ChunkData {
 
         out.put_u32(block_entities_nbt.len() as u32);
         for entity_comp in block_entities_nbt {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), entity_comp).write_unnamed();
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), entity_comp)
+                .write_unnamed()
+                .map_err(ChunkSerializingError::ErrorSerializingChunk)?;
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
 
         if has_custom {
-            let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone()).write_unnamed();
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone())
+                .write_unnamed()
+                .map_err(ChunkSerializingError::ErrorSerializingChunk)?;
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
 
         if has_preserved {
-            let bytes =
-                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone())
+                .write_unnamed()
+                .map_err(ChunkSerializingError::ErrorSerializingChunk)?;
             out.put_u32(bytes.len() as u32);
             out.extend_from_slice(&bytes);
         }
@@ -1560,7 +1569,9 @@ impl ChunkData {
             names.insert(id, Box::<str>::from(name));
             Some(id)
         })?;
-        Ok(chunk.to_anvil_bytes(|id| names.get(&id).cloned()))
+        chunk
+            .to_anvil_bytes(|id| names.get(&id).cloned())
+            .map_err(|error| ChunkParsingError::ErrorDeserializingChunk(error.to_string()))
     }
 
     /// Upgrades a legacy `PCHK` v1/v2/v3 payload to v4 while preserving custom biome names
@@ -2148,7 +2159,7 @@ impl SingleChunkDataSerializer for ChunkEntityData {
 
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
-        Ok(self.internal_to_bytes())
+        self.internal_to_bytes()
     }
 
     #[inline]
@@ -2240,7 +2251,7 @@ impl ChunkEntityData {
         })
     }
 
-    fn internal_to_bytes(&self) -> Bytes {
+    fn internal_to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
         let mut root = NbtCompound::new();
         root.put_int("DataVersion", WORLD_DATA_VERSION);
         root.put(
@@ -2258,6 +2269,7 @@ impl ChunkEntityData {
 
         let nbt = pumpkin_nbt::Nbt::from(root);
         nbt.write()
+            .map_err(ChunkSerializingError::ErrorSerializingChunk)
     }
 }
 
@@ -2541,7 +2553,9 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
 
         // The datafixer writes Y as an int, so the test must too.
-        let bytes = test_chunk(vec![test_section(-4, "minecraft:stone", true)]).write();
+        let bytes = test_chunk(vec![test_section(-4, "minecraft:stone", true)])
+            .write()
+            .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk without yPos parses");
         assert_eq!(
@@ -2559,7 +2573,8 @@ mod tests {
             test_section(-4, "minecraft:stone", true),
             test_section(0, "minecraft:dirt", true),
         ])
-        .write();
+        .write()
+        .unwrap();
         let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("int Y chunk parses");
         assert_eq!(
             chunk.section.get_block_absolute_y(0, -64, 0),
@@ -2587,7 +2602,8 @@ mod tests {
             test_section(0, "minecraft:stone", true),
             test_section(4, "minecraft:dirt", true),
         ])
-        .write();
+        .write()
+        .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("mixed Y chunk parses");
         assert_eq!(
@@ -2618,7 +2634,8 @@ mod tests {
             light_section,
             test_section(0, "minecraft:stone", true),
         ])
-        .write();
+        .write()
+        .unwrap();
         let chunk =
             ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("light section ignored");
         assert_eq!(
@@ -2633,7 +2650,9 @@ mod tests {
         use crate::chunk::ChunkData;
         use pumpkin_util::math::vector2::Vector2;
 
-        let bytes = test_chunk(vec![test_section(1, "minecraft:stone", true)]).write();
+        let bytes = test_chunk(vec![test_section(1, "minecraft:stone", true)])
+            .write()
+            .unwrap();
         let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("caps at zero");
         // The only section sits at Y=1, so the cap has to bring the chunk down
         // to Y=0. Without the cap the chunk would start at Y=1 and a block at
@@ -2660,7 +2679,7 @@ mod tests {
             NbtTag::ByteArray(vec![0x0Fi8; 2048].into_boxed_slice()),
         );
 
-        let bytes = test_chunk(vec![light_section]).write();
+        let bytes = test_chunk(vec![light_section]).write().unwrap();
         let Err(error) = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)) else {
             panic!("chunk without yPos and without biomes must fail");
         };
@@ -2842,7 +2861,7 @@ mod tests {
                 .schedule_tick(&observer_tick(x, 64), 0, order);
         }
         let pump = chunk.internal_to_pump_bytes().expect("chunk saves");
-        let anvil = chunk.internal_to_bytes();
+        let anvil = chunk.internal_to_bytes().unwrap();
         for bytes in [&pump[..], &anvil[..]] {
             let reloaded =
                 ChunkData::internal_from_bytes(bytes, Vector2::new(0, 0)).expect("chunk loads");
@@ -3003,7 +3022,8 @@ mod tests {
         nbt.root_tag.put_long("LastUpdate", 1_287_805);
 
         let written = nbt.root_tag.clone();
-        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let chunk =
+            ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses");
         let saved = chunk.to_bytes().expect("chunk serializes");
 
         let mut cursor = std::io::Cursor::new(saved.as_ref());
@@ -3029,7 +3049,8 @@ mod tests {
         use pumpkin_util::math::vector2::Vector2;
 
         let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
-        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let chunk =
+            ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses");
         chunk
             .preserved_tags
             .lock()
@@ -3057,14 +3078,16 @@ mod tests {
             .root_tag
             .put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         assert!(matches!(
-            ChunkData::from_bytes(&old_anvil.write(), Vector2::new(0, 0)),
+            ChunkData::from_bytes(&old_anvil.write().unwrap(), Vector2::new(0, 0)),
             Err(ChunkReadingError::ParsingError(
                 ChunkParsingError::UnsupportedDataVersion(_)
             ))
         ));
 
         let valid = ChunkData::from_bytes(
-            &test_chunk(vec![test_section(-4, "minecraft:stone", true)]).write(),
+            &test_chunk(vec![test_section(-4, "minecraft:stone", true)])
+                .write()
+                .unwrap(),
             Vector2::new(0, 0),
         )
         .expect("current version chunk parses");
@@ -3080,7 +3103,9 @@ mod tests {
         let mut old_entity = NbtCompound::new();
         old_entity.put_int("DataVersion", MINIMUM_SUPPORTED_WORLD_DATA_VERSION - 1);
         old_entity.put("Position", NbtTag::IntArray(vec![0, 0]));
-        let old_entity_bytes = pumpkin_nbt::Nbt::new(String::new(), old_entity).write();
+        let old_entity_bytes = pumpkin_nbt::Nbt::new(String::new(), old_entity)
+            .write()
+            .unwrap();
         assert!(matches!(
             ChunkEntityData::from_bytes(&old_entity_bytes, Vector2::new(0, 0)),
             Err(ChunkReadingError::ParsingError(

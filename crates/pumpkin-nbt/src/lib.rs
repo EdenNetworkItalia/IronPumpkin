@@ -2,7 +2,7 @@
 //!
 //! The crate supports the standard Java Edition representation, unnamed network
 //! NBT, Bedrock network NBT, and gzip-compressed NBT. Data is handled directly
-//! via [`Nbt`], [`NbtCompound`], and [`NbtTag`].
+//! via [`Nbt`], [`NbtCompound`], and [`NbtTag`](tag::NbtTag).
 
 #![deny(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -15,7 +15,6 @@ use std::{
 use bytes::Bytes;
 use deserializer::NbtReadHelper;
 use serializer::{NbtWriteHelper, NbtWriteHelperBedrock, NbtWriteHelperJava};
-use tag::NbtTag;
 use thiserror::Error;
 
 /// CESU-8 string conversion helpers.
@@ -170,66 +169,58 @@ impl Nbt {
     }
 
     /// Serializes this document using the Java Edition NBT representation.
-    #[must_use]
-    pub fn write(self) -> Bytes {
+    ///
+    /// A string that does not fit the format is written as `""` and logged, as vanilla
+    /// `NbtIo.write` does, so the rest of the document stays readable. Any other error is
+    /// returned.
+    pub fn write(self) -> Result<Bytes, Error> {
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperJava::new(&mut bytes);
-        if writer.write_u8(COMPOUND_ID).is_ok()
-            && NbtTag::String(self.name.into())
-                .serialize_data(&mut writer)
-                .is_ok()
-        {
-            let _ = self.root_tag.serialize_content(&mut writer);
-        }
-
-        bytes.into()
+        self.write_named(&mut NbtWriteHelperJava::with_string_fallback(&mut bytes))?;
+        Ok(bytes.into())
     }
 
     /// Serializes this document using the Bedrock network NBT representation.
-    #[must_use]
-    pub fn write_bedrock(self) -> Bytes {
+    pub fn write_bedrock(self) -> Result<Bytes, Error> {
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperBedrock::new(&mut bytes);
-        if writer.write_u8(COMPOUND_ID).is_ok()
-            && NbtTag::String(self.name.into())
-                .serialize_data(&mut writer)
-                .is_ok()
-        {
-            let _ = self.root_tag.serialize_content(&mut writer);
-        }
+        self.write_named(&mut NbtWriteHelperBedrock::new(&mut bytes))?;
+        Ok(bytes.into())
+    }
 
-        bytes.into()
+    fn write_named<W: NbtWriteHelper>(self, writer: &mut W) -> Result<(), Error> {
+        writer.write_u8(COMPOUND_ID)?;
+        writer.write_string(&self.name)?;
+        self.root_tag.serialize_content(writer)
     }
 
     /// Writes this document in the Java Edition representation.
     pub fn write_to_writer<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
-        writer.write_all(&self.write())?;
-        Ok(())
+        writer.write_all(&self.write().map_err(into_io_error)?)
     }
 
     /// Writes this document in the Bedrock network representation.
     pub fn write_to_writer_bedrock<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
-        writer.write_all(&self.write_bedrock())?;
-        Ok(())
+        writer.write_all(&self.write_bedrock().map_err(into_io_error)?)
     }
 
-    /// Serializes this document without the root compound's name.
-    #[must_use]
-    pub fn write_unnamed(self) -> Bytes {
+    /// Serializes this document without the root compound's name. Strings follow [`Self::write`].
+    pub fn write_unnamed(self) -> Result<Bytes, Error> {
         let mut bytes = Vec::new();
-        let mut writer = NbtWriteHelperJava::new(&mut bytes);
-
-        if writer.write_u8(COMPOUND_ID).is_ok() {
-            let _ = self.root_tag.serialize_content(&mut writer);
-        }
-
-        bytes.into()
+        let mut writer = NbtWriteHelperJava::with_string_fallback(&mut bytes);
+        writer.write_u8(COMPOUND_ID)?;
+        self.root_tag.serialize_content(&mut writer)?;
+        Ok(bytes.into())
     }
 
     /// Writes this document without the root compound's name.
     pub fn write_unnamed_to_writer<W: Write>(self, mut writer: W) -> Result<(), io::Error> {
-        writer.write_all(&self.write_unnamed())?;
-        Ok(())
+        writer.write_all(&self.write_unnamed().map_err(into_io_error)?)
+    }
+}
+
+fn into_io_error(error: Error) -> io::Error {
+    match error {
+        Error::Incomplete(error) => error,
+        error => io::Error::other(error),
     }
 }
 
@@ -260,5 +251,42 @@ where
 impl AsMut<NbtCompound> for Nbt {
     fn as_mut(&mut self) -> &mut NbtCompound {
         &mut self.root_tag
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deserializer::NbtReadHelperJava;
+    use crate::tag::NbtTag;
+    use std::io::Cursor;
+
+    /// `NbtIo.StringFallbackDataOutput` writes `""` for a string or a key that `writeUTF`
+    /// rejects, and the tags after it stay readable. 65535 bytes is the longest string.
+    #[test]
+    fn an_oversized_string_is_written_as_empty_and_the_rest_reads_back() {
+        let document = |length: usize| {
+            let mut root = NbtCompound::new();
+            root.put_string("text", "x".repeat(length));
+            root.put_int("after", 7);
+            Nbt::new(String::new(), root)
+        };
+        for (length, kept) in [(65_535, 65_535), (65_536, 0)] {
+            let named = document(length).write().unwrap();
+            let read = Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(&named[..]))).unwrap();
+            assert_eq!(read.get_string("text").map(str::len), Some(kept));
+            assert_eq!(read.get_int("after"), Some(7));
+            let unnamed = document(length).write_unnamed().unwrap();
+            let read =
+                Nbt::read_unnamed(&mut NbtReadHelperJava::new(Cursor::new(&unnamed[..]))).unwrap();
+            assert_eq!(read.get_string("text").map(str::len), Some(kept));
+            assert_eq!(read.get_int("after"), Some(7));
+        }
+        // The network writer, vanilla `NbtIo.writeAnyTag`, fails on the same string.
+        let tag = NbtTag::String("x".repeat(65_536).into());
+        assert!(matches!(
+            tag.serialize(&mut NbtWriteHelperJava::new(io::sink())),
+            Err(Error::LargeLength(65_536))
+        ));
     }
 }

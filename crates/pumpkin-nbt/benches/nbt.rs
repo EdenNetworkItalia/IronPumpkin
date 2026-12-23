@@ -42,13 +42,13 @@ fn create_large_compound(depth: usize) -> NbtCompound {
 pub fn bench_nbt(c: &mut Criterion) {
     let compound_data = create_large_compound(5);
     let nbt_wrapper = Nbt::new(String::new(), compound_data.clone());
-    let wrapper_bytes_java = nbt_wrapper.clone().write();
-    let wrapper_bytes_bedrock = nbt_wrapper.write_bedrock();
+    let wrapper_bytes_java = nbt_wrapper.clone().write().unwrap();
+    let wrapper_bytes_bedrock = nbt_wrapper.write_bedrock().unwrap();
 
     c.bench_function("nbt/java/serialize/raw", |b| {
         b.iter(|| {
             let nbt = Nbt::new(String::new(), compound_data.clone());
-            let _ = nbt.write();
+            let _ = nbt.write().unwrap();
         });
     });
 

@@ -3496,7 +3496,13 @@ impl Player {
                 && let Some(type_id) = block_entity.get_id()
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
-                let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+                let bytes = match pumpkin_nbt::Nbt::from(nbt).write_unnamed() {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        tracing::error!("Failed to write the block entity at {pos}: {error}");
+                        continue;
+                    }
+                };
                 client.try_send_packet(&CBlockEntityData::new(
                     pos,
                     VarInt(i32::from(type_id)),

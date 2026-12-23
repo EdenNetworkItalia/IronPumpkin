@@ -123,7 +123,8 @@ pub struct DamageTypeEntry {
     pub numeric_id: u8,
     pub definition: DamageTypeDefinition,
     pub damage_type: DamageType,
-    pub nbt_data: Box<[u8]>,
+    /// `None` when the definition does not encode.
+    pub nbt_data: Option<Box<[u8]>>,
 }
 
 impl DamageTypeEntry {
@@ -131,7 +132,7 @@ impl DamageTypeEntry {
     pub fn to_registry_entry(&self) -> RegistryEntryData {
         RegistryEntryData {
             entry_id: self.id.clone(),
-            data: Some(self.nbt_data.clone()),
+            data: self.nbt_data.clone(),
         }
     }
 }
@@ -155,7 +156,7 @@ pub fn to_damage_type(numeric_id: u8, def: &DamageTypeDefinition) -> DamageType 
 
 /// Encodes the damage type definition into binary NBT payload.
 #[must_use]
-pub fn to_registry_nbt_bytes(def: &DamageTypeDefinition) -> Box<[u8]> {
+pub fn to_registry_nbt_bytes(def: &DamageTypeDefinition) -> Option<Box<[u8]>> {
     let mut nbt = NbtCompound::new();
     nbt.put_string("message_id", def.message_id.clone());
     nbt.put_string("scaling", def.scaling.as_str().to_string());
@@ -171,7 +172,11 @@ pub fn to_registry_nbt_bytes(def: &DamageTypeDefinition) -> Box<[u8]> {
         nbt.put_string("death_message_type", dmt.as_str().to_string());
     }
 
-    Nbt::from(nbt).write_unnamed().to_vec().into_boxed_slice()
+    Nbt::from(nbt)
+        .write_unnamed()
+        .inspect_err(|error| tracing::error!("Failed to encode a damage type: {error}"))
+        .ok()
+        .map(|bytes| bytes.to_vec().into_boxed_slice())
 }
 
 /// Encodes the damage type definition into a `RegistryEntryData` with binary NBT payload.
@@ -179,7 +184,7 @@ pub fn to_registry_nbt_bytes(def: &DamageTypeDefinition) -> Box<[u8]> {
 pub fn to_registry_entry(entry_id: String, def: &DamageTypeDefinition) -> RegistryEntryData {
     RegistryEntryData {
         entry_id,
-        data: Some(to_registry_nbt_bytes(def)),
+        data: to_registry_nbt_bytes(def),
     }
 }
 
@@ -381,7 +386,7 @@ mod tests {
             numeric_id: 51,
             definition: bleed_def.clone(),
             damage_type: to_damage_type(51, &bleed_def),
-            nbt_data: vec![7, 8, 9].into_boxed_slice(),
+            nbt_data: Some(vec![7, 8, 9].into_boxed_slice()),
         };
         custom.insert("custom:bleed".to_string(), bleed_entry);
 
@@ -398,7 +403,7 @@ mod tests {
             numeric_id: 0,
             definition: arrow_def.clone(),
             damage_type: to_damage_type(0, &arrow_def),
-            nbt_data: vec![99, 99].into_boxed_slice(),
+            nbt_data: Some(vec![99, 99].into_boxed_slice()),
         };
         custom.insert("minecraft:arrow".to_string(), arrow_override);
 

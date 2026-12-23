@@ -553,7 +553,7 @@ fn the_deepest_snbt_reads_back_from_binary() {
                 let Ok(NbtTag::Compound(root)) = parse(&snbt) else {
                     panic!("the parser accepts {limit} levels");
                 };
-                let bytes = Nbt::new(String::new(), root.clone()).write();
+                let bytes = Nbt::new(String::new(), root.clone()).write().unwrap();
                 let read = Nbt::read(&mut NbtReadHelperJava::new(std::io::Cursor::new(
                     &bytes[..],
                 )))

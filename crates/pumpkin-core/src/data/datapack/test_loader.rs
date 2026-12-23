@@ -27,9 +27,7 @@ pub fn load_test_environments<S: std::hash::BuildHasher>(
                     id.to_owned(),
                     RegistryEntryData {
                         entry_id: id.to_owned(),
-                        data: Some(super::dynamic_registry_loader::json_to_registry_nbt_bytes(
-                            &value,
-                        )),
+                        data: super::dynamic_registry_loader::json_to_registry_nbt_bytes(&value),
                     },
                 );
             }
@@ -151,7 +149,11 @@ pub fn to_registry_entry(entry_id: String, instance: &TestInstance) -> RegistryE
 
     RegistryEntryData {
         entry_id,
-        data: Some(Nbt::from(nbt).write_unnamed().to_vec().into_boxed_slice()),
+        data: Nbt::from(nbt)
+            .write_unnamed()
+            .inspect_err(|error| tracing::error!("Failed to encode a test instance: {error}"))
+            .ok()
+            .map(|bytes| bytes.to_vec().into_boxed_slice()),
     }
 }
 

@@ -1476,7 +1476,7 @@ mod tests {
         ));
 
         let compound = stack.to_nbt().expect("stack saves");
-        let bytes = Nbt::new(String::new(), compound).write();
+        let bytes = Nbt::new(String::new(), compound).write().unwrap();
         let mut reader = NbtReadHelperJava::new(Cursor::new(bytes.as_ref()));
         let decoded = Nbt::read(&mut reader).expect("written item stack should re-read");
         let components = decoded

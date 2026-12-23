@@ -1482,7 +1482,9 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             );
         }
 
-        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+        let bytes = pumpkin_nbt::Nbt::from(nbt)
+            .write_unnamed()
+            .map_err(wasmtime::Error::from)?;
         Ok(Some(bytes.to_vec()))
     }
 

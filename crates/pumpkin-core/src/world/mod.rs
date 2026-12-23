@@ -10336,7 +10336,10 @@ impl World {
         }
         let type_id = block_entity.get_id()?;
         let nbt = self.block_entity_update_tag(block_entity, state)?;
-        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+        let bytes = pumpkin_nbt::Nbt::from(nbt)
+            .write_unnamed()
+            .inspect_err(|error| error!("Failed to write a block entity update: {error}"))
+            .ok()?;
         Some(CBlockEntityData::new(
             block_entity.get_position(),
             VarInt(i32::from(type_id)),
@@ -11331,7 +11334,13 @@ impl World {
                     .root_folder
                     .join("pumpkin_custom_data.nbt");
                 let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
-                let _ = std::fs::write(custom_data_path, nbt.write());
+                let written = nbt
+                    .write()
+                    .map_err(std::io::Error::other)
+                    .and_then(|bytes| std::fs::write(custom_data_path, bytes));
+                if let Err(e) = written {
+                    error!("Failed to save the custom data of the world: {e}");
+                }
             }
         }
 

@@ -234,11 +234,16 @@ impl BlockBehaviour for CommandBlock {
         {
             let mut nbt = pumpkin_nbt::NbtCompound::new();
             entity.write_nbt(&mut nbt);
-            client.try_send_packet(&CBlockEntityData::new(
-                *args.position,
-                VarInt(i32::from(type_id)),
-                pumpkin_nbt::Nbt::from(nbt).write_unnamed().as_ref().into(),
-            ));
+            match pumpkin_nbt::Nbt::from(nbt).write_unnamed() {
+                Ok(bytes) => {
+                    client.try_send_packet(&CBlockEntityData::new(
+                        *args.position,
+                        VarInt(i32::from(type_id)),
+                        bytes.as_ref().into(),
+                    ));
+                }
+                Err(error) => tracing::error!("Failed to write a command block: {error}"),
+            }
         }
         BlockActionResult::SuccessServer
     }

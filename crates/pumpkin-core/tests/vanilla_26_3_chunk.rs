@@ -177,7 +177,7 @@ fn the_vanilla_palette_loads_every_state() {
 fn the_palette_writes_back_what_vanilla_wrote() {
     let vanilla_root = read_nbt(VANILLA_CHUNK);
     let vanilla_palette = palette(&vanilla_root);
-    let written_root = read_nbt(&load(VANILLA_CHUNK).internal_to_bytes());
+    let written_root = read_nbt(&load(VANILLA_CHUNK).internal_to_bytes().unwrap());
     let written_palette = palette(&written_root);
 
     for entry in vanilla_palette {
@@ -281,7 +281,7 @@ fn signs_of_a_chunk_older_than_5002_keep_their_click_commands() {
         })
         .collect();
     root.put_list("block_entities", block_entities);
-    let chunk = load(&pumpkin_nbt::Nbt::from(root).write());
+    let chunk = load(&pumpkin_nbt::Nbt::from(root).write().unwrap());
 
     let pending = chunk.pending_block_entities.lock().unwrap();
     for (x, z) in [(3, 1), (4, 1), (5, 1)] {
