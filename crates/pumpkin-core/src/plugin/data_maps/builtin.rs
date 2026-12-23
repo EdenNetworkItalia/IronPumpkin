@@ -422,7 +422,8 @@ pub fn raid_hero_gift(profession: VillagerProfession) -> Option<String> {
     builtin().raid_hero_gifts.get(&profession).cloned()
 }
 
-/// `VibrationSystem.getGameEventFrequency`: 0 for an event without a value.
+/// `VibrationSystem.getGameEventFrequency`: 0 for an event without a value. The codec of the map
+/// allows 1 to 15, and the bound protects the callers that index with the value.
 #[must_use]
 pub fn game_event_frequency(event: GameEvent) -> i32 {
     builtin()
@@ -430,6 +431,7 @@ pub fn game_event_frequency(event: GameEvent) -> i32 {
         .get(&event)
         .copied()
         .unwrap_or(0)
+        .clamp(0, 15)
 }
 
 /// `WorkAtComposter`: `itemStack.getData(VILLAGER_COMPOSTABLES).canVillagerCompost()`.
