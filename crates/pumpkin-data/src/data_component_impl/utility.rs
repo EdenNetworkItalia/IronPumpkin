@@ -3,6 +3,7 @@ use crate::data_component_impl::{
     DataComponentImpl, get_f32_hash, get_i32_hash, get_str_hash, hash_ops, read_bool,
 };
 use crate::item_stack::partial::{entries, field};
+use crate::map_decoration::MapDecorationType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
@@ -492,21 +493,66 @@ impl DataComponentImpl for MapIdImpl {
     default_impl!(MapId);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct MapDecorationsImpl;
+/// `MapDecorations.Entry`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapDecoration {
+    pub kind: &'static MapDecorationType,
+    pub x: f64,
+    pub z: f64,
+    pub rotation: f32,
+}
+
+/// `MapDecorations`: the marks of a map by name, such as the target of a treasure map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapDecorationsImpl {
+    pub decorations: Vec<(String, MapDecoration)>,
+}
+#[allow(non_upper_case_globals)]
+pub const MapDecorationsImpl: MapDecorationsImpl = MapDecorationsImpl {
+    decorations: Vec::new(),
+};
 impl MapDecorationsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let saved = data.extract_compound()?;
+        let decoration = |name: &str| {
+            let decoration = field(saved, name, |tag| {
+                let decoration = tag.extract_compound()?;
+                let kind = decoration.get_string("type")?;
+                Some(MapDecoration {
+                    kind: MapDecorationType::from_name(
+                        kind.strip_prefix("minecraft:").unwrap_or(kind),
+                    )?,
+                    x: decoration.get("x")?.as_numeric_double()?,
+                    z: decoration.get("z")?.as_numeric_double()?,
+                    rotation: decoration.get("rotation")?.as_numeric_float()?,
+                })
+            })?;
+            Some((name.to_owned(), decoration))
+        };
+        Some(Self {
+            decorations: saved
+                .child_tags
+                .keys()
+                .filter_map(|name| decoration(name))
+                .collect(),
+        })
     }
 }
 impl DataComponentImpl for MapDecorationsImpl {
-    // TAG_End would close the surrounding components compound and corrupt the chunk.
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(NbtCompound::new())
+        let mut saved = NbtCompound::new();
+        for (name, decoration) in &self.decorations {
+            let mut entry = NbtCompound::new();
+            entry.put_string("type", format!("minecraft:{}", decoration.kind.name));
+            entry.put("x", NbtTag::Double(decoration.x));
+            entry.put("z", NbtTag::Double(decoration.z));
+            entry.put("rotation", NbtTag::Float(decoration.rotation));
+            saved.put_compound(name, entry);
+        }
+        NbtTag::Compound(saved)
     }
-    /// Pumpkin keeps no decorations, so the value is an empty map.
     fn get_hash(&self) -> i32 {
-        hash_ops::map(Vec::new()) as i32
+        hash_ops::codec_nbt(&self.write_data()) as i32
     }
     default_impl!(MapDecorations);
 }
