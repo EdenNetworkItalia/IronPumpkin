@@ -18,6 +18,7 @@ Rules for every task:
 - Run the performance guardrail when the task touches a tick, generation or lookup path.
 - Check the section "Migration" of design.md when the task adds save data.
 - Change only the files of the "Files" line, plus these without a question: the `mod` and `pub use` lines in the parent module of a new file, `crates/ironpumpkin-test-mod/src/lib.rs`, the tests that a changed signature breaks, and the generated files that the codegen writes. Report `question` when another file needs a change.
+- The list "Differences from NeoForge that wait for the owner" in design.md names tasks. Such a task starts after the owner has answered its row.
 - Tasks of one wave add their `mod` lines in alphabetical order. The later merge resolves the conflict.
 - When two tasks name the same existing file and neither needs the other, start the task of the later wave after the other one lands. Tasks of one wave that share a file edit different functions, as the file table of design.md says.
 - Follow `openspec/config.yaml` for reviews.
@@ -46,7 +47,7 @@ Rules for every task:
   - Count a registration through a helper such as `GameRules.register` as use.
   - Mark `command_suggestion_type`, `context_key_set` and `FLUID_TEMPERATURES` with the reasons of the scope table of design.md.
   - Keep `NewDatapackRegistryEvent` (15 mods), `neoforge:holder_set_type` (1), `neoforge:fluid_ingredient_type` (1), `neoforge:biome_modifier_serializers` (10) and `neoforge:structure_modifier_serializers` (1) `planned`.
-  - Mark the fluid methods that the scope rule of design.md excepts `not supported` with the reason of that exception.
+  - Keep each fluid method of the section "Fluid methods in scope" of design.md `planned`, with its number of mods.
   - Verify: requirements "Scope follows the modpack demand" and "Closed rows" of `neoforge-extension-hooks`.
   - Verify: requirements "Registries with demand", "Decoder registries with demand", "Registries without demand" and "Minecart collision handler" of `neoforge-static-registries`.
   - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
@@ -192,7 +193,8 @@ Rules for every task:
 - [ ] 6.16 Chunk tickets per mod
   - Needs: 6.4 (the same file `core/world/mod.rs`).
   - Files: `core/world/forced_chunk_owners.rs` (new), `core/world/mod.rs` (`count_natural_spawn_chunks`, the forced chunk functions), the ticket save in `world/world_info/data_files.rs`, `mods/tickets.rs` (new).
-  - Add an owner store that records the mod owner of each forced chunk. Save it under `neo_ticket_data`, in the `OwnedChunks` form of the spec. Keep the tickets of a controller that is not registered in the save, inactive.
+  - Add an owner store that records the mod owner of each forced chunk. Save it under `neo_ticket_data`, in the `OwnedChunks` form of the spec.
+  - Follow the load order of `ForcedChunkManager` that design.md gives: drop the entries of a controller that is not registered, with the NeoForge warning; then the callbacks; then the activation.
   - Add `RegisterTicketControllersEvent`, the three owner kinds, the `forceNaturalSpawning` flag and the validation callback.
   - Add the chunks of `forceNaturalSpawning` tickets to `count_natural_spawn_chunks`.
   - Verify: requirement "Vanilla forced chunks save" of `neoforge-chunk-tickets` (#190).
@@ -234,25 +236,30 @@ Rules for every task:
   - Verify: requirement "Use sites call the decoded behaviour" of `neoforge-static-registries`.
 - [ ] 6.19 Mod fluid flow and contact rules
   - Needs: 6.17, 6.18.
-  - Files: `core/content/behaviour.rs`, `core/block/fluid/mod_flowing.rs` (new), `core/block/fluid/contact_rules.rs` (new), `core/block/fluid/mod.rs`, one call each in `core/block/fluid/water.rs` and `core/block/fluid/lava.rs`, `mods/fluids/logic.rs` and `mods/fluids/interactions.rs` (new).
+  - Files: `core/content/behaviour.rs`, `core/block/fluid/flowing_trait.rs`, `core/block/fluid/mod_flowing.rs` (new), `core/block/fluid/inside_effects.rs` (new), `core/block/fluid/contact_rules.rs` (new), `core/block/fluid/mod.rs`, one call each in `core/block/fluid/water.rs` and `core/block/fluid/lava.rs`, `mods/fluids/logic.rs` and `mods/fluids/interactions.rs` (new).
   - Add the trait `FluidLogic` with the methods and the defaults of the spec, and `ModFlowingFluid`, which runs `FlowingFluid` with it, in `mod_flowing.rs`. Re-export the trait in `mods/fluids/logic.rs`.
+  - Give `FluidLogic` every method of the table "Methods of `FluidLogic`" in design.md, with the defaults of the spec. A method that a later task calls has no caller until then. Put the effect collector of `entity_inside` in `inside_effects.rs`. Give `ModFlowingFluid` one function per flow step with the vanilla body, so `tick`, `new_liquid` and `spread_to` of a mod can call it. Each body calls the nested steps through `FluidLogic`.
+  - Test the replace rule and fire the spread event before `spread_to`.
   - Register one `ModFlowingFluid` per mod fluid with `content::behaviour::register_fluid`, in the call that registers the fluid. The freeze fills the table, and `get_pumpkin_fluid` reads it.
   - Add the contact rule map and its check on placement and on a neighbour update, for mod fluids, water and lava.
-  - Verify: requirements "Fluid behaviour", "Flow", "Fluid contact rules", "Contact rule checks" and "Fluid spread event" of `neoforge-fluids`.
+  - Verify: requirements "Fluid behaviour", "Flow", "Own flow steps", "Fluid contact rules", "Contact rule checks" and "Fluid spread event" of `neoforge-fluids`.
   - Verify: the water and lava flow tests give the vanilla results.
 - [ ] 6.25 Feature overlay
   - Needs: nothing in this change.
-  - Files: `core/server/mod.rs` (`load_datapacks`), `tools/pumpkin-codegen/src/placed_feature.rs`, `data/generated/placed_feature.rs` (by codegen), `data/dynamic_features.rs` (new), `world/generation/feature/mod_features.rs` (new), `world/generation/feature_order.rs`, `world/generation/feature/placed_features.rs`, `world/generation/proto_chunk.rs`, `world/generation/structure/structures/jigsaw.rs`, `core/block/blocks/grass_block.rs`.
+  - Files: `core/server/mod.rs` (`load_datapacks`), `tools/pumpkin-codegen/src/placed_feature.rs`, `data/generated/placed_feature.rs` (by codegen), `data/dynamic_features.rs` (new), `world/generation/feature/mod_features.rs` (new), `world/generation/feature_order.rs`, `world/generation/feature/placed_features.rs`, `world/generation/proto_chunk.rs`, `world/generation/structure/structures/jigsaw.rs`, `core/block/blocks/grass_block.rs`, `tools/vanilla-oracle/FeatureOrderMod.java` (new), `tools/vanilla-oracle/record-feature-order.sh` (new), `tools/vanilla-oracle/README.md`, `world/generation/feature/testdata/neoforge_feature_order.txt` (new), `world/generation/feature/testdata/vanilla_feature_order.txt` (new).
   - First check that `cuboid`, `random_chance` and `randomly_selected` of #189 work on the 26.4.1 tree.
   - Record the `cargo bench -p pumpkin-world` baseline on master before the first edit.
   - Add the variant `Mod(u16)` to the generated enum `PlacedFeature` in the codegen. The frozen name list is in `data/dynamic_features.rs`, and `from_name` and `to_name` read it. `all_names` keeps the vanilla names.
   - Hold the mod features, the mod placed features and the per-biome feature lists in `mod_features.rs`. Let the lookups of `PLACED_FEATURES` fall through to it.
-  - Read the vanilla list and the overlay of the biome in `select_features_for_dimension` of `feature_order.rs`, in `BiomePlacementModifier` of `placed_features.rs` and in the bone meal flowers of `grass_block.rs`. Leave `sort_features_per_step` as it is: it orders the vanilla features only.
-  - Append the mod features of a step after the vanilla features, in name order. The index of a mod feature is the number of vanilla features of the step plus its overlay index. Keep the vanilla indices, also when the overlay removes a vanilla feature.
+  - Hold one effective list per modified biome, with all its steps. Read it through one accessor at the four reader sites: `sort_features_per_step` and `select_features_for_dimension` of `feature_order.rs`, `BiomePlacementModifier` of `placed_features.rs`, and the bone meal flowers of `grass_block.rs`.
+  - Keep the sort algorithm: it is the one of `FeatureSorter`. Sort the vanilla and the mod features together. Replace the `assert!` of a cycle with the vanilla error text and the biomes, found as `FeatureSorter` reduces its sources.
+  - Add the oracle mod and its script `record-feature-order.sh`. Install the NeoForge `26.4.1.5-beta` server under `target/scratch/`. Record the order with `oracle:marker` and without it.
+  - Add the test `feature_order_matches_neoforge_with_one_added_feature` to `feature_order.rs`. It sorts the vanilla biomes plus the added feature and compares each step, index and name with the capture. A second test compares the order without the feature.
   - Write the full name of a mod feature in the jigsaw piece save, where `jigsaw.rs` adds the prefix `minecraft:` today.
   - Freeze the overlay after the first `load_datapacks` call, which already runs before the world loop. Tasks 6.26 and 6.28 fill it from the packs.
   - Verify: requirement "Vanilla placement modifiers" of `neoforge-worldgen`.
-  - Verify: requirement "Order of mod features" and scenario "A vanilla feature" of requirement "JSON is the registration contract" of `neoforge-worldgen`, with overlay entries built in code.
+  - Verify: requirements "Feature order", "Feature seed" and "Feature order cycle" of `neoforge-worldgen`.
+  - Verify: scenario "A vanilla feature" of requirement "JSON is the registration contract" of `neoforge-worldgen`, with overlay entries built in code.
   - Verify: `cargo bench -p pumpkin-world` shows no significant regression against the baseline.
   - Close the open question: does an unknown structure start survive a save.
 - [ ] 6.43 Dispense behaviours
@@ -295,18 +302,29 @@ Rules for every task:
   - Verify: a byte test of `neoforge:recipe_content` against the NeoForge stream codec.
 - [ ] 6.20 Buckets and the link check
   - Needs: 6.19, 6.43.
-  - Files: `core/item/items/bucket.rs`, `core/item/items/mod_bucket.rs` (new), `mods/fluids/bucket.rs` (new).
+  - Files: `core/item/items/bucket.rs`, `core/item/items/mod_bucket.rs` (new), `mods/fluids/bucket.rs` (new), `mods/transfer/mod.rs` (the hover name of a fluid resource).
   - Add the helper calls in `identify_fluid_pickup`, `bucket_content`, `bucket_evaporates` and `try_place_liquid`. Add a filled mod bucket as an item behaviour.
+  - Call `bucket`, `is_vaporized_on_placement` and `on_vaporize` in the helpers. Use `sound` for the empty and the vaporize sound, and `description` for the hover name of a fluid resource.
   - Give a filled mod bucket the dispense behaviour `minecraft:filled_bucket` by default.
   - Fail the freeze for a declared bucket item with a missing or wrong target.
-  - Verify: requirements "Buckets", "Filled buckets" and "Bucket and cauldron links" of `neoforge-fluids`.
+  - Verify: requirements "Buckets", "Filled buckets", "Names and sounds of a fluid" and "Bucket and cauldron links" of `neoforge-fluids`.
 - [ ] 6.21 Entities in mod fluids
   - Needs: 6.19, 6.23, 6.6.
-  - Files: `core/entity/mod_fluid.rs` (new), and call sites in `core/entity/mod.rs`, `core/entity/living.rs` and `core/entity/player.rs`, as the table in design.md lists.
+  - Files: `core/entity/mod_fluid.rs` (new), `core/block/fluid/mod.rs` and `core/block/registry.rs` (the call inside a fluid), and call sites in `core/entity/mod.rs`, `core/entity/living.rs` and `core/entity/player.rs`, as the table in design.md lists.
   - Select the slot by fluid id in `update_fluid_interaction`: water, lava or a mod tracker.
   - Add the push, the fall distance, the air, the fire, the travel with `drag` for a flying entity, the jump, the swim and the mining speed rules of the spec.
+  - Call `flow_scale` in the push and `move_entity` in the travel. Call `entity_inside` with the world and the position at the three sites of `on_entity_collision_fluid`. Run the collected effects after the scan.
   - Run the entity tick bench on the branch, with the test mod content.
-  - Verify: requirements "Entity fluid trackers", "Movement in a mod fluid" and "Entity effects of a mod fluid" of `neoforge-fluids`.
+  - Verify: requirements "Entity fluid trackers", "Movement in a mod fluid", "Entity effects of a mod fluid" and "Inside a mod fluid" of `neoforge-fluids`.
+- [ ] 6.46 Own fluid states, heights, flow and shapes
+  - Needs: 6.18, 6.19, 6.16 (the same file `core/world/mod.rs`).
+  - Files: `data/fluid.rs`, `data/dynamic_fluids.rs`, `core/block/fluid/flowing_trait.rs`, `core/block/fluid/mod_flowing.rs`, `core/block/blocks/bubble_column.rs` and `core/server/builtin_test_functions/fluids_and_sponge.rs` (they build `FlowingFluidProperties`), `core/world/mod.rs` (`get_fluid_height`, `get_fluid_velocity`, `fluid_shape`), `world/world.rs` (`BlockAccessor`), `world/clip.rs`, `mods/fluids/mod.rs`, `mods/fluids/states.rs` (new).
+  - Add the field `extra` to `FlowingFluidProperties`, with 0 for a fluid without extra properties. Add the tables between fluid states and block states.
+  - Add the extra state properties, the functions of the state and the own block to the registration. Evaluate the functions at the freeze and write the rows of `Fluid::states`. Fail the freeze when the two directions do not agree.
+  - Read the source flag and the amount from the rows in the flow code of a mod fluid.
+  - Ask `height`, `flow` and `shape` of `FluidLogic` in `get_fluid_height`, `get_fluid_velocity` and `BlockAccessor::fluid_shape`, after one compare of the fluid id.
+  - Verify: requirements "Own fluid states", "Functions of a fluid state" and "Own height, flow and shape" of `neoforge-fluids`.
+  - Verify: the water and lava flow tests give the vanilla results.
 - [ ] 6.26 Runtime JSON reader and differential test
   - Needs: 6.8, 6.9, 6.25.
   - Files: `world/generation/feature/json_reader.rs` (new), `world/generation/structure/structures/jigsaw.rs`, `world/generation/structure/template/processor.rs`, the derives in `world/generation/feature/configured_features.rs`, `world/generation/feature/placed_features.rs` and `world/generation/feature/features/`, `core/data/datapack/worldgen_feature_loader.rs` (new), `core/data/datapack/mod.rs`, `mods/worldgen.rs` (new).
@@ -338,6 +356,7 @@ Rules for every task:
 - [ ] 6.38 Boats, items, plants and paths in mod fluids
   - Needs: 6.21, 6.7.
   - Files: `core/entity/vehicle/boat.rs`, `core/entity/item.rs`, `core/block/blocks/farmland.rs`, `core/block/blocks/plant/sugar_cane.rs`, `core/entity/ai/pathfinder/pathfinding_context.rs`, `core/entity/ai/pathfinder/walk_node_evaluator.rs`, `core/block/blocks/redstone/dispenser.rs` (`dispense_boat`), `core/block/blocks/falling.rs`, `core/entity/falling.rs`, `core/block/blocks/coral/coral_block.rs`, `core/block/blocks/sponge.rs`, `core/entity/projectile/abstract_arrow.rs`.
+  - Call `set_item_movement`, `can_hydrate` and `path_type` of `FluidLogic`. Pass the block state and the position of the asking block to `can_hydrate`.
   - Read the fluid properties at the sites that check `MINECRAFT_WATER` or `touching_water` today.
   - Ask `can_hydrate` at concrete powder, falling concrete, coral blocks and the sponge, `supports_boating` at the boat dispense behaviour, and `can_extinguish` at the arrow.
   - Verify: requirements "Boats, items, plants and paths" and "Dispensed boats, arrows and wet blocks" of `neoforge-fluids`.
@@ -349,10 +368,12 @@ Rules for every task:
   - Verify: requirement "Mod types with a trait object" of `neoforge-worldgen`.
 - [ ] 6.28 Biome modifiers
   - Needs: 6.26.
-  - Files: `world/generation/biome_modifiers.rs` (new), `world/generation/feature_order.rs`, `core/data/datapack/biome_modifier_loader.rs` (new), `core/data/datapack/mod.rs`, `core/world/spawner/natural_spawner.rs`, `mods/biome_modifiers.rs` (new).
+  - Files: `world/generation/biome_modifiers.rs` (new), `core/data/datapack/biome_modifier_loader.rs` (new), `core/data/datapack/mod.rs`, `core/world/spawner/natural_spawner.rs`, `mods/biome_modifiers.rs` (new).
   - Apply `add_features`, `remove_features`, `add_spawns` and `remove_spawns` as an overlay per biome. Freeze it before the first chunk.
+  - Run the modifiers in the order of their file path with the ending `.json`, then of the namespace. `add_features` appends to the end of the step list.
+  - Verify: the oracle capture of 6.25 matches when `oracle:marker` comes from a `neoforge:add_features` file.
   - Add a decoder registry for the biome modifier types of mods. Use one trait for the four built-in types and the mod types: it receives the biome, the phase and a builder with the feature lists and the spawn lists.
-  - Verify: requirements "Startup load", "Biome modifiers" and "Biome modifier types" of `neoforge-worldgen`.
+  - Verify: requirements "Startup load", "Biome modifiers", "Biome modifier types" and "Order of biome modifiers" of `neoforge-worldgen`.
   - Verify: scenario "A mod ore" of requirement "JSON is the registration contract" of `neoforge-worldgen`.
   - Verify: requirement "Server-only content and cost" of `neoforge-worldgen`.
 - [ ] 6.29 Extension interface hooks, first group
