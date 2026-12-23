@@ -115,11 +115,7 @@ fn a_broken_poi_region_is_copied() {
             |bytes| bytes[..4].copy_from_slice(&[0, 0xFF, 0xFF, 1]),
             &[SECOND],
         ),
-        (
-            "zeroed location table",
-            |bytes| bytes[..SECTOR_SIZE].fill(0),
-            &[],
-        ),
+        ("zeroed header", |bytes| bytes[..HEADER_SIZE].fill(0), &[]),
         (
             "compressed record",
             |bytes| bytes[3 * SECTOR_SIZE + 5..][..8].fill(0xFF),
@@ -313,4 +309,183 @@ fn a_shared_poi_storage_is_saved() {
     PoiStorage::save_shared(&storage).unwrap();
 
     assert_eq!(positions(dir.path()), [FIRST]);
+}
+
+const LATER: BlockPos = BlockPos(Vector3::new(49, 64, 1));
+
+/// Loads a region that was saved twice after `damage` broke its file. Its `_old` file has FIRST
+/// and SECOND. Returns the records that read and whether a save keeps the `_old` content.
+fn good_old_after(damage: impl FnOnce(&mut Vec<u8>)) -> (Vec<BlockPos>, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(FIRST);
+    storage.add_portal(SECOND);
+    storage.save_all().unwrap();
+    storage.add_portal(ADDED);
+    storage.save_all().unwrap();
+    let old = std::fs::read(dir.path().join("r.0.0.mca_old")).unwrap();
+
+    let path = dir.path().join("r.0.0.mca");
+    let mut bytes = std::fs::read(&path).unwrap();
+    damage(&mut bytes);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    let mut read = storage.get_in_square(FIRST, 100, Some(POI_TYPE_NETHER_PORTAL));
+    read.sort_unstable_by_key(|pos| pos.0.x);
+    storage.add_portal(LATER);
+    storage.save_all().unwrap();
+    let old_is_kept = std::fs::read_dir(dir.path())
+        .unwrap()
+        .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == old);
+    (read, old_is_kept)
+}
+
+#[test]
+fn a_damaged_region_does_not_cost_its_good_old_copy() {
+    let (read, old_is_kept) = good_old_after(|bytes| bytes.truncate(100));
+    assert_eq!((read, old_is_kept), (vec![FIRST, SECOND], true));
+}
+
+#[test]
+fn an_empty_region_file_does_not_cost_its_good_old_copy() {
+    let (read, old_is_kept) = good_old_after(Vec::clear);
+    assert_eq!((read, old_is_kept), (vec![FIRST, SECOND], true));
+}
+
+/// Only the chunk that does not read comes from `_old`: the others are newer in the file.
+#[test]
+fn a_damaged_chunk_is_read_from_the_old_copy() {
+    let (read, old_is_kept) = good_old_after(|bytes| bytes[3 * SECTOR_SIZE + 4] = 9);
+    assert_eq!((read, old_is_kept), (vec![FIRST, SECOND, ADDED], true));
+}
+
+/// `RegionFile.padToFullSector` runs at the close only: a killed vanilla server leaves the last
+/// record without its padding, and `getChunkDataInputStream` reads it.
+#[test]
+fn a_last_sector_without_padding_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = written_region(dir.path());
+    let start = 3 * SECTOR_SIZE;
+    let length = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    bytes.truncate(start + 4 + length);
+    std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+
+    assert_eq!(positions(dir.path()), [FIRST, SECOND]);
+    assert!(kept_copies(dir.path()).is_empty());
+}
+
+/// Vanilla `RegionFile.clear` empties the table entry, keeps the sectors and writes the time.
+#[test]
+fn a_region_that_vanilla_cleared_is_no_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = written_region(dir.path());
+    bytes[..SECTOR_SIZE].fill(0);
+    std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+
+    assert_eq!(positions(dir.path()), []);
+    assert!(kept_copies(dir.path()).is_empty());
+}
+
+/// A bed that a villager holds, and a portal that breaks while the file does not read.
+#[cfg(unix)]
+#[test]
+fn changes_during_a_read_error_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let bed = ADDED;
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(FIRST);
+    assert!(storage.add_poi(bed, PoiType::Home));
+    assert!(storage.acquire_ticket(&bed));
+    storage.save_all().unwrap();
+    let path = dir.path().join("r.0.0.mca");
+    set_mode(&path, 0o200);
+    if std::fs::read(&path).is_ok() {
+        return; // Root reads every file.
+    }
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.remove(&FIRST);
+    storage.refresh_section(SectionPos::of(&bed), &[(bed, PoiType::Home)]);
+    assert!(storage.save_all().is_err());
+    set_mode(&path, 0o600);
+    storage.save_all().unwrap();
+
+    let portal = storage.get_type(&FIRST).is_some();
+    let free = storage.acquire_ticket(&bed);
+    assert!(
+        !portal && !free,
+        "the broken portal is back: {portal}, the taken bed is free: {free}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_released_claim_during_a_read_error_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let bed = ADDED;
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    assert!(storage.add_poi(bed, PoiType::Home));
+    assert!(storage.acquire_ticket(&bed));
+    storage.save_all().unwrap();
+    let path = dir.path().join("r.0.0.mca");
+    set_mode(&path, 0o200);
+    if std::fs::read(&path).is_ok() {
+        return; // Root reads every file.
+    }
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.release(&bed);
+    set_mode(&path, 0o600);
+    storage.save_all().unwrap();
+
+    assert!(storage.acquire_ticket(&bed));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_shared_save_keeps_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    written_region(dir.path());
+    let storage = std::sync::Mutex::new(PoiStorage::new(dir.path().to_path_buf()));
+    storage.lock().unwrap().add_portal(ADDED);
+    if read_only_folder_is_writable(dir.path()) {
+        return;
+    }
+
+    let result = PoiStorage::save_shared(&storage);
+    set_mode(dir.path(), 0o755);
+
+    assert!(result.is_err());
+    PoiStorage::save_shared(&storage).unwrap();
+    assert_eq!(positions(dir.path()), [FIRST, SECOND, ADDED]);
+}
+
+/// Writers and savers: every record that was added is in the file at the end.
+#[test]
+fn records_added_during_saves_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = std::sync::Mutex::new(PoiStorage::new(dir.path().to_path_buf()));
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..40 {
+                    PoiStorage::save_shared(&storage).unwrap();
+                }
+            });
+        }
+        scope.spawn(|| {
+            for x in 0..500 {
+                storage
+                    .lock()
+                    .unwrap()
+                    .add_portal(BlockPos(Vector3::new(x, 64, 1)));
+                std::thread::yield_now();
+            }
+        });
+    });
+    PoiStorage::save_shared(&storage).unwrap();
+    let mut read = PoiStorage::new(dir.path().to_path_buf());
+    assert_eq!(read.get_in_square(FIRST, 1000, None).len(), 500);
+    assert!(std::fs::read_dir(dir.path()).unwrap().count() <= 2);
 }

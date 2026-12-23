@@ -500,6 +500,15 @@ impl ClientPlatform {
     }
 }
 
+/// A dual-stack listener gives an IPv4 client as `::ffff:a.b.c.d`. Bans, logs and commands know
+/// the IPv4 address.
+pub(crate) fn canonical_address(address: SocketAddr) -> SocketAddr {
+    match address.ip().to_canonical() {
+        std::net::IpAddr::V4(ip) if address.is_ipv6() => SocketAddr::from((ip, address.port())),
+        _ => address,
+    }
+}
+
 pub async fn can_not_join(
     profile: &GameProfile,
     address: &SocketAddr,

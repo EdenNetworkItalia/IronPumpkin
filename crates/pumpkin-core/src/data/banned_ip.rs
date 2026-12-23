@@ -32,7 +32,8 @@ impl BannedIpList {
     #[must_use]
     pub fn get_entry(&mut self, ip: &IpAddr) -> Option<&BannedIpEntry> {
         self.remove_invalid_entries();
-        self.banned_ips.iter().find(|entry| entry.ip == *ip)
+        let ip = ip.to_canonical();
+        self.banned_ips.iter().find(|entry| entry.ip == ip)
     }
 
     fn remove_invalid_entries(&mut self) {

@@ -189,8 +189,11 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
 #[cfg(test)]
 mod tests {
     use super::{
-        banlist_serializer::BannedPlayerEntry, banned_ip::BannedIpList,
-        banned_player::BannedPlayerList, whitelist::WhitelistConfig, *,
+        banlist_serializer::{BannedIpEntry, BannedPlayerEntry},
+        banned_ip::BannedIpList,
+        banned_player::BannedPlayerList,
+        whitelist::WhitelistConfig,
+        *,
     };
     use tempfile::tempdir;
     use uuid::Uuid;
@@ -438,5 +441,140 @@ mod tests {
             assert!(error.contains("line 2:"), "{entry}: {error}");
             assert!(error.contains("`ip`"), "{entry}: {error}");
         }
+    }
+
+    fn vanilla_ban(id: u128, expires: &str) -> String {
+        format!(
+            r#"{{"uuid":"{}","name":"p{id}","created":"2024-01-01 10:00:00 +0100","source":"Server","expires":"{expires}","reason":"grief"}}"#,
+            Uuid::from_u128(id)
+        )
+    }
+
+    /// `SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z")`.
+    #[test]
+    fn a_vanilla_expiry_is_read() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-players.json");
+        fs::write(
+            &path,
+            format!(
+                "[{},{},{}]",
+                vanilla_ban(1, "2024-01-02 10:00:00 +0100"),
+                vanilla_ban(2, "2999-01-01 10:00:00 +0100"),
+                vanilla_ban(3, "forever")
+            ),
+        )
+        .unwrap();
+
+        let mut list = BannedPlayerList::read(&path).unwrap().unwrap();
+        let now = time::OffsetDateTime::now_utc();
+        list.banned_players
+            .retain(|ban| ban.expires.is_none_or(|expires| expires >= now));
+        let bans: Vec<_> = list
+            .banned_players
+            .iter()
+            .map(|ban| (ban.uuid.as_u128(), ban.expires.is_some()))
+            .collect();
+        assert_eq!(bans, [(2, true), (3, false)], "(id, has an end)");
+    }
+
+    #[test]
+    fn vanilla_reads_the_expiry_that_we_write() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-players.json");
+        let mut list = BannedPlayerList::default();
+        list.banned_players = vec![BannedPlayerEntry {
+            expires: Some(time::OffsetDateTime::UNIX_EPOCH),
+            ..player_ban(1)
+        }];
+        list.save_to(&path);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"1970-01-01 00:00:00 +0000\""), "{saved}");
+    }
+
+    /// Ban lists that `UserBanList` and `IpBanList` of vanilla 26.4.1 wrote, in the zone
+    /// Europe/Rome. No entry of them is a bad entry.
+    #[test]
+    fn a_ban_list_that_vanilla_wrote_reads() {
+        let players: Vec<BannedPlayerEntry> =
+            serde_json::from_str(include_str!("testdata/vanilla-26.4.1-banned-players.json"))
+                .unwrap();
+        let players: Vec<_> = players
+            .iter()
+            .map(|ban| {
+                (
+                    ban.uuid.as_u128(),
+                    ban.source.as_str(),
+                    ban.expires.map(time::OffsetDateTime::unix_timestamp),
+                    ban.reason.as_str(),
+                )
+            })
+            .collect();
+        let default = "Banned by an operator.";
+        assert_eq!(
+            players,
+            [
+                (1, "Server", None, default),
+                (2, "Server", Some(1_704_186_000), default),
+                (3, "Admin", Some(32_487_811_200), "grief"),
+            ]
+        );
+        let ips: Vec<BannedIpEntry> =
+            serde_json::from_str(include_str!("testdata/vanilla-26.4.1-banned-ips.json")).unwrap();
+        assert_eq!(ips.len(), 2);
+    }
+
+    /// Vanilla reads each key but the user as optional.
+    #[test]
+    fn a_ban_with_only_its_key_reads() {
+        let player = r#"{"uuid":"00000000-0000-0000-0000-000000000001","name":"a"}"#;
+        let ban: BannedPlayerEntry = serde_json::from_str(player).unwrap();
+        assert_eq!(
+            (ban.source.as_str(), ban.expires),
+            ("(Unknown)", None),
+            "{ban:?}"
+        );
+        let ban: BannedIpEntry = serde_json::from_str(r#"{"ip":"192.0.2.1"}"#).unwrap();
+        assert_eq!(ban.reason, "Banned by an operator.");
+    }
+
+    /// Gson skips a byte order mark.
+    #[test]
+    fn a_byte_order_mark_is_no_damage() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-ips.json");
+        fs::write(&path, "\u{feff}[]").unwrap();
+        if let Err(error) = BannedIpList::read(&path) {
+            panic!("{error}");
+        }
+    }
+
+    /// `data` is a link to a volume that is not mounted.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_data_folder_fails_closed() {
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::os::unix::fs::symlink(dir.path().join("volume"), &data).unwrap();
+        assert!(BannedPlayerList::read(&data.join("banned-players.json")).is_err());
+    }
+
+    /// A dual-stack listener gives an IPv4 client as an IPv4-mapped address.
+    #[test]
+    fn an_ip_ban_holds_for_the_mapped_form_of_the_address() {
+        let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
+        let ban = |text: &str| {
+            BannedIpEntry::new(ip(text), "Server".to_string(), None, "grief".to_string())
+        };
+        let mut list = BannedIpList::default();
+        list.banned_ips = vec![ban("192.0.2.1"), ban("::ffff:192.0.2.2")];
+        assert!(list.get_entry(&ip("::ffff:192.0.2.1")).is_some());
+        assert!(list.get_entry(&ip("192.0.2.2")).is_some());
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-ips.json");
+        fs::write(&path, r#"[{"ip":"::ffff:192.0.2.3"}]"#).unwrap();
+        let mut list = BannedIpList::read(&path).unwrap().unwrap();
+        assert!(list.get_entry(&ip("192.0.2.3")).is_some());
     }
 }
