@@ -129,7 +129,8 @@ cd tools/parity-probe/java
 GRADLE_USER_HOME=<scratch>/gradle-home JAVA_HOME=<jdk 25> ./gradlew build
 ```
 
-The jar is `build/libs/parity-probe-1.0.0.jar`.
+The jar is `build/libs/parity-probe-1.0.0.jar`. The default build is for the NeoForge of the
+committed capture. For a NeoForge 26.4.1 server, add `-Pneo_version=26.4.1.5-beta`.
 
 ### NeoForge server
 
