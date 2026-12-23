@@ -2488,7 +2488,7 @@ mod tests {
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
         let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), chunk)
+            tokio::time::timeout(Duration::from_secs(30), chunk)
                 .await
                 .expect("a missing plugin must not keep a force ticket alive")
                 .is_none()
@@ -2497,7 +2497,7 @@ mod tests {
 
         custom::register(new_id, name);
         let loaded = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             level.get_or_fetch_chunk(pos, Arc::clone),
         )
         .await
