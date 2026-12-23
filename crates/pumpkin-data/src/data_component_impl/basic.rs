@@ -1,10 +1,10 @@
 use crate::banner_pattern::BannerPattern;
 use crate::data_component_impl::component_predicate::{Coded, item_predicate};
 use crate::data_component_impl::{
-    DataComponentImpl, IdOr, get_i32_hash, get_str_hash, hash_ops, int_range, non_negative_int,
-    positive_int,
+    DataComponentImpl, IDSet, IdOr, get_i32_hash, get_str_hash, hash_ops, int_range,
+    non_negative_int, positive_int, read_bool,
 };
-use crate::item_stack::partial::left_out;
+use crate::item_stack::partial::{entries, field, left_out};
 use crate::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -131,7 +131,7 @@ impl CustomNameImpl {
         match data {
             // Vanilla accepts a string, a component compound, or list of components
             NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => Some(Self {
-                name: TextComponent::from_nbt(data),
+                name: TextComponent::try_from_nbt(data)?,
             }),
             _ => None,
         }
@@ -221,18 +221,14 @@ impl LoreImpl {
             return None;
         }
 
-        let mut parsed = Vec::with_capacity(lines.len());
-        for line in lines {
-            match line {
-                // Each line is a string, compound, or a list
-                NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => {
-                    parsed.push(TextComponent::from_nbt(line));
-                }
-                _ => return None,
+        // Each line is a string, compound, or a list
+        let lines = entries(lines, "line", |line| match line {
+            NbtTag::String(_) | NbtTag::Compound(_) | NbtTag::List(_) => {
+                TextComponent::try_from_nbt(line)
             }
-        }
-
-        Some(Self { lines: parsed })
+            _ => None,
+        });
+        Some(Self { lines })
     }
 }
 impl DataComponentImpl for LoreImpl {
@@ -338,30 +334,31 @@ pub struct CustomModelDataImpl {
 impl CustomModelDataImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let floats = compound
-            .get_list("floats")
-            .map(|l| l.iter().filter_map(NbtTag::as_numeric_float).collect())
-            .unwrap_or_default();
-        let flags = compound
-            .get_list("flags")
-            .map(|l| l.iter().filter_map(NbtTag::extract_bool).collect())
-            .unwrap_or_default();
-        let strings = compound
-            .get_list("strings")
-            .map(|l| {
-                l.iter()
-                    .filter_map(|t| t.extract_string().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let floats = field(compound, "floats", |tag| {
+            let list = tag.extract_list()?;
+            Some(entries(list, "float", NbtTag::as_numeric_float))
+        })
+        .unwrap_or_default();
+        let flags = field(compound, "flags", |tag| {
+            Some(entries(tag.extract_list()?, "flag", read_bool))
+        })
+        .unwrap_or_default();
+        let strings = field(compound, "strings", |tag| {
+            Some(entries(tag.extract_list()?, "string", |text| {
+                text.extract_string().map(str::to_string)
+            }))
+        })
+        .unwrap_or_default();
         // Vanilla encodes the color list as ints, but tolerate a packed int array too.
-        let colors = if let Some(arr) = compound.get_int_array("colors") {
-            arr.to_vec()
-        } else if let Some(l) = compound.get_list("colors") {
-            l.iter().filter_map(NbtTag::as_numeric_int).collect()
-        } else {
-            Vec::new()
-        };
+        let colors = field(compound, "colors", |tag| match tag {
+            NbtTag::IntArray(colors) => Some(colors.clone()),
+            tag => Some(entries(
+                tag.extract_list()?,
+                "color",
+                NbtTag::as_numeric_int,
+            )),
+        })
+        .unwrap_or_default();
         Some(Self {
             floats,
             flags,
@@ -448,19 +445,14 @@ impl TooltipDisplayImpl {
         let Some(compound) = data.extract_compound() else {
             return Some(Self::DEFAULT);
         };
-        let split_lines = compound.get_bool("split_lines").unwrap_or(true);
-        let hide_tooltip = compound.get_bool("hide_tooltip").unwrap_or(false);
-        let hidden_components = compound
-            .get_list("hidden_components")
-            .map(|list| {
-                list.iter()
-                    .filter_map(|t| {
-                        t.extract_string()
-                            .and_then(crate::data_component::DataComponent::try_from_name)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .map_or(Cow::Borrowed(&[][..]), Cow::Owned);
+        let split_lines = field(compound, "split_lines", read_bool).unwrap_or(true);
+        let hide_tooltip = field(compound, "hide_tooltip", read_bool).unwrap_or(false);
+        let hidden_components = field(compound, "hidden_components", |tag| {
+            Some(entries(tag.extract_list()?, "hidden component", |id| {
+                crate::data_component::DataComponent::try_from_name(id.extract_string()?)
+            }))
+        })
+        .map_or(Cow::Borrowed(&[][..]), Cow::Owned);
         Some(Self {
             split_lines,
             hide_tooltip,
@@ -526,7 +518,7 @@ pub struct EnchantmentGlintOverrideImpl {
 impl EnchantmentGlintOverrideImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            glint: data.extract_bool().unwrap_or(true),
+            glint: read_bool(data)?,
         })
     }
 }
@@ -649,23 +641,23 @@ impl DataComponentImpl for ProvidesTrimMaterialImpl {
     default_impl!(ProvidesTrimMaterial);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq)]
 pub struct ProvidesBannerPatternsImpl {
-    pub key: Cow<'static, str>,
+    pub patterns: IDSet<BannerPattern>,
 }
 impl ProvidesBannerPatternsImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_string().map(|key| Self {
-            key: Cow::Owned(key.to_string()),
+        Some(Self {
+            patterns: IDSet::read(data)?,
         })
     }
 }
 impl DataComponentImpl for ProvidesBannerPatternsImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::String(self.key.to_string().into())
+        self.patterns.saved()
     }
     fn get_hash(&self) -> i32 {
-        get_str_hash(&self.key) as i32
+        hash_ops::holder_set(&self.patterns) as i32
     }
     default_impl!(ProvidesBannerPatterns);
 }
@@ -745,13 +737,11 @@ impl BannerPatternsImpl {
         let NbtTag::List(list) = data else {
             return None;
         };
-        let mut layers = Vec::with_capacity(list.len());
-        for tag in list {
+        // IronPumpkin 26.3 saved the patterns of a banner from the creative inventory without a
+        // name. Only these layers are lost, not the banner.
+        let layers = entries(list, "layer", |tag| {
             let layer = tag.extract_compound()?;
             let pattern = match layer.get("pattern")? {
-                // IronPumpkin 26.3 saved the patterns of a banner from the creative inventory
-                // without a name. Only the layer is lost, not the banner.
-                NbtTag::String(id) if id.is_empty() => continue,
                 NbtTag::String(id) => BannerPatternHolder::Reference(BannerPattern::from_name(id)?),
                 NbtTag::Compound(value) => BannerPatternHolder::Inline {
                     asset_id: Identifier::parse(value.get_string("asset_id")?).ok()?,
@@ -760,8 +750,8 @@ impl BannerPatternsImpl {
                 _ => return None,
             };
             let color = crate::dye_color::DyeColor::by_name(layer.get_string("color")?)?;
-            layers.push(BannerPatternLayer { pattern, color });
-        }
+            Some(BannerPatternLayer { pattern, color })
+        });
         Some(Self { layers })
     }
 }
@@ -872,20 +862,19 @@ impl PotDecorationsImpl {
 
     #[must_use]
     pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let side = |compound: &NbtCompound, name: &str| {
+            field(
+                compound,
+                name,
+                crate::item_stack::ItemStack::read_item_stack_template,
+            )
+        };
         match data {
             NbtTag::Compound(compound) => Some(Self {
-                back: compound
-                    .get("back")
-                    .and_then(crate::item_stack::ItemStack::read_item_stack_template),
-                left: compound
-                    .get("left")
-                    .and_then(crate::item_stack::ItemStack::read_item_stack_template),
-                right: compound
-                    .get("right")
-                    .and_then(crate::item_stack::ItemStack::read_item_stack_template),
-                front: compound
-                    .get("front")
-                    .and_then(crate::item_stack::ItemStack::read_item_stack_template),
+                back: side(compound, "back"),
+                left: side(compound, "left"),
+                right: side(compound, "right"),
+                front: side(compound, "front"),
             }),
             // Legacy 4-element `[back, left, right, front]` list fallback.
             // IronPumpkin: `PotDecorationsComponentUnflatteningFix` reads a missing or unreadable
@@ -953,6 +942,8 @@ pub struct LockImpl {
     /// predicate can hold an item with another lock. The form is canonical: `custom_data` is an
     /// SNBT string, so two locks that vanilla holds as equal are equal here.
     predicate: Coded,
+    /// Whether `ItemPredicate.CODEC` reads the predicate.
+    valid: bool,
 }
 impl LockImpl {
     /// A predicate that `ItemPredicate.CODEC` rejects stays as it is: it matches no item, and a
@@ -960,11 +951,24 @@ impl LockImpl {
     #[must_use]
     pub fn new(predicate: NbtCompound) -> Self {
         let tag = NbtTag::Compound(predicate);
-        let predicate = item_predicate(&tag).unwrap_or_else(|_| {
-            left_out(|| "A saved lock is not a valid item predicate".to_owned());
-            Coded::plain(tag)
-        });
-        Self { predicate }
+        match item_predicate(&tag) {
+            Ok(predicate) => Self {
+                predicate,
+                valid: true,
+            },
+            Err(reason) => {
+                left_out(|| format!("the lock matches no item: {reason}"));
+                Self {
+                    predicate: Coded::plain(tag),
+                    valid: false,
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.valid
     }
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
@@ -987,10 +991,12 @@ impl LockImpl {
     /// Vanilla `LockCode.unlocksWith(ItemStack)` -> `ItemPredicate.test(ItemInstance)`.
     #[must_use]
     pub fn unlocks_with(&self, stack: &crate::item_stack::ItemStack) -> bool {
-        self.predicate
-            .saved
-            .extract_compound()
-            .is_some_and(|predicate| super::item_predicate::matches(predicate, stack))
+        self.valid
+            && self
+                .predicate
+                .saved
+                .extract_compound()
+                .is_some_and(|predicate| super::item_predicate::matches(predicate, stack))
     }
 }
 impl DataComponentImpl for LockImpl {

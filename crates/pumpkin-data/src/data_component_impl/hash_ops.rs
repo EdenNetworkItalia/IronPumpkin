@@ -554,9 +554,8 @@ mod tests {
         arrow.put_string("id", "minecraft:arrow".to_owned());
         let mut unknown = NbtCompound::new();
         unknown.put_string("id", "minecraft:no_such_item".to_owned());
-        let charged = ChargedProjectilesImpl {
-            projectiles: vec![unknown, arrow],
-        };
+        let saved = NbtTag::List(vec![NbtTag::Compound(unknown), NbtTag::Compound(arrow)]);
+        let charged = ChargedProjectilesImpl::read_data(&saved).unwrap();
         assert_eq!(
             charged.get_hash() as u32,
             vanilla::list(&[template("minecraft:arrow")])

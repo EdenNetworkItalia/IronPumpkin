@@ -253,6 +253,9 @@ fn nested_item(test: &NbtTag, item: &ItemStack) -> bool {
 }
 
 fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
+    if stack.is_empty() && name != "custom_data" {
+        return false;
+    }
     // These codecs use a list, a holder set or a string instead of a field map.
     match name {
         "enchantments" => {
@@ -336,18 +339,18 @@ fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
             .get_data_component::<WritableBookContentImpl>()
             .is_some_and(|value| {
                 collection(test.get("pages"), value.pages.iter(), |page, actual| {
-                    page.extract_string() == Some(actual.as_str())
+                    page.extract_string() == Some(actual.raw.as_str())
                 })
             }),
         "written_book_content" => stack
             .get_data_component::<WrittenBookContentImpl>()
             .is_some_and(|value| {
                 text(test, "author", &value.author)
-                    && text(test, "title", &value.title)
+                    && text(test, "title", &value.title.raw)
                     && in_range(test.get("generation"), value.generation)
                     && flag(test, "resolved", value.resolved)
                     && collection(test.get("pages"), value.pages.iter(), |page, actual| {
-                        super::book::read_component(page).as_ref() == Some(actual)
+                        super::book::read_component(page).is_some_and(|page| page.raw == actual.raw)
                     })
             }),
         "attribute_modifiers" => stack
@@ -378,7 +381,12 @@ fn partial(name: &str, test: &NbtTag, stack: &ItemStack) -> bool {
                 test.get("song")
                     .is_none_or(|ids| holder_set(ids, value.song))
             }),
-        _ => false,
+        // `AnyValuePredicate`: the stack has the component.
+        _ => {
+            test.is_empty()
+                && DataComponent::try_from_name(name)
+                    .is_some_and(|id| stack.get_data_component_by_id(id).is_some())
+        }
     }
 }
 

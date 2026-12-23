@@ -931,17 +931,8 @@ impl ItemStack {
                 let Some(speed) = rule.speed else {
                     continue;
                 };
-                match &rule.blocks {
-                    IDSet::Tag(tag) => {
-                        if block.has_tag_dynamic(tag) {
-                            return speed;
-                        }
-                    }
-                    IDSet::IDs(blocks) => {
-                        if blocks.contains(&block) {
-                            return speed;
-                        }
-                    }
+                if rule.blocks.contains(block) {
+                    return speed;
                 }
             }
             tool.default_mining_speed
@@ -960,17 +951,8 @@ impl ItemStack {
                 let Some(correct) = rule.correct_for_drops else {
                     continue;
                 };
-                match &rule.blocks {
-                    IDSet::Tag(tag) => {
-                        if block.has_tag_dynamic(tag) {
-                            return correct;
-                        }
-                    }
-                    IDSet::IDs(blocks) => {
-                        if blocks.contains(&block) {
-                            return correct;
-                        }
-                    }
+                if rule.blocks.contains(block) {
+                    return correct;
                 }
             }
         }
@@ -1051,17 +1033,37 @@ impl ItemStack {
         // Try to get item by registry key
         let item = Item::from_registry_key(registry_key)?;
 
-        // Vanilla `ItemStack.CODEC`: `count` defaults to 1 and must be within 1..=99.
-        let count = u8::try_from(compound.get_numeric_int("count").unwrap_or(1))
-            .ok()
-            .filter(|count| (1..=MAX_NBT_COUNT).contains(count))?;
+        // Vanilla `ItemStack.CODEC`: `count` is within 1..=99, and an absent or invalid one is 1.
+        let count = partial::field(compound, "count", |tag| {
+            u8::try_from(tag.as_numeric_int()?)
+                .ok()
+                .filter(|count| (1..=MAX_NBT_COUNT).contains(count))
+        })
+        .unwrap_or(1);
 
         // Create the item stack
         let mut item_stack = Self::new(count, item);
 
         // Process any additional data in the components compound
-        if let Some(tag) = compound.get_compound("components") {
+        if let Some(components) = compound.get("components") {
+            let Some(tag) = components.extract_compound() else {
+                partial::left_out(|| {
+                    format!("the components of a saved {full_id} are not a compound")
+                });
+                return Some(item_stack);
+            };
             for (name, data) in &tag.child_tags {
+                let read = |id: DataComponent| {
+                    let read = partial::in_component(item.registry_key, id.to_name(), || {
+                        read_data(id, data)
+                    });
+                    read.map(|value| (id, Some(value)))
+                };
+                let left_out = || {
+                    partial::left_out(|| {
+                        format!("a saved {full_id} loses {name}, which does not load")
+                    });
+                };
                 if is_custom_component_name(name) {
                     // The value of a mod component type; the type of a mod that is gone is dropped.
                     if let Some(entry) =
@@ -1069,14 +1071,11 @@ impl ItemStack {
                         && entry.persistent
                     {
                         item_stack.set_custom_component(entry.id, data.clone());
+                    } else {
+                        left_out();
                     }
                     continue;
                 }
-                let left_out = || {
-                    partial::left_out(|| {
-                        format!("A saved {full_id} loses its component {name}, which does not load")
-                    });
-                };
                 // 26.3 has no such component. Vanilla data fixers rewrite these keys before the
                 // stack codec runs.
                 match &**name {
@@ -1090,8 +1089,8 @@ impl ItemStack {
                         ] {
                             if name.starts_with('!') {
                                 item_stack.patch.push((id, None));
-                            } else if let Some(value) = read_data(id, data) {
-                                item_stack.patch.push((id, Some(value)));
+                            } else if let Some(entry) = read(id) {
+                                item_stack.patch.push(entry);
                             } else {
                                 left_out();
                             }
@@ -1106,12 +1105,11 @@ impl ItemStack {
                     continue;
                 };
                 if !id.is_persistent() {
-                    continue;
-                }
-                if removed.is_some() {
+                    left_out();
+                } else if removed.is_some() {
                     item_stack.patch.push((id, None));
-                } else if let Some(value) = read_data(id, data) {
-                    item_stack.patch.push((id, Some(value)));
+                } else if let Some(entry) = read(id) {
+                    item_stack.patch.push(entry);
                 } else {
                     left_out();
                 }
@@ -1236,13 +1234,17 @@ mod tests {
         assert_eq!(stack.map(|stack| stack.item_count), Some(5));
     }
 
+    /// The partial result of vanilla `ItemStack.CODEC` leaves out the count.
     #[test]
-    fn count_outside_one_to_ninety_nine_is_rejected() {
+    fn count_outside_one_to_ninety_nine_reads_as_one() {
         for count in [0, 100, 300, -1] {
+            let nbt = stack_nbt(Some(NbtTag::Int(count)));
             assert!(
-                ItemStack::read_item_stack(&stack_nbt(Some(NbtTag::Int(count)))).is_none(),
+                ItemStack::read_whole_item_stack(&nbt).is_none(),
                 "count {count} was accepted"
             );
+            let stack = ItemStack::read_item_stack(&nbt);
+            assert_eq!(stack.map(|stack| stack.item_count), Some(1));
         }
     }
 

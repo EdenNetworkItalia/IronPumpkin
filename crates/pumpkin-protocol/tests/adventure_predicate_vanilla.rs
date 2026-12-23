@@ -38,6 +38,7 @@ use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::item_stack::nesting::MAX_ITEM_NESTING;
+use pumpkin_data::item_stack::partial::whole;
 use pumpkin_nbt::MAX_NBT_DEPTH;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag_to_bytes};
@@ -176,12 +177,10 @@ fn report(failures: &[String]) {
     );
 }
 
-/// Saved forms where the fork differs from vanilla on purpose or by a known gap.
-const DIFFERENT_SAVED_FORMS: [&str; 2] = [
+/// Saved forms where the fork differs from vanilla on purpose.
+const DIFFERENT_SAVED_FORMS: [&str; 1] = [
     // The form of older IronPumpkin saves, which vanilla never wrote.
     "old_wrapped",
-    // `WritableBookContentImpl` has no filtered text of a page.
-    "writable",
 ];
 
 #[test]
@@ -192,7 +191,7 @@ fn saved_forms_bytes_and_hashes_equal_vanilla() {
         if DIFFERENT_SAVED_FORMS.contains(&name) {
             continue;
         }
-        let read = CanPlaceOnImpl::read_data(&parse_snbt(input).unwrap());
+        let read = whole(|| CanPlaceOnImpl::read_data(&parse_snbt(input).unwrap()));
         if saved.starts_with("ERROR") {
             if let Some(read) = read {
                 failures.push(format!(
@@ -274,7 +273,9 @@ fn partial_predicate_values_equal_vanilla() {
     report(&failures);
 }
 
-/// `TagValueInput.read` keeps `error.partialValue()`: the item stays with its other components.
+/// `TagValueInput.read` keeps `error.partialValue()`: the item stays with its other components, and
+/// a predicate with its other checks. Vanilla keeps `{}`, which matches every block, for a predicate
+/// whose `blocks` or `nbt` do not load. Here that predicate is left out.
 #[test]
 fn an_item_keeps_its_other_components_when_a_predicate_does_not_load() {
     let items = lines("item");
@@ -291,16 +292,25 @@ fn an_item_keeps_its_other_components_when_a_predicate_does_not_load() {
             continue;
         }
         assert_eq!(stack.get_damage(), 3, "{}", f[1]);
-        assert!(
-            stack.get_data_component::<CanPlaceOnImpl>().is_none(),
-            "{}",
-            f[1]
-        );
-        assert!(
-            stack.get_data_component::<CanBreakImpl>().is_none(),
-            "{}",
-            f[1]
-        );
+        let predicates = |stack: &ItemStack| {
+            let place = stack.get_data_component::<CanPlaceOnImpl>();
+            let destroy = stack.get_data_component::<CanBreakImpl>();
+            place
+                .map(DataComponentImpl::write_data)
+                .or_else(|| destroy.map(DataComponentImpl::write_data))
+        };
+        let expected = match f[1] {
+            "blocks_unknown" | "nbt_bad" => None,
+            "one_of_two_bad" => Some(parse_snbt(r#"{blocks:"minecraft:stone"}"#).unwrap()),
+            _ => {
+                let vanilla = f[3].strip_prefix("PARTIAL ").unwrap();
+                let NbtTag::Compound(vanilla) = parse_snbt(vanilla).unwrap() else {
+                    panic!("{} is not a compound", f[3]);
+                };
+                predicates(&ItemStack::read_item_stack(&vanilla).unwrap())
+            }
+        };
+        assert_eq!(predicates(&stack), expected, "{}", f[1]);
     }
 }
 

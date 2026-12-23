@@ -1489,12 +1489,8 @@ mod tests {
     fn charged_projectiles_write_their_templates() {
         use crate::codec::data_component::{deserialize, serialize};
         use pumpkin_data::data_component_impl::ChargedProjectilesImpl;
-        let arrow = ItemStack::new(1, &Item::ARROW).write_item_stack_template();
-        let pumpkin_nbt::tag::NbtTag::Compound(arrow) = arrow else {
-            panic!("a template with one item saves as a compound or an id");
-        };
         let projectiles = ChargedProjectilesImpl {
-            projectiles: vec![arrow],
+            projectiles: vec![ItemStack::new(1, &Item::ARROW)],
         };
         let mut bytes = Vec::new();
         serialize(
@@ -1512,8 +1508,7 @@ mod tests {
             .as_any()
             .downcast_ref::<ChargedProjectilesImpl>()
             .unwrap();
-        let stack = ItemStack::read_item_stack(&decoded.projectiles[0]).unwrap();
-        assert_eq!(stack.item, &Item::ARROW);
+        assert_eq!(decoded.projectiles[0].item, &Item::ARROW);
     }
 
     /// Saved crossbows whose charged projectile is a crossbow, `levels` deep.
@@ -1535,9 +1530,8 @@ mod tests {
         stack
     }
 
-    /// Charged projectiles keep their saved form and load one level at a time, so the write and
-    /// the hash count each level in the nesting limit. The client gets the levels within the
-    /// limit, and its hash of them matches the hash of the saved stack.
+    /// A saved crossbow loads with the levels within the nesting limit. The client gets these,
+    /// and its hash of them matches the hash of the loaded stack.
     #[test]
     fn charged_projectiles_count_in_the_nesting_limit() {
         use crate::codec::data_component::{deserialize, serialize};

@@ -1,5 +1,5 @@
 use crate::data_component_impl::{DataComponentImpl, hash_ops};
-use crate::item_stack::partial::left_out;
+use crate::item_stack::partial::{entries, field};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 
@@ -151,25 +151,15 @@ impl std::fmt::Debug for ContainerImpl {
 }
 impl ContainerImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let mut items = Vec::new();
-        if let NbtTag::List(l) = tag {
-            for item_tag in l {
-                if let NbtTag::Compound(c) = item_tag
-                    && let Some(slot) = c
-                        .get_numeric_int("slot")
-                        .and_then(|slot| u8::try_from(slot).ok())
-                    && let Some(item_compound) = c.get_compound("item")
-                    && let Some(stack) =
-                        crate::item_stack::ItemStack::read_item_stack(item_compound)
-                {
-                    items.push((slot, stack));
-                } else {
-                    left_out(|| "Leaving out a container slot that does not load".to_owned());
-                }
-            }
-        } else {
-            left_out(|| "The saved contents of a container are not a list".to_owned());
-        }
+        let items = entries(tag.extract_list()?, "slot", |entry| {
+            let entry = entry.extract_compound()?;
+            let slot = u8::try_from(entry.get_numeric_int("slot")?).ok()?;
+            let item = entry.get("item")?;
+            Some((
+                slot,
+                crate::item_stack::ItemStack::read_item_stack_template(item)?,
+            ))
+        });
         Some(Self { items })
     }
 
@@ -248,14 +238,18 @@ impl std::hash::Hash for BlockStateImpl {
 impl BlockStateImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let mut properties = Vec::new();
-        for (key, val) in compound.child_tags.iter() {
-            if let Some(s) = val.extract_string() {
-                properties.push((Cow::Owned(key.to_string()), Cow::Owned(s.to_string())));
-            }
-        }
+        let property = |name: &str| {
+            let value = field(compound, name, |tag| {
+                tag.extract_string().map(str::to_string)
+            })?;
+            Some((Cow::Owned(name.to_string()), Cow::Owned(value)))
+        };
         Some(Self {
-            properties: Cow::Owned(properties),
+            properties: compound
+                .child_tags
+                .keys()
+                .filter_map(|name| property(name))
+                .collect(),
         })
     }
 }

@@ -4,6 +4,8 @@
 //! value with the codec of its type, and the encoder writes it back. The map fields are written
 //! in id order, where vanilla writes them in the order of its hash maps.
 
+use std::borrow::Cow;
+
 use pumpkin_data::Block;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::adventure_predicate::{
@@ -13,10 +15,11 @@ use pumpkin_data::data_component_impl::component_predicate::{
     DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey,
 };
 use pumpkin_data::data_component_impl::{
-    AdventureModePredicate, BlockPredicate, PartialPredicate, ValueMatcher,
+    AdventureModePredicate, BlockPredicate, IDSet, PartialPredicate, ValueMatcher,
 };
-use pumpkin_data::dynamic::ContentIds;
+use pumpkin_data::dynamic::{self, ContentIds};
 use pumpkin_data::dynamic_registries;
+use pumpkin_data::tag::RegistryKey;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -57,12 +60,47 @@ pub(super) fn serialize_adventure_predicate(
     Ok(())
 }
 
+/// Whether a client in this mode has the tags that a predicate in its NBT form names. The packet
+/// of a client that lacks one does not decode. Every string that starts with `#` counts as a tag.
+pub(super) fn knows_tags(value: &NbtTag, ids: ContentIds) -> bool {
+    match value {
+        NbtTag::String(text) => text.strip_prefix('#').is_none_or(|tag| {
+            [
+                RegistryKey::Block,
+                RegistryKey::Item,
+                RegistryKey::Enchantment,
+                RegistryKey::Potion,
+            ]
+            .into_iter()
+            .any(|key| dynamic::is_network_tag(key, tag, ids))
+        }),
+        NbtTag::List(values) => values.iter().all(|value| knows_tags(value, ids)),
+        NbtTag::Compound(fields) => fields
+            .child_tags
+            .values()
+            .all(|value| knows_tags(value, ids)),
+        _ => true,
+    }
+}
+
 /// `BlockPredicate.STREAM_CODEC`.
 fn serialize_block_predicate(
     predicate: &BlockPredicate,
     seq: &mut impl NetworkWriteExt,
     ids: ContentIds,
 ) -> Result<(), WritingError> {
+    let mut tags_known = predicate
+        .predicates
+        .iter()
+        .map(|partial| knows_tags(partial.value(), ids));
+    if predicate.missing_tag.is_some() || !tags_known.all(|known| known) {
+        // An empty set of blocks, which matches nothing, and no other field.
+        let nothing = BlockPredicate {
+            blocks: Some(IDSet::IDs(Cow::Borrowed(&[]))),
+            ..BlockPredicate::default()
+        };
+        return serialize_block_predicate(&nothing, seq, ids);
+    }
     match &predicate.blocks {
         Some(blocks) => {
             seq.write_bool(true)?;
@@ -551,6 +589,11 @@ mod tests {
         }
     }
 
+    /// The value that `AdventureModePredicate.CODEC` reads without an error.
+    fn read_whole(saved: &NbtTag) -> Option<CanPlaceOnImpl> {
+        pumpkin_data::item_stack::partial::whole(|| CanPlaceOnImpl::read_data(saved))
+    }
+
     /// A predicate with every field survives a write and a read: the same saved form, the same
     /// hash as vanilla. The saved form of `any_value` does not load, in vanilla too: its key
     /// `enchantments` reads back as the predicate type, whose value is a list.
@@ -565,7 +608,7 @@ mod tests {
             }
         }
         let any = VANILLA.iter().find(|v| v.name == "any_value").unwrap();
-        assert!(CanPlaceOnImpl::read_data(&saved(any)).is_none());
+        assert!(read_whole(&saved(any)).is_none());
     }
 
     /// `DataComponentPredicate.Type.STREAM_CODEC` keeps the side of an "any value" check: it is
@@ -628,8 +671,8 @@ mod tests {
         assert!(read(&partial_bytes(false, food, NbtTag::Int(1))).is_err());
     }
 
-    /// A saved form whose partial predicate the codec of its type rejects does not load: the
-    /// load of the item drops the component and logs why.
+    /// A saved form whose partial predicate the codec of its type rejects does not load in full:
+    /// the load of the item leaves out the check.
     #[test]
     fn a_saved_partial_predicate_value_is_checked_by_its_codec() {
         for saved in [
@@ -640,10 +683,10 @@ mod tests {
             r#"{predicates:{"minecraft:nope":{}}}"#,
             r#"{predicates:{"minecraft:food":1}}"#,
         ] {
-            assert!(
-                CanPlaceOnImpl::read_data(&parse_snbt(saved).unwrap()).is_none(),
-                "{saved}"
-            );
+            let saved = parse_snbt(saved).unwrap();
+            assert!(read_whole(&saved).is_none(), "{saved:?}");
+            let loaded = CanPlaceOnImpl::read_data(&saved).unwrap().write_data();
+            assert_eq!(loaded, NbtTag::Compound(NbtCompound::new()), "{saved:?}");
         }
     }
 
@@ -889,7 +932,7 @@ mod tests {
         }
     }
 
-    /// A saved form that is not a predicate does not load.
+    /// A saved form that is not a predicate does not load in full.
     #[test]
     fn a_saved_form_that_is_not_a_predicate_does_not_load() {
         let field = |name: &str, tag: NbtTag| NbtTag::Compound(compound(&[(name, tag)]));
@@ -908,7 +951,7 @@ mod tests {
             field("predicates", field("minecraft:nothing", nothing)),
             text("minecraft:stone"),
         ] {
-            assert!(CanPlaceOnImpl::read_data(&saved).is_none(), "{saved:?}");
+            assert!(read_whole(&saved).is_none(), "{saved:?}");
         }
     }
 }

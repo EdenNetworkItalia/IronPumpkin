@@ -1132,10 +1132,11 @@ impl ToTokens for ItemComponents {
             );
         }
         if let Some(key) = &self.provides_banner_patterns {
-            let key_lit = LitStr::new(key, Span::call_site());
+            let tag = key.strip_prefix('#').expect("a banner pattern tag");
+            let tag_lit = LitStr::new(tag, Span::call_site());
             tokens.extend(quote! {
                 (ProvidesBannerPatterns, &ProvidesBannerPatternsImpl {
-                    key: Cow::Borrowed(#key_lit),
+                    patterns: IDSet::Tag(Cow::Borrowed(#tag_lit)),
                 }),
             });
         }

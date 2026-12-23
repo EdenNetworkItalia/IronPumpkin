@@ -18,11 +18,11 @@ use pumpkin_nbt::tag::NbtTag;
 use crate::Block;
 use crate::data_component_impl::component_predicate::{
     Coded, DATA_COMPONENT_PREDICATE_TYPES, ExactComponent, PredicateKey, Registry,
-    decode_any_value, decode_partial, exact_components, holder_set, predicate_key,
+    decode_any_value, decode_partial, holder_set, predicate_key, sort_exact_components,
 };
 use crate::data_component_impl::{IDSet, hash_ops};
-use crate::dynamic::DynamicTaggable;
 use crate::item_stack::nesting::NestingGuard;
+use crate::item_stack::partial::{self, left_out};
 
 /// The most block predicates of one adventure mode predicate, and the most property matchers of
 /// one block predicate. Vanilla has no such bounds: its stream codecs use an unbounded
@@ -48,6 +48,9 @@ pub struct BlockPredicate {
     pub components: Vec<ExactComponent>,
     /// `DataComponentPredicate` entries, in name order.
     pub predicates: Vec<PartialPredicate>,
+    /// The saved form of a predicate with a tag that no mod or data pack has now. It matches
+    /// nothing, and it loads again once the tag is back. The other fields are empty.
+    pub missing_tag: Option<NbtCompound>,
 }
 
 /// `StatePropertiesPredicate.ValueMatcher`.
@@ -118,7 +121,19 @@ impl AdventureModePredicate {
         let read_one = |compound: &NbtCompound| {
             let _level =
                 NestingGuard::enter().ok_or_else(|| error("Predicates nested too deep"))?;
-            BlockPredicate::read(compound)
+            let (read, missing_tag) = partial::with_missing_tag(|| BlockPredicate::read(compound));
+            match read {
+                Err(reason) if missing_tag && !partial::is_whole() => {
+                    left_out(|| {
+                        format!("a block predicate matches nothing while its tag is gone: {reason}")
+                    });
+                    Ok(BlockPredicate {
+                        missing_tag: Some(compound.clone()),
+                        ..BlockPredicate::default()
+                    })
+                }
+                read => read,
+            }
         };
         let read_all = |tags: &[NbtTag]| -> Result<Self, String> {
             if tags.is_empty() {
@@ -130,13 +145,21 @@ impl AdventureModePredicate {
                     tags.len()
                 ));
             }
-            let predicates = tags
-                .iter()
-                .map(|tag| match tag {
+            let mut predicates = Vec::with_capacity(tags.len());
+            for tag in tags {
+                let predicate = match tag {
                     NbtTag::Compound(compound) => read_one(compound),
                     _ => Err(error("A block predicate is not a compound")),
-                })
-                .collect::<Result<_, _>>()?;
+                };
+                match predicate {
+                    Ok(predicate) => predicates.push(predicate),
+                    Err(reason) if partial::is_whole() => return Err(reason),
+                    Err(reason) => left_out(|| format!("leaving out a block predicate: {reason}")),
+                }
+            }
+            if predicates.is_empty() {
+                return Err(error("No block predicate loads"));
+            }
             Ok(Self { predicates })
         };
         match tag {
@@ -185,14 +208,13 @@ impl AdventureModePredicate {
     pub fn matches_block(&self, block: &Block) -> bool {
         self.predicates.iter().any(|predicate| {
             let has_state = predicate.state.as_ref().is_some_and(|s| !s.is_empty());
-            if has_state || predicate.nbt.is_some() {
+            if has_state || predicate.nbt.is_some() || predicate.missing_tag.is_some() {
                 return false;
             }
-            match &predicate.blocks {
-                None => true,
-                Some(IDSet::Tag(tag)) => block.has_tag_dynamic(tag),
-                Some(IDSet::IDs(blocks)) => blocks.iter().any(|b| b.id == block.id),
-            }
+            predicate
+                .blocks
+                .as_ref()
+                .is_none_or(|blocks| blocks.contains(block))
         })
     }
 }
@@ -202,6 +224,15 @@ impl BlockPredicate {
     pub fn read(compound: &NbtCompound) -> Result<Self, String> {
         let mut predicate = Self::default();
         if let Some(blocks) = compound.get("blocks") {
+            let known;
+            let blocks = match blocks {
+                NbtTag::List(ids) if !partial::is_whole() => {
+                    let read = |id: &NbtTag| Some(holder_set(id, Registry::Block).ok()?.saved);
+                    known = NbtTag::List(partial::entries(ids, "block", read));
+                    &known
+                }
+                blocks => blocks,
+            };
             let blocks = holder_set(blocks, Registry::Block)?.saved;
             predicate.blocks = Some(IDSet::read(&blocks).ok_or_else(|| error("Unknown blocks"))?);
         }
@@ -226,7 +257,22 @@ impl BlockPredicate {
             predicate.nbt = Some(read_nbt_predicate(nbt)?);
         }
         if let Some(components) = compound.get("components") {
-            predicate.components = exact_components(components)?;
+            let NbtTag::Compound(components) = components else {
+                return Err(error(
+                    "The components of a block predicate are not a compound",
+                ));
+            };
+            let mut exact = Vec::with_capacity(components.child_tags.len());
+            for (name, value) in &components.child_tags {
+                match ExactComponent::read(name, value) {
+                    Ok(component) => exact.push(component),
+                    Err(reason) if partial::is_whole() || partial::met_missing_tag() => {
+                        return Err(reason);
+                    }
+                    Err(reason) => left_out(|| format!("leaving out a component: {reason}")),
+                }
+            }
+            predicate.components = sort_exact_components(exact)?;
         }
         if let Some(partial) = compound.get("predicates") {
             let NbtTag::Compound(partial) = partial else {
@@ -236,9 +282,16 @@ impl BlockPredicate {
             };
             let mut predicates = Vec::with_capacity(partial.child_tags.len());
             for (name, value) in &partial.child_tags {
-                let key =
-                    predicate_key(name).ok_or_else(|| format!("Unknown predicate type {name}"))?;
-                predicates.push(PartialPredicate::new(key, value)?);
+                let partial = predicate_key(name)
+                    .ok_or_else(|| format!("Unknown predicate type {name}"))
+                    .and_then(|key| PartialPredicate::new(key, value));
+                match partial {
+                    Ok(partial) => predicates.push(partial),
+                    Err(reason) if partial::is_whole() || partial::met_missing_tag() => {
+                        return Err(reason);
+                    }
+                    Err(reason) => left_out(|| format!("leaving out the check {name}: {reason}")),
+                }
             }
             predicate.set_predicates(predicates)?;
         }
@@ -261,6 +314,9 @@ impl BlockPredicate {
     }
 
     fn write(&self) -> NbtCompound {
+        if let Some(saved) = &self.missing_tag {
+            return saved.clone();
+        }
         let mut saved = NbtCompound::new();
         if let Some(blocks) = &self.blocks {
             saved.put("blocks", blocks.saved());
@@ -294,6 +350,9 @@ impl BlockPredicate {
 
     /// The hash of `BlockPredicate.CODEC`.
     fn hash(&self) -> u32 {
+        if let Some(saved) = &self.missing_tag {
+            return hash_ops::codec_nbt(&NbtTag::Compound(saved.clone()));
+        }
         let mut fields = hash_ops::MapHasher::new();
         if let Some(blocks) = &self.blocks {
             fields.put("blocks", hash_ops::holder_set(blocks));

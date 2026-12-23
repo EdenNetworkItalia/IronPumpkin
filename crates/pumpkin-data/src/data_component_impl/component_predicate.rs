@@ -23,7 +23,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::Block;
 use crate::data_component::DataComponent;
-use crate::data_component_impl::{DataComponentImpl, IDSetContent, hash_ops, read_data};
+use crate::data_component_impl::{DataComponentImpl, IDSetContent, hash_ops, read_whole_data};
 use crate::dynamic_registries::{DataComponentTypeEntry, data_component_type_by_name};
 use crate::item_stack::nesting::NestingGuard;
 use crate::item_stack::partial;
@@ -101,13 +101,15 @@ pub enum ExactComponent {
 }
 
 impl ExactComponent {
-    /// The value of a saved `components` map under this namespaced id.
-    fn read(name: &str, value: &NbtTag) -> Result<Self, String> {
+    /// The value of a saved `components` map under this id.
+    pub(super) fn read(name: &str, value: &NbtTag) -> Result<Self, String> {
+        let name = &parse_identifier(name)
+            .ok_or_else(|| format!("Not a valid resource location: {name}"))?;
         if let Some(id) = DataComponent::try_from_name(name) {
             if !id.is_persistent() {
                 return Err(format!("Encountered transient component {name}"));
             }
-            return partial::whole(|| read_data(id, value))
+            return read_whole_data(id, value)
                 .map(Self::Vanilla)
                 .ok_or_else(|| format!("Invalid value of {name}"));
         }
@@ -134,7 +136,7 @@ impl ExactComponent {
         let id = value.get_self_enum();
         // The components of a nested predicate are checked when they are decoded.
         let checked = matches!(id, DataComponent::CanPlaceOn | DataComponent::CanBreak)
-            || partial::whole(|| read_data(id, &value.write_data()))
+            || read_whole_data(id, &value.write_data())
                 .is_some_and(|read| read.get_hash() == value.get_hash());
         if checked {
             Ok(Self::Vanilla(value))
@@ -281,13 +283,20 @@ fn partial_map(value: &NbtTag) -> Decoded {
 
 /// `DataComponentType.VALUE_MAP_CODEC`: persistent component types with their values, in id
 /// order.
-pub(crate) fn exact_components(value: &NbtTag) -> Result<Vec<ExactComponent>, String> {
-    let mut components: Vec<ExactComponent> = Vec::new();
-    for (name, value) in &map(value)?.child_tags {
-        let name = parse_identifier(name)
-            .ok_or_else(|| format!("Not a valid resource location: {name}"))?;
-        components.push(ExactComponent::read(&name, value)?);
-    }
+fn exact_components(value: &NbtTag) -> Result<Vec<ExactComponent>, String> {
+    sort_exact_components(
+        map(value)?
+            .child_tags
+            .iter()
+            .map(|(name, value)| ExactComponent::read(name, value))
+            .collect::<Result<_, _>>()?,
+    )
+}
+
+/// Puts the components in id order. A component twice is an error.
+pub(super) fn sort_exact_components(
+    mut components: Vec<ExactComponent>,
+) -> Result<Vec<ExactComponent>, String> {
     components.sort_by_key(ExactComponent::name);
     if components
         .windows(2)
@@ -585,17 +594,12 @@ impl Registry {
     fn has_tag(self, tag: &str) -> bool {
         let key = match self {
             Self::Block => RegistryKey::Block,
-            Self::Item => {
-                if crate::dynamic::data_pack_item_tag(tag).is_some() {
-                    return true;
-                }
-                RegistryKey::Item
-            }
+            Self::Item => RegistryKey::Item,
             Self::Enchantment => RegistryKey::Enchantment,
             Self::Potion => RegistryKey::Potion,
             _ => return false,
         };
-        crate::dynamic::tag_ids(key, tag).is_some()
+        crate::dynamic::has_tag(key, tag)
     }
 }
 
@@ -620,6 +624,7 @@ pub(super) fn holder_set(value: &NbtTag, registry: Registry) -> Decoded {
         return if registry.has_tag(&tag) {
             Ok(Coded::plain(NbtTag::String(format!("#{tag}").into())))
         } else {
+            partial::report_missing_tag();
             Err(format!("Missing tag: '{tag}'"))
         };
     }

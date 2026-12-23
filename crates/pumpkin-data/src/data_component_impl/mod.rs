@@ -5,7 +5,7 @@ use crate::BlockId;
 use crate::data_component::DataComponent;
 use crate::dynamic::namespaced_name;
 use crate::entity_type::EntityType;
-use crate::item_stack::partial::left_out;
+use crate::item_stack::partial::{entries, field, is_whole, report_missing_tag};
 use crate::sound::Sound;
 use crate::tag::{RegistryKey, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
@@ -113,6 +113,11 @@ macro_rules! default_impl {
     };
 }
 
+/// `Codec.BOOL` in NBT: a number, which is true when its byte is not 0.
+pub(crate) fn read_bool(tag: &NbtTag) -> Option<bool> {
+    tag.as_numeric_byte().map(|byte| byte != 0)
+}
+
 /// `ExtraCodecs.floatRange`. `Float.compareTo` puts `-0.0` below `0.0`, and `NaN` above every
 /// number.
 pub(crate) fn float_range(value: f32, min: f32, max: f32) -> Option<f32> {
@@ -184,29 +189,27 @@ pub fn get_optional_idor(nbt: &NbtCompound, key: &str) -> Option<IdOr<basic::Sou
             IdOr::Id,
         ));
     }
-    let sound_compound = nbt.get_compound(key)?;
-    Some(IdOr::Value(basic::SoundEvent {
-        sound_name: sound_compound.get_string("sound_id")?.to_string(),
-        range: sound_compound.get_numeric_float("range"),
-    }))
+    field(nbt, key, |tag| {
+        let sound = tag.extract_compound()?;
+        Some(IdOr::Value(basic::SoundEvent {
+            sound_name: sound.get_string("sound_id")?.to_string(),
+            range: sound.get_numeric_float("range"),
+        }))
+    })
 }
 
 pub fn get_idor(nbt: &NbtCompound, key: &str, default: Sound) -> IdOr<basic::SoundEvent> {
-    if let Some(sound) = nbt.get_string(key) {
-        let sound = sound.strip_prefix("minecraft:").unwrap_or(sound);
-        IdOr::Id(Sound::from_name(sound).unwrap_or(default))
-    } else if let Some(sound_compound) = nbt.get_compound(key) {
-        let Some(sound_name) = sound_compound.get_string("sound_id") else {
-            return IdOr::Id(default);
-        };
-        let range = sound_compound.get_numeric_float("range");
-        IdOr::Value(basic::SoundEvent {
-            sound_name: sound_name.to_string(),
-            range,
-        })
-    } else {
-        IdOr::Id(default)
-    }
+    let read = |tag: &NbtTag| match tag {
+        NbtTag::String(sound) => {
+            Sound::from_name(sound.strip_prefix("minecraft:").unwrap_or(sound)).map(IdOr::Id)
+        }
+        NbtTag::Compound(sound) => Some(IdOr::Value(basic::SoundEvent {
+            sound_name: sound.get_string("sound_id")?.to_string(),
+            range: sound.get_numeric_float("range"),
+        })),
+        _ => None,
+    };
+    field(nbt, key, read).unwrap_or(IdOr::Id(default))
 }
 
 pub trait IDSetContent {
@@ -335,6 +338,27 @@ const DAMAGE_TYPES_BY_ID: [(crate::damage::DamageType, &str); 51] = [
     (crate::damage::DamageType::WITHER_SKULL, "wither_skull"),
 ];
 
+impl IDSetContent for crate::banner_pattern::BannerPattern {
+    const TAGS: Option<RegistryKey> = Some(RegistryKey::BannerPattern);
+
+    // Banner patterns have no content-registry entries, so every client knows the same id.
+    fn registry_id(&self, _ids: crate::dynamic::ContentIds) -> u16 {
+        self.id() as u16
+    }
+
+    fn from_id(id: u16) -> Option<&'static Self> {
+        Self::all().get(usize::from(id))
+    }
+
+    fn from_str(name: &str) -> Option<&'static Self> {
+        <Self as IDSetContent>::from_id(Self::from_name(name)?.id() as u16)
+    }
+
+    fn to_string(&self) -> String {
+        self.to_name().to_string()
+    }
+}
+
 impl IDSetContent for crate::damage::DamageType {
     const TAGS: Option<RegistryKey> = Some(RegistryKey::DamageType);
 
@@ -392,28 +416,27 @@ impl<T: IDSetContent + Hash + 'static> Hash for IDSet<T> {
 }
 
 impl<T: IDSetContent + 'static> IDSet<T> {
+    /// Reads `RegistryCodecs.homogeneousList`: a `#tag`, one id, or a list of ids. A tag that the
+    /// registry does not have stays, with no members until a mod or a data pack brings it back.
     pub fn read(data: &NbtTag) -> Option<Self> {
-        match data.clone() {
-            NbtTag::String(tag) => {
-                if tag.starts_with("#") {
-                    Some(Self::Tag(Cow::Owned(tag.strip_prefix("#")?.to_string())))
-                } else {
-                    Some(Self::IDs(Cow::Owned([T::from_str(tag.as_ref())?].to_vec())))
+        let entry = |tag: &NbtTag| {
+            let id = tag.extract_string()?;
+            T::from_str(id)
+                .or_else(|| T::from_str(&namespaced_name(id)))
+                .or_else(|| T::from_str(id.strip_prefix("minecraft:")?))
+        };
+        match data {
+            NbtTag::String(text) => {
+                let Some(tag) = text.strip_prefix('#') else {
+                    return Some(Self::IDs(Cow::Owned(vec![entry(data)?])));
+                };
+                if is_whole() && Self::known_tag(tag).is_none() {
+                    report_missing_tag();
+                    return None;
                 }
+                Some(Self::Tag(Cow::Owned(tag.to_string())))
             }
-            NbtTag::List(nbt_tags) => {
-                let mut ids = Vec::<&T>::new();
-                for nbt in nbt_tags {
-                    if let NbtTag::String(id) = &nbt
-                        && let Some(instance) = T::from_str(id.as_ref())
-                    {
-                        ids.push(instance);
-                    } else {
-                        left_out(|| format!("Leaving out an unknown registry entry: {nbt:?}"));
-                    }
-                }
-                Some(Self::IDs(Cow::Owned(ids)))
-            }
+            NbtTag::List(ids) => Some(Self::IDs(Cow::Owned(entries(ids, "registry entry", entry)))),
             _ => None,
         }
     }
@@ -442,8 +465,43 @@ impl<T: IDSetContent + 'static> IDSet<T> {
     #[must_use]
     pub fn known_tag(name: &str) -> Option<Self> {
         let tag = component_predicate::parse_identifier(name)?;
-        crate::dynamic::tag_ids(T::TAGS?, &tag)?;
-        Some(Self::Tag(Cow::Owned(tag)))
+        crate::dynamic::has_tag(T::TAGS?, &tag).then_some(Self::Tag(Cow::Owned(tag)))
+    }
+
+    /// The entries of a tag from any source. A tag that the registry does not have has none.
+    #[must_use]
+    pub fn tag_members(tag: &str) -> Vec<&'static T> {
+        let Some(key) = T::TAGS else {
+            return Vec::new();
+        };
+        if let Some(ids) = crate::dynamic::data_pack_tag(key, tag) {
+            return ids.iter().filter_map(|&id| T::from_id(id)).collect();
+        }
+        let (generated, custom) = crate::dynamic::tag_ids(key, tag).unwrap_or_default();
+        generated
+            .iter()
+            .chain(custom)
+            .filter_map(|&id| T::from_id(id))
+            .collect()
+    }
+}
+
+/// Whether the entry is in a tag from any source.
+fn in_tag<T: crate::dynamic::DynamicTaggable>(entry: &T, tag: &str) -> bool {
+    crate::dynamic::data_pack_tag(T::tag_key(), tag).map_or_else(
+        || entry.has_tag_dynamic(tag),
+        |ids| ids.contains(&entry.registry_id()),
+    )
+}
+
+impl IDSet<Block> {
+    /// Membership by id or block tag.
+    #[must_use]
+    pub fn contains(&self, block: &Block) -> bool {
+        match self {
+            Self::Tag(tag) => in_tag(block, tag),
+            Self::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
+        }
     }
 }
 
@@ -474,7 +532,7 @@ impl IDSet<crate::item::Item> {
     #[must_use]
     pub fn contains(&self, item: &crate::item::Item) -> bool {
         match self {
-            Self::Tag(tag) => crate::dynamic::DynamicTaggable::has_tag_dynamic(item, tag),
+            Self::Tag(tag) => in_tag(item, tag),
             Self::IDs(items) => items.iter().any(|i| i.id == item.id),
         }
     }
@@ -732,6 +790,13 @@ pub use combat::*;
 pub use entity_variant::*;
 pub use food::*;
 pub use utility::*;
+
+/// [`read_data`] without a partial result, for a value that no save holds: `None` when a part of it
+/// does not load.
+#[must_use]
+pub fn read_whole_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataComponentImpl>> {
+    crate::item_stack::partial::whole(|| read_data(id, data))
+}
 
 #[must_use]
 pub fn read_data(id: DataComponent, data: &NbtTag) -> Option<Box<dyn DataComponentImpl>> {
@@ -1334,10 +1399,10 @@ mod tests {
 
         assert_round_trip(
             WrittenBookContentImpl {
-                title: "Chronicle".to_string(),
+                title: "Chronicle".to_string().into(),
                 author: "Alex".to_string(),
                 generation: 2,
-                pages: vec![TextComponent::text("Page 1")],
+                pages: vec![TextComponent::text("Page 1").into()],
                 resolved: true,
             },
             WrittenBookContentImpl::read_data,
