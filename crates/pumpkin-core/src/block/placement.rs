@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pumpkin_data::block_properties::{SnowLikeProperties, WaterLikeProperties};
+use pumpkin_data::block_properties::{
+    LecternLikeProperties, SnowLikeProperties, WaterLikeProperties,
+};
 use pumpkin_data::data_component_impl::{BlockEntityDataImpl, BlockStateImpl, CanPlaceOnImpl};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -280,6 +282,16 @@ impl BlockRegistry {
         let block_entity_data = held_stack
             .get_data_component::<BlockEntityDataImpl>()
             .and_then(|data| Some((data.nbt.get_string("id")?, &data.nbt)));
+
+        // Vanilla `LecternBlock.getStateForPlacement`, which does not check the type of the data.
+        if placed_block == &Block::LECTERN
+            && player.can_use_game_master_blocks()
+            && block_entity_data.is_some_and(|(_, data)| data.has("Book"))
+        {
+            let mut props = LecternLikeProperties::from_state_id(new_state);
+            props.has_book = true;
+            new_state = props.to_state_id(placed_block);
+        }
 
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement (e.g. arrows/xp orbs/displays/markers should not).

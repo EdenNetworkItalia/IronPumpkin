@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use pumpkin_core::block::blocks::command::CommandBlock;
 use pumpkin_core::block::{BlockBehaviour, BlockPlaceContext, OnScheduledTickArgs};
 use pumpkin_core::entity::player::Player;
+use pumpkin_data::block_properties::LecternLikeProperties;
 use pumpkin_data::data_component_impl::BlockEntityDataImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -330,6 +331,53 @@ fn a_command_block_placed_with_auto_runs_its_command() {
 
     assert!(!without_auto);
     assert!(with_auto);
+}
+
+/// Vanilla `LecternBlock.getStateForPlacement` sets `has_book` when a player who
+/// `canUseGameMasterBlocks` places a lectern whose item data has `Book`. A lectern is an op-only
+/// block entity type, so the lectern of any other player gets no book.
+#[test]
+fn a_lectern_placed_with_a_book_has_it_for_a_game_master() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_lectern", PermissionLvl::Two);
+    let floor = spot(8);
+    let pos = floor.up();
+    set(floor, &Block::STONE);
+
+    let place_as = |permission, id: Option<&str>, with_book: bool| {
+        set(pos, &Block::AIR);
+        player.permission_lvl.store(permission);
+        let mut nbt = NbtCompound::new();
+        if let Some(id) = id {
+            nbt.put_string("id", id.to_owned());
+        }
+        if with_book {
+            let book = ItemStack::new(1, &Item::WRITTEN_BOOK);
+            nbt.put_compound("Book", book.to_nbt().unwrap());
+        } else {
+            nbt.put_int("Page", 0);
+        }
+        player
+            .inventory()
+            .set_held_item(with_block_entity_data(&Item::LECTERN, nbt));
+        assert!(place_on_top(&player, &Block::LECTERN, floor));
+        let state = LecternLikeProperties::from_state_id(world.get_block_state_id(&pos));
+        let book_saved = saved_data(pos).get_compound("Book").is_some();
+        world.remove_block_entity(&pos);
+        (state.has_book, book_saved)
+    };
+    let lectern = Some("minecraft:lectern");
+    let by_level_2 = place_as(PermissionLvl::Two, lectern, true);
+    let by_level_0 = place_as(PermissionLvl::Zero, lectern, true);
+    let without_book = place_as(PermissionLvl::Two, lectern, false);
+    let without_type = place_as(PermissionLvl::Two, None, true);
+    set(pos, &Block::AIR);
+
+    assert_eq!(by_level_2, (true, true));
+    assert_eq!(by_level_0, (false, false));
+    assert_eq!(without_book, (false, false));
+    assert_eq!(without_type, (false, false));
 }
 
 /// Vanilla `BlockItem.updateCustomBlockEntityTag` loads the item data only when its type is the
