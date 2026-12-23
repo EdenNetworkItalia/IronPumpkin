@@ -1,7 +1,8 @@
-use std::{env, fs, path::Path, sync::RwLock};
+use std::{env, fs, io::ErrorKind, path::Path, sync::RwLock};
 
+use pumpkin_world::data::safe_file::{keep_unreadable, write_atomic};
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, warn};
+use tracing::{debug, warn};
 
 const DATA_FOLDER: &str = "data/";
 
@@ -50,38 +51,33 @@ pub trait LoadJSONConfiguration {
             debug!("creating new data root folder");
             let _ = fs::create_dir(&data_dir);
         }
-        let path = data_dir.join(Self::get_path());
+        Self::load_from(&data_dir.join(Self::get_path()))
+    }
 
-        let config = if path.exists() {
-            let file_content = match fs::read_to_string(&path) {
-                Ok(c) => c,
-                Err(err) => {
-                    error!(
-                        "Couldn't read configuration file at {}: {err}",
-                        path.display()
-                    );
-                    return Self::default();
+    /// Loads the file, or the default when it is missing or unreadable. An unreadable file stays
+    /// under a `_corrupted_` name, because the next save writes the default over it.
+    #[must_use]
+    fn load_from(path: &Path) -> Self
+    where
+        Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
+    {
+        let unreadable = |cause: &dyn std::fmt::Display| {
+            keep_unreadable(path, &cause);
+            warn!("Using the default {}", Self::get_path().display());
+            Self::default()
+        };
+        let config = match fs::read_to_string(path) {
+            Ok(content) => serde_json::from_str(&content).unwrap_or_else(|err| unreadable(&err)),
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                let content = Self::default();
+
+                if let Ok(json_str) = serde_json::to_string_pretty(&content) {
+                    let _ = write_atomic(path, json_str.as_bytes());
                 }
-            };
 
-            match serde_json::from_str(&file_content) {
-                Ok(c) => c,
-                Err(err) => {
-                    error!(
-                        "Couldn't parse data config at {}. Reason: {err}. Falling back to default.",
-                        path.display()
-                    );
-                    Self::default()
-                }
+                content
             }
-        } else {
-            let content = Self::default();
-
-            if let Ok(json_str) = serde_json::to_string_pretty(&content) {
-                let _ = fs::write(&path, json_str);
-            }
-
-            content
+            Err(err) => unreadable(&err),
         };
 
         config.validate();
@@ -104,8 +100,13 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
             debug!("creating new data root folder");
             let _ = fs::create_dir(&data_dir);
         }
-        let path = data_dir.join(Self::get_path());
+        self.save_to(&data_dir.join(Self::get_path()));
+    }
 
+    fn save_to(&self, path: &Path)
+    where
+        Self: Sized + Default + Serialize + for<'de> Deserialize<'de>,
+    {
         let content = match serde_json::to_string_pretty(self) {
             Ok(content) => content,
             Err(err) => {
@@ -117,11 +118,46 @@ pub trait SaveJSONConfiguration: LoadJSONConfiguration {
             }
         };
 
-        if let Err(err) = std::fs::write(&path, content) {
+        if let Err(err) = write_atomic(path, content.as_bytes()) {
             warn!(
                 "Couldn't write operator config to {}. Reason: {err}",
                 path.display()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{whitelist::WhitelistConfig, *};
+    use tempfile::tempdir;
+
+    #[test]
+    fn a_save_after_a_failed_load_keeps_the_unreadable_file() {
+        for broken in [&b"[{\"uuid\": "[..], b"\xff\xfe"] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("whitelist.json");
+            fs::write(&path, broken).unwrap();
+
+            let config = WhitelistConfig::load_from(&path);
+            assert!(config.whitelist.is_empty());
+            config.save_to(&path);
+
+            assert_eq!(fs::read(&path).unwrap(), b"[]");
+            let kept: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|kept| *kept != path)
+                .collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert!(
+                kept[0]
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("whitelist_corrupted_")
+            );
+            assert_eq!(fs::read(&kept[0]).unwrap(), broken);
         }
     }
 }
