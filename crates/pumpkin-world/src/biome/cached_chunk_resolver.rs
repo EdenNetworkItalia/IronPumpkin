@@ -2,7 +2,7 @@ use std::sync::PoisonError;
 
 use dashmap::DashMap;
 use pumpkin_util::math::{square_f64, vector2::Vector2};
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::chunk::ChunkData;
 use crate::chunk::palette::SectionBiomePalette;
@@ -23,13 +23,65 @@ pub struct CachedChunkBiomeResolver {
     min_quart_z: i32,
 }
 
+impl ChunkData {
+    /// The biome of every block: the stored ones, or the ones that the noise biomes give.
+    #[must_use]
+    pub fn block_biomes(
+        &self,
+        loaded_chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+        biome_zoom_seed: i64,
+    ) -> Box<[SectionBiomePalette]> {
+        let stored = self
+            .section
+            .block_biomes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        stored.unwrap_or_else(|| {
+            let neighbour =
+                |pos: Vector2<i32>| loaded_chunks.get(&pos).map(|entry| entry.value().clone());
+            CachedChunkBiomeResolver::new(self, neighbour, biome_zoom_seed).fill_sections()
+        })
+    }
+
+    /// Stores the biome of every block, as vanilla does at the `biomes` status, unless the chunk
+    /// holds them already.
+    pub fn ensure_block_biomes(
+        &self,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
+        biome_zoom_seed: i64,
+    ) {
+        let block_biomes = &self.section.block_biomes;
+        if block_biomes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            return;
+        }
+        // `neighbour` may wait for the chunk map, and a holder of the map may wait for the biomes
+        // of this chunk. So it runs before the lock.
+        let neighbours: FxHashMap<Vector2<i32>, SyncChunk> = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |z| Vector2::new(self.x + x, self.z + z)))
+            .filter_map(|pos| Some((pos, neighbour(pos)?)))
+            .collect();
+        block_biomes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| {
+                let neighbour = |pos| neighbours.get(&pos).cloned();
+                CachedChunkBiomeResolver::new(self, neighbour, biome_zoom_seed).fill_sections()
+            });
+    }
+}
+
 impl CachedChunkBiomeResolver {
     // Vanilla reads the margin from neighbours that are at least at the noise biome status. A
-    // neighbour that isn't loaded here is replaced by the chunk's own edge.
+    // chunk that `neighbour` doesn't have is replaced by the chunk's own edge.
     #[must_use]
     pub fn new(
         chunk: &ChunkData,
-        loaded_chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
         biome_zoom_seed: i64,
     ) -> Self {
         let chunk_min_quart_x = chunk.x << 2;
@@ -48,12 +100,8 @@ impl CachedChunkBiomeResolver {
                 let quart_x = min_quart_x + x as i32;
                 let quart_z = min_quart_z + z as i32;
                 let pos = Vector2::new(quart_x >> 2, quart_z >> 2);
-                let neighbour = if pos == own_pos {
-                    None
-                } else {
-                    loaded_chunks.get(&pos).map(|entry| entry.value().clone())
-                };
-                let (source, source_x, source_z) = neighbour.as_deref().map_or_else(
+                let source = if pos == own_pos { None } else { neighbour(pos) };
+                let (source, source_x, source_z) = source.as_deref().map_or_else(
                     || {
                         (
                             chunk,
