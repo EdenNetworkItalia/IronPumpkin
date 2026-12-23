@@ -410,3 +410,110 @@ fn a_template_structure_piece_marks_its_blocks_and_outside_neighbours() {
         }
     }
 }
+
+/// The noise, surface rule and carver marks of whole chunks against the `terrain-marks` captures
+/// of `tools/vanilla-oracle` (`NoiseBasedChunkGenerator.buildTerrain`, seed 0): the aquifer
+/// fluids that `Aquifer.shouldScheduleFluidUpdate` names, the carved fluids, and the water
+/// (swamp, frozen ocean) and lava (nether) that `ChunkTerrainBuilder.fillColumn` gets from a
+/// surface rule.
+fn assert_terrain_marks_match_vanilla(dimension: Dimension, data: &str) {
+    use crate::generation::proto_chunk_test::surface_biomes;
+
+    let world_gen =
+        crate::generation::get_world_gen(Seed(0), dimension, false, Vec::new(), String::new());
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    let key = |pos: &Vector3<i32>| (pos.x, pos.y, pos.z);
+    for line in data.lines() {
+        let (chunk_pos, marks) = line.split_once(':').unwrap();
+        let (chunk_x, chunk_z) = chunk_pos.split_once(' ').unwrap();
+        let (chunk_x, chunk_z) = (chunk_x.parse().unwrap(), chunk_z.parse().unwrap());
+        let expected: std::collections::BTreeSet<(i32, i32, i32)> = marks
+            .split_whitespace()
+            .map(|mark| {
+                let mut values = mark.split(',').map(|value| value.parse().unwrap());
+                (
+                    values.next().unwrap(),
+                    values.next().unwrap(),
+                    values.next().unwrap(),
+                )
+            })
+            .collect();
+        assert!(!expected.is_empty(), "{chunk_pos}");
+
+        let mut chunk = ProtoChunk::new(chunk_x, chunk_z, &world_gen);
+        chunk.step_to_biomes(generator);
+        chunk.stage = crate::chunk_system::StagedChunkEnum::StructureReferences;
+        chunk.step_to_noise(generator);
+        chunk.step_to_surface(generator, &surface_biomes(&world_gen, chunk_x, chunk_z));
+        chunk.step_to_carvers(generator);
+        let marks: std::collections::BTreeSet<_> = marked(&chunk).iter().map(key).collect();
+        let describe = |positions: Vec<&(i32, i32, i32)>| -> Vec<String> {
+            positions
+                .into_iter()
+                .take(20)
+                .map(|&(x, y, z)| {
+                    let state = chunk.get_block_state(&Vector3::new(x, y, z));
+                    format!("{x},{y},{z} {}", Block::from_state_id(state).name)
+                })
+                .collect()
+        };
+        assert!(
+            marks == expected,
+            "chunk {chunk_pos}: {} marks, vanilla {}, missing {:?}, extra {:?}",
+            marks.len(),
+            expected.len(),
+            describe(expected.difference(&marks).collect()),
+            describe(marks.difference(&expected).collect()),
+        );
+    }
+}
+
+#[test]
+fn overworld_terrain_marks_match_vanilla() {
+    assert_terrain_marks_match_vanilla(
+        Dimension::OVERWORLD,
+        include_str!("testdata/terrain_marks_overworld.txt"),
+    );
+}
+
+#[test]
+fn nether_terrain_marks_match_vanilla() {
+    assert_terrain_marks_match_vanilla(
+        Dimension::THE_NETHER,
+        include_str!("testdata/terrain_marks_nether.txt"),
+    );
+}
+
+/// Vanilla `FallenTreeFeature.getDecorationSetter` writes with flag 19, and flag 16 skips the mark
+/// of `WorldGenRegion.setBlock`. A mark would remove the mushrooms in daylight.
+#[test]
+fn the_mushrooms_of_a_fallen_tree_get_no_mark() {
+    let mut mushrooms = 0;
+    for seed in 0..100 {
+        let mut chunk = chunk_with(|y| {
+            if (60..=63).contains(&y) {
+                Block::GRASS_BLOCK.default_state
+            } else {
+                Block::AIR.default_state
+            }
+        });
+        generate(
+            &mut chunk,
+            ConfiguredFeature::FallenOakTree,
+            seed,
+            BlockPos::new(8, 64, 8),
+        );
+        for x in 0..16 {
+            for z in 0..16 {
+                let block = chunk.get_block_state(&Vector3::new(x, 65, z)).to_block_id();
+                mushrooms +=
+                    u32::from(block == Block::RED_MUSHROOM.id || block == Block::BROWN_MUSHROOM.id);
+            }
+        }
+        // The blocks above the logs are the mushrooms, placed after the logs, or air.
+        assert!(marked(&chunk).is_empty(), "seed {seed}");
+    }
+    assert!(mushrooms > 0);
+}
