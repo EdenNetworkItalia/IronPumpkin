@@ -1535,7 +1535,9 @@ impl Level {
 
     /// Every save of terrain goes through here, because a full chunk needs its neighbours to
     /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
-    /// left `loaded_chunks` already.
+    /// left `loaded_chunks` already. Generation computes them, so here they are only missing in a
+    /// chunk from an older layout, from the pump format, or generated next to a chunk that failed.
+    /// If a neighbour is missing, the file asks for them (`retrogen`) and nothing wrong is stored.
     pub(crate) async fn save_terrain(
         &self,
         chunks: Vec<(Vector2<i32>, SyncChunk)>,
@@ -1554,7 +1556,9 @@ impl Level {
                 saving
                     .par_iter()
                     .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
-                    .for_each(|(_, chunk)| chunk.ensure_block_biomes(neighbour, biome_zoom_seed));
+                    .for_each(|(_, chunk)| {
+                        chunk.ensure_exact_block_biomes(neighbour, biome_zoom_seed);
+                    });
             })
             .await;
             if let Err(err) = filled {

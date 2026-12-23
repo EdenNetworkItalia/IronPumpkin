@@ -1,6 +1,7 @@
 use std::sync::PoisonError;
 
 use dashmap::DashMap;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_util::math::{square_f64, vector2::Vector2};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
@@ -46,11 +47,30 @@ impl ChunkData {
     }
 
     /// Stores the biome of every block, as vanilla does at the `biomes` status, unless the chunk
-    /// holds them already.
+    /// holds them already. The edge of the chunk replaces a neighbour that is missing, so near it
+    /// the result can differ from vanilla. A save uses [`Self::ensure_exact_block_biomes`].
     pub fn ensure_block_biomes(
         &self,
         neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
         biome_zoom_seed: i64,
+    ) {
+        self.compute_block_biomes(neighbour, biome_zoom_seed, false);
+    }
+
+    /// [`Self::ensure_block_biomes`], but only when all 8 neighbours have their noise biomes.
+    pub fn ensure_exact_block_biomes(
+        &self,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
+        biome_zoom_seed: i64,
+    ) {
+        self.compute_block_biomes(neighbour, biome_zoom_seed, true);
+    }
+
+    fn compute_block_biomes(
+        &self,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
+        biome_zoom_seed: i64,
+        exact: bool,
     ) {
         let block_biomes = &self.section.block_biomes;
         if block_biomes
@@ -63,9 +83,24 @@ impl ChunkData {
         // `neighbour` may wait for the chunk map, and a holder of the map may wait for the biomes
         // of this chunk. So it runs before the lock.
         let neighbours: FxHashMap<Vector2<i32>, SyncChunk> = (-1..=1)
-            .flat_map(|x| (-1..=1).map(move |z| Vector2::new(self.x + x, self.z + z)))
-            .filter_map(|pos| Some((pos, neighbour(pos)?)))
+            .flat_map(|x| (-1..=1).map(move |z| (x, z)))
+            .filter(|offset| *offset != (0, 0))
+            .filter_map(|(x, z)| {
+                let pos = Vector2::new(self.x + x, self.z + z);
+                Some((pos, neighbour(pos)?))
+            })
+            .filter(|(_, chunk)| {
+                !matches!(
+                    chunk.status,
+                    ChunkStatus::Empty
+                        | ChunkStatus::StructureStarts
+                        | ChunkStatus::StructureReferences
+                )
+            })
             .collect();
+        if exact && neighbours.len() < 8 {
+            return;
+        }
         block_biomes
             .write()
             .unwrap_or_else(PoisonError::into_inner)
