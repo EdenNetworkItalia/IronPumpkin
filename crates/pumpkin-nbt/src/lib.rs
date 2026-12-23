@@ -30,8 +30,12 @@ pub mod nbt_compress;
 pub mod nbt_ops;
 /// Low-level NBT serialization support.
 pub mod serializer;
+/// SNBT text of a tag.
+pub mod snbt;
 /// The individual NBT tag types.
 pub mod tag;
+/// The UUID text of Java `UUID.fromString`.
+pub mod uuid;
 
 pub use compound::NbtCompound;
 

@@ -1,5 +1,10 @@
 [files]
-extend-exclude = ["assets/", "crates/pumpkin-data/src/generated"]
+extend-exclude = [
+    "assets/",
+    "crates/pumpkin-data/src/generated",
+    # Hex bits of floats and doubles, with the text that Java prints for them
+    "crates/pumpkin-nbt/src/snbt_java_numbers.txt",
+]
 
 [default]
 extend-ignore-re = ["TF46N7AVRJ5PNOUJONAKO5PN3BP7JGB3UTQMBK7S"]

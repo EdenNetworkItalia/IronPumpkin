@@ -2,6 +2,7 @@ use crate::Block;
 use crate::Enchantment;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
+use crate::data_component_impl::adventure_predicate::AdventureModePredicate;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
     DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, get_f32_hash, get_i32_hash,
@@ -346,139 +347,64 @@ impl DataComponentImpl for EnchantmentsImpl {
     default_impl!(Enchantments);
 }
 
-/// Pumpkin bounds for adventure predicates. Vanilla has none: its stream codecs use an
-/// unbounded `ByteBufCodecs.list()`, capped only by the packet size, and `/give` takes any size.
-/// Items over these bounds are rejected here so they can always be sent.
-pub const MAX_ADVENTURE_PREDICATES: usize = 256;
-pub const MAX_STATE_PROPERTIES: usize = 64;
-
-/// The predicate compounds of a `can_break` / `can_place_on` tag.
-#[must_use]
-pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
-    match tag {
-        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
-            || vec![c],
-            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        ),
-        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        _ => Vec::new(),
-    }
+/// Reads the saved form of an adventure mode predicate. A value that the codec of vanilla
+/// rejects is not read, and the reason is logged.
+fn read_adventure_predicate(component: &str, data: &NbtTag) -> Option<AdventureModePredicate> {
+    AdventureModePredicate::read(data)
+        .inspect_err(|reason| tracing::warn!("Dropping {component}: {reason}"))
+        .ok()
 }
 
-/// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
-// TODO: stored items over the bounds are dropped on load, like any invalid component;
-// migrate or quarantine them instead.
-fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
-    let preds = adventure_predicates(data);
-    let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
-        && preds.iter().all(|p| {
-            p.get("state").is_none_or(|s| {
-                s.extract_compound().is_some_and(|s| {
-                    s.child_tags.len() <= MAX_STATE_PROPERTIES
-                        && s.child_tags.values().all(state_matcher_is_valid)
-                })
-            })
-        });
-    fits.then(|| data.clone())
-}
-
-/// Vanilla `ValueMatcher`: an exact string or a `{min, max}` range of strings.
-fn state_matcher_is_valid(matcher: &NbtTag) -> bool {
-    match matcher {
-        NbtTag::String(_) => true,
-        NbtTag::Compound(range) => ["min", "max"].iter().all(|key| {
-            range
-                .get(key)
-                .is_none_or(|v| matches!(v, NbtTag::String(_)))
-        }),
-        _ => false,
-    }
-}
-
-fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
-    match predicate {
-        NbtTag::Compound(c) => {
-            if let Some(list) = c.get_list("predicates") {
-                return list.iter().any(|p| block_predicate_matches(p, block));
-            }
-            // TODO: evaluate property and NBT constraints; until then a predicate that has
-            // any matches nothing instead of matching every state of the block.
-            // An empty state predicate matches every state, like vanilla.
-            let has_state = c.get("state").is_some_and(|s| {
-                s.extract_compound()
-                    .is_none_or(|s| !s.child_tags.is_empty())
-            });
-            if has_state || c.get("nbt").is_some() {
-                return false;
-            }
-            if let Some(blocks_tag) = c.get("blocks") {
-                IDSet::<Block>::read(blocks_tag).is_some_and(|idset| match &idset {
-                    IDSet::Tag(tag) => block.is_tagged_with(tag).unwrap_or(false),
-                    IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
-                })
-            } else {
-                true
-            }
-        }
-        NbtTag::List(list) => list.iter().any(|p| block_predicate_matches(p, block)),
-        _ => false,
-    }
-}
-
-/// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
-/// since Pumpkin does not yet model block predicates.
-// TODO: replace `predicate` with a typed block predicate once block predicates are modelled.
+/// `can_place_on`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanPlaceOnImpl {
-    pub predicate: NbtTag,
+    pub predicate: AdventureModePredicate,
 }
 impl CanPlaceOnImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: read_adventure_predicate(data)?,
+            predicate: read_adventure_predicate("minecraft:can_place_on", data)?,
         })
     }
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        self.predicate.matches_block(block)
     }
 }
 impl DataComponentImpl for CanPlaceOnImpl {
     fn write_data(&self) -> NbtTag {
-        self.predicate.clone()
+        self.predicate.write()
     }
     fn get_hash(&self) -> i32 {
-        hash_ops::adventure_predicate(&self.predicate) as i32
+        self.predicate.hash() as i32
     }
     default_impl!(CanPlaceOn);
 }
 
-/// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
-/// since Pumpkin does not yet model block predicates.
-// TODO: replace `predicate` with a typed block predicate once block predicates are modelled.
+/// `can_break`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanBreakImpl {
-    pub predicate: NbtTag,
+    pub predicate: AdventureModePredicate,
 }
 impl CanBreakImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            predicate: read_adventure_predicate(data)?,
+            predicate: read_adventure_predicate("minecraft:can_break", data)?,
         })
     }
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        self.predicate.matches_block(block)
     }
 }
 impl DataComponentImpl for CanBreakImpl {
     fn write_data(&self) -> NbtTag {
-        self.predicate.clone()
+        self.predicate.write()
     }
     fn get_hash(&self) -> i32 {
-        hash_ops::adventure_predicate(&self.predicate) as i32
+        self.predicate.hash() as i32
     }
     default_impl!(CanBreak);
 }
