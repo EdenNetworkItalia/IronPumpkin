@@ -992,10 +992,13 @@ impl GenerationSchedule {
                 continue;
             }
 
-            // Keep the reservation check and unpublication atomic without
+            // Keep the unload check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
             let finishing = holder.public.then(|| level.unload_gate());
-            if finishing.as_ref().is_some_and(|gate| gate.defers(pos)) {
+            if finishing
+                .as_ref()
+                .is_some_and(crate::level::UnloadGate::defers)
+            {
                 self.chunk_map.insert(pos, holder);
                 self.unload_chunks.insert(pos);
                 continue;
