@@ -16,11 +16,10 @@ ITransformationExtension#*	not supported	both	-	model transformation math for cl
 TooltipFlagExtension#*	not supported	both	-	tooltip display only	
 IAttributeExtension#*	not supported	both	-	formats attribute values for tooltips; display only	
 IClientCommonPacketListenerExtension#*	client-only	client	-	client packet listener; a dedicated server never runs it	
-IEnchantmentExtension	not supported	both	-	declares no methods in 26.3	
+IEnchantmentExtension	not supported	both	-	declares no methods in 26.4	
 IHolderSetExtension.SerializationType	not supported	both	-	enum of the Java holder set serialization; a holder set is a tag name in `registry::tag_entries`	
 IHolderSetExtension#*	not supported	both	`registry::tag_entries`	Java-only: a holder set is a tag name, and `tag_entries` answers its members	
 IHolderExtension#*	not supported	both	`registry::key_of`, `registry::id_of`	Java-only: IronPumpkin has no holder object; the mod keeps the name	
-IHolderExtension#getKey	supported	both	`ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin)	answers for vanilla and mod entries; the mod already holds the name, and `key_of` maps an id to it	lookups_round_trip_vanilla_and_mod_entries
 IHolderExtension#key	supported	both	`ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin)	answers for vanilla and mod entries; the mod already holds the name, and `key_of` maps an id to it	lookups_round_trip_vanilla_and_mod_entries
 IHolderExtension#keyOrNull	supported	both	`ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin)	answers for vanilla and mod entries; the mod already holds the name, and `key_of` maps an id to it	lookups_round_trip_vanilla_and_mod_entries
 IHolderLookupProviderExtension#*	not supported	both	`registry::contains`, `registry::id_of`	Java-only: returns a holder object; the mod asks the registry by name	
@@ -66,12 +65,9 @@ IPlayerExtension#isCloseEnough	planned	both	`Player` (pumpkin-core `entity/playe
 IPlayerExtension#mayFly	supported	both	`Player::may_fly` (pumpkin-core `entity/player/ironpumpkin.rs`, public through `ironpumpkin_mods::entity`)	true for the allow-flying ability or the `neoforge:creative_flight` attribute; the engine calls it in `request_flying` and `stop_flying_unless_may_fly`	creative_flight_lets_a_survival_player_fly
 IPlayerExtension#isFakePlayer	not supported	both	-	design difference: Pumpkin has no fake player type, so a player is never a fake player	
 ILevelReaderExtension#isAreaLoaded	planned	both	`World` chunk loading state	the Pumpkin type has the data; no mod API reads it yet	
-IPlayerExtension#openMenu	planned	both	`ironpumpkin_mods::menus::open_menu`	M5 engine extension: `openMenu(provider)` works through `open_menu`; the overloads with extra data or a position wait for `neoforge:advanced_open_screen`	
 IMenuProviderExtension#writeClientSideData	planned	both	`menus::MenuDefinition`	M5 engine extension: the extra data of a mod menu waits for `neoforge:advanced_open_screen`	
 IMenuProviderExtension#shouldTriggerClientSideContainerClosingOnOpen	planned	both	`menus::MenuDefinition`	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site	
 IMenuTypeExtension#*	planned	both	`registration.menu-type-definition.extra-data`	M5 engine extension: mod menu types with extra data wait for `neoforge:advanced_open_screen`	
-ILevelExtension#getMaxEntityRadius	not supported	both	-	Java-only: the size of the entity lookup of the Java engine	
-ILevelExtension#increaseMaxEntityRadius	not supported	both	-	Java-only: the size of the entity lookup of the Java engine	
 ILevelExtension#getModelDataManager	client-only	client	-	model data is a client rendering feature	
 ILevelExtension#getDescriptionKey	not supported	both	-	display name of the dimension	
 ILevelExtension#getDescription	not supported	both	-	display name of the dimension	
@@ -137,10 +133,6 @@ IBlockExtension#isLadder	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.
 IBlockStateExtension#isLadder	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#isLadder`, which has no hook; the engine code is at `entity/living.rs:2511`	
 IBlockExtension#isFlammable	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override	
 IBlockStateExtension#isFlammable	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#isFlammable`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37`	
-IBlockExtension#getFlammability	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override	
-IBlockStateExtension#getFlammability	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getFlammability`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37`	
-IBlockExtension#getFireSpreadSpeed	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override	
-IBlockStateExtension#getFireSpreadSpeed	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getFireSpreadSpeed`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37`	
 IBlockExtension#isSlimeBlock	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:81` and no hook that a mod can override	
 IBlockStateExtension#isSlimeBlock	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#isSlimeBlock`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:81`	
 IBlockExtension#isStickyBlock	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:81` and no hook that a mod can override	
@@ -154,8 +146,6 @@ IBlockStateExtension#isScaffolding	planned	both	`BlockState` forwarding to `Bloc
 IBlockExtension#getCloneItemStack	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `net/java/play/pick_item.rs` and no hook that a mod can override	
 IBlockStateExtension#getCloneItemStack	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getCloneItemStack`, which has no hook; the engine code is at `net/java/play/pick_item.rs`	
 IBlockExtension#getMapColor	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `world/map.rs:116` and no hook that a mod can override	
-IBlockExtension#getSoundType	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `entity/living.rs:2849` and no hook that a mod can override	
-IBlockStateExtension#getSoundType	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getSoundType`, which has no hook; the engine code is at `entity/living.rs:2849`	
 IBlockExtension#canHarvestBlock	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/mod.rs:622` and no hook that a mod can override	
 IBlockStateExtension#canHarvestBlock	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#canHarvestBlock`, which has no hook; the engine code is at `block/mod.rs:622`	
 IBlockExtension#canEntityDestroy	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `entity/boss/wither.rs:170` and no hook that a mod can override	
@@ -180,8 +170,6 @@ IItemExtension#getCraftingRemainder	planned	both	`ItemBehaviour` (pumpkin-core `
 IItemExtension#canBeHurtBy	planned	both	`ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:450` and no hook that a mod can override	
 IItemExtension#getMaxStackSize	planned	both	`ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:351` and no hook that a mod can override	
 IItemExtension#getMaxDamage	planned	both	`ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:363` and no hook that a mod can override	
-IItemExtension#getEquipmentSlot	planned	both	`ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `entity/mob/equipment.rs:809` and no hook that a mod can override	
-IItemStackExtension#getEquipmentSlot	planned	both	`ItemStack` forwarding to `ItemBehaviour`, new hook	M5 engine extension: forwards to `IItemExtension#getEquipmentSlot`, which has no hook; the engine code is at `entity/mob/equipment.rs:809`	
 IItemExtension#getSweepHitBox	planned	both	`ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `entity/player.rs:1848` and no hook that a mod can override	
 IItemStackExtension#getSweepHitBox	planned	both	`ItemStack` forwarding to `ItemBehaviour`, new hook	M5 engine extension: forwards to `IItemExtension#getSweepHitBox`, which has no hook; the engine code is at `entity/player.rs:1848`	
 IItemExtension#canEquip	planned	both	`ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/data_component_impl/combat.rs:670` and no hook that a mod can override	
@@ -189,3 +177,147 @@ IItemStackExtension#canEquip	planned	both	`ItemStack` forwarding to `ItemBehavio
 ItemInstanceExtension#getCraftingRemainder	planned	both	`ItemStack` forwarding to `ItemBehaviour`, new hook	M5 engine extension: forwards to `IItemExtension#getCraftingRemainder`, which has no hook; the engine code is at `pumpkin-data/src/item_stack/mod.rs:358`	
 IEntityExtension#canTrample	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/farmland.rs:73` and no hook that a mod can override	
 IEntityExtension#getBlockBounciness	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `entity/mod.rs:3430` and no hook that a mod can override	
+AABBExtension#isInfinite	not supported	both	-	Java box helper; the native API uses pumpkin-util math types	
+AdvancementHolderExtension#register	not supported	both	-	Java holder lookup helper	
+ArrowItemExtension#isInfinite	planned	both	ItemBehaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+BlockItemExtension#onBlockPlacedBy	planned	both	BlockBehaviour placed path, new hook	M5 engine extension: no mod hook or accessor yet	
+BundlerInfoExtension#unbundlePacket	not supported	both	-	Netty packet pipeline internals	
+ClockManagerExtension#setRate	planned	both	world clocks (`world/environment/time.rs`)	M5 engine extension: no mod hook or accessor yet	
+ConnectionProtocolExtension#isConfiguration	not supported	both	-	Java protocol helper	
+ConnectionProtocolExtension#isPlay	not supported	both	-	Java protocol helper	
+CustomPacketPayloadExtension#toVanillaClientbound	not supported	both	-	Java packet wrapper helper	
+CustomPacketPayloadExtension#toVanillaServerbound	not supported	both	-	Java packet wrapper helper	
+DataComponentGetterExtension#get	planned	both	`ironpumpkin_mods::components`	M5 engine extension: no mod hook or accessor yet	
+DataComponentGetterExtension#getOrDefault	planned	both	`ironpumpkin_mods::components`	M5 engine extension: no mod hook or accessor yet	
+DataComponentGetterExtension#has	planned	both	`ironpumpkin_mods::components`	M5 engine extension: no mod hook or accessor yet	
+FeatureFlagRegistryExtension#getAllFlags	not supported	both	-	mod feature flags are not supported; Pumpkin has one fixed flag set	
+FeatureFlagRegistryExtension#getFlag	not supported	both	-	mod feature flags are not supported; Pumpkin has one fixed flag set	
+FeatureFlagRegistryExtension#hasAnyModdedFlags	not supported	both	-	mod feature flags are not supported; Pumpkin has one fixed flag set	
+FileToIdConverterExtension#listMatchingResourceStacksFromNamespace	not supported	both	-	Java resource listing helper; data packs load through DatapackManager	
+FileToIdConverterExtension#listMatchingResourcesFromNamespace	not supported	both	-	Java resource listing helper; data packs load through DatapackManager	
+FireBlockExtension#canBurn	planned	both	fire block, new hook	M5 engine extension: no mod hook or accessor yet	
+FlowerPotBlockExtension#getEmptyPot	planned	both	flower pot block, new table	M5 engine extension: no mod hook or accessor yet	
+FlowerPotBlockExtension#getFullPot	planned	both	flower pot block, new table	M5 engine extension: no mod hook or accessor yet	
+FlowerPotBlockExtension#getFullPots	planned	both	flower pot block, new table	M5 engine extension: no mod hook or accessor yet	
+FluidPropertiesExtension#adjacentPathType	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#applyExtendedEmptyProperties	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#applyExtendedLavaProperties	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#applyExtendedWaterProperties	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#canDrown	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#canExtinguish	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#canHydrate	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#canPushEntity	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#descriptionId	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#dripstoneTransfer	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#getExtendedProperties	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#itemMovementMultiplier	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#lightEmission	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#pathType	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#rarity	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#sound	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#soundEvent	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+FluidPropertiesExtension#supportsBoating	planned	both	mod fluid properties	M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set	
+HolderGetterExtension#getCompleteHolderSet	not supported	both	-	Java holder lookup helper for datapack loading	
+HolderGetterExtension#getCompleteHolderSetOrThrow	not supported	both	-	Java holder lookup helper for datapack loading	
+HolderGetterProviderExtension#getCompleteHolderSet	not supported	both	-	Java holder lookup helper for datapack loading	
+HolderGetterProviderExtension#getCompleteHolderSetOrThrow	not supported	both	-	Java holder lookup helper for datapack loading	
+HolderLookupRegistryLookupDelegateExtension#getCompleteHolderSet	not supported	both	-	Java holder lookup helper	
+HolderLookupRegistryLookupDelegateExtension#getData	planned	both	`ironpumpkin_mods::data_maps::DataMapType::get_data`	lookup by registry name exists; the accessor on a registry lookup waits	
+HolderLookupRegistryLookupDelegateExtension#getDataMap	planned	both	`ironpumpkin_mods::data_maps::DataMapType::get_data`	lookup by registry name exists; the accessor on a registry lookup waits	
+HolderLookupRegistryLookupExtension#getData	planned	both	`ironpumpkin_mods::data_maps::DataMapType::get_data`	lookup by registry name exists; the accessor on a registry lookup waits	
+HolderLookupRegistryLookupExtension#getDataMap	planned	both	`ironpumpkin_mods::data_maps::DataMapType::get_data`	lookup by registry name exists; the accessor on a registry lookup waits	
+IBaseRailBlockExtension#getRailShape	planned	both	rail `BlockBehaviour`, new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getRailDirection`)	
+IBlockExtension#canBeConnectedTo	planned	both	fence, pane and wall connections, new hook	M5 engine extension: no mod hook or accessor yet	
+IBlockExtension#getBurnOdds	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override (NeoForge 26.3 `getFlammability`)	
+IBlockExtension#getIgniteOdds	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override (NeoForge 26.3 `getFireSpreadSpeed`)	
+IBlockExtension#getModelData	client-only	client	-	used by the client only	
+IBlockExtension#getSounds	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: the engine has the vanilla code at `entity/living.rs:2849` and no hook that a mod can override (NeoForge 26.3 `getSoundType`)	
+IBlockExtension#handlesAnalogSignal	planned	both	`BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `onNeighborChange`)	
+IBlockExtension#isEmissiveRendering	client-only	client	-	used by the client only	
+IBlockStateExtension#canBeConnectedTo	planned	both	fence, pane and wall connections, new hook	M5 engine extension: no mod hook or accessor yet	
+IBlockStateExtension#getBurnOdds	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getBurnOdds`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` (NeoForge 26.3 `getFlammability`)	
+IBlockStateExtension#getIgniteOdds	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getIgniteOdds`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` (NeoForge 26.3 `getFireSpreadSpeed`)	
+IBlockStateExtension#getModelData	client-only	client	-	used by the client only	
+IBlockStateExtension#getSounds	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`)	
+IBlockStateExtension#getSoundsAsHolder	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`)	
+IBlockStateExtension#getSoundsKey	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`)	
+IBlockStateExtension#handlesAnalogSignal	planned	both	`BlockState` forwarding to `BlockBehaviour`, new hook	M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site (NeoForge 26.3 `onNeighborChange`)	
+IBlockStateExtension#isEmissiveRendering	client-only	client	-	used by the client only	
+IBucketPickupExtension#pickupFluid	planned	both	bucket pickup, returns a fluid stack	M5 engine extension: no mod hook or accessor yet	
+IClientCommonPacketListenerExtension#enabledFeatures	client-only	client	-	used by the client only	
+ICombinedAppenderExtension#addAllOptional	not supported	both	-	data generation of tags	
+ICombinedAppenderExtension#addOptional	not supported	both	-	data generation of tags	
+ICombinedAppenderExtension#addOptionalTag	not supported	both	-	data generation of tags	
+ICombinedAppenderExtension#remove	not supported	both	-	data generation of tags	
+ICombinedAppenderExtension#removeAll	not supported	both	-	data generation of tags	
+ICombinedAppenderExtension#removeTag	not supported	both	-	data generation of tags	
+ICombinedAppenderExtension#replace	not supported	both	-	data generation of tags	
+ICommandSourceStackExtension#player	planned	both	`CommandSource`	M5 engine extension: no mod hook or accessor yet	
+IEntityExtension#dismountsUnderFluid	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `canBeRiddenUnderFluidType`)	
+IEntityExtension#getFirstEyeInFluid	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getFirstEyeInFluidType`)	
+IEntityExtension#getFluidHeight	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getFluidTypeHeight`)	
+IEntityExtension#getMaxHeightFluid	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getMaxHeightFluidType`)	
+IEntityExtension#getMaxHeightFluidMatching	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getMaxHeightFluidType`)	
+IEntityExtension#isEyeInFluid	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isEyeInFluidType`)	
+IEntityExtension#isEyeInFluidMatching	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isEyeInFluidType`)	
+IEntityExtension#isInFluidMatching	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isInFluidType`)	
+IEntityExtension#isInShallowLiquid	planned	both	`EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isInFluidType`)	
+IFluidExtension#canDrownIn	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#canPushEntity	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getBucket	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getDescription	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getDescriptionId	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getDripInfo	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getExtendedProperties	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getFluidStackFromItemStack	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getFluidTypeFromLevel	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getLightEmission	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getRarity	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getSound	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#getStateForPlacement	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#handleCauldronDrip	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#isReducedMiningSpeed	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#isVaporizedOnPlacement	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#move	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#onPlace	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#onVaporize	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidExtension#setItemMovement	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidStateExtension#getFluidTypeFromLevel	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IFluidStateExtension#onPlace	planned	both	`FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook	M5 engine extension: replaces the `FluidType` member; no engine call site	
+IItemExtension#clientInventoryTick	client-only	client	-	used by the client only	
+IItemStackExtension#getCreatorModId	planned	both	ItemStack forwarding to ItemBehaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+ILevelExtension#getSessionData	planned	both	server session attachments	M5 engine extension: no mod hook or accessor yet	
+ILivingEntityExtension#canBreatheUnderFluid	planned	both	`LivingEntity` (pumpkin-core `entity/living.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `canDrownInFluidType`)	
+ILivingEntityExtension#goDownInLiquid	planned	both	`LivingEntity` (pumpkin-core `entity/living.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `sinkInFluid`)	
+ILivingEntityExtension#jumpInLiquid	planned	both	`LivingEntity` (pumpkin-core `entity/living.rs`), new hook	M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `jumpInFluid`)	
+IMinecraftServerExtension#getSessionData	planned	both	server session attachments	M5 engine extension: no mod hook or accessor yet	
+IMinecraftServerExtension#handleCustomClickAction	planned	both	`CustomClickActionEvent`	M5 engine extension: no mod hook or accessor yet	
+IMobEffectExtension#canAffectEntity	planned	both	mob effect behaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+IPlayerExtension#hasCorrectToolForDrops	planned	both	`Player::can_harvest`	M5 engine extension: no mod hook or accessor yet	
+IRecipeOutputExtension#withContext	not supported	both	-	data generation of recipes	
+ITagBuilderExtension#replace	not supported	both	-	data generation of tags	
+IdentifierExtension#compareNamespaced	not supported	both	-	Java ordering helper	
+LanguageExtension#getComponent	not supported	both	-	server-side translation internals	
+LanguageExtension#getLanguageData	not supported	both	-	server-side translation internals	
+NbtAccounterExtension#readUTF	not supported	both	-	Java NBT read accounting; pumpkin-nbt bounds reads itself	
+PackOutputExtension#getModId	not supported	both	-	data generation	
+PackOutputExtension#getModIdOrDefault	not supported	both	-	data generation	
+PackOutputExtension#getModIdOrThrow	not supported	both	-	data generation	
+PackOutputExtension#withModId	not supported	both	-	data generation	
+ProjectileWeaponItemExtension#customArrow	planned	both	ItemBehaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+ProjectileWeaponItemExtension#getAllSupportedProjectiles	planned	both	ItemBehaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+ProjectileWeaponItemExtension#getDefaultCreativeAmmo	planned	both	ItemBehaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+ProjectileWeaponItemExtension#getSupportedHeldProjectiles	planned	both	ItemBehaviour, new hook	M5 engine extension: no mod hook or accessor yet	
+RegistrySetBuilderPatchedRegistriesExtension#patchesWithConditions	not supported	both	-	data generation of datapack registries	
+ResourceKeyExtension#compareTo	not supported	both	-	Java ordering helper	
+RotationExtension#getInverse	not supported	both	-	structure math helper	
+ServerPlayerExtension#getTabListFooter	planned	both	`Player` tab list	M5 engine extension: no mod hook or accessor yet	
+ServerPlayerExtension#getTabListHeader	planned	both	`Player` tab list	M5 engine extension: no mod hook or accessor yet	
+ServerPlayerExtension#setTabListFooter	planned	both	`Player::set_tab_list_header_footer`	M5 engine extension: no mod hook or accessor yet	
+ServerPlayerExtension#setTabListHeader	planned	both	`Player::set_tab_list_header_footer`	M5 engine extension: no mod hook or accessor yet	
+ServerPlayerExtension#setTabListHeaderFooter	planned	both	`Player::set_tab_list_header_footer`	M5 engine extension: no mod hook or accessor yet	
+StructureProcessorExtension#processBlock	planned	both	`pumpkin-world` `processor.rs`, new hook	M5 engine extension: no mod hook or accessor yet	
+StructureProcessorExtension#processEntity	planned	both	`pumpkin-world` `processor.rs`, new hook	M5 engine extension: no mod hook or accessor yet	
+TriStateExtension#isDefault	not supported	both	-	Java helper on TriState; Rust Option<bool> covers it	
+TriStateExtension#isFalse	not supported	both	-	Java helper on TriState; Rust Option<bool> covers it	
+TriStateExtension#isTrue	not supported	both	-	Java helper on TriState; Rust Option<bool> covers it	
