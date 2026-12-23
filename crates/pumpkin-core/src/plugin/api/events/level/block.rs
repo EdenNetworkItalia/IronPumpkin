@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pumpkin_data::{BlockDirection, BlockState, item_stack::ItemStack};
+use pumpkin_data::{BlockDirection, BlockState, fluid::Fluid, item_stack::ItemStack};
 use pumpkin_macros::{Event, cancellable};
 use pumpkin_util::math::position::BlockPos;
 
@@ -259,6 +259,8 @@ impl PistonEventPost {
 /// vanilla.
 #[derive(Event, Clone)]
 pub struct CreateFluidSourceEvent {
+    /// The flowing fluid (`getFluid`). The WIT record does not have it.
+    pub fluid: &'static Fluid,
     pub world: Arc<World>,
     /// The position of the source (`getPos`).
     pub pos: BlockPos,
@@ -273,12 +275,14 @@ pub struct CreateFluidSourceEvent {
 impl CreateFluidSourceEvent {
     #[must_use]
     pub const fn new(
+        fluid: &'static Fluid,
         world: Arc<World>,
         pos: BlockPos,
         state: &'static BlockState,
         vanilla_result: bool,
     ) -> Self {
         Self {
+            fluid,
             world,
             pos,
             state,
