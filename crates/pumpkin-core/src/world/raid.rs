@@ -1101,8 +1101,9 @@ mod tests {
         Ok(())
     }
 
-    /// Loads the chunks around the chunk (0, 0) with a stone floor at `floor`, entity ticking.
-    fn load_ticking_floor(world: &Arc<World>, floor: i32) {
+    /// Loads the chunks around the chunk (0, 0) with a stone floor at `floor`: full, and entity
+    /// ticking with `ticking`.
+    fn load_floor(world: &Arc<World>, floor: i32, ticking: bool) {
         for x in -2..=2 {
             for z in -2..=2 {
                 let pos = Vector2::new(x, z);
@@ -1116,31 +1117,48 @@ mod tests {
                         Block::STONE.default_state.id,
                     );
                 }
-                world.set_chunk_forced_for_test(pos, true);
+                if ticking {
+                    world.set_chunk_forced_for_test(pos, true);
+                } else {
+                    world.full_entity_chunks.lock().unwrap().insert(pos);
+                }
             }
         }
-        world.update_active_chunks();
+        if ticking {
+            world.update_active_chunks();
+        }
     }
 
-    /// Vanilla `Raid.findRandomSpawnPos` takes only a position whose chunks are loaded
-    /// (`hasChunksAt`).
+    /// The chunk checks of vanilla `Raid.findRandomSpawnPos`, each one alone: the chunks within 10
+    /// blocks are full (`hasChunksAt`), and the position is entity ticking
+    /// (`isPositionEntityTicking`).
     #[tokio::test]
-    async fn a_wave_does_not_spawn_outside_the_full_chunks()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_wave_needs_full_and_ticking_chunks() -> Result<(), Box<dyn std::error::Error>> {
+        let center = BlockPos::new(8, 64, 8);
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        // One second left: the position is within two blocks of the centre.
+        raid.raid_cooldown_ticks = 21;
+
         let folder = tempfile::tempdir()?;
         let world = test_world(&folder);
-        let center = BlockPos::new(8, 64, 8);
+        load_floor(&world, 70, true);
+        let ticking = raid.find_random_spawn_pos(&world, 20);
         world
             .full_entity_chunks
             .lock()
             .unwrap()
-            .insert(center.chunk_position());
-        let raid = Raid::new(1, center, Difficulty::Normal);
-        assert_eq!(raid.raid_cooldown_ticks, 300);
-
-        let found = raid.find_random_spawn_pos(&world, 20);
+            .remove(&Vector2::new(-1, 0));
+        let hole = raid.find_random_spawn_pos(&world, 20);
         world.level.shutdown().await;
-        assert_eq!(found, None);
+
+        let folder = tempfile::tempdir()?;
+        let world = test_world(&folder);
+        load_floor(&world, 70, false);
+        let frozen = raid.find_random_spawn_pos(&world, 20);
+        world.level.shutdown().await;
+        assert!(ticking.is_some());
+        assert_eq!(hole, None, "a chunk in the box is not full");
+        assert_eq!(frozen, None, "the chunk is not entity ticking");
         Ok(())
     }
 
@@ -1151,7 +1169,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let world = test_world(&folder);
-        load_ticking_floor(&world, 70);
+        load_floor(&world, 70, true);
         let center = BlockPos::new(8, 64, 8);
         load_entities(&world, center.chunk_position());
         let mut raid = Raid::new(1, center, Difficulty::Normal);
