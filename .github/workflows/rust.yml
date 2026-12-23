@@ -272,7 +272,7 @@ jobs:
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             adb push assets /data/local/tmp/
-            cargo ndk -t x86_64 test --workspace
+            cargo ndk -t x86_64 test --workspace --no-fail-fast
 
   build_pull_request:
     name: Build affected packages
