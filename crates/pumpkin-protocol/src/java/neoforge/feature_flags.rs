@@ -98,7 +98,7 @@ mod tests {
 
     #[test]
     fn decodes_captured_payload() {
-        // Run (b), seq 95: the server has no modded flags.
+        // Run (b): the server has no modded flags.
         let payload = decode_exact(&[0x00], FeatureFlagDataPayload::read).unwrap();
         assert!(payload.modded_flags.is_empty());
     }
@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn ack_is_empty() {
-        // The serverbound body of run (b), seq 96, is empty.
+        // The serverbound body of run (b) is empty.
         decode_exact(&[], FeatureFlagAcknowledgePayload::read).unwrap();
         let mut bytes = Vec::new();
         FeatureFlagAcknowledgePayload.write(&mut bytes).unwrap();

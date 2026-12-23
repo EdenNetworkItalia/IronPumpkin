@@ -295,7 +295,7 @@ def self_test():
 
     # A changed field in the Rust probe: the committed Java trace against itself with one field
     # of one event changed reports exactly that one difference.
-    java = HERE / "captures" / "neoforge-26.3.0.64-beta" / "probe-trace.jsonl"
+    java = HERE / "captures" / "neoforge-26.4.1.5-beta" / "probe-trace.jsonl"
     events = load(java)
     index = next(i for i, event in enumerate(events) if event[2])
     ordinal, name, fields = events[index]
@@ -371,7 +371,7 @@ def self_test_slice2():
 
     # A changed field of one play event of the committed Java trace is exactly one difference.
     captures = HERE / "captures"
-    java = captures / "neoforge-26.3.0.64-beta" / "probe-trace-slice2.jsonl"
+    java = captures / "neoforge-26.4.1.5-beta" / "probe-trace-slice2.jsonl"
     events = load(java)
     index = next(i for i, event in enumerate(events) if len(event[2]) > 1 and "step" in event[2])
     ordinal, name, fields = events[index]
@@ -387,7 +387,7 @@ def self_test_slice2():
     out = io.StringIO()
     report(
         compare_slice2(
-            captures / "neoforge-26.3.0.64-beta" / "probe-trace-slice2.jsonl",
+            captures / "neoforge-26.4.1.5-beta" / "probe-trace-slice2.jsonl",
             captures / "ironpumpkin" / "probe-trace-slice2.jsonl",
         ),
         out,

@@ -28,7 +28,7 @@ In IronPumpkin, a mod calls `ModInit::register_block`, `register_item`, `registe
 
 ### 1. NeoForge implementation (Java)
 
-The code comes from `examples/modpack/client-mod`, a NeoForge 26.3 mod. It registers the same names as the `hello-mod` crate of the example pack.
+The code comes from `examples/modpack/client-mod`, a NeoForge 26.4.1 mod. It registers the same names as the `hello-mod` crate of the example pack.
 
 ```java
 @Mod(HelloMod.MOD_ID)
@@ -190,7 +190,7 @@ Content does not inherit the behaviour of its `display` entry. Without `.behavio
 
 ### Behaviour by type
 
-A NeoForge mod block often extends a vanilla class, such as `StairBlock`, and gets its states, shapes and behaviour. In IronPumpkin, `.block_type(..)` names the vanilla block whose server behaviour the block runs. Minecraft 26.3 has no `minecraft:block_type` registry, so a vanilla block names the type. Name the vanilla block of the same kind and material: `minecraft:oak_stairs` for a wooden `StairBlock`, `minecraft:stone_stairs` for a stone one, `minecraft:oak_door` for a wooden `DoorBlock`. The block then:
+A NeoForge mod block often extends a vanilla class, such as `StairBlock`, and gets its states, shapes and behaviour. In IronPumpkin, `.block_type(..)` names the vanilla block whose server behaviour the block runs. Minecraft 26.4 has no `minecraft:block_type` registry, so a vanilla block names the type. Name the vanilla block of the same kind and material: `minecraft:oak_stairs` for a wooden `StairBlock`, `minecraft:stone_stairs` for a stone one, `minecraft:oak_door` for a wooden `DoorBlock`. The block then:
 
 - runs the server behaviour of the type when the builder sets no `.behaviour(..)`. A behaviour of the mod still wins.
 - gets the properties of the type when the builder adds none. A builder that adds properties must list the same names and values. The registry rejects other properties with `RegistryError::InvalidBlockType`.
@@ -402,7 +402,7 @@ Gaps:
 - `BlockEntityTypeAddBlocksEvent` gives a block state one block entity type. A vanilla block keeps its own, and a mod block keeps the first one, with a warning. A block entity type that is not registered changes nothing, with a warning, as NeoForge skips it.
 - `AttributeSupplier::add`, `EntityAttributeModificationEvent::add` and `has` take an `Attributes` value or the namespaced name of an attribute. A mod attribute has no id before the freeze, so name it (`"mymod:mana"`): the server binds the name at the freeze and the default changes for every entity of the type. A name that no mod registered is an `UnknownAttribute` error.
 - A spawn predicate gets the entity type, the world and the position. The spawn reason and the random source of the NeoForge predicate have no Pumpkin counterpart.
-- A vanilla entity type that has no entry in `SpawnPlacements` takes its first registration as its placement, so the call must name the placement type and the heightmap. In 26.3 these are 78 of the 161 vanilla types: every type that `SpawnPlacements` does not register, among them `allay`, `bee`, `sniffer`, `tadpole`, `piglin_brute`, `player` and every boat, minecart, projectile and display. The server reads the generated `EntityType::has_spawn_placement` flag, which the Extractor writes into `assets/entities.json`.
+- A vanilla entity type that has no entry in `SpawnPlacements` takes its first registration as its placement, so the call must name the placement type and the heightmap. In 26.4 these are 79 of the 163 vanilla types: every type that `SpawnPlacements` does not register, among them `allay`, `bee`, `sniffer`, `tadpole`, `piglin_brute`, `player` and every boat, minecart, projectile and display. The server reads the generated `EntityType::has_spawn_placement` flag, which the Extractor writes into `assets/entities.json`.
 
 ## Errors
 

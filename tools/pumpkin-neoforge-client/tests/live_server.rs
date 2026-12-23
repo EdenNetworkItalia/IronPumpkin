@@ -77,22 +77,21 @@ async fn vanilla_configuration_matches_expected_sequence() -> Result<(), Error> 
 }
 
 /// The sequence of `expected/pumpkin-neoforge.txt`, the registries of
-/// `expected/pumpkin-neoforge-registries-26.4.toml`, and the channel order and modded task bodies of
-/// run (b) of the `NeoForge` 26.3.0.64-beta capture.
+/// `expected/pumpkin-neoforge-registries.toml`, and the channel order and modded task bodies of
+/// run (b) of the `NeoForge` 26.4.1.5-beta capture.
 #[tokio::test]
 async fn neoforge_configuration_matches_expected_sequence_and_capture() -> Result<(), Error> {
-    let channels = ChannelMap::load(&manifest_path("channels/neoforge-26.3.toml"))?;
+    let channels = ChannelMap::load(&manifest_path("channels/neoforge-26.4.toml"))?;
     let Some((entries, outcome)) = record(Some(channels)).await? else {
         return Ok(());
     };
     let expected = parse_expected(include_str!("../expected/pumpkin-neoforge.txt"));
     let mut failures = check(&entries, &outcome, Some(&expected), None);
-    let registries = RegistryExpectations::parse(include_str!(
-        "../expected/pumpkin-neoforge-registries-26.4.toml"
-    ))?;
+    let registries =
+        RegistryExpectations::parse(include_str!("../expected/pumpkin-neoforge-registries.toml"))?;
     failures.extend(check_registries(&entries, &registries));
     let reference = read_jsonl(&manifest_path(
-        "captures/neoforge-26.3.0.64-beta/run-b-neoforge.jsonl.gz",
+        "captures/neoforge-26.4.1.5-beta/run-b-neoforge.jsonl.gz",
     ))?;
     failures.extend(compare_with_reference(&entries, &reference));
     assert!(failures.is_empty(), "{failures:#?}");

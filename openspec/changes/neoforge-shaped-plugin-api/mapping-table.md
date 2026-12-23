@@ -1,6 +1,6 @@
 # Mapping table
 
-This table maps the NeoForge 26.3 API to its counterpart in `ironpumpkin-mods` (the native API for mods) or in Pumpkin. It is the porting guide: a mod author looks up the NeoForge class and finds what to use. IronPumpkin takes the semantics and the catalogue of NeoForge, not its shape (design.md, section "NeoForge semantics, Pumpkin shape"). It has two parts: every server-side row of the inventory in design.md (#34), and the modpack coverage section, which ranks the gaps of the reference modpack scan (`modpack-usage.md`, #46) with a verdict each and maps the Minecraft, NeoForge and Mojang classes outside the inventory that mods use.
+This table maps the NeoForge 26.4.1 API to its counterpart in `ironpumpkin-mods` (the native API for mods) or in Pumpkin. It is the porting guide: a mod author looks up the NeoForge class and finds what to use. IronPumpkin takes the semantics and the catalogue of NeoForge, not its shape (design.md, section "NeoForge semantics, Pumpkin shape"). It has two parts: every server-side row of the inventory in design.md (#34), and the modpack coverage section, which ranks the gaps of the reference modpack scan (`modpack-usage.md`, #46) with a verdict each and maps the Minecraft, NeoForge and Mojang classes outside the inventory that mods use.
 
 How to read it:
 
@@ -8,8 +8,8 @@ How to read it:
 - `callbacks.x` names code that NeoForge calls through a Java interface or lambda: a method of the trait object (or a closure) that the mod registers, the handler the mod registered. `callbacks.handle-payload` is the payload handler the mod registered for the channel.
 - Status is the inventory status: `supported` works today, `planned` has a counterpart and waits for its backing phase, `not supported` has no counterpart and the reason is in the reason column of its inventory row in design.md.
 - "gap" marks a used class or a planned row without a counterpart; the reason follows in the row, and "`x` doc" names the interface of the API that owns the gap. "partial" marks an extension interface whose methods a mod can call through the named counterpart but cannot override yet.
-- **Mods** is the number of the 414 mods of the reference modpack (FTB StoneBlock 4) that have a server-side or mixed class that needs the row, from section 11.5 of `modpack-usage.md`. The scan read NeoForge 21.1 jars and matches rows by simple name, so a row whose 26.3 class has no 21.1 counterpart shows 0. Where section 10.3 or 11.3 of the scan lists the 21.1 name of such a class, the row shows the count of the old name and names it, for example 52 (21.1 `BlockEvent$BreakEvent`). Rows are ordered by Mods, highest first; rows with the same count keep the inventory order.
-- Client-only rows (236 in the inventory) and dev-only classes (data generation and game tests) never run on a dedicated server and are not listed.
+- **Mods** is the number of the 414 mods of the reference modpack (FTB StoneBlock 4) that have a server-side or mixed class that needs the row, from section 11.5 of `modpack-usage.md`. The scan read NeoForge 21.1 jars and matches rows by simple name, so a row whose 26.4 class has no 21.1 counterpart shows 0. Where section 10.3 or 11.3 of the scan lists the 21.1 name of such a class, the row shows the count of the old name and names it, for example 52 (21.1 `BlockEvent$BreakEvent`). Rows are ordered by Mods, highest first; rows with the same count keep the inventory order.
+- Client-only rows (228 in the inventory) and dev-only classes (data generation and game tests) never run on a dedicated server and are not listed.
 - A `not supported` row with a "contract only" counterpart: the API defines it so a port compiles against the final shape, and the host rejects the registration until a phase backs it.
 - M2 to M5 are the milestones: M2 Content registry, M3 NeoForge handshake and registry sync, M4 Native API with NeoForge semantics, M5 Modded gameplay parity.
 - Task numbers (task 2.x) are the items of `tasks.md` in this change.
@@ -20,9 +20,9 @@ How to read it:
 
 | Part | Rows | Counterpart | Partial | Contract only | Gap or not supported | Used by 1 or more mods | Used by 50 or more mods |
 |:--|--:|--:|--:|--:|--:|--:|--:|
-| Inventory, supported | 523 | 523 | 0 | 0 | 0 | 426 | 97 |
-| Inventory, planned | 424 | 419 | 3 | 2 | 0 | 277 | 15 |
-| Inventory, not supported | 224 | 0 | 0 | 1 | 223 | 100 | 14 |
+| Inventory, supported | 520 | 520 | 0 | 0 | 0 | 422 | 95 |
+| Inventory, planned | 490 | 482 | 7 | 1 | 0 | 270 | 15 |
+| Inventory, not supported | 260 | 0 | 0 | 1 | 259 | 99 | 14 |
 | Modpack classes outside the inventory, NeoForge | 104 | 94 | 0 | 0 | 10 | 102 | 44 |
 | Modpack classes outside the inventory, Minecraft and Mojang | 314 | 251 | 0 | 0 | 63 | 309 | 174 |
 
@@ -354,12 +354,10 @@ How to read it:
 | `RegisterEvent.RegisterHelper#register` | 18 | Registration API | `content::RegisterEventExt::register_block`, `register_item`, `register_entity_type` | supported |
 | `DeferredRegister.Items#registerItem` | 17 | Registration API | `ModInit::register_item` with `ItemBuilder::behaviour` | supported |
 | `DeferredRegister.Items#registerSimpleBlockItem` | 16 | Registration API | `ModInit::register_item` with `ItemBuilder::places` | supported |
-| `neoforge:fluid_type` | 16 | Registries NeoForge adds | `registration.entry-definition::fluid-type` (contract only: fails with `registration-error::unsupported-registry` until a phase backs it) | planned |
 | `neoforge:condition_codecs` | 16 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `fluid` | 16 | Static registries a `DeferredRegister` can target | `registration.entry-definition::fluid` (contract only: fails with `registration-error::unsupported-registry` until a phase backs it) | planned |
 | `loot_function_type` | 16 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `attribute` | 13 | Static registries a `DeferredRegister` can target | `ModInit::register_attribute`, `entity_attributes::RegisterAttribute`; values through `entity_attributes` | supported |
-| `DeferredRegister#makeRegistry` | 12 | Registration API | `registration` doc, not supported | planned |
 | `DeferredRegister#addAlias` | 11 | Registration API | gap: the content registry has no alias map; M5 | planned |
 | `neoforge:biome_modifier_serializers` | 10 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `DeferredRegister.Blocks#registerBlock` | 9 | Registration API | `ModInit::register_block` with `BlockBuilder::behaviour` | supported |
@@ -371,14 +369,12 @@ How to read it:
 | `loot_condition_type` | 7 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/structure_processor` | 7 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `registries.callback` | 7 | Other registry packages | `registration` doc, not supported | planned |
-| `GameData` | 6 | Registration API | `registration` doc, not supported | not supported |
 | `villager_profession` | 6 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/structure_piece` | 6 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `potion` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `custom_stat` | 5 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `registries.holdersets` | 5 | Other registry packages | `registration` doc, not supported | planned |
 | `worldgen/chunk_generator` | 4 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
-| `DeferredRegister#getRegistry` | 3 | Registration API | `ModInit::registry`, a `registry::Registry` handle | supported |
 | `worldgen/structure_placement` | 3 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `enchantment_effect_component_type` | 3 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `DeferredRegister#getNamespace` | 2 | Registration API | `ModInit::namespace` | supported |
@@ -397,7 +393,7 @@ How to read it:
 | `neoforge:structure_modifier_serializers` | 1 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:holder_set_type` | 1 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:fluid_ingredient_type` | 1 | Registries NeoForge adds | `registration` doc, not supported | planned |
-| `rule_test` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `rule_test_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `int_provider_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/block_state_provider_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `worldgen/foliage_placer_type` | 1 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
@@ -414,7 +410,6 @@ How to read it:
 | `DeferredRegister#getRegistryName` | 0 | Registration API | `ModInit::registry_name` | supported |
 | `DeferredRegister.Entities#registerEntityType` | 0 | Registration API | `ModInit::register_entity_type` with `content::EntityTypeBuilder` | supported |
 | `NeoForgeRegistriesSetup` | 0 | Registration API | `registration` doc, not supported | not supported |
-| `RegistryManager.SnapshotType` | 0 | Registration API | not supported: member of an internal class; `SYNCED_REGISTRIES` is the sync snapshot | not supported |
 | `neoforge:ingredient_serializer` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:biome_modifier` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
 | `neoforge:structure_modifier` | 0 | Registries NeoForge adds | `registration` doc, not supported | planned |
@@ -468,6 +463,8 @@ How to read it:
 | `attribute_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `slot_source_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `context_key_set` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `command_suggestion_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
+| `dispense_behavior_type` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | planned |
 | `test_function` | 0 | Static registries a `DeferredRegister` can target | `registration` doc, not supported | not supported |
 
 ### Capabilities
@@ -567,6 +564,8 @@ How to read it:
 | `DataMapsUpdatedEvent.UpdateCause` | 0 | Data map API | `pumpkin_core::plugin::data_maps::UpdateCause` | supported |
 | `ACCEPTABLE_VILLAGER_DISTANCES` | 0 | Built-in data maps | `ironpumpkin_mods::data_maps::builtin::ACCEPTABLE_VILLAGER_DISTANCES` | supported |
 | `BLOCK_TRANSFORM_APPENDERS` | 0 | Built-in data maps | `ironpumpkin_mods::data_maps::builtin::BLOCK_TRANSFORM_APPENDERS` | supported |
+| `FLAMMABLE` | 0 | Built-in data maps | `ironpumpkin_mods::data_maps::builtin::FLAMMABLE`; partial: the fire does not read it | planned |
+| `FLUID_TEMPERATURES` | 0 | Built-in data maps | `ironpumpkin_mods::data_maps::builtin::FLUID_TEMPERATURES` | supported |
 | `TRANSFORMABLES` | 0 | Built-in data maps | `ironpumpkin_mods::data_maps::builtin::TRANSFORMABLES` | supported |
 | `VILLAGER_COMPOSTABLES` | 0 | Built-in data maps | `ironpumpkin_mods::data_maps::builtin::VILLAGER_COMPOSTABLES` | supported |
 
@@ -621,7 +620,7 @@ How to read it:
 | `PayloadRegistrar#playToClient` | 125 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::play_to_client` | supported |
 | `PayloadRegistrar#playToServer` | 123 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::play_to_server` | supported |
 | `PacketDistributor#sendToPlayer` | 121 | Payload registration and sending | `ironpumpkin_mods::network::send_to_player` | supported |
-| `IContainerFactory` | 84 | Configuration tasks and other network types | gap: the extra data of `menus::open_menu` and mod menu types, both M5 (`neoforge:advanced_open_screen`) | planned |
+| `ExtendedMenuSupplier` | 84 (21.1 `IContainerFactory`) | Configuration tasks and other network types | gap: the extra data of `menus::open_menu` and mod menu types, both M5 (`neoforge:advanced_open_screen`) | planned |
 | `PayloadRegistrar#versioned` | 54 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::versioned` | supported |
 | `PacketDistributor#sendToPlayersTrackingChunk` | 43 | Payload registration and sending | `ironpumpkin_mods::network::send_to_players_tracking_chunk` | supported |
 | `PayloadRegistrar#optional` | 42 | Payload registration and sending | `ironpumpkin_mods::network::PayloadRegistrar::optional` | supported |
@@ -656,7 +655,7 @@ How to read it:
 | `IPayloadContext#channelHandlerContext` | 0 | Payload registration and sending | `network` doc, not supported | not supported |
 | `neoforge:advanced_add_entity` | 0 | Payloads | `EntityBase::write_spawn_data` and `network_events::spawn_data_packet` | supported |
 | `neoforge:advanced_container_set_data` | 0 | Payloads | gap: 32-bit data slots of a mod menu; M5 | planned |
-| `neoforge:advanced_open_screen` | 0 | Payloads | gap: extra data of `openMenu` and mod menu types; M5 | planned |
+| `neoforge:advanced_open_screen` | 0 | Payloads | gap: extra data of `IMenuProviderExtension#writeClientSideData` and mod menu types; M5 | planned |
 | `neoforge:auxiliary_light_data` | 0 | Payloads | `network` doc, not supported | planned |
 | `c:register` | 0 | Payloads | `ConfigurationTask::CommonRegister` (host-side wire protocol; no mod API) | supported |
 | `c:version` | 0 | Payloads | `ConfigurationTask::CommonVersion` (host-side wire protocol; no mod API) | supported |
@@ -817,12 +816,9 @@ How to read it:
 |:--|--:|:--|:--|:--|
 | `ILevelExtension#getCapability` | 96 | `ILevelExtension` (Level) | `ironpumpkin_mods::capabilities::BlockCapability::get_capability` | supported |
 | `ICommonPacketListener#send` | 85 | `ICommonPacketListener` | `pumpkin_core` payload send of the connection | planned |
-| `IPlayerExtension#openMenu` | 84 | `IPlayerExtension` (Player) | `ironpumpkin_mods::menus::open_menu` | planned |
 | `IItemStackExtension#getCapability` | 69 | `IItemStackExtension` (ItemStack) | `ironpumpkin_mods::capabilities::ItemCapability::get_capability` | supported |
-| `IHolderExtension#getKey` | 68 | `IHolderExtension` (Holder) | `ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin) | supported |
 | `IEntityExtension#getPersistentData` | 48 | `IEntityExtension` (Entity) | `Entity::attachments` | not supported |
 | `IBlockExtension#getCloneItemStack` | 44 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IFluidExtension#getFluidType` | 44 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `ItemInstanceExtension#getCraftingRemainder` | 37 | `ItemInstanceExtension` (ItemInstance) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `IRecipeOutputExtension#withConditions` | 34 | `IRecipeOutputExtension` (RecipeOutput) | - | not supported |
 | `IBlockEntityExtension#onLoad` | 32 | `IBlockEntityExtension` (BlockEntity) | `BlockEntity` trait (pumpkin-core `block/entities/mod.rs`), new hook | planned |
@@ -836,8 +832,10 @@ How to read it:
 | `IItemExtension#getCreatorModId` | 24 | `IItemExtension` (Item) | - | not supported |
 | `IRecipeOutputExtension#accept` | 24 | `IRecipeOutputExtension` (RecipeOutput) | - | not supported |
 | `IItemExtension#canPerformAction` | 23 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IBlockExtension#getSoundType` | 22 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockStateExtension#getSoundType` | 22 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockExtension#getSounds` | 22 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
+| `IBlockStateExtension#getSoundsKey` | 22 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#getSoundsAsHolder` | 22 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#getSounds` | 22 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `ItemInstanceExtension#getEnchantmentLevel` | 22 | `ItemInstanceExtension` (ItemInstance) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `IItemExtension#getMaxDamage` | 20 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `ILevelExtension#invalidateCapabilities` | 20 | `ILevelExtension` (Level) | `ironpumpkin_mods::capabilities::invalidate_capabilities` and `invalidate_capabilities_in_chunk` | supported |
@@ -845,7 +843,7 @@ How to read it:
 | `IBlockExtension#onDestroyedByPlayer` | 19 | `IBlockExtension` (Block) | `BlockBehaviour::broken` | planned |
 | `IBlockExtension#canEntityDestroy` | 19 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IItemExtension#getCraftingRemainder` | 19 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IBlockExtension#onNeighborChange` | 17 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
+| `IBlockExtension#handlesAnalogSignal` | 17 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IHolderLookupProviderExtension#holderOrThrow` | 17 | `IHolderLookupProviderExtension` (HolderLookup.Provider) | `registry::contains`, `registry::id_of` | not supported |
 | `IItemExtension#supportsEnchantment` | 17 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IBlockStateExtension#getCloneItemStack` | 16 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
@@ -859,7 +857,6 @@ How to read it:
 | `IBlockExtension#onBlockExploded` | 14 | `IBlockExtension` (Block) | `BlockBehaviour::explode` | planned |
 | `IBlockStateExtension#getLightEmission` | 14 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IItemExtension#getMaxStackSize` | 14 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IFluidStateExtension#getFluidType` | 13 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IFriendlyByteBufExtension#writeByte` | 13 | `IFriendlyByteBufExtension` (FriendlyByteBuf) | - | not supported |
 | `IItemExtension#isDamageable` | 13 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `ILevelReaderExtension#holderOrThrow` | 12 | `ILevelReaderExtension` (LevelReader) | `registry::contains`, `registry::id_of` | not supported |
@@ -896,21 +893,20 @@ How to read it:
 | `IBlockExtension#addLandingEffects` | 7 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#shouldCheckWeakPower` | 7 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getBlockPathType` | 7 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#getFlammability` | 7 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
+| `IBlockExtension#getBurnOdds` | 7 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockStateExtension#canSustainPlant` | 7 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#canEntityDestroy` | 7 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IDispensibleContainerItemExtension#emptyContents` | 7 | `IDispensibleContainerItemExtension` (DispensibleContainerItem) | bucket `ItemBehaviour` (pumpkin-core `item/items/bucket.rs`), new hook | planned |
 | `IEntityExtension#isAddedToLevel` | 7 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#getParts` | 7 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IItemExtension#getEquipmentSlot` | 7 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IPlayerExtension#isFakePlayer` | 7 | `IPlayerExtension` (Player) | - | not supported |
 | `IServerConfigurationPacketListenerExtension#finishCurrentTask` | 7 | `IServerConfigurationPacketListenerExtension` (ServerConfigurationPacketListener) | `ironpumpkin_mods::network::PayloadContext::finish_current_task` | supported |
 | `IBlockExtension#getFriction` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#addRunningEffects` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getExpDrop` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getBeaconColorMultiplier` | 6 | `IBlockExtension` (Block) | - | not supported |
+| `IBlockExtension#getIgniteOdds` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#onCaughtFire` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#getFireSpreadSpeed` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#isFireSource` | 6 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IEntityExtension#onAddedToLevel` | 6 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IItemExtension#makesPiglinsNeutral` | 6 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
@@ -927,7 +923,7 @@ How to read it:
 | `IBlockExtension#isFlammable` | 5 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockStateExtension#getExplosionResistance` | 5 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#getEnchantPowerBonus` | 5 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#onNeighborChange` | 5 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#handlesAnalogSignal` | 5 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#isFlammable` | 5 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IEntityExtension#isPushedByFluid` | 5 | `IEntityExtension` (Entity) | `EntityBase::is_pushed_by_fluids` | planned |
 | `IHolderLookupProviderExtension#holder` | 5 | `IHolderLookupProviderExtension` (HolderLookup.Provider) | `registry::contains`, `registry::id_of` | not supported |
@@ -941,16 +937,15 @@ How to read it:
 | `IBlockExtension#collisionExtendsVertically` | 4 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockStateExtension#getExpDrop` | 4 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `ICommonPacketListener#disconnect` | 4 | `ICommonPacketListener` | `JavaClient` kick (pumpkin-core `net/java/mod.rs`) | planned |
-| `IEntityExtension#getFluidTypeHeight` | 4 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#getFluidHeight` | 4 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IItemExtension#createEntity` | 4 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#canEquip` | 4 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#onEntitySwing` | 4 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#getEnchantmentLevel` | 4 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#getAllEnchantments` | 4 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#isNotReplaceableByPickAction` | 4 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
-| `IItemStackExtension#getEquipmentSlot` | 4 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `ILivingEntityExtension#canDrownInFluidType` | 4 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
-| `IBaseRailBlockExtension#getRailDirection` | 3 | `IBaseRailBlockExtension` (BaseRailBlock) | rail `BlockBehaviour`, new hook | planned |
+| `ILivingEntityExtension#canBreatheUnderFluid` | 4 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
+| `IBaseRailBlockExtension#getRailShape` | 3 | `IBaseRailBlockExtension` (BaseRailBlock) | rail `BlockBehaviour`, new hook | planned |
 | `IBlockExtension#getAdjacentBlockPathType` | 3 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getMapColor` | 3 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockStateExtension#shouldCheckWeakPower` | 3 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
@@ -958,9 +953,10 @@ How to read it:
 | `IBlockStateExtension#canBeHydrated` | 3 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IDataComponentHolderExtension#addToTooltip` | 3 | `IDataComponentHolderExtension` (DataComponentHolder) | - | not supported |
 | `IEntityExtension#getClassification` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#isInFluidType` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#isEyeInFluidType` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IFluidExtension#canConvertToSource` | 3 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IEntityExtension#isInFluidMatching` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#isEyeInFluid` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#isEyeInFluidMatching` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#isInShallowLiquid` | 3 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IItemExtension#canWalkOnPowderedSnow` | 3 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#canBeHurtBy` | 3 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemStackExtension#onItemUseFirst` | 3 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
@@ -970,21 +966,18 @@ How to read it:
 | `IPlayerExtension#mayFly` | 3 | `IPlayerExtension` (Player) | `Player::may_fly` (pumpkin-core `entity/player/ironpumpkin.rs`, public through `ironpumpkin_mods::entity`) | supported |
 | `IAdvancementBuilderExtension#save` | 2 | `IAdvancementBuilderExtension` (Advancement.Builder) | - | not supported |
 | `IBlockExtension#onTreeGrow` | 2 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
-| `IBlockExtension#getWeakChanges` | 2 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#isStickyBlock` | 2 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#isScaffolding` | 2 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#canBeHydrated` | 2 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockStateExtension#ignitedByLava` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#isFertile` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#getWeakChanges` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#canStickTo` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#getFlammability` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
-| `IBlockStateExtension#getFireSpreadSpeed` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#getIgniteOdds` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#getBurnOdds` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#isFireSource` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#canDropFromExplosion` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#onBlockExploded` | 2 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IEntityExtension#canTrample` | 2 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IFluidStateExtension#getExplosionResistance` | 2 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IItemExtension#onDroppedByPlayer` | 2 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#getXpRepairRatio` | 2 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#onStopUsing` | 2 | `IItemExtension` (Item) | `ItemBehaviour::on_stopped_using` | planned |
@@ -1019,13 +1012,11 @@ How to read it:
 | `IBlockStateExtension#collisionExtendsVertically` | 1 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `ICommandSourceStackExtension#getUnsidedLevel` | 1 | `ICommandSourceStackExtension` (CommandSourceStack) | `CommandSender` world | planned |
 | `ICommonPacketListener#getConnectionType` | 1 | `ICommonPacketListener` | `NegotiatedChannels::connection_type` | supported |
-| `IEntityExtension#revive` | 1 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#getMaxHeightFluidType` | 1 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#getMaxHeightFluid` | 1 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#getMaxHeightFluidMatching` | 1 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#canFluidExtinguish` | 1 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#sendPairingData` | 1 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IFluidExtension#getExplosionResistance` | 1 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#canHydrate` | 1 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
-| `IFluidStateExtension#canConvertToSource` | 1 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IFluidStateExtension#canHydrate` | 1 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IItemExtension#isPiglinCurrency` | 1 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
 | `IItemExtension#isDamaged` | 1 | `IItemExtension` (Item) | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | planned |
@@ -1036,7 +1027,7 @@ How to read it:
 | `IItemStackExtension#isNotReplaceableByPickAction` | 1 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `IItemStackExtension#canGrindstoneRepair` | 1 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `ILivingEntityExtension#self` | 1 | `ILivingEntityExtension` (LivingEntity) | - | not supported |
-| `ILivingEntityExtension#jumpInFluid` | 1 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
+| `ILivingEntityExtension#jumpInLiquid` | 1 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
 | `ITagBuilderExtension#removeElement` | 1 | `ITagBuilderExtension` (TagBuilder) | - | not supported |
 | `ITagBuilderExtension#removeTag` | 1 | `ITagBuilderExtension` (TagBuilder) | - | not supported |
 | `ITransformationExtension#transformPosition` | 1 | `ITransformationExtension` (Transformation) | - | not supported |
@@ -1045,13 +1036,62 @@ How to read it:
 | `ITransformationExtension#blockCornerToCenter` | 1 | `ITransformationExtension` (Transformation) | - | not supported |
 | `TooltipFlagExtension#hasAltDown` | 1 | `TooltipFlagExtension` (TooltipFlag) | - | not supported |
 | `TooltipFlagExtension#shouldDisplayAllInformation` | 1 | `TooltipFlagExtension` (TooltipFlag) | - | not supported |
+| `AABBExtension#isInfinite` | 0 | `AABBExtension` (AABB) | - | not supported |
+| `AdvancementHolderExtension#register` | 0 | `AdvancementHolderExtension` (AdvancementHolder) | - | not supported |
+| `ArrowItemExtension#isInfinite` | 0 | `ArrowItemExtension` (ArrowItem) | ItemBehaviour, new hook | planned |
+| `BlockItemExtension#onBlockPlacedBy` | 0 | `BlockItemExtension` (BlockItem) | BlockBehaviour placed path, new hook | planned |
 | `BootstrapContextAccessExtension#holderLookup` | 0 | `BootstrapContextAccessExtension` (BootstrapContextAccess) | - | not supported |
 | `BootstrapContextExtension#register` | 0 | `BootstrapContextExtension` (BootstrapContext) | - | not supported |
+| `BundlerInfoExtension#unbundlePacket` | 0 | `BundlerInfoExtension` (BundlerInfo) | - | not supported |
+| `ClockManagerExtension#setRate` | 0 | `ClockManagerExtension` (ClockManager) | world clocks (`world/environment/time.rs`) | planned |
+| `ConnectionProtocolExtension#isPlay` | 0 | `ConnectionProtocolExtension` (ConnectionProtocol) | - | not supported |
+| `ConnectionProtocolExtension#isConfiguration` | 0 | `ConnectionProtocolExtension` (ConnectionProtocol) | - | not supported |
 | `ContainerExtension#setItem` | 0 | `ContainerExtension` (Container) | `Inventory` trait (pumpkin-inventory), new hook | planned |
 | `ContainerExtension#onTransfer` | 0 | `ContainerExtension` (Container) | `Inventory` trait (pumpkin-inventory), new hook | planned |
+| `CustomPacketPayloadExtension#toVanillaClientbound` | 0 | `CustomPacketPayloadExtension` (CustomPacketPayload) | - | not supported |
+| `CustomPacketPayloadExtension#toVanillaServerbound` | 0 | `CustomPacketPayloadExtension` (CustomPacketPayload) | - | not supported |
+| `DataComponentGetterExtension#get` | 0 | `DataComponentGetterExtension` (DataComponentGetter) | `ironpumpkin_mods::components` | planned |
+| `DataComponentGetterExtension#getOrDefault` | 0 | `DataComponentGetterExtension` (DataComponentGetter) | `ironpumpkin_mods::components` | planned |
+| `DataComponentGetterExtension#has` | 0 | `DataComponentGetterExtension` (DataComponentGetter) | `ironpumpkin_mods::components` | planned |
+| `FeatureFlagRegistryExtension#getAllFlags` | 0 | `FeatureFlagRegistryExtension` (FeatureFlagRegistry) | - | not supported |
+| `FeatureFlagRegistryExtension#getFlag` | 0 | `FeatureFlagRegistryExtension` (FeatureFlagRegistry) | - | not supported |
+| `FeatureFlagRegistryExtension#hasAnyModdedFlags` | 0 | `FeatureFlagRegistryExtension` (FeatureFlagRegistry) | - | not supported |
+| `FileToIdConverterExtension#listMatchingResourcesFromNamespace` | 0 | `FileToIdConverterExtension` (FileToIdConverter) | - | not supported |
+| `FileToIdConverterExtension#listMatchingResourceStacksFromNamespace` | 0 | `FileToIdConverterExtension` (FileToIdConverter) | - | not supported |
+| `FireBlockExtension#canBurn` | 0 | `FireBlockExtension` (FireBlock) | fire block, new hook | planned |
+| `FlowerPotBlockExtension#getEmptyPot` | 0 | `FlowerPotBlockExtension` (FlowerPotBlock) | flower pot block, new table | planned |
+| `FlowerPotBlockExtension#getFullPots` | 0 | `FlowerPotBlockExtension` (FlowerPotBlock) | flower pot block, new table | planned |
+| `FlowerPotBlockExtension#getFullPot` | 0 | `FlowerPotBlockExtension` (FlowerPotBlock) | flower pot block, new table | planned |
+| `FluidPropertiesExtension#descriptionId` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#canPushEntity` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#canDrown` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#canExtinguish` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#supportsBoating` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#itemMovementMultiplier` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#pathType` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#adjacentPathType` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#canHydrate` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#lightEmission` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#rarity` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#dripstoneTransfer` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#soundEvent` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#sound` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#applyExtendedEmptyProperties` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#applyExtendedWaterProperties` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#applyExtendedLavaProperties` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
+| `FluidPropertiesExtension#getExtendedProperties` | 0 | `FluidPropertiesExtension` (Fluid.Properties) | mod fluid properties | planned |
 | `GameTestHelperExtension#fail` | 0 | `GameTestHelperExtension` (GameTestHelper) | - | not supported |
 | `GameTestHelperExtension#getCapability` | 0 | `GameTestHelperExtension` (GameTestHelper) | - | not supported |
 | `GameTestHelperExtension#requireCapability` | 0 | `GameTestHelperExtension` (GameTestHelper) | - | not supported |
+| `HolderGetterExtension#getCompleteHolderSet` | 0 | `HolderGetterExtension` (HolderGetter) | - | not supported |
+| `HolderGetterExtension#getCompleteHolderSetOrThrow` | 0 | `HolderGetterExtension` (HolderGetter) | - | not supported |
+| `HolderGetterProviderExtension#getCompleteHolderSet` | 0 | `HolderGetterProviderExtension` (HolderGetter.Provider) | - | not supported |
+| `HolderGetterProviderExtension#getCompleteHolderSetOrThrow` | 0 | `HolderGetterProviderExtension` (HolderGetter.Provider) | - | not supported |
+| `HolderLookupRegistryLookupDelegateExtension#getData` | 0 | `HolderLookupRegistryLookupDelegateExtension` (HolderLookup.RegistryLookup.Delegate) | `ironpumpkin_mods::data_maps::DataMapType::get_data` | planned |
+| `HolderLookupRegistryLookupDelegateExtension#getDataMap` | 0 | `HolderLookupRegistryLookupDelegateExtension` (HolderLookup.RegistryLookup.Delegate) | `ironpumpkin_mods::data_maps::DataMapType::get_data` | planned |
+| `HolderLookupRegistryLookupDelegateExtension#getCompleteHolderSet` | 0 | `HolderLookupRegistryLookupDelegateExtension` (HolderLookup.RegistryLookup.Delegate) | - | not supported |
+| `HolderLookupRegistryLookupExtension#getData` | 0 | `HolderLookupRegistryLookupExtension` (HolderLookup.RegistryLookup) | `ironpumpkin_mods::data_maps::DataMapType::get_data` | planned |
+| `HolderLookupRegistryLookupExtension#getDataMap` | 0 | `HolderLookupRegistryLookupExtension` (HolderLookup.RegistryLookup) | `ironpumpkin_mods::data_maps::DataMapType::get_data` | planned |
 | `IAbstractBoatExtension#canBoatInFluid` | 0 | `IAbstractBoatExtension` (AbstractBoat) | boat entity, new hook | planned |
 | `IAttributeExtension#toBaseComponent` | 0 | `IAttributeExtension` (Attribute) | - | not supported |
 | `IAttributeExtension#getMergedStyle` | 0 | `IAttributeExtension` (Attribute) | - | not supported |
@@ -1068,6 +1108,7 @@ How to read it:
 | `IBlockExtension#isEmpty` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getBounceRestitution` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
 | `IBlockExtension#getRelocability` | 0 | `IBlockExtension` (Block) | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | planned |
+| `IBlockExtension#canBeConnectedTo` | 0 | `IBlockExtension` (Block) | fence, pane and wall connections, new hook | planned |
 | `IBlockStateExtension#hasDynamicLightEmission` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#getRespawnPosition` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#playFallSound` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
@@ -1081,32 +1122,59 @@ How to read it:
 | `IBlockStateExtension#getBubbleColumnDirection` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#getBounceRestitution` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
 | `IBlockStateExtension#getRelocability` | 0 | `IBlockStateExtension` (BlockState) | `BlockState` forwarding to `BlockBehaviour`, new hook | planned |
+| `IBlockStateExtension#canBeConnectedTo` | 0 | `IBlockStateExtension` (BlockState) | fence, pane and wall connections, new hook | planned |
+| `IBucketPickupExtension#pickupFluid` | 0 | `IBucketPickupExtension` (BucketPickup) | bucket pickup, returns a fluid stack | planned |
+| `ICombinedAppenderExtension#addAllOptional` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
+| `ICombinedAppenderExtension#addOptionalTag` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
+| `ICombinedAppenderExtension#addOptional` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
+| `ICombinedAppenderExtension#replace` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
+| `ICombinedAppenderExtension#removeAll` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
+| `ICombinedAppenderExtension#removeTag` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
+| `ICombinedAppenderExtension#remove` | 0 | `ICombinedAppenderExtension` (BlockItemTagsProvider.CombinedAppender) | - | not supported |
 | `ICommandSourceExtension#getGameProfile` | 0 | `ICommandSourceExtension` (CommandSource) | `CommandSender` (pumpkin-core `command/mod.rs`) | planned |
 | `ICommandSourceStackExtension#getScoreboard` | 0 | `ICommandSourceStackExtension` (CommandSourceStack) | `CommandSender`, scoreboard of the server | planned |
 | `ICommandSourceStackExtension#getAdvancement` | 0 | `ICommandSourceStackExtension` (CommandSourceStack) | `CommandSender`, advancement lookup | planned |
 | `ICommandSourceStackExtension#getSourceProfile` | 0 | `ICommandSourceStackExtension` (CommandSourceStack) | `CommandSender` (pumpkin-core `command/mod.rs`) | planned |
+| `ICommandSourceStackExtension#player` | 0 | `ICommandSourceStackExtension` (CommandSourceStack) | `CommandSource` | planned |
 | `ICommonPacketListener#getPacketProcessor` | 0 | `ICommonPacketListener` | - | not supported |
 | `IEnchantmentExtension` | 0 | `IEnchantmentExtension` | - | not supported |
-| `IEntityExtension#canBeRiddenUnderFluidType` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#getFirstEyeInFluidType` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#canStartSwimming` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#dismountsUnderFluid` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
+| `IEntityExtension#getFirstEyeInFluid` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#getFluidMotionScale` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#canSwimInFluidType` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#getFluidFallDistanceModifier` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#canHydrateInFluidType` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
-| `IEntityExtension#getSoundFromFluidType` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#copyAttachmentsFrom` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IEntityExtension#getBlockBounciness` | 0 | `IEntityExtension` (Entity) | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | planned |
 | `IFallableExtension#fallingTick` | 0 | `IFallableExtension` (Fallable) | falling block `BlockBehaviour`, new hook | planned |
+| `IFluidExtension#canPushEntity` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#canDrownIn` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#supportsBoating` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#move` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#setItemMovement` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getLightEmission` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getRarity` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#isVaporizedOnPlacement` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#onVaporize` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getDripInfo` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#handleCauldronDrip` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#getBlockPathType` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#getAdjacentBlockPathType` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#canExtinguish` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#isReducedMiningSpeed` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getBucket` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getStateForPlacement` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidExtension#appendHoverText` | 0 | `IFluidExtension` (Fluid) | - | not supported |
-| `IFluidStateExtension#supportsBoating` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
+| `IFluidExtension#getSound` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getDescription` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getDescriptionId` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#onPlace` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getFluidTypeFromLevel` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getFluidStackFromItemStack` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidExtension#getExtendedProperties` | 0 | `IFluidExtension` (Fluid) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFluidStateExtension#getBlockPathType` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IFluidStateExtension#getAdjacentBlockPathType` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
 | `IFluidStateExtension#canExtinguish` | 0 | `IFluidStateExtension` (FluidState) | `FluidState` forwarding to `FluidBehaviour`, new hook | planned |
+| `IFluidStateExtension#onPlace` | 0 | `IFluidStateExtension` (FluidState) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
+| `IFluidStateExtension#getFluidTypeFromLevel` | 0 | `IFluidStateExtension` (FluidState) | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | planned |
 | `IFriendlyByteBufExtension#readArray` | 0 | `IFriendlyByteBufExtension` (FriendlyByteBuf) | - | not supported |
 | `IFriendlyByteBufExtension#writeArray` | 0 | `IFriendlyByteBufExtension` (FriendlyByteBuf) | - | not supported |
 | `IFriendlyByteBufExtension#readMap` | 0 | `IFriendlyByteBufExtension` (FriendlyByteBuf) | - | not supported |
@@ -1130,31 +1198,61 @@ How to read it:
 | `IItemStackExtension#getSweepHitBox` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `IItemStackExtension#onDestroyed` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
 | `IItemStackExtension#onGlideDamage` | 0 | `IItemStackExtension` (ItemStack) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
-| `ILevelExtension#getMaxEntityRadius` | 0 | `ILevelExtension` (Level) | - | not supported |
-| `ILevelExtension#increaseMaxEntityRadius` | 0 | `ILevelExtension` (Level) | - | not supported |
+| `IItemStackExtension#getCreatorModId` | 0 | `IItemStackExtension` (ItemStack) | ItemStack forwarding to ItemBehaviour, new hook | planned |
+| `ILevelExtension#getSessionData` | 0 | `ILevelExtension` (Level) | server session attachments | planned |
 | `ILevelExtension#getDescriptionKey` | 0 | `ILevelExtension` (Level) | - | not supported |
-| `ILivingEntityExtension#canSwimInFluidType` | 0 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
-| `ILivingEntityExtension#sinkInFluid` | 0 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
+| `ILivingEntityExtension#goDownInLiquid` | 0 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
 | `ILivingEntityExtension#moveInFluid` | 0 | `ILivingEntityExtension` (LivingEntity) | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | planned |
 | `IMenuProviderExtension#shouldTriggerClientSideContainerClosingOnOpen` | 0 | `IMenuProviderExtension` (MenuProvider) | `menus::MenuDefinition` | planned |
 | `IMenuProviderExtension#writeClientSideData` | 0 | `IMenuProviderExtension` (MenuProvider) | `menus::MenuDefinition` | planned |
 | `IMenuTypeExtension#create` | 0 | `IMenuTypeExtension` (MenuType) | `registration.menu-type-definition.extra-data` | planned |
+| `IMinecraftServerExtension#getSessionData` | 0 | `IMinecraftServerExtension` (MinecraftServer) | server session attachments | planned |
+| `IMinecraftServerExtension#handleCustomClickAction` | 0 | `IMinecraftServerExtension` (MinecraftServer) | `CustomClickActionEvent` | planned |
+| `IMobEffectExtension#canAffectEntity` | 0 | `IMobEffectExtension` (MobEffect) | mob effect behaviour, new hook | planned |
 | `IPacketFlowExtension#self` | 0 | `IPacketFlowExtension` (PacketFlow) | - | not supported |
+| `IPlayerExtension#hasCorrectToolForDrops` | 0 | `IPlayerExtension` (Player) | `Player::can_harvest` | planned |
 | `IPlayerExtension#isCloseEnough` | 0 | `IPlayerExtension` (Player) | `Player` (pumpkin-core `entity/player.rs`) | planned |
 | `IPlayerListExtension#self` | 0 | `IPlayerListExtension` (PlayerList) | - | not supported |
 | `IPlayerListExtension#broadcastAll` | 0 | `IPlayerListExtension` (PlayerList) | `ironpumpkin_mods::network` payload send helpers | planned |
 | `IPlayerListExtension#broadcast` | 0 | `IPlayerListExtension` (PlayerList) | `ironpumpkin_mods::network` payload send helpers | planned |
+| `IRecipeOutputExtension#withContext` | 0 | `IRecipeOutputExtension` (RecipeOutput) | - | not supported |
 | `IServerChunkCacheExtension#self` | 0 | `IServerChunkCacheExtension` (ServerChunkCache) | - | not supported |
 | `IServerChunkCacheExtension#sendToTrackingPlayersAndSelf` | 0 | `IServerChunkCacheExtension` (ServerChunkCache) | `ironpumpkin_mods::network` payload send helpers | planned |
 | `IServerChunkCacheExtension#sendToTrackingPlayers` | 0 | `IServerChunkCacheExtension` (ServerChunkCache) | `ironpumpkin_mods::network` payload send helpers | planned |
 | `IServerGamePacketListenerExtension#sendBundled` | 0 | `IServerGamePacketListenerExtension` (ServerGamePacketListener) | `ironpumpkin_mods::network` payload send helpers | planned |
 | `ITagAppenderExtension#addOptionalTags` | 0 | `ITagAppenderExtension` (TagAppender) | - | not supported |
 | `ITagAppenderExtension#add` | 0 | `ITagAppenderExtension` (TagAppender) | - | not supported |
+| `ITagBuilderExtension#replace` | 0 | `ITagBuilderExtension` (TagBuilder) | - | not supported |
+| `IdentifierExtension#compareNamespaced` | 0 | `IdentifierExtension` (Identifier) | - | not supported |
 | `ItemInstanceExtension#getTagEnchantments` | 0 | `ItemInstanceExtension` (ItemInstance) | `ItemStack` forwarding to `ItemBehaviour`, new hook | planned |
+| `LanguageExtension#getLanguageData` | 0 | `LanguageExtension` (Language) | - | not supported |
+| `LanguageExtension#getComponent` | 0 | `LanguageExtension` (Language) | - | not supported |
 | `LootTableSubProviderContextExtension#withConditions` | 0 | `LootTableSubProviderContextExtension` (LootTableSubProvider.Context) | - | not supported |
+| `NbtAccounterExtension#readUTF` | 0 | `NbtAccounterExtension` (NbtAccounter) | - | not supported |
 | `PackMetadataResourcesExtension#isHidden` | 0 | `PackMetadataResourcesExtension` (PackMetadataResources) | - | not supported |
+| `PackOutputExtension#getModId` | 0 | `PackOutputExtension` (PackOutput) | - | not supported |
+| `PackOutputExtension#getModIdOrThrow` | 0 | `PackOutputExtension` (PackOutput) | - | not supported |
+| `PackOutputExtension#getModIdOrDefault` | 0 | `PackOutputExtension` (PackOutput) | - | not supported |
+| `PackOutputExtension#withModId` | 0 | `PackOutputExtension` (PackOutput) | - | not supported |
 | `PendingTagsExtension#contents` | 0 | `PendingTagsExtension` (Registry.PendingTags) | - | not supported |
+| `ProjectileWeaponItemExtension#getSupportedHeldProjectiles` | 0 | `ProjectileWeaponItemExtension` (ProjectileWeaponItem) | ItemBehaviour, new hook | planned |
+| `ProjectileWeaponItemExtension#getAllSupportedProjectiles` | 0 | `ProjectileWeaponItemExtension` (ProjectileWeaponItem) | ItemBehaviour, new hook | planned |
+| `ProjectileWeaponItemExtension#customArrow` | 0 | `ProjectileWeaponItemExtension` (ProjectileWeaponItem) | ItemBehaviour, new hook | planned |
+| `ProjectileWeaponItemExtension#getDefaultCreativeAmmo` | 0 | `ProjectileWeaponItemExtension` (ProjectileWeaponItem) | ItemBehaviour, new hook | planned |
+| `RegistrySetBuilderPatchedRegistriesExtension#patchesWithConditions` | 0 | `RegistrySetBuilderPatchedRegistriesExtension` (RegistrySetBuilder.PatchedRegistries) | - | not supported |
+| `ResourceKeyExtension#compareTo` | 0 | `ResourceKeyExtension` (ResourceKey) | - | not supported |
+| `RotationExtension#getInverse` | 0 | `RotationExtension` (Rotation) | - | not supported |
+| `ServerPlayerExtension#getTabListHeader` | 0 | `ServerPlayerExtension` (ServerPlayer) | `Player` tab list | planned |
+| `ServerPlayerExtension#getTabListFooter` | 0 | `ServerPlayerExtension` (ServerPlayer) | `Player` tab list | planned |
+| `ServerPlayerExtension#setTabListHeader` | 0 | `ServerPlayerExtension` (ServerPlayer) | `Player::set_tab_list_header_footer` | planned |
+| `ServerPlayerExtension#setTabListFooter` | 0 | `ServerPlayerExtension` (ServerPlayer) | `Player::set_tab_list_header_footer` | planned |
+| `ServerPlayerExtension#setTabListHeaderFooter` | 0 | `ServerPlayerExtension` (ServerPlayer) | `Player::set_tab_list_header_footer` | planned |
+| `StructureProcessorExtension#processBlock` | 0 | `StructureProcessorExtension` (StructureProcessor) | `pumpkin-world` `processor.rs`, new hook | planned |
+| `StructureProcessorExtension#processEntity` | 0 | `StructureProcessorExtension` (StructureProcessor) | `pumpkin-world` `processor.rs`, new hook | planned |
 | `TooltipFlagExtension#hasControlDown` | 0 | `TooltipFlagExtension` (TooltipFlag) | - | not supported |
+| `TriStateExtension#isTrue` | 0 | `TriStateExtension` (TriState) | - | not supported |
+| `TriStateExtension#isDefault` | 0 | `TriStateExtension` (TriState) | - | not supported |
+| `TriStateExtension#isFalse` | 0 | `TriStateExtension` (TriState) | - | not supported |
 | `TypedInstanceExtension#getData` | 0 | `TypedInstanceExtension` (TypedInstance) | `ironpumpkin_mods::data_maps::DataMapType::get_data` | supported |
 | `ValueInputExtension#keySet` | 0 | `ValueInputExtension` (ValueInput) | `NbtCompound` in `EntityBase::read_custom_nbt` | not supported |
 | `ValueInputExtension#readChild` | 0 | `ValueInputExtension` (ValueInput) | `NbtCompound` in `EntityBase::read_custom_nbt` | not supported |
@@ -1174,7 +1272,7 @@ How to read it:
 | `transfer.fluid` | 130 | Packages outside the families above | `ironpumpkin_mods::transfer::FluidResource`, `FluidStacksResourceHandler` | planned |
 | `fluids` | 122 | Packages outside the families above | `types` doc (other packages), not supported | planned |
 | `transfer.energy` | 78 | Packages outside the families above | `ironpumpkin_mods::transfer::EnergyHandler`, `SimpleEnergyHandler` | planned |
-| `Tags` | 77 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); all 10 nested classes complete | supported |
+| `Tags` | 77 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); partial: 9 of 11 nested classes complete | planned |
 | `server` | 59 | Packages outside the families above | `types` doc (other packages), not supported | not supported |
 | `Tags.Items` | 51 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `ItemAbility` | 45 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
@@ -1183,6 +1281,7 @@ How to read it:
 | `ItemAbilities` | 41 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `NeoForgeMod` | 30 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
 | `Tags.Blocks` | 30 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
+| `Tags.BlockItems` | 0 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); partial: `c:ice` is missing | planned |
 | `fluids.crafting` | 28 | Packages outside the families above | `types` doc (other packages), not supported | planned |
 | `SoundAction` | 23 | Types in the root `common` package | `types` doc (other packages), not supported | planned |
 | `common.world` | 22 | Packages outside the families above | `types` doc (other packages), not supported | planned |
@@ -1192,7 +1291,7 @@ How to read it:
 | `Tags.EntityTypes` | 20 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `common.damagesource` | 18 | Packages outside the families above | `types.damage-container`, `damage-reduction`, `event-bus.reduction-modifier`, `callbacks.apply-reduction-modifier` | planned |
 | `common.world.chunk` | 13 | Packages outside the families above | `types` doc (other packages), not supported | planned |
-| `Tags.Fluids` | 12 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
+| `Tags.Fluids` | 12 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids); partial: 3 ids are missing | planned |
 | `IShearable` | 11 | Types in the root `common` package | gap: shear hook for mod blocks and entities; M5 | planned |
 | `Tags.DamageTypes` | 11 | Types in the root `common` package | `registry::tag_entries`, `registry::is_in_tag` (tag ids) | supported |
 | `UsernameCache` | 10 | Types in the root `common` package | `types` doc (other packages), not supported | not supported |
@@ -1306,11 +1405,11 @@ Gaps ranked 31 to 60 in section 11.2 of the scan need 3 to 23 mods each. They ke
 
 ### Classes outside the inventory
 
-Minecraft, NeoForge and Mojang classes that ported mods use and that the inventory does not list as a row, by family. `26.3` is `same` when a class with this name exists in 26.3 and `CHANGED` when it does not; the counterpart follows the 26.3 shape.
+Minecraft, NeoForge and Mojang classes that ported mods use and that the inventory does not list as a row, by family. `26.4` is `same` when a class with this name exists in 26.4.1 and `CHANGED` when it does not; the counterpart follows the 26.4 shape.
 
 #### NeoForge registries
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.neoforge.registries.DeferredHolder` | 224 | same | no handle type: the name and `registry::id_of`, `key_of`, `is_in_tag` |
 | `net.neoforged.neoforge.registries.DeferredRegister` | 207 | same | `registration.deferred-register` |
@@ -1324,7 +1423,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### NeoForge events and event bus
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.bus.api.IEventBus` | 342 | same | `event-bus.add-listener`, `event-bus.post` |
 | `net.neoforged.bus.api.SubscribeEvent` | 207 | same | `event-bus.add-listener` |
@@ -1335,7 +1434,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 | `net.neoforged.neoforge.event.RegisterCommandsEvent` | 93 | same | `ModInit::register_command` (API call, no event) |
 | `net.neoforged.neoforge.event.entity.player.PlayerInteractEvent` | 85 | same | fields in the subclass records of `event-bus` (abstract) |
 | `net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent` | 75 | same | gap: not supported (client UI); documented in `event-bus` |
-| `net.neoforged.fml.common.EventBusSubscriber$Bus` | 69 | same | `event-bus.bus` |
+| `net.neoforged.fml.common.EventBusSubscriber$Bus` | 69 | CHANGED | `event-bus.bus` (not in FML 13) |
 | `net.neoforged.neoforge.event.entity.player.PlayerEvent$PlayerLoggedInEvent` | 66 | same | `event-bus.event::player-event-player-logged-in-event` |
 | `net.neoforged.neoforge.event.level.BlockEvent` | 65 | same | fields in the subclass records of `event-bus` (abstract) |
 | `net.neoforged.neoforge.event.EventHooks` | 51 | same | `event-bus.post` |
@@ -1379,7 +1478,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### NeoForge mod loading and config
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.fml.common.Mod` | 340 | same | mod registration (`register_mod!`), the mod's `init` and its embedded `neoforge.mods.toml` |
 | `net.neoforged.fml.ModContainer` | 246 | same | `lifecycle.mod-container`, `ModInit::register_config` |
@@ -1394,36 +1493,36 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### NeoForge attachments
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.neoforge.attachment.AttachmentType` | 68 | same | `attachments.attachment-type-definition`, `registration.entry-definition::attachment-type` |
 | `net.neoforged.neoforge.attachment.AttachmentType$Builder` | 57 | same | `attachments.attachment-type-definition` |
 
 #### NeoForge networking
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.neoforge.network.handling.IPayloadContext` | 183 | same | `ironpumpkin_mods::network::PayloadContext` |
 | `net.neoforged.neoforge.network.registration.PayloadRegistrar` | 167 | same | `ironpumpkin_mods::network::PayloadRegistrar` |
 | `net.neoforged.neoforge.network.handling.IPayloadHandler` | 166 | same | `ironpumpkin_mods::network::PayloadHandler` |
 | `net.neoforged.neoforge.network.PacketDistributor` | 157 | same | `network.send-to-*` |
-| `net.neoforged.neoforge.network.IContainerFactory` | 84 | same | the extra data of `menus::open_menu`, M5 (`neoforge:advanced_open_screen`) |
+| `net.neoforged.neoforge.network.IContainerFactory` | 84 | CHANGED | the extra data of `menus::open_menu`, M5 (`neoforge:advanced_open_screen`) (`ExtendedMenuSupplier` in 26.4) |
 | `net.neoforged.neoforge.network.configuration.ICustomConfigurationTask` | 5 | same | `ironpumpkin_mods::network::CustomConfigurationTask` |
 
 #### NeoForge fluids
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
-| `net.neoforged.neoforge.fluids.FluidType` | 75 | same | `registration.fluid-type-definition` (no phase yet) |
-| `net.neoforged.neoforge.fluids.FluidType$Properties` | 32 | same | `registration.fluid-type-definition` (no phase yet) |
+| `net.neoforged.neoforge.fluids.FluidType` | 75 | CHANGED | `registration.fluid-type-definition` (no phase yet) (removed in 26.4: the properties are on `Fluid.Properties` and `ExtendedFluidProperties`) |
+| `net.neoforged.neoforge.fluids.FluidType$Properties` | 32 | CHANGED | `registration.fluid-type-definition` (no phase yet) (`ExtendedFluidProperties` in 26.4) |
 | `net.neoforged.neoforge.fluids.BaseFlowingFluid` | 30 | same | `registration.fluid-definition` (no phase yet) |
-| `net.neoforged.neoforge.fluids.BaseFlowingFluid$Properties` | 26 | same | `registration.fluid-definition` (no phase yet) |
-| `net.neoforged.neoforge.fluids.BaseFlowingFluid$Flowing` | 23 | same | `registration.fluid-definition.is-source` false (no phase yet) |
-| `net.neoforged.neoforge.fluids.BaseFlowingFluid$Source` | 21 | same | `registration.fluid-definition.is-source` true (no phase yet) |
+| `net.neoforged.neoforge.fluids.BaseFlowingFluid$Properties` | 26 | CHANGED | `registration.fluid-definition` (no phase yet) (vanilla `Fluid.Properties` in 26.4) |
+| `net.neoforged.neoforge.fluids.BaseFlowingFluid$Flowing` | 23 | CHANGED | `registration.fluid-definition.is-source` false (no phase yet) (one `BaseFlowingFluid` for each liquid in 26.4) |
+| `net.neoforged.neoforge.fluids.BaseFlowingFluid$Source` | 21 | CHANGED | `registration.fluid-definition.is-source` true (no phase yet) (one `BaseFlowingFluid` for each liquid in 26.4) |
 
 #### NeoForge common utilities
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.neoforge.common.Tags` | 77 | same | `registry::tag_entries`, `registry::is_in_tag` |
 | `net.neoforged.neoforge.common.extensions.IMenuTypeExtension` | 70 | same | `registration.menu-type-definition.extra-data` and the extra data of `menus::open_menu`, both M5 (`neoforge:advanced_open_screen`) |
@@ -1442,7 +1541,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### NeoForge loot and world modifiers
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.neoforged.neoforge.common.loot.IGlobalLootModifier` | 29 | same | `ironpumpkin_mods::loot::GlobalLootModifier`, `ModInit::register_loot_modifier_type` |
 | `net.neoforged.neoforge.common.loot.LootModifier` | 25 | same | `condition` and `priority` read by the host (`ironpumpkin_mods::loot`) |
@@ -1453,7 +1552,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft core, registries and tags
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.resources.ResourceLocation` | 367 | CHANGED | `types.identifier` (`Identifier` in 26.3) |
 | `net.minecraft.resources.ResourceKey` | 306 | same | `types.resource-key` |
@@ -1487,7 +1586,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft data components
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.core.component.DataComponentType` | 232 | same | `data_components::DataComponentType<T>`; registered with `DataComponentTypeBuilder` |
 | `net.minecraft.core.component.DataComponents` | 153 | same | `pumpkin_data::data_component::DataComponent` and the typed components of `ItemStack`; mod types through `data_components` |
@@ -1497,7 +1596,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft utilities
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.ChatFormatting` | 248 | same | gap: Java helper; the style of the v0.2 `text-component` covers it (documented in `types`) |
 | `net.minecraft.util.RandomSource` | 200 | same | gap: Java helper; Rust std covers it (documented in `types`) |
@@ -1512,7 +1611,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft sounds
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.sounds.SoundEvent` | 190 | same | `sound_events::SoundEvent`, registered with `SoundEventBuilder`; played with `sound_events::play_sound` |
 | `net.minecraft.sounds.SoundSource` | 165 | same | `types.sound-source` |
@@ -1520,7 +1619,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft items
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.item.ItemStack` | 327 | same | `pumpkin:plugin/item-stack`; `registration.item-definition` |
 | `net.minecraft.world.item.Item` | 312 | same | `pumpkin:plugin/item-stack`; `registration.item-definition` |
@@ -1561,7 +1660,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft enchantments
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.item.enchantment.Enchantment` | 68 | same | `pumpkin:plugin/enchantments`; `types.enchantment-instance` |
 | `net.minecraft.world.item.enchantment.EnchantmentHelper` | 65 | same | `pumpkin:plugin/enchantments`; `types.enchantment-instance` |
@@ -1572,7 +1671,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft recipes and trading
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.item.crafting.Ingredient` | 141 | same | `pumpkin:plugin/recipe` `ingredient`; tests with the item id and `registry::is_in_tag` (documented in `types`) |
 | `net.minecraft.world.item.trading.MerchantOffer` | 19 | same | `event-bus.merchant-offer` |
@@ -1582,7 +1681,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft blocks and block entities
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.level.block.state.BlockState` | 280 | same | `types.block-state` |
 | `net.minecraft.world.level.block.Block` | 275 | same | `registration.block-definition`; `pumpkin:plugin/world` |
@@ -1593,7 +1692,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 | `net.minecraft.world.level.block.Blocks` | 183 | same | `types.identifier` (block ids) |
 | `net.minecraft.world.level.block.state.BlockBehaviour$Properties` | 178 | same | `registration.block-properties` |
 | `net.minecraft.world.level.block.entity.BlockEntityType$BlockEntitySupplier` | 144 | same | `registration.block-entity-type-definition` |
-| `net.minecraft.world.level.block.SoundType` | 127 | same | `registration.sound-type` |
+| `net.minecraft.world.level.block.SoundType` | 127 | CHANGED | `registration.sound-type` (`BlockSoundSet` in 26.4) |
 | `net.minecraft.world.level.block.entity.BlockEntityTicker` | 114 | same | `callbacks.tick-block-entity` |
 | `net.minecraft.world.level.block.entity.BlockEntityType$Builder` | 112 | CHANGED | `registration.block-entity-type-definition` |
 | `net.minecraft.world.level.block.EntityBlock` | 102 | same | `registration.block-entity-type-definition.valid-blocks` |
@@ -1614,7 +1713,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft entities
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.entity.player.Player` | 302 | same | `pumpkin:plugin/player` |
 | `net.minecraft.world.entity.Entity` | 249 | same | `pumpkin:plugin/world` (`entity`, `living-entity`, `mob`) |
@@ -1663,7 +1762,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft attributes
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.entity.ai.attributes.Attributes` | 79 | same | `entity_attributes::Attributes` (the generated constants), `entity_attributes::attribute` by name |
 | `net.minecraft.world.entity.ai.attributes.AttributeModifier` | 73 | same | `entity_attributes::AttributeModifier` |
@@ -1677,7 +1776,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft effects and damage
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.damagesource.DamageSource` | 113 | same | `types.damage-source` |
 | `net.minecraft.world.effect.MobEffectInstance` | 94 | same | `mob_effects::Effect` (`mob_effects::instance`); applied with `mob_effects::add_effect` |
@@ -1691,7 +1790,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft menus and containers
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.inventory.AbstractContainerMenu` | 172 | same | `menus::MenuDefinition`, the `menus::MenuLogic` trait (the overridable methods), `menus::MenuAccess` (the protected methods), `menus::Menu`; mod menu types wait for M5 (`neoforge:advanced_open_screen`) |
 | `net.minecraft.world.inventory.MenuType` | 157 | same | vanilla types: the `WindowType` of `menus::MenuDefinition::new`, checked against `menus::layout::vanilla_layout`; mod types `registration.menu-type-definition` (M5) |
@@ -1699,7 +1798,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 | `net.minecraft.world.Container` | 135 | same | `pumpkin:plugin/inventory`; menu slots through `menus::SlotSource::Container` |
 | `net.minecraft.world.MenuProvider` | 121 | same | `menus::MenuDefinition` (with the title) and `menus::open_menu` |
 | `net.minecraft.world.inventory.InventoryMenu` | 68 | same | `pumpkin:plugin/inventory`, `pumpkin:plugin/gui` (vanilla screens); player inventory slots of a mod menu `menus::MenuDefinition::player_inventory` |
-| `net.neoforged.neoforge.transfer.item.ResourceHandlerSlot` | 55 (21.1 `SlotItemHandler`) | new in 26.3 | `menus::SlotSource::Handler`: a take extracts and a place inserts in a root transaction, with no `IndexModifier` |
+| `net.neoforged.neoforge.transfer.item.ResourceHandlerSlot` | 55 (21.1 `SlotItemHandler`) | new since 21.1 | `menus::SlotSource::Handler`: a take extracts and a place inserts in a root transaction, with no `IndexModifier` |
 | `net.minecraft.world.SimpleContainer` | 52 | same | `menus::MenuDefinition::with_container` and `menus::SlotSource::MenuContainer` (`menus::MenuContainer`); `pumpkin:plugin/inventory` |
 | `net.minecraft.world.inventory.ContainerLevelAccess` | 52 | same | `pumpkin:plugin/inventory`, `pumpkin:plugin/gui` (vanilla screens); `stillValid(access, player, block)` is `menus::still_valid_at` |
 | `net.minecraft.world.inventory.MenuConstructor` | 51 | same | `menus::MenuDefinition` and the `menus::MenuLogic` of `menus::open_menu` |
@@ -1708,7 +1807,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft level and world
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.level.Level` | 310 | same | `pumpkin:plugin/world` |
 | `net.minecraft.world.level.ItemLike` | 262 | same | `types.identifier` (item ids) |
@@ -1742,7 +1841,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft fluids and materials
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.level.material.Fluid` | 155 | same | `registration.fluid-definition` (no phase yet); `types.fluid-state` |
 | `net.minecraft.world.level.material.MapColor` | 107 | same | `registration.block-properties.map-color` |
@@ -1751,7 +1850,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft world generation
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.level.levelgen.Heightmap` | 58 | same | `pumpkin:plugin/world` `get-top-block-y` and `get-motion-blocking-height` (reads); world generation use: gap |
 | `net.minecraft.world.level.levelgen.Heightmap$Types` | 58 | same | `pumpkin:plugin/world` `get-top-block-y` and `get-motion-blocking-height` (reads); world generation use: gap |
@@ -1784,7 +1883,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft loot
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.world.level.storage.loot.LootContext` | 59 | same | `loot.loot-context` |
 | `net.minecraft.world.level.storage.loot.LootTable` | 58 | same | `loot.roll-loot-table` |
@@ -1793,7 +1892,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft server and commands
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.server.level.ServerPlayer` | 263 | same | `pumpkin:plugin/player` |
 | `net.minecraft.server.level.ServerLevel` | 252 | same | `pumpkin:plugin/world` |
@@ -1815,7 +1914,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft network and chat
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.network.chat.Component` | 335 | same | `pumpkin:plugin/text` |
 | `net.minecraft.network.chat.MutableComponent` | 325 | same | `pumpkin:plugin/text` |
@@ -1828,21 +1927,21 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Minecraft NBT and codecs
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.nbt.CompoundTag` | 257 | same | `pumpkin:plugin/common` (`nbt-tree`) |
 | `net.minecraft.nbt.Tag` | 210 | same | `pumpkin:plugin/common` (`nbt-tree`) |
 
 #### Minecraft data generation
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `net.minecraft.data.worldgen.BootstrapContext` | 0 | same | gap: not supported (world generation data; mods ship generated files) |
 | `net.minecraft.data.worldgen.placement.OrePlacements` | 0 | same | gap: not supported (world generation data; mods ship generated files) |
 
 #### Mojang Brigadier
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `com.mojang.brigadier.exceptions.CommandSyntaxException` | 124 | same | `pumpkin:plugin/command` (command tree builder) |
 | `com.mojang.brigadier.context.CommandContext` | 122 | same | `pumpkin:plugin/command` (command tree builder) |
@@ -1857,7 +1956,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Mojang DataFixerUpper codecs
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `com.mojang.serialization.Codec` | 244 | same | gap: no DataFixerUpper codecs in the API (a Java framework); mods serialize with Rust code, and data crosses as JSON, NBT or bytes (documented in `types`) |
 | `com.mojang.serialization.MapCodec` | 220 | same | gap: no DataFixerUpper codecs in the API (a Java framework); mods serialize with Rust code, and data crosses as JSON, NBT or bytes (documented in `types`) |
@@ -1876,7 +1975,7 @@ Minecraft, NeoForge and Mojang classes that ported mods use and that the invento
 
 #### Mojang logging and auth
 
-| Class | Mods | 26.3 | Counterpart or gap |
+| Class | Mods | 26.4 | Counterpart or gap |
 |:--|--:|:--|:--|
 | `com.mojang.logging.LogUtils` | 107 | same | `pumpkin:plugin/logging` |
 | `com.mojang.authlib.GameProfile` | 89 | same | `pumpkin:plugin/player` (name and UUID); `network.payload-context.profile` |

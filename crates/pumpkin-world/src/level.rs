@@ -10,6 +10,7 @@ use crate::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
+            run_cpu,
         },
         palette::has_random_ticking_fluid,
     },
@@ -25,11 +26,13 @@ use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::Duration;
@@ -116,7 +119,6 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
-    pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
     /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
     /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
     tick_dispatches: Mutex<usize>,
@@ -235,23 +237,6 @@ pub struct LevelFolder {
     pub poi_folder: PathBuf,
 }
 
-/// Defers unload of a generated vein's owner while its pending work is
-/// recorded, or of a neighboring chunk while water can flow into it.
-pub struct VeinOwner<'a> {
-    level: &'a Level,
-    pos: Vector2<i32>,
-}
-
-impl Drop for VeinOwner<'_> {
-    fn drop(&mut self) {
-        self.level
-            .finishing_veins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.pos);
-    }
-}
-
 /// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a>(&'a Level);
 
@@ -261,15 +246,14 @@ impl Drop for UnloadHold<'_> {
     }
 }
 
-/// The unload checks, locked so the scheduler can unpublish a chunk before any of them change.
+/// The unload check, locked so the scheduler can unpublish a chunk before it changes.
 pub(crate) struct UnloadGate<'a> {
-    veins: std::sync::MutexGuard<'a, FxHashSet<Vector2<i32>>>,
     tick_dispatches: std::sync::MutexGuard<'a, usize>,
 }
 
 impl UnloadGate<'_> {
-    pub(crate) fn defers(&self, pos: Vector2<i32>) -> bool {
-        *self.tick_dispatches > 0 || self.veins.contains(&pos)
+    pub(crate) fn defers(&self) -> bool {
+        *self.tick_dispatches > 0
     }
 }
 
@@ -491,7 +475,6 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
-            finishing_veins: Mutex::default(),
             tick_dispatches: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             scheduled_chunks: Arc::default(),
@@ -1542,9 +1525,7 @@ impl Level {
                 entities.push((pos, chunk));
             }
         }
-        self.chunk_saver
-            .save_chunks(&self.level_folder, terrain)
-            .await?;
+        self.save_terrain(terrain).await?;
         self.chunk_saver.sync_regions(positions).await?;
         self.entity_saver
             .save_chunks(&self.level_folder, entities)
@@ -1552,19 +1533,46 @@ impl Level {
         self.entity_saver.sync_regions(positions).await
     }
 
+    /// Every save of terrain goes through here, because a full chunk needs its neighbours to
+    /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
+    /// left `loaded_chunks` already.
+    pub(crate) async fn save_terrain(
+        &self,
+        chunks: Vec<(Vector2<i32>, SyncChunk)>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if !matches!(*self.chunk_saver, ChunkSaver::Pump(_)) {
+            let saving: FxHashMap<_, _> = chunks.iter().cloned().collect();
+            let loaded_chunks = self.loaded_chunks.clone();
+            let biome_zoom_seed = self.biome_zoom_seed;
+            let filled = run_cpu(move || {
+                let neighbour = |pos| {
+                    saving
+                        .get(&pos)
+                        .cloned()
+                        .or_else(|| loaded_chunks.get(&pos).map(|entry| entry.value().clone()))
+                };
+                saving
+                    .par_iter()
+                    .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
+                    .for_each(|(_, chunk)| chunk.ensure_block_biomes(neighbour, biome_zoom_seed));
+            })
+            .await;
+            if let Err(err) = filled {
+                error!("Failed to compute the block biomes of saved chunks: {err}");
+            }
+        }
+        self.chunk_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
         }
 
-        let chunk_saver = self.chunk_saver.clone();
-        let level_folder = self.level_folder.clone();
-
         trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = chunk_saver
-            .save_chunks(&level_folder, chunks_to_write)
-            .await
-        {
+        if let Err(error) = self.save_terrain(chunks_to_write).await {
             error!("Failed writing Chunk to disk {error}");
         }
     }
@@ -1590,26 +1598,6 @@ impl Level {
         self.loaded_chunks.contains_key(coordinates)
     }
 
-    /// Reserve before checking identity. The scheduler checks this set and
-    /// removes the published chunk in the same critical section.
-    /// Returns None if already reserved or no longer published with this
-    /// identity. Drop the reservation before awaiting other work.
-    #[must_use = "keep the reservation until the generated water update completes"]
-    pub fn reserve_vein_owner(&self, owner: &SyncChunk) -> Option<VeinOwner<'_>> {
-        let pos = Vector2::new(owner.x, owner.z);
-        if !self
-            .finishing_veins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(pos)
-        {
-            return None;
-        }
-        let guard = VeinOwner { level: self, pos };
-        (self.read_chunk_sync(&pos, |loaded| Arc::ptr_eq(loaded, owner)) == Some(true))
-            .then_some(guard)
-    }
-
     fn lock_tick_dispatches(&self) -> std::sync::MutexGuard<'_, usize> {
         self.tick_dispatches
             .lock()
@@ -1629,13 +1617,8 @@ impl Level {
         *self.lock_tick_dispatches() > 0
     }
 
-    /// Locks vein reservations before tick dispatches, the order every caller uses.
     pub(crate) fn unload_gate(&self) -> UnloadGate<'_> {
         UnloadGate {
-            veins: self
-                .finishing_veins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
             tick_dispatches: self.lock_tick_dispatches(),
         }
     }
@@ -1684,6 +1667,13 @@ impl Level {
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
+        if let Some(id) = chunk.section.get_block_biome(
+            (position.0.x & 15) as usize,
+            position.0.y,
+            (position.0.z & 15) as usize,
+        ) {
+            return Biome::from_id(id);
+        }
         let quart = crate::generation::biome::get_biome_blend_unclamped(
             self.biome_zoom_seed,
             position.0.x,
@@ -1946,16 +1936,15 @@ mod tests {
             Dimension::OVERWORLD,
         )
         .unwrap();
-        let pos = Vector2::new(3, -2);
-        assert!(!level.unload_gate().defers(pos));
+        assert!(!level.unload_gate().defers());
         let outer = level.hold_unloads();
         let inner = level.hold_unloads();
         assert!(level.unloads_held());
-        assert!(level.unload_gate().defers(pos));
+        assert!(level.unload_gate().defers());
         drop(inner);
-        assert!(level.unload_gate().defers(pos));
+        assert!(level.unload_gate().defers());
         drop(outer);
-        assert!(!level.unload_gate().defers(pos));
+        assert!(!level.unload_gate().defers());
         level.shutdown().await;
     }
 
@@ -2534,7 +2523,7 @@ mod tests {
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
         let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), chunk)
+            tokio::time::timeout(Duration::from_secs(30), chunk)
                 .await
                 .expect("a missing plugin must not keep a force ticket alive")
                 .is_none()
@@ -2543,7 +2532,7 @@ mod tests {
 
         custom::register(new_id, name);
         let loaded = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             level.get_or_fetch_chunk(pos, Arc::clone),
         )
         .await

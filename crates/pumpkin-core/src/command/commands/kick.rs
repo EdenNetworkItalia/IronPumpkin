@@ -25,8 +25,7 @@ impl CommandExecutor for KickExecutor {
         let targets = EntityArgumentType::get_players(context, "targets")?;
 
         let reason = if self.has_reason {
-            let custom_reason = MessageArgumentType::get_text(context, "reason")?;
-            TextComponent::text(custom_reason.to_string())
+            MessageArgumentType::get_message(context, "reason")?
         } else {
             TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_KICKED,

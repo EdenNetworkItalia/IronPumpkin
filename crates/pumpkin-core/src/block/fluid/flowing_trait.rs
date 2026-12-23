@@ -267,6 +267,7 @@ pub trait FlowingFluid: Send + Sync {
             if neighbor_props.level == Level::L8
                 && neighbor_props.falling == Falling::False
                 && level_events::create_fluid_source(
+                    fluid,
                     world,
                     &neighbor_pos,
                     neighbor_state_id,
@@ -443,6 +444,7 @@ pub trait FlowingFluid: Send + Sync {
                 .get_effective_props(fluid, neighbor_state_id)
                 .is_some_and(|p| p.level == Level::L8 && p.falling == Falling::False)
                 && level_events::create_fluid_source(
+                    fluid,
                     world,
                     &neighbor_pos,
                     neighbor_state_id,

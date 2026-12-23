@@ -7549,17 +7549,29 @@ impl Player {
         ));
     }
 
+    /// Vanilla `ServerPlayer.drop` without `thrownFromHand`: the item has no thrower.
     pub fn drop_item(&self, item_stack: ItemStack) {
-        self.increment_stat(
-            statistics::StatisticCategory::Dropped,
-            item_stack.item.id as i32,
-            item_stack.item_count as i32,
-        );
-        self.increment_custom_stat(
-            statistics::CustomStatistic::Drop,
-            item_stack.item_count as i32,
-        );
+        self.spawn_dropped_item(item_stack, false);
+    }
+
+    /// Vanilla `ServerPlayer.drop` with `thrownFromHand`: the player is the thrower of the item.
+    pub fn throw_item(&self, item_stack: ItemStack) {
+        self.spawn_dropped_item(item_stack, true);
+    }
+
+    fn spawn_dropped_item(&self, item_stack: ItemStack, thrown_from_hand: bool) {
+        if thrown_from_hand {
+            self.increment_stat(
+                statistics::StatisticCategory::Dropped,
+                item_stack.item.id as i32,
+                item_stack.item_count as i32,
+            );
+            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
+        }
         let item = self.create_dropped_item(item_stack);
+        if thrown_from_hand {
+            item.set_thrower(self.living_entity.entity.entity_uuid);
+        }
         self.world().spawn_entity(Arc::new(item));
     }
 
@@ -7638,7 +7650,7 @@ impl Player {
         let updated_stack = item_stack.clone();
         self.inventory().set_held_item(updated_stack.clone());
 
-        self.drop_item(dropped_stack);
+        self.throw_item(dropped_stack);
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -10606,8 +10618,8 @@ impl InventoryPlayer for Player {
         }
     }
 
-    fn drop_item(&self, item: ItemStack, _retain_ownership: bool) {
-        self.drop_item(item);
+    fn drop_item(&self, item: ItemStack, retain_ownership: bool) {
+        self.spawn_dropped_item(item, retain_ownership);
     }
 
     fn has_infinite_materials(&self) -> bool {

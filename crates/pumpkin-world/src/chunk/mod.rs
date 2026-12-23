@@ -1,6 +1,9 @@
 use crate::chunk::format::LightContainer;
 use crate::tick::scheduler::ChunkTickScheduler;
-use palette::{BiomePalette, BlockPalette, has_random_ticking_fluid};
+use palette::{
+    BiomePalette, BlockPalette, NOISE_BIOME_SAMPLE_OFFSET, SectionBiomePalette,
+    has_random_ticking_fluid,
+};
 use pumpkin_data::block_properties::{blocks_movement, has_random_ticks, is_air};
 use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::fluid::Fluid;
@@ -10,6 +13,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use std::ops::RangeInclusive;
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -240,7 +244,12 @@ pub struct ChunkSections {
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
     pub randomly_ticking_mask: RandomTickMask,
+    /// The noise biomes, one per 4x4x4 cell.
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
+    /// The biome of every block, as vanilla `LevelChunkSection.biomes` holds it. `None` until a
+    /// full chunk from disk or [`ChunkData::ensure_block_biomes`] sets it. From then on it is the
+    /// biome of the chunk, and `biome_sections` follows it. Lock it before `biome_sections`.
+    pub block_biomes: RwLock<Option<Box<[SectionBiomePalette]>>>,
     pub min_y: i32,
 }
 
@@ -588,6 +597,7 @@ impl ChunkSections {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
+            block_biomes: RwLock::new(None),
             min_y,
         }
     }
@@ -613,6 +623,7 @@ impl ChunkSections {
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
+            block_biomes: RwLock::new(None),
             min_y,
         }
     }
@@ -846,6 +857,23 @@ impl ChunkSections {
 
         let section_index = relative_y / BiomePalette::SIZE;
         let relative_y = relative_y % BiomePalette::SIZE;
+        let mut block_biomes = self
+            .block_biomes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(section) = block_biomes
+            .as_mut()
+            .and_then(|sections| sections.get_mut(section_index))
+        {
+            let blocks = |quart: usize| quart * 4..quart * 4 + 4;
+            for y in blocks(relative_y) {
+                for z in blocks(relative_z) {
+                    for x in blocks(relative_x) {
+                        section.set(x, y, z, biome_id);
+                    }
+                }
+            }
+        }
         if let Some(section) = self
             .biome_sections
             .write()
@@ -854,6 +882,83 @@ impl ChunkSections {
         {
             section.set(relative_x, relative_y, relative_z, biome_id);
         }
+    }
+
+    /// The stored biome of a block, with `y` clamped to the chunk as vanilla
+    /// `ChunkAccess.getBiome` does. `None` while the chunk holds no block biomes.
+    #[must_use]
+    pub fn get_block_biome(&self, relative_x: usize, y: i32, relative_z: usize) -> Option<u8> {
+        let block_biomes = self
+            .block_biomes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sections = block_biomes.as_ref()?;
+        let max_y = (sections.len() * SectionBiomePalette::SIZE).max(1) as i32 - 1;
+        let relative_y = (y - self.min_y).clamp(0, max_y) as usize;
+        sections
+            .get(relative_y / SectionBiomePalette::SIZE)
+            .map(|section| {
+                section.get(
+                    relative_x,
+                    relative_y % SectionBiomePalette::SIZE,
+                    relative_z,
+                )
+            })
+    }
+
+    /// Sets the biome of every block of the box that `filter` accepts, and returns how many
+    /// changed. `x` and `z` are relative to the chunk. Does nothing while the chunk holds no block
+    /// biomes.
+    pub fn fill_block_biomes(
+        &self,
+        x: RangeInclusive<usize>,
+        y: RangeInclusive<i32>,
+        z: RangeInclusive<usize>,
+        biome_id: u8,
+        filter: impl Fn(u8) -> bool,
+    ) -> usize {
+        let mut block_biomes = self
+            .block_biomes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(sections) = block_biomes.as_mut() else {
+            return 0;
+        };
+        let mut noise_biomes = self
+            .biome_sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = 0;
+        for y in y {
+            let Ok(relative_y) = usize::try_from(y - self.min_y) else {
+                continue;
+            };
+            let section_index = relative_y / SectionBiomePalette::SIZE;
+            let relative_y = relative_y % SectionBiomePalette::SIZE;
+            let (Some(blocks), Some(cells)) = (
+                sections.get_mut(section_index),
+                noise_biomes.get_mut(section_index),
+            ) else {
+                continue;
+            };
+            for z in z.clone() {
+                for x in x.clone() {
+                    let current = blocks.get(x, relative_y, z);
+                    if current == biome_id || !filter(current) {
+                        continue;
+                    }
+                    blocks.set(x, relative_y, z, biome_id);
+                    changed += 1;
+                    if [x, relative_y, z]
+                        .iter()
+                        .all(|block| block % 4 == NOISE_BIOME_SAMPLE_OFFSET)
+                    {
+                        cells.set(x / 4, relative_y / 4, z / 4, biome_id);
+                    }
+                }
+            }
+        }
+        changed
     }
 
     #[must_use]

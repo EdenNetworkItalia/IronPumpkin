@@ -37,6 +37,8 @@ enum World {
     DeepDark,
     /// Sand up to y 50, water up to y 62, air above.
     Ocean,
+    /// Dirt up to y 50, water up to y 62, air above.
+    River,
 }
 
 impl World {
@@ -46,7 +48,8 @@ impl World {
             Self::Cave if !(60..=72).contains(&y) => Block::STONE.default_state,
             Self::DeepDark if !(-30..=-20).contains(&y) => Block::DEEPSLATE.default_state,
             Self::Ocean if y <= 50 => Block::SAND.default_state,
-            Self::Ocean if y <= 62 => Block::WATER.default_state,
+            Self::River if y <= 50 => Block::DIRT.default_state,
+            Self::Ocean | Self::River if y <= 62 => Block::WATER.default_state,
             _ => Block::AIR.default_state,
         }
     }
@@ -301,6 +304,137 @@ fn assert_place_matches_vanilla<C: GenerationCache>(
         random.next_i32(),
         expected.next_int,
         "{feature} seed {seed}: random"
+    );
+}
+
+/// Compares the post-processing marks of a feature with a `marks` capture, or with a
+/// `region-marks` capture when `level` has the nine chunks around chunk (0, 0).
+fn assert_marks_match_vanilla<C: GenerationCache>(
+    feature: pumpkin_data::configured_feature::ConfiguredFeature,
+    level: &mut C,
+    chunks: &[(i32, i32)],
+    seed: u64,
+    origin: BlockPos,
+    data: &str,
+) {
+    let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed));
+    let placed = CONFIGURED_FEATURES[&feature].generate(
+        level,
+        &TestPortal,
+        -64,
+        384,
+        pumpkin_data::placed_feature::PlacedFeature::DesertWell,
+        &mut random,
+        origin,
+    );
+    let mut marks: Vec<_> = chunks
+        .iter()
+        .flat_map(|&(chunk_x, chunk_z)| {
+            level
+                .get_chunk(chunk_x, chunk_z)
+                .expect("the chunk is in the level")
+                .post_processing
+                .positions(chunk_x, chunk_z, -4)
+                .map(|pos| (pos.0.x, pos.0.y, pos.0.z))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut lines = data.lines();
+    let header = lines.next().expect("oracle header");
+    let mut expected: Vec<(i32, i32, i32)> = lines
+        .map(|line| {
+            let mut values = line
+                .trim_matches(|c| "(),".contains(c))
+                .split(',')
+                .map(|value| value.trim().parse().unwrap());
+            (
+                values.next().unwrap(),
+                values.next().unwrap(),
+                values.next().unwrap(),
+            )
+        })
+        .collect();
+    marks.sort_unstable();
+    expected.sort_unstable();
+    assert!(!expected.is_empty(), "{header}");
+    assert_eq!(marks, expected, "{header}");
+    assert!(placed && header.contains("placed=true"), "{header}");
+    assert!(
+        header.ends_with(&format!("next={}", random.next_i32())),
+        "{header}"
+    );
+}
+
+/// Vanilla `DiskFeature.placeColumn` calls `Feature.markAboveForPostProcessing`: the water above
+/// the disk.
+#[test]
+fn disk_marks_match_vanilla() {
+    use pumpkin_data::configured_feature::ConfiguredFeature::{DiskClay, DiskGravel};
+    for (feature, seed, data) in [
+        (
+            DiskGravel,
+            1,
+            include_str!("testdata/marks/disk_gravel_seed_1.txt"),
+        ),
+        (
+            DiskClay,
+            2,
+            include_str!("testdata/marks/disk_clay_seed_2.txt"),
+        ),
+    ] {
+        assert_marks_match_vanilla(
+            feature,
+            &mut World::River.chunk(),
+            &[(0, 0)],
+            seed,
+            BlockPos(Vector3::new(8, 50, 8)),
+            data,
+        );
+    }
+}
+
+/// Vanilla `FallenTreeFeature.placeLogBlock` calls `Feature.markAboveForPostProcessing`.
+#[test]
+fn fallen_tree_marks_match_vanilla() {
+    assert_marks_match_vanilla(
+        pumpkin_data::configured_feature::ConfiguredFeature::FallenOakTree,
+        &mut World::River.chunk(),
+        &[(0, 0)],
+        1,
+        BlockPos(Vector3::new(8, 51, 8)),
+        include_str!("testdata/marks/fallen_oak_tree_seed_1.txt"),
+    );
+}
+
+/// Vanilla `MultifaceGrowthFeature.placeGrowthIfPossible` marks the lichen, and
+/// `MultifaceSpreader.SpreadConfig.placeBlock` each spread face.
+#[test]
+fn glow_lichen_marks_match_vanilla() {
+    assert_marks_match_vanilla(
+        pumpkin_data::configured_feature::ConfiguredFeature::GlowLichen,
+        &mut World::Cave.chunk(),
+        &[(0, 0)],
+        1,
+        BlockPos(Vector3::new(8, 72, 8)),
+        include_str!("testdata/marks/glow_lichen_seed_1.txt"),
+    );
+}
+
+/// Vanilla `SculkVeinBlock.attemptPlaceSculk` spreads its veins with `postProcess` during world
+/// generation: every placed face is a mark, also a second one at the same position.
+#[test]
+fn sculk_vein_marks_match_vanilla() {
+    use pumpkin_data::configured_feature::ConfiguredFeature::SculkPatchDeepDark;
+    let chunks: Vec<_> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| (x, z)))
+        .collect();
+    assert_marks_match_vanilla(
+        SculkPatchDeepDark,
+        &mut World::DeepDark.region(),
+        &chunks,
+        1,
+        DEEP_DARK_ORIGIN,
+        include_str!("testdata/marks/sculk_patch_deep_dark_seed_1.txt"),
     );
 }
 

@@ -524,3 +524,68 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
         "{lost} of {iterations} publishes lost the registration"
     );
 }
+
+/// Vanilla fills the block biomes of a chunk from the noise biomes of its neighbours
+/// (`ChunkStatusTasks`, status `biomes`). A save does it from the chunks that are saved with it,
+/// which may have left the level, and from the loaded ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_computes_block_biomes_from_the_neighbours() {
+    use crate::chunk::palette::BiomePalette;
+
+    let folder = TempDir::new().unwrap();
+    let level = Level::from_root_folder(
+        &LevelConfig::default(),
+        folder.path().to_path_buf(),
+        270,
+        Dimension::OVERWORLD,
+    )
+    .unwrap();
+    let chunk = |x: i32, biome: &Biome| {
+        let chunk = ChunkData::empty_sync(x, 0);
+        let mut sections = chunk.section.biome_sections.write().unwrap();
+        for section in sections.iter_mut() {
+            *section = BiomePalette::Homogeneous(biome.id);
+        }
+        drop(sections);
+        chunk.light_populated.store(true, Ordering::Relaxed);
+        chunk.mark_dirty(true);
+        (Vector2::new(x, 0), chunk)
+    };
+    let west = chunk(-1, &Biome::DESERT);
+    let middle = chunk(0, &Biome::PLAINS);
+    let east = chunk(1, &Biome::OCEAN);
+    level.loaded_chunks.insert(east.0, east.1.clone());
+    level.write_chunks(vec![west.clone(), middle.clone()]).await;
+
+    // The desert reaches over the west border and the ocean over the east one.
+    let count = |chunk: &SyncChunk, x: usize, biome: &Biome| {
+        (-64..320)
+            .flat_map(|y| (0..16).map(move |z| (y, z)))
+            .filter(|(y, z)| chunk.section.get_block_biome(x, *y, *z) == Some(biome.id))
+            .count()
+    };
+    assert!(count(&middle.1, 0, &Biome::DESERT) > 0);
+    assert!(count(&middle.1, 15, &Biome::OCEAN) > 0);
+    assert_eq!(count(&middle.1, 8, &Biome::PLAINS), 384 * 16);
+    assert!(count(&west.1, 15, &Biome::PLAINS) > 0);
+
+    level.chunk_saver.flush_all().await;
+    level.loaded_chunks.clear();
+    let loaded = tokio::time::timeout(
+        Duration::from_secs(5),
+        level.get_or_fetch_chunk(middle.0, Arc::clone),
+    )
+    .await
+    .expect("the saved chunk loads without its neighbours");
+    for y in -64..320 {
+        for x in 0..16 {
+            for z in 0..16 {
+                assert_eq!(
+                    loaded.section.get_block_biome(x, y, z),
+                    middle.1.section.get_block_biome(x, y, z)
+                );
+            }
+        }
+    }
+    level.shutdown().await;
+}

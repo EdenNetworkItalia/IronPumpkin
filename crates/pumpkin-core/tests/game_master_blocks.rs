@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 use pumpkin_core::block::blocks::command::CommandBlock;
 use pumpkin_core::block::{BlockBehaviour, BlockPlaceContext, OnScheduledTickArgs};
 use pumpkin_core::entity::player::Player;
+use pumpkin_data::block_properties::{
+    LecternLikeProperties, StructureBlockLikeProperties, StructureblockMode,
+};
 use pumpkin_data::data_component_impl::BlockEntityDataImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -93,6 +96,35 @@ fn saved_data(pos: BlockPos) -> NbtCompound {
     nbt
 }
 
+/// The item data of a command block whose command turns `target` into gold.
+fn gold_command(target: BlockPos) -> NbtCompound {
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:command_block".to_owned());
+    nbt.put_string(
+        "Command",
+        format!(
+            "setblock {} {} {} minecraft:gold_block",
+            target.0.x, target.0.y, target.0.z
+        ),
+    );
+    nbt
+}
+
+/// Runs the block tick of the command block at `pos`, if one is scheduled. Returns whether
+/// `target` is gold after it.
+fn run_scheduled_command(pos: BlockPos, target: BlockPos) -> bool {
+    let world = support::world();
+    if world.is_block_tick_scheduled(&pos, &Block::COMMAND_BLOCK) {
+        CommandBlock.on_scheduled_tick(OnScheduledTickArgs {
+            world: &world,
+            block: &Block::COMMAND_BLOCK,
+            state_id: world.get_block_state_id(&pos),
+            position: &pos,
+        });
+    }
+    world.get_block(&target) == &Block::GOLD_BLOCK
+}
+
 /// Places a command block whose item data holds a command that turns `target` into gold, powers
 /// it with a redstone block, and runs the block tick that the rising edge schedules, if any.
 /// Returns whether the command block was placed and whether the command ran.
@@ -106,30 +138,14 @@ fn place_and_power_command_block(player: &Arc<Player>, slot: i32) -> (bool, bool
     set(pos, &Block::AIR);
     set(power, &Block::AIR);
     set(target, &Block::AIR);
-    let mut nbt = NbtCompound::new();
-    nbt.put_string("id", "minecraft:command_block".to_owned());
-    nbt.put_string(
-        "Command",
-        format!(
-            "setblock {} {} {} minecraft:gold_block",
-            target.0.x, target.0.y, target.0.z
-        ),
-    );
-    player
-        .inventory()
-        .set_held_item(with_block_entity_data(&Item::COMMAND_BLOCK, nbt));
+    player.inventory().set_held_item(with_block_entity_data(
+        &Item::COMMAND_BLOCK,
+        gold_command(target),
+    ));
 
     let placed = place_on_top(player, &Block::COMMAND_BLOCK, floor);
     set(power, &Block::REDSTONE_BLOCK);
-    if world.is_block_tick_scheduled(&pos, &Block::COMMAND_BLOCK) {
-        CommandBlock.on_scheduled_tick(OnScheduledTickArgs {
-            world: &world,
-            block: &Block::COMMAND_BLOCK,
-            state_id: world.get_block_state_id(&pos),
-            position: &pos,
-        });
-    }
-    let ran = world.get_block(&target) == &Block::GOLD_BLOCK;
+    let ran = run_scheduled_command(pos, target);
 
     world.remove_block_entity(&pos);
     set(pos, &Block::AIR);
@@ -283,4 +299,149 @@ fn only_a_game_master_breaks_a_game_master_block() {
 
     assert_eq!(by_level_0, (false, Block::COMMAND_BLOCK.name));
     assert_eq!(by_level_2, (true, Block::AIR.name));
+}
+
+/// Vanilla `CommandBlockEntity.loadAdditional` calls `setAutomatic`, which schedules the tick of
+/// a command block placed with `auto`, so the command runs with no redstone signal.
+#[test]
+fn a_command_block_placed_with_auto_runs_its_command() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_cmd_auto", PermissionLvl::Two);
+    let floor = spot(6);
+    let pos = floor.up();
+    let target = pos.up().up();
+    set(floor, &Block::STONE);
+
+    let place_with_auto = |auto| {
+        set(pos, &Block::AIR);
+        set(target, &Block::AIR);
+        let mut nbt = gold_command(target);
+        nbt.put_bool("auto", auto);
+        player
+            .inventory()
+            .set_held_item(with_block_entity_data(&Item::COMMAND_BLOCK, nbt));
+        assert!(place_on_top(&player, &Block::COMMAND_BLOCK, floor));
+        let ran = run_scheduled_command(pos, target);
+        world.remove_block_entity(&pos);
+        ran
+    };
+    let without_auto = place_with_auto(false);
+    let with_auto = place_with_auto(true);
+    set(pos, &Block::AIR);
+    set(target, &Block::AIR);
+
+    assert!(!without_auto);
+    assert!(with_auto);
+}
+
+/// Vanilla `StructureBlockEntity.loadAdditional` calls `updateBlockState`, which copies the
+/// loaded mode to the block state.
+#[test]
+fn a_structure_block_placed_with_a_mode_shows_it() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_structure_mode", PermissionLvl::Two);
+    let floor = spot(7);
+    let pos = floor.up();
+    set(floor, &Block::STONE);
+    set(pos, &Block::AIR);
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:structure_block".to_owned());
+    nbt.put_string("mode", "CORNER".to_owned());
+    player
+        .inventory()
+        .set_held_item(with_block_entity_data(&Item::STRUCTURE_BLOCK, nbt));
+
+    assert!(place_on_top(&player, &Block::STRUCTURE_BLOCK, floor));
+    let state = StructureBlockLikeProperties::from_state_id(world.get_block_state_id(&pos));
+    let saved = saved_data(pos);
+    world.remove_block_entity(&pos);
+    set(pos, &Block::AIR);
+
+    assert_eq!(saved.get_string("mode"), Some("CORNER"));
+    assert_eq!(state.mode, StructureblockMode::Corner);
+}
+
+/// Vanilla `LecternBlock.getStateForPlacement` sets `has_book` when a player who
+/// `canUseGameMasterBlocks` places a lectern whose item data has `Book`. A lectern is an op-only
+/// block entity type, so the lectern of any other player gets no book.
+#[test]
+fn a_lectern_placed_with_a_book_has_it_for_a_game_master() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_lectern", PermissionLvl::Two);
+    let floor = spot(8);
+    let pos = floor.up();
+    set(floor, &Block::STONE);
+
+    let place_as = |permission, id: Option<&str>, with_book: bool| {
+        set(pos, &Block::AIR);
+        player.permission_lvl.store(permission);
+        let mut nbt = NbtCompound::new();
+        if let Some(id) = id {
+            nbt.put_string("id", id.to_owned());
+        }
+        if with_book {
+            let book = ItemStack::new(1, &Item::WRITTEN_BOOK);
+            nbt.put_compound("Book", book.to_nbt().unwrap());
+        } else {
+            nbt.put_int("Page", 0);
+        }
+        player
+            .inventory()
+            .set_held_item(with_block_entity_data(&Item::LECTERN, nbt));
+        assert!(place_on_top(&player, &Block::LECTERN, floor));
+        let state = LecternLikeProperties::from_state_id(world.get_block_state_id(&pos));
+        let book_saved = saved_data(pos).get_compound("Book").is_some();
+        world.remove_block_entity(&pos);
+        (state.has_book, book_saved)
+    };
+    let lectern = Some("minecraft:lectern");
+    let by_level_2 = place_as(PermissionLvl::Two, lectern, true);
+    let by_level_0 = place_as(PermissionLvl::Zero, lectern, true);
+    let without_book = place_as(PermissionLvl::Two, lectern, false);
+    let without_type = place_as(PermissionLvl::Two, None, true);
+    set(pos, &Block::AIR);
+
+    assert_eq!(by_level_2, (true, true));
+    assert_eq!(by_level_0, (false, false));
+    assert_eq!(without_book, (false, false));
+    assert_eq!(without_type, (false, false));
+}
+
+/// Vanilla `BlockItem.updateCustomBlockEntityTag` loads the item data only when its type is the
+/// type of the placed block entity, and `TypedEntityData` has no form without a type.
+#[test]
+fn block_entity_data_needs_the_type_of_the_placed_block() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_untyped_data", PermissionLvl::Two);
+    let floor = spot(9);
+    let pos = floor.up();
+    set(floor, &Block::STONE);
+
+    let cooking_time_with = |id: Option<&str>| {
+        set(pos, &Block::AIR);
+        let mut nbt = NbtCompound::new();
+        if let Some(id) = id {
+            nbt.put_string("id", id.to_owned());
+        }
+        nbt.put_short("cooking_total_time", 123);
+        player
+            .inventory()
+            .set_held_item(with_block_entity_data(&Item::FURNACE, nbt));
+        assert!(place_on_top(&player, &Block::FURNACE, floor));
+        let value = saved_data(pos).get_short("cooking_total_time");
+        world.remove_block_entity(&pos);
+        value
+    };
+    let same_type = cooking_time_with(Some("minecraft:furnace"));
+    let other_type = cooking_time_with(Some("minecraft:smoker"));
+    let no_type = cooking_time_with(None);
+    set(pos, &Block::AIR);
+
+    assert_eq!(same_type, Some(123));
+    assert_ne!(other_type, Some(123));
+    assert_ne!(no_type, Some(123));
 }

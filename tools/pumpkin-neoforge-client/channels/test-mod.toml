@@ -1,5 +1,5 @@
-# The channels of ironpumpkin-test-mod. Append them to the channel map of a NeoForge 26.3 client
-# (neoforge-26.3.toml) to get the map of a client that has the mod. The client sends back each
+# The channels of ironpumpkin-test-mod. Append them to the channel map of a NeoForge 26.4 client
+# (neoforge-26.4.toml) to get the map of a client that has the mod. The client sends back each
 # payload on test-mod:licence and test-mod:echo, which answers the licence task and the echo.
 
 [[configuration]]

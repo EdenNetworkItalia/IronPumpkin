@@ -971,7 +971,7 @@ impl StructurePieceBase for PoolElementStructurePiece {
         chunk: &mut crate::ProtoChunk,
         block_registry: &dyn crate::world::WorldPortalExt,
         random: &mut pumpkin_util::random::RandomGenerator,
-        _seed: i64,
+        seed: i64,
         chunk_box: &pumpkin_util::math::block_box::BlockBox,
     ) {
         let origin =
@@ -999,6 +999,10 @@ impl StructurePieceBase for PoolElementStructurePiece {
                     self.liquid_settings == LiquidSettings::ApplyWaterlog,
                     processors.as_ref(),
                     Some(chunk_box),
+                    crate::generation::structure::template::CappedRandom {
+                        world_seed: seed,
+                        position: origin,
+                    },
                 );
                 crate::generation::structure::template::place_template_entities(
                     chunk,
@@ -1025,11 +1029,14 @@ impl StructurePieceBase for PoolElementStructurePiece {
     }
 }
 
+/// Places the templates of a pool element piece, as vanilla `SinglePoolElement.place`;
+/// `world_seed` is the seed of the level for a `capped` processor.
 pub fn place_pool_element_templates(
     piece: &PoolElementStructurePiece,
     placer: &mut impl BlockPlacer,
     chunk_box: Option<&BlockBox>,
     keep_jigsaws: bool,
+    world_seed: i64,
 ) {
     let origin = Vector3::new(piece.pos.0.x, piece.pos.0.y, piece.pos.0.z);
 
@@ -1057,6 +1064,10 @@ pub fn place_pool_element_templates(
                 processors.as_ref(),
                 chunk_box,
                 keep_jigsaws,
+                crate::generation::structure::template::CappedRandom {
+                    world_seed,
+                    position: origin,
+                },
             );
             crate::generation::structure::template::place_template_entities(
                 placer,

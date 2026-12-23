@@ -65,7 +65,7 @@ impl BeehiveTreeDecorator {
                 let mut props = BeehiveProperties::default(&Block::BEE_NEST);
                 props.facing = HorizontalFacing::South;
                 let state_id = props.to_state_id(&Block::BEE_NEST);
-                chunk.set_block_state(&pos.0, BlockState::from_id(state_id));
+                chunk.set_block_state_in_chunk(&pos.0, BlockState::from_id(state_id));
                 let num_bees = 2 + random.next_bounded_i32(2);
                 let bees = (0..num_bees)
                     .map(|_| {

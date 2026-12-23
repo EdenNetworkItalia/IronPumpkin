@@ -205,7 +205,9 @@ impl OreFeature {
                             &ore_pos,
                         )
                     {
-                        chunk.set_block_state(&ore_pos.0, target.state);
+                        // Vanilla writes through `BulkSectionAccess`: no
+                        // `postProcess` mark for magma or soul sand.
+                        chunk.set_block_state_in_chunk(&ore_pos.0, target.state);
                         placed += 1;
                     }
                 }

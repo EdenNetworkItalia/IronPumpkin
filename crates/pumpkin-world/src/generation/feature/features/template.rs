@@ -135,8 +135,7 @@ fn place<T: GenerationCache>(
         processors,
         random,
     );
-    update_shapes(placer.chunk, &placer.placed);
-    mark_shape_updates(placer.chunk, &placer.placed);
+    update_and_mark_shapes(placer.chunk, &placer.placed);
 
     // Vanilla `addEntitiesToWorld`: `WorldGenRegion.addFreshEntity` stores each entity in the
     // chunk of its block position.
@@ -162,26 +161,36 @@ fn entity_block_pos(nbt: &NbtCompound) -> Option<Vector3<i32>> {
 
 /// Returns the world position of the minimum corner of the rotated template.
 ///
-/// Vanilla moves the origin by `getRotatedOffset` on the X and Z axis, then rotates each block
-/// around that position (pivot zero). `place_template` rotates inside the template bounds, so the
-/// corner is the vanilla position minus the shift between the two rotations.
+/// Vanilla moves the origin by `getRotatedOffset` on the X and Z axis.
 const fn template_corner(
     size: Vector3<i32>,
     origin: Vector3<i32>,
     rotation: Rotation,
 ) -> Vector3<i32> {
     let (offset_x, offset_z) = rotation.rotate_offset(-(size.x / 2), -(size.z / 2));
+    rotated_corner(
+        size,
+        Vector3::new(origin.x + offset_x, origin.y, origin.z + offset_z),
+        rotation,
+    )
+}
+
+/// The minimum corner of a template that vanilla `placeInWorld` places at `position`.
+///
+/// Vanilla rotates each block around that position (pivot zero). `place_template` rotates inside
+/// the template bounds, so the corner is the position minus the shift between the two rotations.
+pub(crate) const fn rotated_corner(
+    size: Vector3<i32>,
+    position: Vector3<i32>,
+    rotation: Rotation,
+) -> Vector3<i32> {
     let (shift_x, shift_z) = match rotation {
         Rotation::None => (0, 0),
         Rotation::Clockwise90 => (size.z - 1, 0),
         Rotation::Rotate180 => (size.x - 1, size.z - 1),
         Rotation::CounterClockwise90 => (0, size.x - 1),
     };
-    Vector3::new(
-        origin.x + offset_x - shift_x,
-        origin.y,
-        origin.z + offset_z - shift_z,
-    )
+    Vector3::new(position.x - shift_x, position.y, position.z - shift_z)
 }
 
 /// Lets `place_template` write into the decoration cache, and records the placed positions in
@@ -216,6 +225,14 @@ impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
         Some(GenerationCache::get_top_y(self.chunk, &heightmap, x, z))
     }
+}
+
+/// The shape update pass at the end of vanilla `StructureTemplate.placeInWorld`, which runs when
+/// the placement settings keep `knownShape` false: [`update_shapes`], then [`mark_shape_updates`]
+/// for the blocks that wait for the full chunk.
+pub(crate) fn update_and_mark_shapes<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]) {
+    update_shapes(chunk, placed);
+    mark_shape_updates(chunk, placed);
 }
 
 /// Vanilla `WaterFluid.getTickDelay`.

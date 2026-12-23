@@ -48,6 +48,7 @@ impl Lookup for Everything {
             "block" => crate::registry::contains(ContentKind::Block, &name),
             "item" => crate::registry::contains(ContentKind::Item, &name),
             "entity_type" => crate::registry::contains(ContentKind::EntityType, &name),
+            "fluid" => pumpkin_data::fluid::Fluid::from_registry_key(entry.path()).is_some(),
             "game_event" => pumpkin_data::game_event::GameEvent::from_name(&name).is_some(),
             "villager_profession" => VillagerProfession::from_name(&name).is_some(),
             "worldgen/biome" => pumpkin_data::chunk::Biome::from_name(entry.path()).is_some(),
@@ -153,11 +154,11 @@ fn the_sync_of_the_defaults_has_the_size_of_the_play_boot_test() {
         })
         .collect();
     let payloads = sync::sync_payloads(&registered, &client);
-    assert_eq!(payloads.len(), 6);
+    assert_eq!(payloads.len(), 7);
     let bytes: usize = payloads.iter().map(Vec::len).sum();
     drop(registered);
     clear_builtin_values();
-    assert_eq!(bytes, 19223);
+    assert_eq!(bytes, 34025);
 }
 
 fn id(text: &'static str) -> Identifier {
