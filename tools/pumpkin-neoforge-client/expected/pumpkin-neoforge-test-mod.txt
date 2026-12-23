@@ -1,6 +1,6 @@
 # Clientbound configuration payloads that IronPumpkin with the native mod ironpumpkin-test-mod
 # sends to a NeoForge client, with detect_neoforge_clients = true and the channel map
-# channels/neoforge-26.3.toml. The boot test of crates/ironpumpkin-test-mod reads this file.
+# channels/neoforge-26.4.toml. The boot test of crates/ironpumpkin-test-mod reads this file.
 # The probe:
 minecraft:unregister
 minecraft:register

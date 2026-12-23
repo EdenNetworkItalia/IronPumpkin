@@ -182,7 +182,10 @@ impl TreeFeature {
                     continue;
                 }
                 props.distance = new_distance as u8;
-                chunk.set_block_state(&neighbor_pos.0, &n_block.states[props.to_index() as usize]);
+                chunk.set_block_state_in_chunk(
+                    &neighbor_pos.0,
+                    &n_block.states[props.to_index() as usize],
+                );
                 shape[n_idx] = true;
                 if new_distance + 1 < 7 {
                     next.push(neighbor_pos);

@@ -300,9 +300,9 @@ mod tests {
         assert!(failures[1].contains("actions"), "{failures:?}");
     }
 
-    // The configuration disconnect body of a NeoForge 26.3.0.64-beta server for a client with a
+    // The configuration disconnect body of a NeoForge 26.4.1.5-beta server for a client with a
     // required channel that the server does not have (run c).
-    const INCOMPATIBLE: &str = "0a09000477697468080000000100174e656f466f7267652032362e332e302e36342d626574610800097472616e736c61746500236d756c7469706c617965722e646973636f6e6e6563742e696e636f6d70617469626c6500";
+    const INCOMPATIBLE: &str = "0a09000477697468080000000100164e656f466f7267652032362e342e312e352d626574610800097472616e736c61746500236d756c7469706c617965722e646973636f6e6e6563742e696e636f6d70617469626c6500";
     const INCOMPATIBLE_KEY: &str = "multiplayer.disconnect.incompatible";
 
     fn incompatible() -> Outcome {
@@ -321,7 +321,7 @@ mod tests {
         assert!(record::read_disconnect_reason(&body[..10]).is_err());
         let shown = Outcome::Kicked(reason).to_string();
         assert!(
-            shown.contains(r#"multiplayer.disconnect.incompatible ["NeoForge 26.3.0.64-beta"]"#),
+            shown.contains(r#"multiplayer.disconnect.incompatible ["NeoForge 26.4.1.5-beta"]"#),
             "{shown}"
         );
     }

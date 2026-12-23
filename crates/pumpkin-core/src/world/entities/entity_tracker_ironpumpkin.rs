@@ -9,6 +9,9 @@ impl TrackedEntity {
 
         let _transition = self.lock_pairing_transitions();
         let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+        if self.retired.load(Relaxed) || self.entity.get_entity().is_removed() {
+            return false;
+        }
         let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
             return false;
         };

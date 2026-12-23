@@ -6,7 +6,7 @@ IronPumpkin takes the semantics and the catalogue of NeoForge and gives them a R
 
 ---
 
-The table below contrasts a NeoForge 26.3 mod with an IronPumpkin native mod:
+The table below contrasts a NeoForge 26.4 mod with an IronPumpkin native mod:
 
 | Concept | NeoForge | IronPumpkin |
 | :--- | :--- | :--- |

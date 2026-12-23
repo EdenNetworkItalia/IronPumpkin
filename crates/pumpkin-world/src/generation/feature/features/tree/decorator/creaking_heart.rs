@@ -51,7 +51,7 @@ impl CreakingHeartTreeDecorator {
                     r#natural: true,
                 };
                 let state_id = props.to_state_id(&Block::CREAKING_HEART);
-                chunk.set_block_state(&pos.0, BlockState::from_id(state_id));
+                chunk.set_block_state_in_chunk(&pos.0, BlockState::from_id(state_id));
                 let mut heart_nbt = NbtCompound::new();
                 heart_nbt.put_string("id", "minecraft:creaking_heart".to_string());
                 heart_nbt.put_int("x", pos.0.x);

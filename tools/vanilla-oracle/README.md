@@ -39,7 +39,8 @@ does not apply to it. The header then says `region=3x3`.
 - `<feature>` is a `worldgen/feature` id. `<feature>:<index>` runs entry `<index>` of a simple
   random selector through `FeaturePlacer`.
 - `<world>` is the start world, the same as `World` in `vanilla_feature_tests.rs`: `desert`,
-  `cave`, `deep_dark`, `ocean`, or `water` (water from y 50 to 79, air elsewhere).
+  `cave`, `deep_dark`, `ocean`, `river` (dirt up to y 50, water up to y 62), or `water` (water from
+  y 50 to 79, air elsewhere).
 - The first line gives the result of `place` and the next `nextInt()` of the random. Each other line
   is a block that differs from the start world, sorted by x, y and z, with its vanilla block state
   id.
@@ -61,6 +62,38 @@ tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle positions minecr
 
 `the_sulfur_spring_matches_vanilla_after_the_post_processing` in `pumpkin-core` reads the
 `sulfur_spring_seed_*.txt` captures.
+
+## Post-processing marks
+
+The `marks` and `region-marks` modes take the arguments of `feature` and `region`. They print the
+`PostProcessing` marks of the feature, one position per line, with the same header. The files are in
+`crates/pumpkin-world/src/generation/feature/testdata/marks/`:
+
+```bash
+d=crates/pumpkin-world/src/generation/feature/testdata/marks
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle marks minecraft:disk_gravel river 1 8,50,8 disk_gravel > "$d/disk_gravel_seed_1.txt"
+```
+
+The `terrain-marks` mode runs `NoiseBasedChunkGenerator.buildTerrain` (noise, aquifers, surface rules
+and carvers) without structures, and prints the sorted marks of one chunk per line:
+
+```bash
+d=crates/pumpkin-world/src/generation/testdata
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle terrain-marks overworld 0 50,-32 0,0 -152,-171 -76,-152 > "$d/terrain_marks_overworld.txt"
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle terrain-marks nether 0 45,-4 -25,24 -46,3 > "$d/terrain_marks_nether.txt"
+```
+
+## Ocean ruins
+
+The `ocean-ruin` mode runs `StructureTemplate.processBlockInfos` with the settings of
+`OceanRuinPiece.makeSettings` in water, and prints one JSON line: the number of blocks that stay and
+the suspicious blocks with their loot seeds. Each line of
+`structure/template/testdata/capped_oracle/ocean_ruin_oracle.jsonl` holds its own arguments. The
+rotation is a name of the vanilla `Rotation` enum:
+
+```bash
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle ocean-ruin minecraft:underwater_ruin/warm_3 warm 0.8 clockwise_180 7 -5,51,9
+```
 
 ## Structure starts
 

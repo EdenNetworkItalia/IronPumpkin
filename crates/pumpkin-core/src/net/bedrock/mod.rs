@@ -118,6 +118,8 @@ pub struct OutgoingPacket {
     pub sender_client_id: u64,
     pub completion: Option<oneshot::Sender<()>>,
     scoreboard_recipient: Option<std::sync::Weak<BedrockClient>>,
+    /// The depth of the deferred work that sent the packet, for the event that the writer fires.
+    cause_depth: Option<usize>,
 }
 
 impl OutgoingPacket {
@@ -128,6 +130,7 @@ impl OutgoingPacket {
             sender_client_id,
             completion: None,
             scoreboard_recipient: None,
+            cause_depth: None,
         }
     }
 
@@ -143,6 +146,7 @@ impl OutgoingPacket {
             sender_client_id,
             completion: Some(completion),
             scoreboard_recipient: None,
+            cause_depth: None,
         }
     }
 }
@@ -477,8 +481,11 @@ impl BedrockClient {
             return (Some(data), Vec::new());
         };
         let callback = self.writer_callback.lock().await;
-        let event =
-            scope_packet_writer(self.writer_id, server.plugin_manager.fire(&server, event)).await;
+        let fire = scope_packet_writer(self.writer_id, server.plugin_manager.fire(&server, event));
+        let event = match packet.cause_depth {
+            Some(depth) => guest_call::with_cause_depth(depth, fire).await,
+            None => fire.await,
+        };
         drop(callback);
         Self::finish_play_sent_event(data, &event, current_version)
     }
@@ -1341,10 +1348,22 @@ impl BedrockClient {
                 return;
             }
         };
+        if let Some((call, client)) = self.deferring_guest_call(true) {
+            call.defer(
+                "packet send",
+                Box::new(move || client.queue_scoreboard_packet(data)),
+            );
+            return;
+        }
+        self.queue_scoreboard_packet(data);
+    }
+
+    fn queue_scoreboard_packet(&self, data: Bytes) {
         let Some(packet_len) = self.reserve_bytes(data.len()) else {
             return;
         };
         let mut packet = OutgoingPacket::normal(data, self.sub_client_id, self.id);
+        packet.cause_depth = guest_call::cause_depth();
         packet.scoreboard_recipient = self
             .player
             .load()

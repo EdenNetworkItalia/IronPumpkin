@@ -52,7 +52,7 @@ impl TrunkPlacer {
         below_trunk_provider
             .get_optional(block_registry, chunk, random, *pos)
             .is_some_and(|state| {
-                chunk.set_block_state(&pos.0, state);
+                chunk.set_block_state_in_chunk(&pos.0, state);
                 true
             })
     }
@@ -64,7 +64,7 @@ impl TrunkPlacer {
     ) -> bool {
         let block = GenerationCache::get_block_state(chunk, &pos.0);
         if TreeFeature::can_replace(block.to_state(), block.to_block_id()) {
-            chunk.set_block_state(&pos.0, trunk_block);
+            chunk.set_block_state_in_chunk(&pos.0, trunk_block);
             return true;
         }
         false

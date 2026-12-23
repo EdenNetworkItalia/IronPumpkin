@@ -3222,8 +3222,7 @@ mod tests {
         let tables = ContentBuilder::new().build().unwrap();
         // The lengths and the first and last names are the vanilla 26.4 registries (`--reports`
         // `registries.json` of the 26.4 server jar, in protocol id order), which a NeoForge server
-        // lists first in its registry snapshots. The NeoForge 26.3.0.64-beta capture in
-        // tools/pumpkin-neoforge-client/captures/ holds the 26.3 lengths (1286, 1658, 161).
+        // lists first in its registry snapshots.
         let cases = [
             (
                 tables.block_snapshot(),

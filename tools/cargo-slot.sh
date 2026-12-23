@@ -18,6 +18,8 @@ cache="${SCCACHE_DIR:-$(dirname "$common")/target/sccache}"
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null && mkdir -p "$cache" 2>/dev/null && [ -w "$cache" ]; then
     export RUSTC_WRAPPER=sccache SCCACHE_DIR="$cache" SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-30G}" \
         SCCACHE_IGNORE_SERVER_IO_ERROR=1
+    # The server keeps the TMPDIR of the command that starts it, and a worktree can be removed.
+    mkdir -p "$cache/tmp" && TMPDIR="$cache/tmp" SCCACHE_IDLE_TIMEOUT=0 sccache --start-server >/dev/null 2>&1
 fi
 # rustfmt compiles nothing and needs little memory, so it does not wait for a slot.
 [ "${1:-}" = fmt ] && exec cargo "$@"

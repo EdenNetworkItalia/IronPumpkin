@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use pumpkin_data::block_properties::{SnowLikeProperties, WaterLikeProperties};
+use pumpkin_data::block_properties::{
+    LecternLikeProperties, SnowLikeProperties, WaterLikeProperties,
+};
 use pumpkin_data::data_component_impl::{BlockEntityDataImpl, BlockStateImpl, CanPlaceOnImpl};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
@@ -276,6 +278,21 @@ impl BlockRegistry {
             place_context,
         );
 
+        // Vanilla `TypedEntityData` does not exist without a type.
+        let block_entity_data = held_stack
+            .get_data_component::<BlockEntityDataImpl>()
+            .and_then(|data| Some((data.nbt.get_string("id")?, &data.nbt)));
+
+        // Vanilla `LecternBlock.getStateForPlacement`, which does not check the type of the data.
+        if placed_block == &Block::LECTERN
+            && player.can_use_game_master_blocks()
+            && block_entity_data.is_some_and(|(_, data)| data.has("Book"))
+        {
+            let mut props = LecternLikeProperties::from_state_id(new_state);
+            props.has_book = true;
+            new_state = props.to_state_id(placed_block);
+        }
+
         // Mirror vanilla obstruction checks: only entities that block building should prevent
         // placement (e.g. arrows/xp orbs/displays/markers should not).
         let state = BlockState::from_id(new_state);
@@ -352,38 +369,42 @@ impl BlockRegistry {
         );
 
         if !held_stack.is_empty() && placed_block.has_block_entity() {
-            let data = held_stack.get_data_component::<BlockEntityDataImpl>();
-            if let Some(block_entity_data) = data
+            if let Some((type_id, data)) = block_entity_data
                 && let Some(existing_be) = world.get_block_entity(&final_block_pos)
             {
                 let expected_id = existing_be
                     .resource_location()
                     .strip_prefix("minecraft:")
                     .unwrap_or(existing_be.resource_location());
-                let id_matches = block_entity_data
-                    .nbt
-                    .get_string("id")
-                    .is_none_or(|id| id.strip_prefix("minecraft:").unwrap_or(id) == expected_id);
+                let id_matches =
+                    type_id.strip_prefix("minecraft:").unwrap_or(type_id) == expected_id;
                 // Vanilla `BlockItem.updateCustomBlockEntityTag`.
                 let may_set_nbt =
                     !only_op_can_set_nbt(expected_id) || player.can_use_game_master_blocks();
                 if id_matches && may_set_nbt {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
-                    for (k, v) in &block_entity_data.nbt.child_tags {
-                        if !matches!(k.as_ref(), "x" | "y" | "z" | "id") {
-                            nbt.child_tags.insert(k.clone(), v.clone());
-                        }
+                    // Vanilla `TypedEntityData.loadInto` merges nested compounds too.
+                    let mut data = data.clone();
+                    for key in ["x", "y", "z", "id"] {
+                        data.child_tags.remove(key);
                     }
+                    nbt.merge(&data);
                     if let Some(reloaded) = block_entity_from_nbt(&nbt) {
-                        world.add_block_entity(reloaded);
+                        world.add_block_entity(reloaded.clone());
+                        reloaded.on_nbt_loaded(&world, Some(existing_be.as_ref()));
                     }
                 }
             }
             if let Some(block_entity) = world.get_block_entity(&final_block_pos) {
                 block_entity.apply_item_components(held_stack);
                 if let Some(command) = block_entity.as_any().downcast_ref::<CommandBlockEntity>() {
-                    CommandBlock::set_placed_by(&world, placed_block, command, data.is_some());
+                    CommandBlock::set_placed_by(
+                        &world,
+                        placed_block,
+                        command,
+                        block_entity_data.is_some(),
+                    );
                 }
                 block_entity.set_changed(&world);
             }

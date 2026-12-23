@@ -109,7 +109,7 @@ fn entries_bind_after_the_generated_ids_in_name_order() {
     );
 }
 
-/// The `minecraft:attribute` snapshot of run (b) of the `NeoForge` 26.3.0.64-beta capture in
+/// The `minecraft:attribute` snapshot of run (b) of the `NeoForge` 26.4.1.5-beta capture in
 /// `tools/pumpkin-neoforge-client/captures` ends with `neoforge:swim_speed` at 40,
 /// `neoforge:creative_flight` at 41 and `neoforge:gliding_flight` at 42.
 #[test]

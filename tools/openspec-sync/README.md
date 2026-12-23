@@ -130,7 +130,7 @@ The inputs are:
 - `tools/modpack-scan/extension_demand.tsv`: the mods that call or override each method, from
   `tools/modpack-scan/extension_scan.py`. The Mods column of a row is the size of the union of these
   mods over the overloads of the 21.1 method with the same name and over the 21.1 methods that
-  `tools/modpack-scan/extension_moves.tsv` lists for the row (methods that 26.3 moved or renamed). A
+  `tools/modpack-scan/extension_moves.tsv` lists for the row (methods that a later NeoForge moved or renamed). A
   method that 21.1 does not have and no move names shows 0.
 
 The script also writes the family row and the Total row of "Summary per family". It does not write

@@ -2193,7 +2193,7 @@ fn tick_water(pos: BlockPos) {
 }
 
 /// `CreateFluidSourceEvent` fires for each source next to a flowing water, with the vanilla
-/// result, and the water becomes a source.
+/// result and the flowing fluid (`getFluid`), and the water becomes a source.
 #[test]
 fn one_event_per_fire_site_create_fluid_source_event() {
     let _serial = support::serial();
@@ -2210,10 +2210,11 @@ fn one_event_per_fire_site_create_fluid_source_event() {
             push(
                 &seen_by_handler,
                 format!(
-                    "{} {} {}",
+                    "{} {} {} {}",
                     event.pos.0.x - pos.0.x,
                     event.vanilla_result,
-                    event.state.id == Block::WATER.default_state.id
+                    event.state.id == Block::WATER.default_state.id,
+                    event.fluid.name
                 ),
             );
         }
@@ -2222,8 +2223,8 @@ fn one_event_per_fire_site_create_fluid_source_event() {
     tick_water(pos);
 
     let seen = entries(&seen);
-    assert!(seen.contains(&"-1 true true".to_owned()), "{seen:?}");
-    assert!(seen.contains(&"1 true true".to_owned()), "{seen:?}");
+    assert!(seen.contains(&"-1 true true water".to_owned()), "{seen:?}");
+    assert!(seen.contains(&"1 true true water".to_owned()), "{seen:?}");
     assert_eq!(state_at(pos), Block::WATER.default_state.id);
 }
 

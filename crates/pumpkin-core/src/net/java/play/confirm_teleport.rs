@@ -961,4 +961,61 @@ mod view_tests {
         assert_eq!(player.get_entity().pos.load(), newer);
         Ok(())
     }
+
+    /// The resync after a refused break sends the update tag of the block entity.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_break_resends_the_update_tag() -> TestResult<()> {
+        use pumpkin_data::Block;
+        use pumpkin_protocol::java::client::play::CBlockEntityData;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let (_directory, _server, world, player, peer) = java_player_with_peer().await?;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let pos = BlockPos::new(4, 64, 4);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        let id = CBlockEntityData::to_id(CURRENT_MC_VERSION);
+        let mut resent = Vec::new();
+        for block in [&Block::OAK_SIGN, &Block::TRIAL_SPAWNER] {
+            world.set_block_state(&pos, block.default_state.id, BlockFlags::empty());
+            let entity = world.get_block_entity(&pos).ok_or("missing block entity")?;
+            assert!(
+                world
+                    .block_entity_data_packet(&entity, block.default_state.id)
+                    .is_some(),
+                "vanilla sends an update packet for {}",
+                block.name
+            );
+            received_packets(&player, &mut decoder).await?;
+            player.sync_block_state(&world, pos);
+            player.process_inbound_packets();
+            let packets = received_packets(&player, &mut decoder).await?;
+            resent.push((block.name, packets.iter().any(|(packet, _)| *packet == id)));
+        }
+        assert_eq!(resent, [("oak_sign", true), ("trial_spawner", true)]);
+        Ok(())
+    }
+
+    /// The 26.3 network decoder stored every banner pattern with an empty name.
+    #[test]
+    fn a_banner_saved_with_an_empty_pattern_name_still_loads() {
+        use pumpkin_data::item_stack::ItemStack;
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+        let mut layer = NbtCompound::new();
+        layer.put_string("pattern", String::new());
+        layer.put_string("color", "red".to_string());
+        let mut components = NbtCompound::new();
+        components.put_list("minecraft:banner_patterns", vec![NbtTag::Compound(layer)]);
+        let mut stack = NbtCompound::new();
+        stack.put_string("id", "minecraft:white_banner".to_string());
+        stack.put_int("count", 1);
+        stack.put_compound("components", components);
+        assert!(
+            ItemStack::read_item_stack(&stack).is_some(),
+            "the whole banner is lost"
+        );
+    }
 }

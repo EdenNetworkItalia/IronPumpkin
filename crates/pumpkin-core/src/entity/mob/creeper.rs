@@ -5,7 +5,7 @@ use std::sync::{
 
 use crate::entity::area_effect_cloud::AreaEffectCloudEntity;
 use crate::plugin::api::events::entity::CreeperPowerEvent;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
+use crate::world::loot::{LootContextParameters, roll_loot};
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
@@ -408,7 +408,13 @@ impl Mob for CreeperEntity {
             position: Some(victim.pos.load()),
             ..Default::default()
         };
-        for stack in generate_loot_from_handle(&table, rand::random(), &params) {
+        // Vanilla `dropFromLootTable` uses the loot table seed of the victim.
+        let seed = killed.get_mob().map_or(0, |mob| {
+            mob.get_mob_entity()
+                .death_loot_table_seed
+                .load(Ordering::Relaxed)
+        });
+        for stack in roll_loot(&table, seed, &params) {
             if victim.try_spawn_at_location(stack) {
                 self.dropped_skulls.store(true, Ordering::Relaxed);
             }

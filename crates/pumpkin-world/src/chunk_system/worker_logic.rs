@@ -127,6 +127,24 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
+/// A new chunk for one that is not on disk or failed to load. As vanilla
+/// `ChunkMap.handleChunkLoadFailure`, a failure is reported and the chunk generates again.
+fn new_chunk<D: Send, E: std::error::Error>(
+    loaded: LoadedData<D, E>,
+    level: &Level,
+) -> (ChunkPos, RecvChunk) {
+    let pos = match loaded {
+        LoadedData::Missing(pos) => pos,
+        LoadedData::Error((pos, err)) => {
+            error!("Failed to load chunk {pos:?}, it generates again: {err}");
+            pos
+        }
+        LoadedData::Loaded(_) => unreachable!(),
+    };
+    let chunk = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());
+    (pos, RecvChunk::IO(Chunk::Proto(Box::new(chunk))))
+}
+
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -219,18 +237,8 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send
-                        .send((
-                            pos,
-                            RecvChunk::IO(Chunk::Proto(Box::new(ProtoChunk::new(
-                                pos.x,
-                                pos.y,
-                                &level.world_gen.load(),
-                            )))),
-                        ))
-                        .is_err()
-                    {
+                loaded @ (LoadedData::Missing(_) | LoadedData::Error(_)) => {
+                    if send.send(new_chunk(loaded, &level)).is_err() {
                         break;
                     }
                 }
@@ -314,11 +322,7 @@ pub async fn io_write_work(
         .await;
         let upgrade_failed = match upgrade_result {
             Ok(vec) => {
-                if let Err(e) = level
-                    .chunk_saver
-                    .save_chunks(&level.level_folder, vec)
-                    .await
-                {
+                if let Err(e) = level.save_terrain(vec).await {
                     error!("Failed to save chunks: {:?}", e);
                 }
                 false

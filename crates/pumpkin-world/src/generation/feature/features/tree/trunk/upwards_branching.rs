@@ -144,7 +144,7 @@ impl UpwardsBranchingTrunkPlacer {
                 .can_grow_through
                 .contains(&block.to_block_id().as_u16())
         {
-            chunk.set_block_state(&pos.0, trunk_state);
+            chunk.set_block_state_in_chunk(&pos.0, trunk_state);
             return true;
         }
         false

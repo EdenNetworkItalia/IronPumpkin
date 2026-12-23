@@ -7,7 +7,7 @@ Lets a ported mod register game rules next to the vanilla rules, with a typed re
 ## ADDED Requirements
 
 ### Requirement: Register a mod game rule
-A mod SHALL register a boolean or an integer game rule with an id, a category, a default value and, for an integer, a range. The registration SHALL return a typed handle. A mod SHALL read and set its rule through the handle. Status: planned (wave 2).
+A mod SHALL register a boolean or an integer game rule with an id, a category, a default value and, for an integer, a range. The registration SHALL return a typed handle. A mod SHALL read and set its rule through the handle. Status: planned (task 6.15).
 
 #### Scenario: A boolean rule
 - **WHEN** a mod registers `examplemod:machines_explode` with the default false
@@ -22,7 +22,7 @@ A mod SHALL register a boolean or an integer game rule with an id, a category, a
 - **THEN** the call fails with the frozen-registry error
 
 ### Requirement: The gamerule command
-The `/gamerule` command SHALL list, read and set a mod rule with its qualified id. It SHALL accept the short form when no other rule has the same short name. It SHALL validate a value as for a vanilla rule. Status: planned (wave 2).
+The `/gamerule` command SHALL list, read and set a mod rule with its qualified id. It SHALL accept the short form when no other rule has the same short name. It SHALL validate a value as for a vanilla rule. Status: planned (task 6.15).
 
 #### Scenario: Set a mod rule
 - **WHEN** an operator runs `/gamerule examplemod:machines_explode true`
@@ -33,7 +33,7 @@ The `/gamerule` command SHALL list, read and set a mod rule with its qualified i
 - **THEN** the server reports the current value
 
 ### Requirement: Save and load
-The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. Status: planned (wave 2).
+The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. A world of another root folder SHALL have its own values, as it has its own vanilla rules. Status: planned (task 6.15).
 
 #### Scenario: Persist a value
 - **WHEN** a rule has the value true, the server stops, and the server starts again
@@ -44,7 +44,7 @@ The server SHALL save mod rules under the key `modid:rule` with the vanilla rule
 - **THEN** the world loads and the next save holds the key and its value
 
 ### Requirement: Client values
-The game rule values packet SHALL include the mod rules for a `Real` connection. It SHALL leave them out for a `Display` connection. Status: planned (wave 2).
+The game rule values packet SHALL include the mod rules for a `Real` connection. It SHALL leave them out for a `Display` connection. Status: planned (task 6.15).
 
 #### Scenario: A Real connection
 - **WHEN** a `Real` connection asks for the game rule values
@@ -54,8 +54,23 @@ The game rule values packet SHALL include the mod rules for a `Real` connection.
 - **WHEN** a `Display` connection asks for the game rule values
 - **THEN** the answer holds the vanilla rules only
 
+### Requirement: Set a rule from the client
+The packet that sets a rule carries the registry id, so the `minecraft:game_rule` row SHALL list the vanilla names first, then the mod names in name order. The server SHALL apply a mod rule from that packet with the permission check and the value check of a vanilla rule. It SHALL ignore an entry with an id that no rule has, and log it. For a `Display` connection it SHALL treat a mod id as an unknown id. Status: planned (task 6.15).
+
+#### Scenario: An operator sets a mod rule
+- **WHEN** an operator on a `Real` connection sends the packet with the id of `examplemod:machines_explode` and the value true
+- **THEN** the handle of the mod returns true
+
+#### Scenario: A player without the permission
+- **WHEN** a player who is not an operator sends the packet with the id of a mod rule
+- **THEN** the value of the rule does not change
+
+#### Scenario: An unknown id
+- **WHEN** a client sends an id that no rule has
+- **THEN** no rule changes and the server logs the id
+
 ### Requirement: Change event
-A change of a mod rule SHALL fire the native `GameRuleChangedEvent` with the mod rule id and the new value. The v0.2 host SHALL NOT send a mod rule change to a Wasm plugin. Status: planned (wave 2).
+A change of a mod rule SHALL fire the native `GameRuleChangedEvent` with the mod rule id and the new value. The v0.2 host SHALL NOT send a mod rule change to a Wasm plugin. Status: planned (task 6.15).
 
 #### Scenario: A native handler
 - **WHEN** an operator changes a mod rule
@@ -66,14 +81,14 @@ A change of a mod rule SHALL fire the native `GameRuleChangedEvent` with the mod
 - **THEN** a v0.2 plugin receives no event
 
 ### Requirement: Scope rule
-A mod that registers a rule through `GameRules.register` SHALL count as demand for the game rule row. Status: planned (wave 1).
+A mod that registers a rule through `GameRules.register` SHALL count as demand for the game rule row. Status: planned (task 6.15).
 
 #### Scenario: A helper registration
 - **WHEN** a mod of the reference modpack calls `GameRules.register`
 - **THEN** the game rule row stays `planned`
 
 ### Requirement: Vanilla rules keep their interface
-The vanilla rule set, its generated type, the Wasm interface for vanilla rules and the read cost of a vanilla rule SHALL stay the same. Status: planned (wave 2).
+The vanilla rule set, its generated type, the Wasm interface for vanilla rules and the read cost of a vanilla rule SHALL stay the same. Status: planned (task 6.15).
 
 #### Scenario: A v0.2 plugin
 - **WHEN** a v0.2 plugin reads `mob_griefing` in a modpack with mod rules

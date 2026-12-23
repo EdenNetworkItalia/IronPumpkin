@@ -887,6 +887,17 @@ pub struct TrialSpawner {
     pub is_ominous: bool,
 }
 
+/// A mob that the spawner chose. `spawn` runs with the spawner unlocked, because it fires events
+/// whose handlers can read the block entity.
+struct TrialSpawnerRequest {
+    entity_type: &'static EntityType,
+    spawn_range: i32,
+    equipment_loot_table: Option<String>,
+    entity_nbt: NbtCompound,
+    is_ominous: bool,
+    next_mob_spawns_at: i64,
+}
+
 pub(crate) struct TrialSpawnerSpawn {
     pub(crate) entity: Arc<dyn EntityBase>,
     position: BlockPos,
@@ -1138,35 +1149,56 @@ impl TrialSpawner {
         level_info.game_rules.spawn_mobs
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn spawn_mob(
         &mut self,
         world: &Arc<World>,
         spawner_pos: BlockPos,
     ) -> Option<TrialSpawnerSpawn> {
-        let (entity_type, spawn_range, equipment_loot_table, entity_nbt) = {
-            let active_cfg = if self.is_ominous {
-                &self.config.ominous
-            } else {
-                &self.config.normal
-            };
-            let spawn_data = self.data.get_or_create_next_spawn_data(active_cfg);
-            let ent_type = spawn_data
+        Self::spawn(self.choose_mob(0)?, world, spawner_pos)
+    }
+
+    fn choose_mob(&mut self, next_mob_spawns_at: i64) -> Option<TrialSpawnerRequest> {
+        let active_cfg = if self.is_ominous {
+            &self.config.ominous
+        } else {
+            &self.config.normal
+        };
+        let spawn_range = active_cfg.spawn_range;
+        let spawn_data = self.data.get_or_create_next_spawn_data(active_cfg);
+        Some(TrialSpawnerRequest {
+            entity_type: spawn_data
                 .and_then(|sd| sd.entity_type)
-                .filter(|ty| ty.summonable)?;
-            let equip = spawn_data
+                .filter(|ty| ty.summonable)?,
+            spawn_range,
+            equipment_loot_table: spawn_data
                 .and_then(|sd| {
                     sd.equipment
                         .as_ref()
                         .and_then(|eq| eq.get_string("loot_table"))
                 })
-                .map(ToString::to_string);
-            let entity_nbt = spawn_data
+                .map(ToString::to_string),
+            entity_nbt: spawn_data
                 .and_then(|sd| sd.raw_entity_nbt.clone())
-                .unwrap_or_default();
-            (ent_type, active_cfg.spawn_range, equip, entity_nbt)
-        };
+                .unwrap_or_default(),
+            is_ominous: self.is_ominous,
+            next_mob_spawns_at,
+        })
+    }
 
+    #[allow(clippy::too_many_lines)]
+    fn spawn(
+        request: TrialSpawnerRequest,
+        world: &Arc<World>,
+        spawner_pos: BlockPos,
+    ) -> Option<TrialSpawnerSpawn> {
+        let TrialSpawnerRequest {
+            entity_type,
+            spawn_range,
+            equipment_loot_table,
+            entity_nbt,
+            is_ominous,
+            ..
+        } = request;
         let mut rng = rand::rng();
         let spawn_pos =
             super::mob_spawner::spawn_position(Some(&entity_nbt), spawner_pos, spawn_range);
@@ -1257,7 +1289,7 @@ impl TrialSpawner {
             return None;
         }
 
-        let flame_data = i32::from(self.is_ominous);
+        let flame_data = i32::from(is_ominous);
         world.sync_world_event(
             WorldEvent::ParticlesTrialSpawnerSpawn,
             spawner_pos,
@@ -1461,7 +1493,7 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
         is_ominous: bool,
-    ) -> Option<TrialSpawnerSpawn> {
+    ) -> Option<TrialSpawnerRequest> {
         self.is_ominous = is_ominous;
         let current_state = self.get_state(world, spawner_pos);
 
@@ -1490,12 +1522,12 @@ impl TrialSpawner {
                 game_time + i64::from(self.active_config().ticks_between_spawn);
         }
 
-        let mut spawned = None;
-        let next_state = self.tick_and_get_next(world, spawner_pos, current_state, &mut spawned);
+        let mut request = None;
+        let next_state = self.tick_and_get_next(world, spawner_pos, current_state, &mut request);
         if next_state != current_state {
             self.set_state(world, spawner_pos, next_state);
         }
-        spawned
+        request
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1504,7 +1536,7 @@ impl TrialSpawner {
         world: &Arc<World>,
         spawner_pos: BlockPos,
         current_state: TrialSpawnerState,
-        spawned: &mut Option<TrialSpawnerSpawn>,
+        request: &mut Option<TrialSpawnerRequest>,
     ) -> TrialSpawnerState {
         let game_time = world
             .level_time
@@ -1568,14 +1600,8 @@ impl TrialSpawner {
                     if self.data.total_mobs_spawned < total_mobs_needed
                         && (self.data.current_mobs.len() as i32) < max_simultaneous
                         && game_time >= self.data.next_mob_spawns_at
-                        && let Some(new_spawn) = self.spawn_mob(world, spawner_pos)
                     {
-                        self.data
-                            .current_mobs
-                            .insert(new_spawn.entity.get_entity().entity_uuid);
-                        self.data.total_mobs_spawned += 1;
-                        self.data.next_mob_spawns_at = game_time + i64::from(ticks_between_spawn);
-                        *spawned = Some(new_spawn);
+                        *request = self.choose_mob(game_time + i64::from(ticks_between_spawn));
                     }
                     TrialSpawnerState::Active
                 }
@@ -1691,10 +1717,22 @@ impl BlockEntity for TrialSpawnerBlockEntity {
         };
 
         // The update tag fields are copied before the game event, with the spawner unlocked.
-        let spawned = self
+        let request = self
             .with_spawner(|spawner| spawner.tick_server(world, self.position, is_ominous))
             .flatten();
-        if let Some(spawned) = spawned {
+        let Some(request) = request else {
+            return;
+        };
+        let next_mob_spawns_at = request.next_mob_spawns_at;
+        if let Some(spawned) = TrialSpawner::spawn(request, world, self.position) {
+            self.with_spawner(|spawner| {
+                spawner
+                    .data
+                    .current_mobs
+                    .insert(spawned.entity.get_entity().entity_uuid);
+                spawner.data.total_mobs_spawned += 1;
+                spawner.data.next_mob_spawns_at = next_mob_spawns_at;
+            });
             world.emit_game_event_with_context(
                 GameEvent::EntityPlace.name(),
                 spawned.position.to_centered_f64(),
@@ -1776,9 +1814,10 @@ impl TrialSpawnerBlockEntity {
 
     /// Spawns one mob of the spawner now, as a tick does, and returns its UUID.
     pub fn spawn_mob(&self, world: &Arc<World>) -> Option<Uuid> {
-        let spawned = self
-            .with_spawner(|spawner| spawner.spawn_mob(world, self.position))
+        let request = self
+            .with_spawner(|spawner| spawner.choose_mob(0))
             .flatten()?;
+        let spawned = TrialSpawner::spawn(request, world, self.position)?;
         world.emit_game_event_with_context(
             GameEvent::EntityPlace.name(),
             spawned.position.to_centered_f64(),
@@ -2007,5 +2046,83 @@ mod tests {
         assert_eq!(loaded.config.target_cooldown_length, 36000);
         assert_eq!(loaded.config.required_player_range, 14);
         assert!(loaded.data.registered_players.contains(&test_uuid));
+    }
+
+    /// Answers whether another thread can read the saved data of the spawner during the event.
+    struct ReadsTheSpawner {
+        world: Arc<World>,
+        pos: BlockPos,
+        readable: Mutex<Vec<bool>>,
+    }
+
+    impl
+        crate::plugin::EventHandler<
+            crate::plugin::api::events::entity::trial_spawner_spawn::TrialSpawnerSpawnEvent,
+        > for ReadsTheSpawner
+    {
+        fn handle_blocking<'a>(
+            &'a self,
+            _server: &'a Arc<crate::server::Server>,
+            _event: &'a mut crate::plugin::api::events::entity::trial_spawner_spawn::TrialSpawnerSpawnEvent,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            let (send, receive) = std::sync::mpsc::channel();
+            let (world, pos) = (self.world.clone(), self.pos);
+            std::thread::spawn(move || {
+                let _ = send.send(world.get_block_entity_nbt(&pos).is_some());
+            });
+            let read = receive.recv_timeout(std::time::Duration::from_secs(3)) == Ok(true);
+            self.readable.lock().unwrap().push(read);
+            Box::pin(async {})
+        }
+    }
+
+    /// A handler can read the block entity whose spawn it hears.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_spawn_event_runs_without_the_spawner_lock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            Block::STONE.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &pos,
+            Block::TRIAL_SPAWNER.default_state.id,
+            BlockFlags::empty(),
+        );
+        let mut config = TrialSpawnerFullConfig::from_key(&TrialSpawnerKey::Breeze);
+        config.normal.spawn_range = 0;
+        let mut trial = TrialSpawner::new(config, PlayerDetector::default());
+        trial.data.registered_players.insert(Uuid::new_v4());
+        trial.set_state(&world, pos, TrialSpawnerState::Active);
+        let spawner = Arc::new(TrialSpawnerBlockEntity::with_spawner_state(pos, trial));
+        world.add_block_entity(spawner.clone());
+        let handler = Arc::new(ReadsTheSpawner {
+            world: world.clone(),
+            pos,
+            readable: Mutex::new(Vec::new()),
+        });
+        server.plugin_manager.register::<
+            crate::plugin::api::events::entity::trial_spawner_spawn::TrialSpawnerSpawnEvent,
+            _,
+        >(handler.clone(), crate::plugin::EventPriority::Normal, true);
+        for _ in 0..64 {
+            spawner.tick(&world);
+            if !handler.readable.lock().unwrap().is_empty() {
+                break;
+            }
+        }
+        let readable = handler.readable.lock().unwrap().clone();
+        server.shutdown().await;
+        assert_eq!(readable, [true]);
+        Ok(())
     }
 }

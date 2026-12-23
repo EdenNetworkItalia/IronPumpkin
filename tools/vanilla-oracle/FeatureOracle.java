@@ -54,7 +54,7 @@ public class FeatureOracle {
     static final int SEA_LEVEL = 63;
 
     enum World {
-        DESERT, CAVE, DEEP_DARK, OCEAN, WATER;
+        DESERT, CAVE, DEEP_DARK, OCEAN, WATER, RIVER;
 
         BlockState state(int y) {
             return switch (this) {
@@ -62,6 +62,7 @@ public class FeatureOracle {
                 case CAVE -> y >= 60 && y <= 72 ? Blocks.AIR.defaultBlockState() : Blocks.STONE.defaultBlockState();
                 case DEEP_DARK -> y >= -30 && y <= -20 ? Blocks.AIR.defaultBlockState() : Blocks.DEEPSLATE.defaultBlockState();
                 case OCEAN -> y <= 50 ? Blocks.SAND.defaultBlockState() : y <= 62 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
+                case RIVER -> y <= 50 ? Blocks.DIRT.defaultBlockState() : y <= 62 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
                 case WATER -> y >= 50 && y < 80 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
             };
         }
@@ -84,14 +85,26 @@ public class FeatureOracle {
     }
 
     static void run(String[] args, java.io.PrintStream out) throws Exception {
-        if (args.length != 6 || !List.of("feature", "region", "positions").contains(args[0])) {
-            System.err.println("usage: FeatureOracle feature|region|positions <feature>[:<index>] <world> <seed> <x,y,z> <label>");
+        boolean ownMode = args.length > 2 && List.of("terrain-marks", "ocean-ruin").contains(args[0]);
+        if (!ownMode && (args.length != 6 || !List.of("feature", "region", "positions", "marks", "region-marks").contains(args[0]))) {
+            System.err.println("usage: FeatureOracle feature|region|positions|marks|region-marks <feature>[:<index>] <world> <seed> <x,y,z> <label>");
+            System.err.println("       FeatureOracle terrain-marks overworld|nether <seed> <chunk x,z>...");
+            System.err.println("       FeatureOracle ocean-ruin <template> warm|cold <integrity> <rotation> <seed> <x,y,z>");
             System.exit(2);
         }
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         registries = loadRegistries();
-        serverLevel = templateLevel(java.nio.file.Path.of(System.getProperty("oracle.work", ".")));
+        if (args[0].equals("terrain-marks")) {
+            terrainMarks(args, out);
+            return;
+        }
+        long levelSeed = args[0].equals("ocean-ruin") ? Long.parseLong(args[5]) : 0;
+        serverLevel = templateLevel(java.nio.file.Path.of(System.getProperty("oracle.work", ".")), levelSeed);
+        if (args[0].equals("ocean-ruin")) {
+            oceanRuin(args, out);
+            return;
+        }
 
         String[] name = args[1].matches(".*:\\d+") ? args[1].split(":(?=\\d+$)") : new String[] {args[1]};
         World world = World.valueOf(args[2].toUpperCase());
@@ -108,7 +121,7 @@ public class FeatureOracle {
 
         // `region`: the nine chunks around chunk (0, 0), each its own ProtoChunk, as the
         // `WorldGenRegion` of a feature step. Otherwise one ProtoChunk stands for every chunk.
-        boolean region = args[0].equals("region");
+        boolean region = args[0].startsWith("region");
         java.util.Map<ChunkPos, ProtoChunk> chunks = new java.util.HashMap<>();
         if (region) {
             for (int cx = -1; cx <= 1; cx++) {
@@ -158,6 +171,15 @@ public class FeatureOracle {
 
         boolean result = entry != null ? entry.place(level, generator, random, origin) : feature.place(level, generator, random, origin);
         int next = random.nextInt();
+        if (args[0].endsWith("marks")) {
+            List<BlockPos> marks = new ArrayList<>();
+            chunks.values().forEach(chunk -> marks.addAll(marks(chunk)));
+            marks.sort(null);
+            out.println("// " + args[5] + " world=" + world.name().toLowerCase() + (region ? " region=3x3" : "") + " seed=" + seed
+                + " origin=" + origin.toShortString() + " placed=" + result + " marks=" + marks.size() + " next=" + next);
+            marks.forEach(pos -> out.println("(" + pos.getX() + ", " + pos.getY() + ", " + pos.getZ() + "),"));
+            return;
+        }
         List<String> lines = new ArrayList<>();
         int min = region ? -16 : 0;
         int max = region ? 32 : 16;
@@ -194,7 +216,7 @@ public class FeatureOracle {
     /// `TemplateFeature` reads its templates through `level.getLevel().getServer()`. This builds a
     /// real `StructureTemplateManager` over the vanilla data pack and hangs it on a `ServerLevel`
     /// and a server that are allocated without a constructor: nothing else of them is usable.
-    static net.minecraft.server.level.ServerLevel templateLevel(java.nio.file.Path work) throws Exception {
+    static net.minecraft.server.level.ServerLevel templateLevel(java.nio.file.Path work, long seed) throws Exception {
         net.minecraft.world.level.storage.LevelStorageSource.LevelStorageAccess storage =
             net.minecraft.world.level.storage.LevelStorageSource.createDefault(work.resolve("saves")).createAccess("oracle");
         var templates = new net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager(
@@ -205,10 +227,114 @@ public class FeatureOracle {
         Object server = unsafe.allocateInstance(net.minecraft.server.dedicated.DedicatedServer.class);
         java.lang.reflect.Field managerField = net.minecraft.server.MinecraftServer.class.getDeclaredField("structureTemplateManager");
         unsafe.putObject(server, unsafe.objectFieldOffset(managerField), templates);
+        // `CappedProcessor` reads the world seed through `ServerLevel.getSeed`.
+        Object worldGenSettings = unsafe.allocateInstance(net.minecraft.world.level.levelgen.WorldGenSettings.class);
+        java.lang.reflect.Field optionsField = net.minecraft.world.level.levelgen.WorldGenSettings.class.getDeclaredField("options");
+        unsafe.putObject(worldGenSettings, unsafe.objectFieldOffset(optionsField), new net.minecraft.world.level.levelgen.WorldOptions(seed, false, false));
+        java.lang.reflect.Field settingsField = net.minecraft.server.MinecraftServer.class.getDeclaredField("worldGenSettings");
+        unsafe.putObject(server, unsafe.objectFieldOffset(settingsField), worldGenSettings);
         Object level = unsafe.allocateInstance(net.minecraft.server.level.ServerLevel.class);
         java.lang.reflect.Field serverField = net.minecraft.server.level.ServerLevel.class.getDeclaredField("server");
         unsafe.putObject(level, unsafe.objectFieldOffset(serverField), server);
         return (net.minecraft.server.level.ServerLevel) level;
+    }
+
+    /// The `PostProcessing` marks of a chunk, by section and then in mark order.
+    static List<BlockPos> marks(ProtoChunk chunk) {
+        List<BlockPos> marks = new ArrayList<>();
+        var sections = chunk.getPostProcessing();
+        for (int i = 0; i < sections.length; i++) {
+            if (sections[i] != null) {
+                for (short packed : sections[i]) {
+                    marks.add(ProtoChunk.unpackOffsetCoordinates(packed, chunk.getSectionYFromSectionIndex(i), chunk.getPos()));
+                }
+            }
+        }
+        return marks;
+    }
+
+    /// The marks of the terrain step (`NoiseBasedChunkGenerator.buildTerrain`) without structures:
+    /// noise, aquifers, surface rules and carvers. One line per chunk: `x z:` and the sorted marks.
+    static void terrainMarks(String[] args, java.io.PrintStream out) throws Exception {
+        boolean nether = args[1].equals("nether");
+        long seed = Long.parseLong(args[2]);
+        var preset = nether
+            ? net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.NETHER
+            : net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.OVERWORLD;
+        Holder<NoiseGeneratorSettings> settings = registries.lookupOrThrow(Registries.NOISE_SETTINGS)
+            .getOrThrow(nether ? NoiseGeneratorSettings.NETHER : NoiseGeneratorSettings.OVERWORLD);
+        ChunkGenerator generator = new NoiseBasedChunkGenerator(
+            net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromPreset(
+                registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST).getOrThrow(preset)),
+            settings);
+        LevelHeightAccessor height = nether ? LevelHeightAccessor.create(0, 256) : LevelHeightAccessor.create(MIN_Y, HEIGHT);
+        var randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+            registries.lookupOrThrow(Registries.NOISE), seed, generator, height);
+        var structures = new net.minecraft.world.level.StructureManager(null, null, null) {
+            @Override
+            public List<net.minecraft.world.level.levelgen.structure.StructureStart> startsForStructure(
+                int x, int z, java.util.function.Predicate<net.minecraft.world.level.levelgen.structure.Structure> matcher) {
+                return List.of();
+            }
+        };
+        var blender = net.minecraft.world.level.levelgen.blending.Blender.empty();
+        var containers = PalettedContainerFactory.create(registries);
+        for (int i = 3; i < args.length; i++) {
+            String[] xz = args[i].split(",");
+            ChunkPos pos = new ChunkPos(Integer.parseInt(xz[0]), Integer.parseInt(xz[1]));
+            // `ChunkStatusTasks.generateNoiseBiomes` for the 3x3 chunks, then `upscaleBiomes`.
+            java.util.Map<ChunkPos, ProtoChunk> chunks = new java.util.HashMap<>();
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    ProtoChunk chunk = new ProtoChunk(new ChunkPos(pos.x() + dx, pos.z() + dz), UpgradeData.EMPTY, height, containers, null);
+                    generator.createNoiseBiomes(randomState, blender, chunk, containers).join();
+                    chunks.put(chunk.getPos(), chunk);
+                }
+            }
+            ProtoChunk center = chunks.get(pos);
+            center.setPersistedStatus(net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES);
+            generator.createBiomes((x, y, z) -> chunks.get(new ChunkPos(x >> 2, z >> 2)).getNoiseBiomeChunk().getNoiseBiome(x, y, z), randomState, center).join();
+            generator.buildTerrain(center, blender, randomState, structures, null, center.collectBiomesInPalette(new java.util.HashSet<>())).join();
+            List<BlockPos> marks = marks(center);
+            marks.sort(null);
+            StringBuilder line = new StringBuilder(pos.x() + " " + pos.z() + ":");
+            marks.forEach(mark -> line.append(' ').append(mark.getX()).append(',').append(mark.getY()).append(',').append(mark.getZ()));
+            out.println(line);
+        }
+    }
+
+    /// `OceanRuinPieces.OceanRuinPiece` settings on `StructureTemplate.placeInWorld` in water: the
+    /// placed positions and the suspicious blocks with their loot seeds, as one JSON line.
+    static void oceanRuin(String[] args, java.io.PrintStream out) throws Exception {
+        var type = net.minecraft.world.level.levelgen.structure.structures.OceanRuinStructure.Type.valueOf(args[2].toUpperCase());
+        var rotation = net.minecraft.world.level.block.Rotation.valueOf(args[4].toUpperCase());
+        String[] xyz = args[6].split(",");
+        BlockPos position = new BlockPos(Integer.parseInt(xyz[0]), Integer.parseInt(xyz[1]), Integer.parseInt(xyz[2]));
+        java.lang.reflect.Method makeSettings = net.minecraft.world.level.levelgen.structure.structures.OceanRuinPieces.OceanRuinPiece.class
+            .getDeclaredMethod("makeSettings", net.minecraft.world.level.block.Rotation.class, float.class, type.getClass());
+        makeSettings.setAccessible(true);
+        var placeSettings = (net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings)
+            makeSettings.invoke(null, rotation, Float.parseFloat(args[3]), type);
+        var template = serverLevel.getServer().getStructureTemplateManager().get(Identifier.parse(args[1])).orElseThrow();
+        java.util.Map<ChunkPos, ProtoChunk> chunks = new java.util.HashMap<>();
+        WorldGenLevel level = level((x, z) -> chunks.computeIfAbsent(new ChunkPos(x, z), pos -> chunk(World.WATER, pos)), Long.parseLong(args[5]));
+        var infos = net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.class.getDeclaredMethods();
+        java.lang.reflect.Method process = java.util.Arrays.stream(infos).filter(m -> m.getName().equals("processBlockInfos")).findFirst().orElseThrow();
+        java.lang.reflect.Field palettes = template.getClass().getDeclaredField("palettes");
+        palettes.setAccessible(true);
+        process.setAccessible(true);
+        var blocks = placeSettings.getRandomPalette((List) palettes.get(template), position).blocks();
+        var processed = (List<net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo>)
+            process.invoke(null, level, position, position, placeSettings, blocks);
+        List<String> suspicious = new ArrayList<>();
+        for (var info : processed) {
+            if (info.state().is(Blocks.SUSPICIOUS_SAND) || info.state().is(Blocks.SUSPICIOUS_GRAVEL)) {
+                suspicious.add("[" + info.pos().getX() + "," + info.pos().getY() + "," + info.pos().getZ() + ","
+                    + info.nbt().getLongOr("LootTableSeed", 0) + "]");
+            }
+        }
+        out.println("{\"template\":\"" + args[1] + "\",\"type\":\"" + args[2] + "\",\"integrity\":" + args[3] + ",\"rotation\":\"" + args[4]
+            + "\",\"seed\":" + args[5] + ",\"pos\":[" + args[6] + "],\"processed\":" + processed.size() + ",\"suspicious\":[" + String.join(",", suspicious) + "]}");
     }
 
     interface ChunkSource {
