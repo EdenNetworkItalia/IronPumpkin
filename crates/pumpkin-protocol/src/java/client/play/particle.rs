@@ -194,7 +194,11 @@ fn read_options<'a>(id: VarInt, input: &mut &'a [u8]) -> Result<&'a [u8], Readin
         match field {
             ParticleField::BlockState => {
                 let state = input.get_var_int()?.0;
-                if !(0..i32::from(BlockStateId::COUNT)).contains(&state) {
+                if u16::try_from(state)
+                    .ok()
+                    .and_then(BlockStateId::new)
+                    .is_none()
+                {
                     return Err(ReadingError::Message(format!(
                         "Unknown block state {state}"
                     )));
