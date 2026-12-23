@@ -51,6 +51,12 @@ use crate::{dynamic_shapes, dynamic_types};
 /// The highest id the registry allocates. `u16::MAX` is the "none" value of u16 ids.
 const MAX_ID: u16 = u16::MAX - 1;
 
+/// The name of [`unknown_block`].
+pub const UNKNOWN_BLOCK: &str = "ironpumpkin:unknown_block";
+/// The name of [`unknown_item`].
+#[cfg(feature = "item")]
+pub const UNKNOWN_ITEM: &str = "ironpumpkin:unknown_item";
+
 /// A custom block. It has one state per combination of its property values.
 #[derive(Debug, Clone)]
 pub struct BlockDefinition {
@@ -673,6 +679,35 @@ impl ContentBuilder {
 
     fn mark_placeholder(&mut self, kind: ContentKind, name: String) {
         self.placeholders.entry(kind).or_default().insert(name);
+    }
+
+    /// Registers the placeholders of [`unknown_block`] and [`unknown_item`].
+    fn register_unknown_content(&mut self) -> Result<(), RegistryError> {
+        self.register_block(BlockDefinition {
+            name: UNKNOWN_BLOCK.to_owned(),
+            // No survival player, explosion, piston or boss removes bedrock.
+            display: Block::BEDROCK.default_state.id,
+            properties: Vec::new(),
+            tags: Vec::new(),
+        })?;
+        self.mark_placeholder(ContentKind::Block, UNKNOWN_BLOCK.to_owned());
+        #[cfg(feature = "item")]
+        self.register_unknown_item()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "item")]
+    fn register_unknown_item(&mut self) -> Result<(), RegistryError> {
+        self.register_item(ItemDefinition {
+            name: UNKNOWN_ITEM.to_owned(),
+            // It has a stack size of 1 on the client too, the client predicts no use of it, and
+            // survival has none, so nobody takes a placeholder for a real one.
+            display: &Item::DEBUG_STICK,
+            block: None,
+            tags: Vec::new(),
+        })?;
+        self.mark_placeholder(ContentKind::Item, UNKNOWN_ITEM.to_owned());
+        Ok(())
     }
 
     fn set_tags(&mut self, kind: ContentKind, name: String, tags: BTreeSet<String>) {
@@ -1571,6 +1606,38 @@ pub fn register_placeholder_entity_type(
     })
 }
 
+/// The reserved placeholder of a saved block that neither a mod nor the content manifest knows:
+/// one solid state that survival players cannot break. `None` before the freeze.
+///
+/// It has no item, and every client sees bedrock. It does not hold the saved palette entry: the
+/// chunk keeps that and writes it back in place of this block.
+///
+/// ```
+/// use pumpkin_data::dynamic::{self, ContentIds};
+///
+/// assert!(dynamic::unknown_block().is_none());
+/// dynamic::freeze()?;
+/// let state = dynamic::unknown_block().map(|block| block.default_state.id);
+/// let sent = state.map(|state| state.to_java_network_id(ContentIds::Real));
+/// assert_eq!(sent, Some(pumpkin_data::Block::BEDROCK.default_state.id.as_u16()));
+/// # Ok::<(), dynamic::RegistryError>(())
+/// ```
+#[must_use]
+pub fn unknown_block() -> Option<&'static Block> {
+    block_by_name(UNKNOWN_BLOCK)
+}
+
+/// The reserved placeholder of a saved item that neither a mod nor the content manifest knows.
+/// `None` before the freeze.
+///
+/// Its stack size is 1, it has no behaviour, and every client sees a debug stick. It does not
+/// hold the saved stack: the `ItemStack` keeps that and writes it back in place of this item.
+#[cfg(feature = "item")]
+#[must_use]
+pub fn unknown_item() -> Option<&'static Item> {
+    item_by_name(UNKNOWN_ITEM)
+}
+
 /// Returns whether `name` is registered as this kind and waits for the freeze. Always `false`
 /// after the freeze.
 #[must_use]
@@ -1645,14 +1712,16 @@ impl BlockStateId {
     }
 }
 
-/// Allocates the ids of all registered content and installs the tables. Runs once: later calls,
-/// and registrations after it, return [`RegistryError::RegistryFrozen`].
+/// Allocates the ids of all registered content, with [`unknown_block`] and [`unknown_item`], and
+/// installs the tables. Runs once: later calls, and registrations after it, return
+/// [`RegistryError::RegistryFrozen`].
 pub fn freeze() -> Result<&'static ContentTables, RegistryError> {
-    let builder = PENDING
+    let mut builder = PENDING
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
         .ok_or(RegistryError::RegistryFrozen)?;
+    builder.register_unknown_content()?;
     crate::dynamic_registries::freeze()?;
     let tables = builder.build()?;
     Ok(TABLES.get_or_init(|| tables))
@@ -3336,30 +3405,33 @@ mod tests {
         assert!(std::ptr::eq(tables().unwrap(), frozen));
         assert!(std::ptr::eq(tables().unwrap(), frozen));
         let tables = frozen;
-        assert_eq!(tables.blocks().len(), 2);
+        // The reserved placeholders sort before the entries of this test and take the first ids.
+        assert_eq!(tables.blocks().len(), 3);
+        assert_eq!(unknown_block().unwrap().id.as_u16(), BlockId::COUNT);
+        assert_eq!(unknown_item().unwrap().id, Item::COUNT);
 
         // Blocks and states.
         let alpha = Block::from_registry_key("test:alpha").unwrap();
-        assert_eq!(alpha.id.as_u16(), BlockId::COUNT);
+        assert_eq!(alpha.id.as_u16(), BlockId::COUNT + 1);
         assert_eq!(Block::from_name("test:alpha"), Some(alpha));
         assert_eq!(
             Block::from_name("test:zeta").unwrap().id.as_u16(),
-            BlockId::COUNT + 1
+            BlockId::COUNT + 2
         );
         assert_eq!(Block::from_name("minecraft:stone"), Some(&Block::STONE));
         assert_eq!(Block::from_registry_key("test:missing"), None);
 
-        let block_id = BlockId::new(BlockId::COUNT).unwrap();
+        let block_id = BlockId::new(BlockId::COUNT + 1).unwrap();
         assert_eq!(Block::from_id(block_id), alpha);
         assert_eq!(block_id.to_block(), alpha);
-        assert_eq!(BlockId::new(BlockId::COUNT + 2), None);
-        assert_eq!(BlockId::new_or_air(BlockId::COUNT + 2), BlockId::AIR);
+        assert_eq!(BlockId::new(BlockId::COUNT + 3), None);
+        assert_eq!(BlockId::new_or_air(BlockId::COUNT + 3), BlockId::AIR);
 
-        let state_id = BlockStateId::new(BlockStateId::COUNT).unwrap();
+        let state_id = BlockStateId::new(BlockStateId::COUNT + 1).unwrap();
         assert_eq!(state_id, alpha.default_state.id);
-        assert_eq!(BlockStateId::new(BlockStateId::COUNT + 2), None);
+        assert_eq!(BlockStateId::new(BlockStateId::COUNT + 3), None);
         assert_eq!(
-            BlockStateId::new_or_air(BlockStateId::COUNT + 2),
+            BlockStateId::new_or_air(BlockStateId::COUNT + 3),
             BlockStateId::AIR
         );
         assert_eq!(BlockState::from_id(state_id).id, state_id);
@@ -3379,7 +3451,10 @@ mod tests {
             alpha.to_java_network_id(ContentIds::Display),
             Block::STONE.id.as_u16()
         );
-        assert_eq!(alpha.to_java_network_id(ContentIds::Real), BlockId::COUNT);
+        assert_eq!(
+            alpha.to_java_network_id(ContentIds::Real),
+            BlockId::COUNT + 1
+        );
         assert_eq!(
             Block::from_name("test:zeta")
                 .unwrap()
@@ -3397,9 +3472,9 @@ mod tests {
 
         // Items and the block they place.
         let alpha_item = Item::from_registry_key("test:alpha").unwrap();
-        assert_eq!(alpha_item.id, Item::COUNT);
-        assert_eq!(Item::from_id(Item::COUNT), Some(alpha_item));
-        assert_eq!(Item::from_id(Item::COUNT + 1), None);
+        assert_eq!(alpha_item.id, Item::COUNT + 1);
+        assert_eq!(Item::from_id(Item::COUNT + 1), Some(alpha_item));
+        assert_eq!(Item::from_id(Item::COUNT + 2), None);
         assert_eq!(
             Item::from_registry_key("minecraft:stone"),
             Some(&Item::STONE)

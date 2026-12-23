@@ -12,14 +12,19 @@ use std::process::Command;
 
 use pumpkin_core::content;
 use pumpkin_core::net::java::configuration_tasks::RegistrySyncPayloads;
-use pumpkin_data::Block;
-use pumpkin_data::BlockId;
-use pumpkin_data::dynamic::{self, BlockDefinition};
+use pumpkin_data::dynamic::{self, BlockDefinition, ContentIds};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_data::tag::{RegistryKey, get_latest_map};
+use pumpkin_data::{Block, BlockId, BlockStateId};
+use pumpkin_protocol::EncodingKey;
+use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::neoforge::{
     FrozenRegistryPayload, FrozenRegistrySyncStartPayload, decode_exact,
 };
+use pumpkin_world::chunk::palette::{BlockPalette, NetworkPalette};
 
 const CASE: &str = "SYNC_CASE";
 const TEST_NAME: &str = "registry_sync_payloads_decode_to_the_frozen_snapshots";
@@ -183,14 +188,85 @@ fn with_placeholder(world: &Path) {
         Some("alpha:block")
     );
     assert_eq!(blocks.get(&(count + 1)), None);
+    // The reserved placeholder sorts here.
+    assert_eq!(blocks.get(&(count + 2)), None);
     assert_eq!(
-        blocks.get(&(count + 2)).map(ToString::to_string).as_deref(),
+        blocks.get(&(count + 3)).map(ToString::to_string).as_deref(),
         Some("zeta:block")
     );
     assert_eq!(registries[1].snapshot.ids.len(), usize::from(Item::COUNT));
     assert_eq!(
         registries[2].snapshot.ids.len(),
         usize::from(EntityType::COUNT)
+    );
+}
+
+/// The reserved placeholders exist after every freeze. No client gets them by name or by id: a
+/// vanilla client and a `NeoForge` client both get the vanilla display entry.
+fn reserved_placeholders() {
+    assert!(dynamic::unknown_block().is_none(), "before the freeze");
+    dynamic::register_block(BlockDefinition {
+        name: "zeta:block".to_owned(),
+        display: Block::STONE.default_state.id,
+        properties: Vec::new(),
+        tags: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(content::run(&std::env::current_dir().unwrap()).unwrap(), []);
+    let block = dynamic::unknown_block().unwrap();
+    let item = dynamic::unknown_item().unwrap();
+    assert!(block.default_state.is_full_cube());
+    assert_eq!(ItemStack::new(1, item).get_max_stack_size(), 1);
+
+    for registry in decode(RegistrySyncPayloads::get().unwrap()) {
+        assert!(
+            registry
+                .snapshot
+                .ids
+                .values()
+                .all(|name| !name.to_string().starts_with("ironpumpkin:")),
+            "{}",
+            registry.registry_name
+        );
+    }
+    let manifest =
+        std::fs::read_to_string(content::manifest_path(&std::env::current_dir().unwrap())).unwrap();
+    assert!(manifest.contains("zeta:block") && !manifest.contains("ironpumpkin:"));
+
+    let slot = |item, ids| {
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(ItemStack::new(1, item))
+            .write_with_version(&mut bytes, &EncodingKey::new(CURRENT_MC_VERSION, ids))
+            .unwrap();
+        bytes
+    };
+    let bedrock = Block::BEDROCK.default_state.id.as_u16();
+    for ids in [ContentIds::Display, ContentIds::Real] {
+        assert_eq!(block.default_state.id.to_java_network_id(ids), bedrock);
+        assert_eq!(block.to_java_network_id(ids), Block::BEDROCK.id.as_u16());
+        let mut section = BlockPalette::default();
+        section.set(1, 2, 3, block.default_state.id);
+        let NetworkPalette::Indirect(values) = section.convert_network(ids).palette else {
+            panic!("a section with two states uses an indirect palette");
+        };
+        assert_eq!(values.len(), 2);
+        assert!(values.contains(&bedrock));
+        assert_eq!(slot(item, ids), slot(&Item::DEBUG_STICK, ids));
+    }
+    for (key, id) in [
+        (RegistryKey::Block, block.id.as_u16()),
+        (RegistryKey::Item, item.id),
+    ] {
+        for (tag, members) in get_latest_map(key).entries() {
+            let sent = dynamic::network_tag_ids(key, tag, members.1, ContentIds::Real);
+            assert!(!sent.contains(&id), "{tag}");
+        }
+    }
+    // The client numbers the states of the mod block without a gap for the reserved block.
+    let zeta = Block::from_name("zeta:block").unwrap().default_state.id;
+    assert_eq!(
+        zeta.to_java_network_id(ContentIds::Real),
+        BlockStateId::COUNT
     );
 }
 
@@ -213,10 +289,16 @@ fn registry_sync_payloads_decode_to_the_frozen_snapshots() {
         match case.as_str() {
             "without_content" => without_content(),
             "with_placeholder" => with_placeholder(&std::env::current_dir().unwrap()),
+            "reserved_placeholders" => reserved_placeholders(),
             _ => panic!("unknown case {case}"),
         }
         return;
     }
     run_case("without_content");
     run_case("with_placeholder");
+}
+
+#[test]
+fn reserved_placeholders_are_not_synced() {
+    run_case("reserved_placeholders");
 }

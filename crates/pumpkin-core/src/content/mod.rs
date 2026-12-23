@@ -8,6 +8,10 @@
 //!
 //! The manifest also keeps the explicit tags of each entry and the mod tags with their declared
 //! values, so a placeholder keeps its tags when the mod that defined them is missing.
+//!
+//! The reserved placeholders [`dynamic::unknown_block`] and [`dynamic::unknown_item`] stand in for
+//! saved content that the manifest does not list either. They are the same in every world, so the
+//! manifest does not hold them.
 
 pub mod attributes;
 pub mod behaviour;
@@ -425,6 +429,7 @@ fn manifest_of(tables: &'static ContentTables) -> Manifest {
         .blocks()
         .iter()
         .zip(tables.block_properties())
+        .filter(|(block, _)| block.name != dynamic::UNKNOWN_BLOCK)
         .map(|(block, properties)| {
             let default = block
                 .string_properties(block.default_state.id)
@@ -453,6 +458,7 @@ fn manifest_of(tables: &'static ContentTables) -> Manifest {
     let items = tables
         .items()
         .iter()
+        .filter(|item| item.registry_key != dynamic::UNKNOWN_ITEM)
         .map(|item| {
             let display = Item::from_id(item.to_java_network_id(dynamic::ContentIds::Display))
                 .unwrap_or(&Item::AIR);
