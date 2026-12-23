@@ -105,6 +105,7 @@ fn content_phase_writes_the_manifest_and_restores_placeholders() {
             "changed" => start_with_changed_mod(Path::new(&world)),
             "invalid" => start_with_invalid_manifests(Path::new(&world)),
             "second_server" => start_second_server(Path::new(&world)),
+            "lost" => start_with_lost_manifest(Path::new(&world)),
             _ => panic!("unknown phase {phase}"),
         }
         return;
@@ -478,6 +479,62 @@ fn start_second_server(root: &Path) {
     }
     assert!(!dynamic::is_registered(ContentKind::Block, "test:other"));
     assert!(Block::from_name("test:other").is_none());
+}
+
+/// Starts with one mod block and no manifest, as after its loss.
+fn start_with_lost_manifest(world: &Path) {
+    dynamic::register_block(BlockDefinition {
+        name: "test:lamp".to_string(),
+        display: Block::REDSTONE_LAMP.default_state.id,
+        properties: Vec::new(),
+        tags: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(content::run(world).unwrap(), []);
+}
+
+fn add_region_file(world: &Path) {
+    let folder = world.join("dimensions/minecraft/overworld/region");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("r.0.0.mca"), []).unwrap();
+}
+
+/// A world with region files and no manifest gives one warning when mod content is registered or
+/// the folder of the manifest is still there. A world that never had mods gives none.
+#[test]
+fn a_lost_manifest_is_reported() {
+    let warning = "content_registry.json is absent, but the world has region files";
+    let count = |log: &str| log.matches(warning).count();
+
+    let world = tempfile::tempdir().unwrap();
+    let log = start("lost", world.path());
+    assert_eq!(count(&log), 0, "a new world:\n{log}");
+    add_region_file(world.path());
+    let log = start("lost", world.path());
+    assert_eq!(count(&log), 0, "the manifest is there:\n{log}");
+
+    std::fs::remove_file(manifest_path(world.path())).unwrap();
+    let log = start("vanilla", world.path());
+    assert_eq!(count(&log), 1, "deleted, every mod is absent:\n{log}");
+    let log = start("lost", world.path());
+    assert_eq!(count(&log), 1, "deleted, one mod is there:\n{log}");
+    let log = start("lost", world.path());
+    assert_eq!(count(&log), 0, "written again:\n{log}");
+
+    let vanilla = tempfile::tempdir().unwrap();
+    add_region_file(vanilla.path());
+    let log = start("vanilla", vanilla.path());
+    assert_eq!(count(&log), 0, "a world without mods:\n{log}");
+
+    // The text of a manifest that does not parse says what its loss costs.
+    let broken = tempfile::tempdir().unwrap();
+    let path = manifest_path(broken.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{").unwrap();
+    let error = content::run(broken.path()).unwrap_err().to_string();
+    assert!(error.contains("restore it from a backup"), "{error}");
+    assert!(!error.contains("delete it"), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
 }
 
 /// The record of a type that no mod and no manifest registers, and one without a type, stay in

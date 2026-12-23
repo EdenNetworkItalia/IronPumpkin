@@ -49,12 +49,12 @@ pub enum ContentError {
     #[error("cannot read {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
     #[error(
-        "cannot parse {}: {message}. Fix the file or delete it while the server is stopped",
+        "cannot parse {}: {message}. Stop the server, then fix the file or restore it from a backup. Without it the server does not know the content of absent mods, and all of it loads as unknown content",
         path.display()
     )]
     Parse { path: PathBuf, message: String },
     #[error(
-        "cannot restore the {kind} \"{name}\" from {}: {source}. Fix the entry or delete it while the server is stopped",
+        "cannot restore the {kind} \"{name}\" from {}: {source}. Fix the entry while the server is stopped. Without the entry, the {kind} loads as unknown content in the whole world",
         path.display()
     )]
     Entry {
@@ -139,9 +139,13 @@ struct DisplayEntry {
 /// unchanged. An entry that cannot be restored stops the run before the freeze and leaves the
 /// manifest as it is, because rewriting it would lose that content. The same holds for an entry
 /// that a frozen registry lacks ([`ContentError::Missing`]).
+///
+/// An absent manifest gives a warning when the world has region files and a sign of mods.
 pub fn run(world_path: &Path) -> Result<Vec<(ContentKind, String)>, ContentError> {
     let path = manifest_path(world_path);
-    let manifest = read_manifest(&path)?;
+    let saved = read_manifest(&path)?;
+    let is_absent = saved.is_none();
+    let manifest = saved.unwrap_or_default();
     let (tables, placeholders) = if let Some(tables) = dynamic::tables() {
         check_frozen_covers(&path, &manifest, tables)?;
         (tables, Vec::new())
@@ -152,6 +156,9 @@ pub fn run(world_path: &Path) -> Result<Vec<(ContentKind, String)>, ContentError
         (tables, placeholders)
     };
     let current = manifest_of(tables);
+    if is_absent {
+        warn_lost_manifest(world_path, &path, &current);
+    }
     if !current.is_empty() {
         warn_changed(ContentKind::Block, &manifest.blocks, &current.blocks);
         warn_changed(ContentKind::Item, &manifest.items, &current.items);
@@ -163,6 +170,34 @@ pub fn run(world_path: &Path) -> Result<Vec<(ContentKind, String)>, ContentError
         write_manifest(&path, &current)?;
     }
     Ok(placeholders)
+}
+
+/// Warns that the world has chunks but no manifest.
+///
+/// A world that never had mods has no manifest either, and this phase writes none for it. So the
+/// warning needs a sign of mods: registered content, or the folder that only the manifest uses.
+fn warn_lost_manifest(world_path: &Path, path: &Path, current: &Manifest) {
+    let had_mods = !current.is_empty() || path.parent().is_some_and(Path::exists);
+    if had_mods && has_region_files(world_path) {
+        warn!(
+            "[ironpumpkin] {} is absent, but the world has region files. Content of a mod that is absent now loads as unknown content. If the file existed before, stop the server and restore it from a backup",
+            path.display()
+        );
+    }
+}
+
+/// Whether a dimension of the world, in the current or the pre-26.1 layout, has a region file.
+fn has_region_files(world_path: &Path) -> bool {
+    let children = |folder: PathBuf| {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+    };
+    std::iter::once(world_path.to_path_buf())
+        .chain(children(world_path.join("dimensions")).flat_map(children))
+        .any(|dimension| children(dimension.join("region")).next().is_some())
 }
 
 fn warn_block_types_without_block_entity(tables: &'static ContentTables) {
@@ -238,10 +273,11 @@ fn warn_changed<T: PartialEq>(
     }
 }
 
-fn read_manifest(path: &Path) -> Result<Manifest, ContentError> {
+/// `None` when the file does not exist.
+fn read_manifest(path: &Path) -> Result<Option<Manifest>, ContentError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Manifest::default()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
             return Err(ContentError::Read {
                 path: path.to_path_buf(),
@@ -260,7 +296,7 @@ fn read_manifest(path: &Path) -> Result<Manifest, ContentError> {
             manifest.format
         )));
     }
-    Ok(manifest)
+    Ok(Some(manifest))
 }
 
 /// Registers a placeholder for each manifest entry that no mod registered.
