@@ -2,6 +2,7 @@
 use super::*;
 use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::dynamic_registries;
+use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 
 /// Vanilla `new TickThrottler(20, 1480)` for creative drops.
 const DROP_SPAM_INCREMENT_STEP: i32 = 20;
@@ -53,6 +54,13 @@ impl JavaClient {
                 .get_stack();
             if current.is_displayed_as(&item_stack, player.negotiated_state().content_ids) {
                 return Ok(());
+            }
+            if let Some(stack) = ItemStackSerializer::restore_from_client(
+                &current,
+                &item_stack,
+                player.negotiated_state().content_ids,
+            ) {
+                item_stack = stack;
             }
 
             let is_armor_equipped = current.are_equal(&item_stack);

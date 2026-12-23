@@ -843,6 +843,34 @@ impl ItemStackSerializer<'_> {
         Ok(())
     }
 
+    /// The server stack for a stack that a creative client sends for a slot with `current`. A
+    /// client does not get all that a stack holds: it gets the blocks of a data pack tag instead
+    /// of its name, and nothing of the parts that did not load. When `incoming` is what the client
+    /// has for `current`, up to the count, the result is `current` with that count.
+    #[must_use]
+    pub fn restore_from_client(
+        current: &ItemStack,
+        incoming: &ItemStack,
+        ids: ContentIds,
+    ) -> Option<ItemStack> {
+        if current.is_empty() || incoming.is_empty() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        ItemStackSerializer(Cow::Borrowed(current))
+            .write_length_prefixed_with_version(
+                &mut bytes,
+                &EncodingKey::new(pumpkin_data::packet::CURRENT_MC_VERSION, ids),
+            )
+            .ok()?;
+        let shown = ItemStackSerializer::read_length_prefixed_optional(&mut &*bytes).ok()?;
+        shown.0.are_items_and_components_equal(incoming).then(|| {
+            let mut stack = current.clone();
+            stack.item_count = incoming.item_count;
+            stack
+        })
+    }
+
     #[must_use]
     pub fn to_stack(self) -> ItemStack {
         self.0.into_owned()
