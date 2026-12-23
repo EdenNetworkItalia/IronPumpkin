@@ -58,7 +58,7 @@ The table maps the 140 rows of the 26.3 inventory to the decisions below. On 26.
 - Each `M5 engine extension:` row of the inventory ends `supported`, with a test, or `not supported`, with the reason.
 - A NeoForge 26.4.1 client with the client half of a ported mod sees the mod content of each new kind. The registry sync carries the ids, and the payloads have the NeoForge 26.4.1 wire shape.
 - A vanilla client gets a defined result for each new kind. A NeoForge client needs the client half of every mod with synced content, as on NeoForge.
-- A world keeps the data of a mod that the pack no longer has, as M2 does for blocks.
+- A world keeps the data of a mod that the pack no longer has, as M2 does for blocks. Fluid ticks and chunk tickets are the exceptions: the load drops them, as vanilla and NeoForge do.
 - A server with no mod content runs at most one compare or one empty check at each call site that this change adds to an upstream file, and at most two at a hook call site. The performance guardrail holds.
 
 **Non-Goals:**
@@ -72,7 +72,7 @@ The table maps the 140 rows of the 26.3 inventory to the decisions below. On 26.
 
 This change implements a row when its demand is at least one. It also implements a row that a mod of `examples/modpack` needs. For a registry, a mod uses it when it registers an entry into it, through the registry or through a helper (for example `GameRules.register`). Every other row becomes `not supported` with the reason "no mod of the reference modpack uses it". The row returns to `planned` when a ported mod needs it.
 
-The rule has one exception. The fluid methods that change the flow algorithm itself stay out although 1 or 2 mods override them: `getNewLiquid`, `spreadTo`, `tick`, `getFlow`, `getHeight`, `getOwnHeight`, `getShape` and `createFluidStateDefinition`. Each such mod has an own fluid state, so a hook for one method does not port it. The inventory marks them `not supported` with this reason. A ported mod that needs one brings it back.
+The rule has no exception. A fluid method that changes the flow algorithm is in scope as soon as one mod overrides it on the server (owner, 2026-12-23). The section "Fluid methods in scope" lists them.
 
 Reason: a row with no demand costs code, tests and upstream merge work, and no mod gets a feature from it. The owner chose this rule in the decision log of #29.
 
@@ -199,7 +199,7 @@ Rejected alternative: an ability check inside each item behaviour. The vanilla c
 
 ### Mod-defined registries and holder sets
 
-`NewRegistryEvent#create(RegistryBuilder)` maps to a server-only `CustomRegistry<T>` in `ironpumpkin-mods` (`research/generic-registries.md` section 4, option B). It freezes with the other mod registries, and `pumpkin-data` does not change. A registration with `sync(true)` fails at the freeze with a "not supported" error. That row returns to `planned` under the scope rule when a ported mod needs it.
+`NewRegistryEvent#create(RegistryBuilder)` maps to a server-only `CustomRegistry<T>` in `ironpumpkin-mods` (`research/generic-registries.md` section 4, option B). It freezes with the other mod registries, and `pumpkin-data` does not change. A registration with `sync(true)` fails at the freeze with a "not supported" error. 25 mods of the scan call `sync(true)`, so this limit is an open question (see "Open Questions").
 
 Custom holder set types (`neoforge:holder_set_type`) get a decoder registry next to the tag reader, under the scope rule. NeoForge syncs that registry, and a custom holder set travels on the wire as `-1 - id` (the patch of `ByteBufCodecs`). Pumpkin writes a custom holder set as the direct list of its members instead, so the registry needs no row. One mod registers a type, so the rule keeps the row. The four NeoForge types `neoforge:any`, `neoforge:and`, `neoforge:or` and `neoforge:not` are built-in entries, because the data files of ported mods can name them.
 
@@ -208,7 +208,6 @@ Custom holder set types (`neoforge:holder_set_type`) get a decoder registry next
 `NewDatapackRegistryEvent` is in scope with 15 mods. A mod defines a datapack registry with a name, a decoder and an optional network encoder. Its files are in the pack folder `data/<namespace>/<registry namespace>/<registry path>/`, as for each NeoForge registry. They load at startup with the conditions, after the vanilla dynamic registries, and a reload does not load them again. The entries of a registry with a network encoder go out in the configuration phase next to the vanilla registry data, to a `Real` connection only, because a vanilla client disconnects on an unknown registry. A file that does not decode stops the start with its key, as `RegistryDataLoader` does.
 
 Rejected alternatives:
-- A sync row for a registry with `sync(true)` (research option C): the scan does not show a mod that needs it.
 - A generic registry in `pumpkin-data`: a change in a crate that every upstream merge touches, for registries that only mods read.
 
 ### Data pack tags
@@ -272,9 +271,64 @@ A fluid registration of `ironpumpkin-mods` has three parts:
 - the properties: the vanilla `Fluid.Properties` and the NeoForge `ExtendedFluidProperties`, as one plain struct with the defaults of the fluid spec;
 - the behaviour: a trait `FluidLogic` whose methods have the defaults of `BaseFlowingFluid`, `Fluid` and `IFluidExtension`.
 
-The trait has only the methods that a mod of the reference scan overrides and that the server calls. The scan of the 414 jars gives the demand: `canBeReplacedWith` 7 mods, `beforeDestroyingBlock` 6, `getTickDelay` 6, `getSlopeFindDistance` 5, `getDropOff` 5, `canConvertToSource` 8, `getBucket(FluidStack)` 4, `isVaporizedOnPlacement` 5, `onVaporize` 4, `move` 2, `setItemMovement` 2, `randomTick` 1. `getFlowScale` takes the place of the 21.1 property `motionScale`, which 8 mods set. The exception of the scope rule names the methods that stay out.
+The section "Fluid methods in scope" gives the methods. The numbers of the scan come from 21.1 jars, where a mod overrides these members on `Fluid`, `FlowingFluid`, `BaseFlowingFluid`, `FluidType` or `LiquidBlock`. In 26.4.1 they are members of `Fluid`, `FlowingFluid` and `IFluidExtension`.
 
-The numbers of the scan come from 21.1 jars, where a mod overrides these members on `FluidType` or on `BaseFlowingFluid`. The 26.4.1 members have the same names on `Fluid`.
+#### Fluid methods in scope
+
+The scan of the 414 jars gives the mods per method. Three kinds of member exist: a method of `FluidLogic`, a function of the state that the freeze evaluates, and a property.
+
+Methods of `FluidLogic`. `S` is `FlowingFluidProperties`. Each method also gets `&self` and `fluid: &ModFlowingFluid`. The handle `fluid` has one function per flow step with the vanilla body, for example `fluid.vanilla_tick(..)`. A mod calls it where the Java code calls `super`. The vanilla body calls the nested steps through `FluidLogic`, as Java does through `this`. Task 6.19 writes the whole trait with the defaults. The last column names the task that calls the method. A member that gets a `FluidStack` in Java gets no stack here, because a fluid resource of Pumpkin has no data components (see "Open Questions").
+
+| 26.4.1 member | Mods | Method of `FluidLogic` | Caller in task |
+|:--|:--|:--|:--|
+| `getSlopeFindDistance(LevelReader)` | 5 | `slope_find_distance(world) -> u8` | 6.19 |
+| `getDropOff(LevelReader)` | 5 | `drop_off(world) -> u8` | 6.19 |
+| `getTickDelay(LevelReader)` | 6 | `tick_delay(world) -> u8` | 6.19 |
+| `canConvertToSource(FluidState, ServerLevel, BlockPos)` | 8 | `can_convert_to_source(state: S, world, pos) -> bool` | 6.19 |
+| `canBeReplacedWith(FluidState, BlockGetter, BlockPos, FluidState, Direction)` | 7 | `can_be_replaced_with(state: S, world, pos, other: (&'static Fluid, S), direction) -> bool` | 6.19 |
+| `beforeDestroyingBlock(LevelAccessor, BlockPos, BlockState)` | 6 | `before_destroying_block(world, pos, block_state)` | 6.19 |
+| `randomTick(ServerLevel, BlockPos, FluidState, RandomSource)` | 1 | `random_tick(world, pos, state: S)` | 6.19 |
+| `tick(ServerLevel, BlockPos, BlockState, FluidState)` | 2 | `tick(world, pos, block_state, state: S)` | 6.19 |
+| `getNewLiquid(ServerLevel, BlockPos, BlockState)` | 1 | `new_liquid(world, pos, block_state) -> Option<S>` | 6.19 |
+| `spreadTo(LevelAccessor, BlockPos, BlockState, Direction, FluidState)` | 1 | `spread_to(world, pos, block_state, direction, target: S)` | 6.19 |
+| `getHeight(FluidState, BlockGetter, BlockPos)` | 2 | `height(state: S, world, pos) -> f32` | 6.46 |
+| `getFlow(BlockGetter, BlockPos, FluidState)` | 2 | `flow(world, pos, state: S) -> Vector3<f64>` | 6.46 |
+| `getShape(FluidState, BlockGetter, BlockPos)` | 2 | `shape(state: S, world, pos) -> Vec<BoundingBox>` | 6.46 |
+| `getFlowScale(Level)` | 8, as the 21.1 property `motionScale` | `flow_scale(world) -> f64` | 6.21 |
+| `entityInside(Level, BlockPos, Entity, InsideBlockEffectApplier)` | 7, on `LiquidBlock` | `entity_inside(world, pos, entity, effects)` | 6.21 |
+| `move(LivingEntity, Vec3, double)` | 2 | `move_entity(entity, movement, gravity) -> bool` | 6.21 |
+| `setItemMovement(ItemEntity)` | 2 | `set_item_movement(item)` | 6.38 |
+| `canHydrate(FluidState, BlockGetter, BlockState, BlockPos)` | 1 | `can_hydrate(state: S, world, source, source_pos) -> bool` | 6.38 |
+| `getBlockPathType(FluidState, BlockGetter, BlockPos, Mob, boolean)` | 1 | `path_type(state: S, world, pos, mob, can_fluid_log) -> Option<PathType>` | 6.38 |
+| `getBucket(FluidStack)` | 4 | `bucket() -> ItemStack` | 6.20 |
+| `isVaporizedOnPlacement(Level, BlockPos, FluidStack)` | 5 | `is_vaporized_on_placement(world, pos) -> bool` | 6.20 |
+| `onVaporize(LivingEntity, Level, BlockPos, FluidStack)` | 4 | `on_vaporize(entity, world, pos)` | 6.20 |
+| `getSound(SoundAction)` | 2 | `sound(action) -> Option<u16>` | 6.20 |
+| `getDescription(FluidStack)`, `getDescriptionId(FluidStack)` | 4 each | `description() -> TextComponent`, `description_id() -> String` | 6.20 |
+| `getLightEmission(FluidState, BlockAndLightGetter, BlockPos)` | 1 | `light_emission(state: S, world, pos) -> u8` | none: no server code of NeoForge calls it, so only mods do |
+
+Functions of the state. In 26.4.1 these members get a `FluidState` and no level, so their result is fixed per state. The freeze calls each once per state and writes the rows of `Fluid::states`. The readers of these rows do not change.
+
+| 26.4.1 member | Mods | Function at the registration | Task |
+|:--|:--|:--|:--|
+| `createFluidStateDefinition(StateDefinition.Builder)` | 9 | `state_property(name, values)`: a property next to `source` and `level` | 6.46 |
+| `isSource(FluidState)` | 11 | `is_source(state: S) -> bool` | 6.46 |
+| `getAmount(FluidState)` | 11 | `amount(state: S) -> u8` | 6.46 |
+| `getOwnHeight(FluidState)` | 2 | `own_height(state: S) -> f32` | 6.46 |
+| `createLegacyBlock(FluidState)` | 9 | `legacy_block(state: S) -> BlockStateId` | 6.46 |
+| `LiquidBlock.getFluidState(BlockState)`, `createBlockStateDefinition` | 1 each | `fluid_state(block_state) -> Option<S>`, with a block of the mod | 6.46 |
+
+Most of these overrides are the still and flowing pair of 21.1, and a port to 26.4.1 deletes them. Two mods have an own state: `ConcreteFluid` of Immersive Engineering has one more property, and `FiniteFluid` of Supplementaries has own layers.
+
+Properties. `getExplosionResistance` (6), `getPickupSound` (2), `isRandomlyTicking` (2), `getRarity()` (1), `getDripInfo` (1), `getDescriptionId()` (1) and the bucket item (10) get no argument, so the property has the same result.
+
+These 21.1 members have no 26.4.1 member: `getSource` and `getFlowing` as fluids, `isSame`, `getFluidType`, `FluidType.canConvertToSource(FluidStack)`, `getDensity`, `getTemperature` and `getViscosity`. `animateTick`, `initializeClient`, the textures and the tints run on the client only.
+
+`FlowingFluidProperties` gets a third field `extra: u16`, the index of the combination of the extra property values. It is 0 for a fluid without extra properties. So the state goes through the flow code of upstream with one more field. The automatic liquid block has the extra properties too. Its states are then not consecutive from the source state, so the fluid holds a table from the state to the block state and a table for the way back. A fluid with an own block gives the two functions `legacy_block` and `fluid_state` in place of the automatic block. A fluid with no block has air as the block of each state.
+
+`World::get_fluid_height` (`crates/pumpkin-core/src/world/mod.rs:9751`) and `World::get_fluid_velocity` (`:4044`) compare the fluid id with the generated count, and ask the behaviour of a mod fluid. `clip.rs` is in `pumpkin-world` and cannot name `FluidLogic`. So the trait `BlockAccessor` (`crates/pumpkin-world/src/world.rs:88`) gets one method `fluid_shape(pos, state_id)` with the default `None`, and `World` answers it for a mod fluid. `None` keeps the full block that `clip_fluid` uses today.
+
+`effects` of `entity_inside` collects the values of `InsideBlockEffectType`: freeze, clear freeze, fire ignite, lava ignite and extinguish, each with optional functions before and after. The collector applies them after the block scan, in the order of that enum, as vanilla does. The default of `entity_inside` adds extinguish when `can_extinguish` is true, as the NeoForge patch of `Fluid.entityInside` does. The call goes next to `on_entity_collision_fluid`, whose signature has no position, so `FluidBehaviour` gets a second method with the world and the position. Water and lava do not change.
 
 #### Content kind
 
@@ -284,7 +338,7 @@ The numbers of the scan come from 21.1 jars, where a mod overrides these members
 - `Fluid::of_block_state` answers water for each liquid state that `from_state_id` does not know. This stays correct only when the mod lookup runs first, so the lookup order is: generated, mod, water.
 - `to_resource_location` adds the `minecraft:` prefix to each name. It adds the prefix only to a name without a namespace.
 
-The registration also registers the liquid block through `dynamic::register_block`, with the one property `level` (0 to 15) and the liquid flag. The 16 states are consecutive, so `liquid_block_source` plus the level gives the state, as for water. The freeze takes the display state of level n from level n of the display fluid.
+The registration also registers the liquid block through `dynamic::register_block`, with the one property `level` (0 to 15) and the liquid flag. Without extra properties the 16 states are consecutive, so `liquid_block_source` plus the level gives the state, as for water. The freeze takes the display state of level n from level n of the display fluid.
 
 Ids: `empty` 0, `water` 1, `lava` 2, then the mod fluids in name order. `Fluid` gets a function that maps an id for `ContentIds::Real` and `ContentIds::Display`. The tags packet uses it. A fluid state on the wire is a block state, so the chunk packet needs no fluid code. Mod payloads that carry a fluid stack use the same function.
 
@@ -296,7 +350,7 @@ Vanilla asks the fluid in the target position whether another fluid can replace 
 
 #### Contact rules
 
-9 mods of the scan call `FluidInteractionRegistry.addInteraction`, so the rules are in scope. The registry is a frozen map from a fluid id to a list of rules in registration order. The check runs from `placed` and `on_neighbor_update` of `ModFlowingFluid`. For rules that a mod adds to water or lava, `water.rs` and `lava.rs` get one call after their `receive_neighbor_fluids`. The vanilla rules stay in these two files. The order of NeoForge is one list with the built-in rules first, so the result is the same, except when a mod rule and a vanilla rule match different neighbours: then NeoForge takes the first neighbour in the order above, north, south, west, east, and this design takes the vanilla rule. The gain is that the vanilla path stays an upstream file.
+9 mods of the scan call `FluidInteractionRegistry.addInteraction`, so the rules are in scope. The registry is a frozen map from a fluid id to a list of rules in registration order. The check runs from `placed` and `on_neighbor_update` of `ModFlowingFluid`. For rules that a mod adds to water or lava, `water.rs` and `lava.rs` get one call after their `receive_neighbor_fluids`. The vanilla rules stay in these two files. The order of NeoForge is one list with the built-in rules first, so the result is the same, except when a mod rule and a vanilla rule match different neighbours: then NeoForge takes the first neighbour in the order above, north, south, west, east, and this design takes the vanilla rule (see "Open Questions"). The gain is that the vanilla path stays an upstream file.
 
 #### Buckets
 
@@ -316,6 +370,7 @@ The change keeps the two slots for the vanilla fluids and adds a small list of t
 | Site at `a21655223` | Call |
 |:--|:--|
 | `entity/mod.rs:3573` scan and push | select the slot, push with `flow_scale`, apply `fall_distance_multiplier` |
+| `entity/mod.rs:3567`, `:5643`, `:5655` inside a fluid | `entity_inside` with the world, the position and the effects |
 | `entity/mod.rs:4869` `is_submerged_in` | eyes in a mod fluid |
 | `entity/living.rs:2463-2510` jump | jump in a mod fluid |
 | `entity/living.rs:2628`, `:2831` travel | `move_entity`, then the water movement; `drag` for a flying entity |
@@ -377,15 +432,33 @@ Rejected alternative: the key as a string in each block state. The step sound re
 
 ### World generation
 
-The vanilla placement modifiers of #189 land first. Mod features and placed features get keys in an overlay table next to the generated enums (`research/worldgen-tickets.md` section 3.1, K1). The codegen adds one variant to the generated enum `PlacedFeature`: `Mod(u16)`, an index into the frozen overlay in name order. `from_name` and `to_name` read the overlay for a name outside the `minecraft` namespace and for this variant. `PLACED_FEATURES` lookups fall through to the overlay. So a mod feature travels through the 63 files that name the type, and no signature changes.
+The vanilla placement modifiers of #189 land first. Mod features and placed features get keys in an overlay table next to the generated enums (`research/worldgen-tickets.md` section 3.1, K1). The codegen adds one variant to the generated enum `PlacedFeature`: `Mod(u16)`, an index into the frozen overlay in name order. This index is an identity only. It has no part in the generation order or in a seed. `from_name` and `to_name` read the overlay for a name outside the `minecraft` namespace and for this variant. `PLACED_FEATURES` lookups fall through to the overlay. So a mod feature travels through the 63 files that name the type, and no signature changes.
 
-Four sites read the feature lists of a biome:
-- `sort_features_per_step` in `generation/feature_order.rs` computes the order of the vanilla features. It does not change;
-- `select_features_for_dimension` in the same file applies the overlay of each biome: it leaves out the removed features and appends the mod features. The feature step of `generation/proto_chunk.rs` runs the result;
-- `BiomePlacementModifier` in `generation/feature/placed_features.rs` asks the vanilla list and the overlay;
-- the bone meal flowers in `block/blocks/grass_block.rs` ask the vanilla list and the overlay.
+The overlay holds one effective feature list per modified biome: the lists of all steps after the biome modifiers. One accessor returns the effective list of a biome, or the generated list when no modifier changed the biome. Four sites read the feature lists of a biome, and each goes through the accessor:
+- `sort_features_per_step` in `generation/feature_order.rs`, which computes the order of the features of a dimension;
+- `select_features_for_dimension` in the same file, which the feature step of `generation/proto_chunk.rs` calls;
+- `BiomePlacementModifier` in `generation/feature/placed_features.rs`;
+- the bone meal flowers in `block/blocks/grass_block.rs`.
 
-Order: the mod features of a generation step run after all vanilla features of that step, in name order. A vanilla feature that a biome modifier removes keeps its index. The index of a mod feature is the number of vanilla features of the step plus its overlay index. The index of a feature is part of its decoration seed, so each vanilla feature keeps its seed, and the vanilla terrain is the same with and without mods. This is a deliberate difference from NeoForge, whose `FeatureSorter` sorts all features together, so a mod feature can move the index of a vanilla feature.
+Order: vanilla and mod features of a step are sorted together, as on NeoForge. NeoForge applies the biome modifiers at the server start and then clears the memoized order of each generator (`ServerLifecycleHooks.runModifiers`, `ChunkGenerator.refreshFeaturesPerStep`). The next use runs the vanilla `FeatureSorter.buildFeaturesPerStep` on the modified biomes:
+1. The sources are the possible biomes of the dimension, in the order of the biome source. `feature_order.rs` has this order in its three biome lists.
+2. A feature gets an encounter number the first time that a source names it. The walk goes through the biomes in order, through the steps of a biome and through the list of a step. One counter serves all steps.
+3. Each feature of a biome points to the next feature of that biome, across the steps.
+4. A depth-first search visits the nodes in the order (step, encounter number), and the reverse of its finish order is the sorted list. The features of one step, in that list, get the indices 0, 1, 2 and so on.
+
+`sort_features_per_step` already is this algorithm. It does not change, except that it reads the effective lists. The three `LazyLock` orders of the dimensions compute at the first use, which is after the freeze of the overlay.
+
+`add_features` appends its features to the end of the step list of each named biome, in the order of its holder set. A missing step list is created. `remove_features` removes them from the lists. So the order of the modifiers changes the list. The modifiers run in their registry order, which `ResourceManagerRegistryLoadTask` takes from the identifiers of the files: the file path with the ending `.json` first, then the namespace. So `a-b.json` comes before `a.json`.
+
+Seed: `ChunkGenerator.applyBiomeDecoration` runs the features of a step in ascending index. Before each feature it calls `WorldgenRandom.setFeatureSeed(decorationSeed, index, step)`, which seeds the random with `decorationSeed + index + 10000 * step`. The index is the one of the sorted list of the dimension, not a position in the biome.
+
+The owner chose this order on 2026-12-23. Two consequences follow:
+- A mod feature or a removed feature can move the index of a vanilla feature. That vanilla feature then has another seed, so its positions change in new chunks, in every biome of the dimension that has it. Chunks that exist do not change. A world that gets a new mod can show a border between old and new chunks.
+- With no change of a biome list, each index is the vanilla index. So a world without mod features and without biome modifiers has the vanilla terrain.
+
+A cycle in the feature order is an error, as in vanilla: `Feature order cycle found, involved sources: ` and the biomes. Two biomes that name two features in opposite order make a cycle, and so does a feature that is twice in one biome. The order computes at the first decorated chunk of the dimension, and the error stops the server there.
+
+An oracle test holds this order against a NeoForge `26.4.1.5-beta` server. The server has one added placed feature, `oracle:marker`, which `neoforge:add_features` adds to `minecraft:plains` in `vegetal_decoration`. A small NeoForge mod in `tools/vanilla-oracle/` prints the result of `FeatureSorter.buildFeaturesPerStep` for each dimension after the server start: step, index and name. The script records the capture with the feature and once without it. It fails when no vanilla index differs between the two captures, because the test then proves nothing.
 
 The data packs already load before the worlds: `load_datapacks` runs before the world loop (`crates/pumpkin-core/src/server/mod.rs:558`, loop at `:570`), and the content freeze runs before both. The loader of `worldgen/feature` and `worldgen/placed_feature` fills the overlay in that first load, from the enabled packs and from the JSON values that mods register in code. The overlay then freezes. A reload skips the mod features and the biome modifiers. The template pools and processor lists of upstream reload as they do today.
 
@@ -395,7 +468,7 @@ A feature file has its fields next to `type`, with no `config` object. The runti
 
 A mod type of these registries gets one enum arm that calls a trait object. The traits see the world through an object-safe facade over `GenerationCache`, not the internal structs. The registries are: `feature_type`, `placement_modifier_type`, `block_state_provider_type`, `trunk_placer_type`, `foliage_placer_type`, `tree_decorator_type`, `rule_test_type`, `height_provider_type` and `int_provider_type`. NeoForge biome modifiers (`add_features`, `remove_features`, `add_spawns`, `remove_spawns`) apply as an overlay per biome, frozen before the first chunk.
 
-10 mods register an own biome modifier type, so the types are a decoder registry too. One trait serves the four built-in types and the mod types. Its method receives the biome, the phase and a builder with the feature lists and the spawn lists of the biome. The server calls it for each phase of `BiomeModifier.Phase` in order, and in each phase for each modifier in name order. The builder has no climate, no effects and no carvers.
+10 mods register an own biome modifier type, so the types are a decoder registry too. One trait serves the four built-in types and the mod types. Its method receives the biome, the phase and a builder with the feature lists and the spawn lists of the biome. The server calls it for each phase of `BiomeModifier.Phase` in order, and in each phase for each modifier in the order that the feature order needs: the file path with `.json` first, then the namespace. The builder has no climate, no effects and no carvers.
 
 `add_carvers`, `carver_type`, `chunk_generator`, `biome_source`, `density_function_type`, mod biomes, mod structures and structure modifiers come last, in one design pass. The generator computes one carver list per dimension (`uniform_carvers`), the biome id is `u8`, and the structure keys and their save keys are generated. That pass decides between two routes. Option S1 of `research/worldgen-tickets.md` section 3.4 is an engine change: an overlay of the structure keys across about 8 files. The other route is the source patch route of M4 task 2.1.2. A modpack then patches the server source itself.
 
@@ -409,9 +482,14 @@ Rejected alternatives:
 
 ### Chunk tickets
 
-#190 saves the vanilla forced chunks first. Then an owner store records the mod that owns each forced chunk of a world. A ticket with the NeoForge `forceNaturalSpawning` flag also makes its chunk count for natural spawning: `count_natural_spawn_chunks` (`crates/pumpkin-core/src/world/mod.rs:1405`) adds those chunks to the player chunks (`research/worldgen-tickets.md` section 4.4, T1). The owners save in the vanilla ticket file under the NeoForge key `neo_ticket_data`, in the NeoForge form `OwnedChunks`, which the spec gives. `RegisterTicketControllersEvent` registers a controller per mod. The controller validates the saved tickets on load, as NeoForge does.
+#190 saves the vanilla forced chunks first. Then an owner store records the mod that owns each forced chunk of a world. A ticket with the NeoForge `forceNaturalSpawning` flag also makes its chunk count for natural spawning: `count_natural_spawn_chunks` (`crates/pumpkin-core/src/world/mod.rs:1405`) adds those chunks to the player chunks (`research/worldgen-tickets.md` section 4.4, T1). The owners save in the vanilla ticket file under the NeoForge key `neo_ticket_data`, in the NeoForge form `OwnedChunks`, which the spec gives. `RegisterTicketControllersEvent` registers a controller per mod.
 
-The tickets of an absent mod stay in the save. They force no chunk while the mod is absent. This is a deliberate difference from NeoForge, which drops the tickets of a controller that is not registered. The reason is the rule that a world keeps the data of a mod that the pack no longer has.
+The load has the order of `ForcedChunkManager`:
+1. `readStoredTickets` decodes the list of the world. An entry of a controller that is not registered is dropped, with the NeoForge warning that the spec quotes. The other tickets are held inactive.
+2. `activateAllDeactivatedTickets` calls the validation callback of each controller that has a ticket in the world. A callback sees only the tickets of its controller.
+3. The tickets that remain become active, first the block owners and then the entity owners.
+
+So the tickets of an absent mod leave the save at the next write of the ticket file (owner, 2026-12-23). The mod adds them again when it returns.
 
 Rejected alternative: replace the forced chunk set with the owner store (research T2). It needs more edits in `world/mod.rs`, an upstream file that changes often.
 
@@ -454,8 +532,12 @@ Several tasks need the same large files. This table gives the owner of each such
 | `crates/pumpkin-core/src/entity/mod.rs` | 6.6 (the shears of a leash), then 6.44 (the step sound), then 6.21 |
 | `crates/pumpkin-core/src/entity/living.rs` | 6.44 (the fall sound), then 6.21 |
 | `crates/pumpkin-core/src/entity/player.rs` | 6.5 (open and property packets) and 6.6 (the item ability call sites) in one wave, different functions; then 6.44 (the muffled step sound), then 6.21 |
-| `crates/pumpkin-core/src/world/mod.rs` | 6.4 (block entity load), then 6.16 (forced chunks) |
-| `crates/pumpkin-core/src/block/registry.rs` | 6.17 only |
+| `crates/pumpkin-core/src/world/mod.rs` | 6.4 (block entity load), then 6.16 (forced chunks), then 6.46 (fluid height, flow and shape) |
+| `crates/pumpkin-data/src/fluid.rs` | 6.18, then 6.46 (the extra state index) |
+| `crates/pumpkin-core/src/block/fluid/flowing_trait.rs` | 6.17, then 6.19 (the nested steps), then 6.46 (source and amount) |
+| `crates/pumpkin-core/src/block/fluid/mod_flowing.rs` | 6.19 creates it, then 6.46 |
+| `crates/pumpkin-core/src/block/registry.rs` | 6.17, then 6.21 (the call inside a fluid) |
+| `crates/pumpkin-core/src/block/fluid/mod.rs` | 6.17, then 6.19, then 6.21 (the method with a position) |
 | `crates/pumpkin-core/src/block/blocks/farmland.rs` | 6.7, then 6.38 |
 | `crates/pumpkin-core/src/item/items/bucket.rs` | 6.20 only |
 | `crates/pumpkin-core/src/block/blocks/redstone/dispenser.rs` | 6.43, then 6.38 (the boat behaviour) |
@@ -463,7 +545,6 @@ Several tasks need the same large files. This table gives the owner of each such
 | `crates/pumpkin-core/src/data/datapack/mod.rs` | 6.41, then 6.9, then 6.45, then 6.26, then 6.28: each adds the call of its loader |
 | `crates/pumpkin-core/src/data/datapack/dynamic_registry_manager.rs` | 6.43, then 6.44, then 6.45, in one wave in this order |
 | `crates/pumpkin-world/src/generation/structure/template/processor.rs` | 6.8, then 6.41 (`BlockTagFilter`), then 6.26 |
-| `crates/pumpkin-world/src/generation/feature_order.rs` | 6.25, then 6.28 |
 
 Each task puts its test mod entry in a new file of `crates/ironpumpkin-test-mod/src/` and adds one `mod` line and one call to `lib.rs`. The parent module of a new file gets its `mod` line in alphabetical order. Tasks of one wave can add such lines to the same file; the later merge resolves the conflict. Each task puts its API in a new module of `crates/ironpumpkin-mods/src/`, except 6.5 (`menus/`).
 
@@ -483,7 +564,7 @@ Four waves have serial steps:
 | 2 | Block entity types; menu types and data slots; item abilities; plantables and farmland water; command argument types; game rules; the shared flow code; data pack tags | the id table |
 | 3 | Data conditions; mod-defined registries; chunk tickets; the fluid content kind | the decoder registries, data pack tags, the shared flow code |
 | 4 | Recipes; decoder registry use sites; mod fluid flow and contact rules; the feature overlay; dispense behaviours; block sound sets; mod datapack registries | data conditions, the fluid kind |
-| 5 | Ingredients and recipe sync; buckets; mod fluids and entities; the runtime JSON reader; data pack enchantment effects | wave 4 |
+| 5 | Ingredients and recipe sync; buckets; mod fluids and entities; own fluid states, heights and shapes; the runtime JSON reader; data pack enchantment effects | wave 4 |
 | 6 | Cauldrons and transfer; boats, items, plants and paths; world generation types; biome modifiers; the first group of extension hooks | wave 5 |
 | 7 | The next hook groups; the last world generation design pass; the remaining rows; the other group (c) registries; the enchantment registries | the tasks that tasks.md names |
 | 8 | The ported mod; the close | all |
@@ -495,7 +576,7 @@ This change adds save data. It writes no new data into a world without mod conte
 - Mod POI records and mod custom stats save under their names. A world that loses the mod keeps a POI record of an unknown type: the store keeps the name of each record, and a query skips a name that it does not know (`crates/pumpkin-world/src/poi/mod.rs:471`). The stats file keeps unknown stat keys.
 - Mod game rules save under `modid:rule` keys in the game rule data. Unknown keys stay.
 - Mod fluids save under the full fluid name in the scheduled fluid ticks. A world that loses the mod drops those ticks on load (`read_pump_v4_fluid_table`, `crates/pumpkin-world/src/chunk/format/mod.rs:535`), as vanilla drops a tick of an unknown fluid. The liquid block of an absent mod becomes an M2 placeholder with the liquid flag. It shows the display fluid, it does not flow, and it keeps its name and level in the save. `Fluid::of_block_state` answers water for it, so an entity in it is in water.
-- Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The tickets of an absent mod stay, as the decision "Chunk tickets" says.
+- Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The load drops the tickets of an absent mod, as the decision "Chunk tickets" says.
 
 ## Wave planning
 
@@ -518,7 +599,7 @@ When a wave is planned, the orchestrator writes one issue per task. The issue fi
 - [Entity fluid interaction sits in upstream files that change often (`entity/mod.rs`, `living.rs`).] -> The fluid logic lives in a new file. These files get call sites only, and the two vanilla slots stay.
 - [World generation has the largest upstream merge cost.] -> The overlay keeps the generated enums. The last design pass handles carvers, biomes and structures.
 - [The runtime JSON reader and the codegen convert the same JSON twice and can drift.] -> The differential test compares both results for every vanilla feature of the supported types.
-- [A mod removed from a pack leaves block entities, fluids, rules and tickets in the world.] -> Saves use names, and the server writes unknown data back unchanged. The one exception is a scheduled tick of an absent fluid, which the load drops.
+- [A mod removed from a pack leaves block entities, fluids and rules in the world.] -> Saves use names, and the server writes unknown data back unchanged. The load drops two kinds of data, as vanilla and NeoForge do: a scheduled tick of an absent fluid, and the chunk tickets of an absent mod.
 - [A hook table costs memory over the whole id range.] -> A slot is one trait object reference (16 bytes on 64-bit targets). A table exists only for a hook that at least one mod implements.
 - [A mod decoder parses data pack JSON, and open screen extra data comes from mod code.] -> Data packs are trusted server content, as in vanilla. Decoders return errors, not panics, and a decode error skips the file with a log line. The decoder registries reject the `minecraft` namespace.
 - [The `u16` block entity type index (`u16::MAX - 1` types, because `u16::MAX` means none) and the `u8` biome id limit the number of mod entries.] -> The freeze fails with `RegistryError::RangeExceeded` when a kind exceeds its range. The last world generation design pass handles the biome id.
@@ -533,3 +614,21 @@ None blocks wave 1. Each question names the task that closes it.
 - Whether an unknown structure start survives a save (task 6.25).
 - Whether a world with only a forced chunk ticks with no player (task 6.16).
 - The last world generation design pass decides between option S1 and the source patch route (task 6.31).
+
+### Differences from NeoForge that wait for the owner
+
+The design follows NeoForge 26.4.1 where NeoForge defines a behaviour. In the places of this list it does not, and the owner has not decided them. The text of the specs has the behaviour in the second column until the owner answers. The answer must come before the named task starts.
+
+| Subject | This change | NeoForge 26.4.1 or vanilla | Reason in this change | Task |
+|:--|:--|:--|:--|:--|
+| `sync(true)` of a mod-defined registry | the freeze fails | the registry gets a sync row | none that holds: 25 mods call it, so the scope rule asks for it | 6.13 |
+| Data components of a fluid resource | a fluid resource is a fluid only | `FluidStack` and `FluidResource` have components, and `getBucket` and `getDescription` read them (4 mods each) | M4 built `FluidResource` without components | 6.19 |
+| Contact rules | the vanilla rules run first for all neighbours | one list, tested neighbour by neighbour | `water.rs` and `lava.rs` stay upstream files | 6.19 |
+| A data file that does not decode, or that names an unknown type | the server logs and skips the file; a mod datapack registry stops the start | the start or the reload fails | the loaders of Pumpkin skip such files today | 6.9, 6.10, 6.14, 6.26, 6.43 |
+| Feature types of the runtime reader | six types | every type | the scan has more types with mods: `simple_random_selector` 2, `geode` 2, and one mod each for `block_column`, `root_system`, `waterlogged_vegetation_patch` and `random_boolean_selector` | 6.26 |
+| Builder of a biome modifier type | features and spawns | also climate, effects, attributes and carvers | two library mods read climate and effects | 6.28 |
+| Inline sound in a block sound set | the start fails | the set accepts it | the sound set table holds sound event ids | 6.44 |
+| A custom holder set on the wire | the list of its members | the type id and its data | one mod registers a type, and the row is not needed | 6.13 |
+| Sync rows | a row only when a packet carries an id of the registry | a row for each synced registry | a row that no packet needs adds a risk of a wrong order | 6.2 |
+| A declared bucket or cauldron link with no target | the freeze fails | the lookup fails at the first use | an early error names the mod | 6.20, 6.22 |
+| Block entities, POI records, stats and game rules of an absent mod | stay in the save | the load drops them | the M2 rule for blocks, items and entities | 6.4, 6.2, 6.15 |

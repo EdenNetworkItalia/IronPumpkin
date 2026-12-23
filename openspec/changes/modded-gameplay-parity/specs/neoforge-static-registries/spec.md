@@ -331,7 +331,7 @@ A mod SHALL define its own registry, as `NewRegistryEvent#create(RegistryBuilder
 - **THEN** the server sends no sync row for it
 
 ### Requirement: Synced mod-defined registries are refused
-A registration with `sync(true)` SHALL fail at the freeze with a "not supported" error. The error SHALL name the mod and the registry. Status: planned (task 6.13).
+A registration with `sync(true)` SHALL fail at the freeze with a "not supported" error. The error SHALL name the mod and the registry. This limit is an open question of design.md. Status: planned (task 6.13).
 
 #### Scenario: A synced registration
 - **WHEN** a mod defines a registry with `sync(true)`
