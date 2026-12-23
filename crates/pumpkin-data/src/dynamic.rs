@@ -1669,6 +1669,14 @@ pub fn is_placeholder(kind: ContentKind, name: &str) -> bool {
     })
 }
 
+impl Block {
+    /// Whether this is a placeholder, which stands in for a block of a missing mod.
+    #[must_use]
+    pub fn is_placeholder(&self) -> bool {
+        self.id.as_u16() >= BlockId::COUNT && is_placeholder(ContentKind::Block, self.name)
+    }
+}
+
 #[cfg(feature = "entity_type")]
 impl EntityType {
     /// Whether this is a placeholder type, which stands in for a missing mod's type and never

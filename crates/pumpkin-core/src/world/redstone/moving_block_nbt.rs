@@ -1,8 +1,8 @@
 //! Vanilla `PistonMovingBlockEntity.saveAdditional` / `loadAdditional`.
 
 use pumpkin_data::{Block, BlockDirection, BlockState};
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_world::block::BlockStateCodec;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_world::block::{BlockStateCodec, state_nbt::read_palette_entry};
 
 const BLOCK_STATE: &str = "blockState";
 const FACING: &str = "facing";
@@ -33,9 +33,10 @@ impl MovingBlockData {
     #[must_use]
     pub fn read(nbt: &NbtCompound) -> Self {
         let moved_state = nbt
-            .get_compound(BLOCK_STATE)
-            .and_then(BlockStateCodec::state_from_nbt)
-            .map_or(Block::AIR.default_state, BlockState::from_id);
+            .get(BLOCK_STATE)
+            .map_or(Block::AIR.default_state, |tag| {
+                BlockState::from_id(read_palette_entry(tag).0)
+            });
         let direction = nbt
             .get_numeric_byte(FACING)
             // Vanilla `Direction.from3DDataValue`.
@@ -48,6 +49,18 @@ impl MovingBlockData {
             extending: nbt.get_bool(EXTENDING).unwrap_or(false),
             source: nbt.get_bool(SOURCE).unwrap_or(false),
         }
+    }
+
+    /// The saved form of a moved block that this server cannot read in full.
+    #[must_use]
+    pub fn unread_state(nbt: &NbtCompound) -> Option<NbtTag> {
+        let tag = nbt.get(BLOCK_STATE)?;
+        (!read_palette_entry(tag).1).then(|| tag.clone())
+    }
+
+    /// Writes that form in place of the state from [`Self::write`].
+    pub fn write_unread_state(nbt: &mut NbtCompound, state: NbtTag) {
+        nbt.put(BLOCK_STATE, state);
     }
 
     pub fn write(&self, nbt: &mut NbtCompound) {

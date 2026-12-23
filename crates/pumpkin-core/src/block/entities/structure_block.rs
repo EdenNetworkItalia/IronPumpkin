@@ -251,13 +251,25 @@ pub fn capture_structure_template_from_world(
                     .unwrap_or_default();
                 let mut entry = PaletteEntry::with_properties(block_name.clone(), props);
                 entry.state_id = Some(state.id);
+                let unread = world.unread_block(&world_pos);
 
-                let nbt = world.get_block_entity(&world_pos).map(|be| {
+                let mut nbt = world.get_block_entity(&world_pos).map(|be| {
                     let mut tag = NbtCompound::new();
                     tag.put_string("id", be.resource_location().to_string());
                     be.write_nbt(&mut tag);
                     tag
                 });
+
+                if let Some(unread) = unread {
+                    entry.unread = Some(unread.entry);
+                    nbt = nbt.or_else(|| {
+                        let mut tag = unread.block_entity?;
+                        for key in ["x", "y", "z"] {
+                            tag.child_tags.remove(key);
+                        }
+                        Some(tag)
+                    });
+                }
 
                 let rel_pos = Vector3::new(x - min_x, y - min_y, z - min_z);
                 let info = StructureBlockInfo::new(rel_pos, entry, nbt);

@@ -22,7 +22,7 @@ use std::sync::Arc;
 use crate::block::entities::{
     BlockEntity, UpdateTagSource, block_entity_from_nbt, block_entity_type_id, update_tag_source,
 };
-use crate::world::World;
+use crate::world::{World, is_placeholder_at};
 
 /// Sent by the server to provide the client with the full data for a chunk.
 ///
@@ -108,7 +108,11 @@ impl<'a> CChunkData<'a> {
                 Some((*position, block_entity_type_id(id)?, saved))
             })
             .collect();
-        block_entities.extend(pending.into_iter().map(|(position, type_id, saved)| {
+        // The block entity of a missing block stays inactive.
+        let pending = pending
+            .into_iter()
+            .filter(|(position, ..)| !is_placeholder_at(chunk, position));
+        block_entities.extend(pending.map(|(position, type_id, saved)| {
             let tag = saved
                 .and_then(|nbt| {
                     let entity = block_entity_from_nbt(&nbt)?;

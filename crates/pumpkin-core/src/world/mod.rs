@@ -71,6 +71,9 @@ pub use spawner::{
     wandering_trader_spawner,
 };
 pub mod stopwatches;
+mod unread_blocks;
+pub use unread_blocks::UnreadBlock;
+pub(crate) use unread_blocks::is_placeholder_at;
 
 use crate::block::RandomTickArgs;
 use crate::plugin::level_events::TickEventHandlers;
@@ -568,6 +571,8 @@ fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
         // A moving block must not be saved without its entity.
         || old == &Block::MOVING_PISTON
         || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
+        // The saved block entity of a missing block has no other owner.
+        || old.is_placeholder()
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -8086,8 +8091,10 @@ impl World {
                                         entities.is_empty()
                                     });
                             }
-                            outgoing_entity =
-                                removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
+                            outgoing_entity = removed.or_else(|| {
+                                let saved = saved.as_ref().filter(|_| !old_block.is_placeholder());
+                                saved.and_then(block_entity_from_nbt)
+                            });
                             self.custom_block_entity_data.remove(position);
                         }
                         true
@@ -9901,6 +9908,9 @@ impl World {
                 pos: *block_pos,
             };
 
+            if is_placeholder_at(chunk, block_pos) {
+                return None;
+            }
             let entity = block_entity_from_nbt(&nbt)?;
             if let Some(weak) = self.weak_self() {
                 entity.set_world(weak);
@@ -9997,6 +10007,9 @@ impl World {
                     })
             })
             .chain(pending.iter().filter_map(|(position, nbt)| {
+                if is_placeholder_at(chunk, position) {
+                    return None;
+                }
                 let relative = position.chunk_relative_position();
                 let state_id = chunk.section.get_block_absolute_y(
                     relative.x as usize,
