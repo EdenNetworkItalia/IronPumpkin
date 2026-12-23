@@ -409,35 +409,33 @@ fn a_component_edited_in_place_back_to_the_default_leaves_no_entry() {
     use crate::data_component_impl::{BundleContentsImpl, EnchantmentsImpl};
 
     let mut bundle = ItemStack::new(1, &Item::BUNDLE);
-    // The edit clones the default into the patch, and nothing changes.
-    drop(bundle.get_data_component_mut::<BundleContentsImpl>());
+    let edit = |bundle: &mut ItemStack, item: Option<ItemStack>| {
+        bundle.edit_data_component(|contents: &mut BundleContentsImpl| match item {
+            Some(mut item) => contents.try_insert(&mut item),
+            None => contents.try_extract().is_some(),
+        })
+    };
+    // Nothing to take out: the edit changes nothing.
+    assert_eq!(edit(&mut bundle, None), Some(false));
     assert!(bundle.patch.is_empty());
-
-    let item = ItemStack::new(1, &Item::DIAMOND);
-    assert!(
-        bundle
-            .get_data_component_mut::<BundleContentsImpl>()
-            .is_some()
-    );
-    bundle.set_data_component(BundleContentsImpl::new(vec![item]));
+    let diamond = ItemStack::new(1, &Item::DIAMOND);
+    assert_eq!(edit(&mut bundle, Some(diamond)), Some(true));
     assert_eq!(patch_ids(&bundle), [(DataComponent::BundleContents, true)]);
-    let mut contents = bundle
-        .get_data_component_mut::<BundleContentsImpl>()
-        .unwrap();
-    assert!(contents.try_extract().is_some());
-    drop(contents);
+    assert_eq!(edit(&mut bundle, None), Some(true));
     assert!(bundle.patch.is_empty());
 
     let mut arrows = ItemStack::new(32, &Item::ARROW);
     arrows.enchant(&Enchantment::POWER, 1);
     assert_eq!(patch_ids(&arrows), [(DataComponent::Enchantments, true)]);
-    arrows
-        .get_data_component_mut::<EnchantmentsImpl>()
-        .unwrap()
-        .enchantment
-        .to_mut()
-        .clear();
+    arrows.edit_data_component(|data: &mut EnchantmentsImpl| data.enchantment.to_mut().clear());
     assert!(arrows.patch.is_empty());
+
+    // A component that the stack does not have, or that its patch removes, has no edit.
+    arrows.remove_data_component(DataComponent::Enchantments);
+    let edited = arrows.edit_data_component(|_: &mut EnchantmentsImpl| ());
+    assert!(edited.is_none());
+    assert_eq!(patch_ids(&arrows), [(DataComponent::Enchantments, false)]);
+    assert!(edit(&mut arrows, None).is_none());
 }
 
 /// Every setter that takes a value goes through the clean `set`: a value equal to the default
@@ -461,4 +459,158 @@ fn setters_with_a_default_value_leave_no_entry() {
     let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
     sword.set_lore(Vec::new());
     assert!(sword.patch.is_empty());
+}
+
+fn read_saved(snbt: &str) -> ItemStack {
+    let saved = pumpkin_nbt::snbt::parse_snbt(snbt).unwrap();
+    ItemStack::read_item_stack(saved.extract_compound().unwrap()).unwrap()
+}
+
+/// The saved value of a component in the next save.
+fn saved_value(stack: &ItemStack, name: &str) -> Option<NbtTag> {
+    let saved = stack.to_nbt().unwrap();
+    saved.get_compound("components")?.get(name).cloned()
+}
+
+/// Components whose parts are all of a mod that is gone. What loads equals the default of the
+/// item, and the patch keeps the entry, because only the entry holds the saved form.
+const ONLY_SAVED: [(&str, &str, &str); 3] = [
+    (
+        "iron_sword",
+        "minecraft:enchantments",
+        r#"{"mymod:gone":1}"#,
+    ),
+    (
+        "shulker_box",
+        "minecraft:container",
+        r#"[{slot:0,item:{id:"mymod:gone",count:3}}]"#,
+    ),
+    (
+        "bundle",
+        "minecraft:bundle_contents",
+        r#"[{id:"mymod:gone"}]"#,
+    ),
+];
+
+fn only_saved(item: &str, name: &str, value: &str) -> (ItemStack, NbtTag) {
+    let stack = read_saved(&format!(
+        r#"{{id:"{item}",components:{{"{name}":{value}}}}}"#
+    ));
+    (stack, pumpkin_nbt::snbt::parse_snbt(value).unwrap())
+}
+
+#[test]
+fn a_default_value_that_did_not_load_in_full_stays_in_the_patch() {
+    for (item, name, value) in ONLY_SAVED {
+        let (stack, saved) = only_saved(item, name, value);
+        assert_eq!(stack.patch.len(), 1, "{name}");
+        let id = stack.patch[0].0;
+        let default = default_component(stack.item, id).unwrap();
+        assert!(stack.patch[0].1.as_ref().unwrap().equal(default), "{name}");
+        assert_eq!(saved_value(&stack, name), Some(saved.clone()));
+
+        // Each way that builds or copies a stack cleans the patch again.
+        let mut set = ItemStack::new(1, stack.item);
+        set.set_data_component_dyn(id, stack.patch[0].1.as_ref().unwrap().clone_dyn());
+        for copy in [
+            stack.clone().create(),
+            ItemStack::new_with_component(1, stack.item, stack.patch.clone()),
+            read_saved(&pumpkin_nbt::snbt::to_snbt(&NbtTag::Compound(
+                stack.to_nbt().unwrap(),
+            ))),
+            set,
+        ] {
+            assert!(copy.are_equal(&stack), "{name}");
+            assert_eq!(saved_value(&copy, name), Some(saved.clone()));
+        }
+
+        // The client decodes a stack without the entry.
+        assert!(stack.client_form().patch.is_empty(), "{name}");
+        // A set of the same value changes nothing, as an anvil does when it renames the item. A
+        // removal replaces the entry.
+        let mut set = stack.clone();
+        set.set_data_component_dyn(id, default.clone_dyn());
+        assert_eq!(saved_value(&set, name), Some(saved.clone()));
+        set.remove_data_component(id);
+        assert!(set.patch.iter().all(|(_, value)| value.is_none()), "{name}");
+    }
+}
+
+/// An edit that changes nothing keeps the saved form, and an edit to another value drops it.
+#[test]
+fn an_edit_keeps_the_saved_form_of_an_unchanged_default_value() {
+    use crate::data_component_impl::EnchantmentsImpl;
+
+    let (item, name, value) = ONLY_SAVED[0];
+    let (mut stack, saved) = only_saved(item, name, value);
+    stack.edit_data_component(|_: &mut EnchantmentsImpl| ());
+    assert_eq!(saved_value(&stack, name), Some(saved));
+    stack.enchant(&Enchantment::SHARPNESS, 2);
+    let changed = pumpkin_nbt::snbt::parse_snbt(r#"{"minecraft:sharpness":2}"#).unwrap();
+    assert_eq!(saved_value(&stack, name), Some(changed));
+}
+
+/// Two stacks merge only when their saved forms are equal, and the merged stack keeps it.
+#[test]
+fn stacks_merge_only_with_the_same_saved_form() {
+    let stack = |components: &str| {
+        read_saved(&format!(
+            r#"{{id:"arrow",count:10,components:{{{components}}}}}"#
+        ))
+    };
+    let gone = |level: i32| stack(&format!(r#"enchantments:{{"mymod:gone":{level}}}"#));
+    let mut merged = gone(1);
+    assert!(merged.are_items_and_components_equal(&gone(1)));
+    assert!(!merged.are_items_and_components_equal(&gone(2)));
+    assert!(!merged.are_items_and_components_equal(&stack("")));
+    merged.increment(gone(1).item_count);
+    let half = merged.split(15);
+    for part in [&merged, &half] {
+        let saved = pumpkin_nbt::snbt::parse_snbt(r#"{"mymod:gone":1}"#).unwrap();
+        assert_eq!(saved_value(part, "minecraft:enchantments"), Some(saved));
+    }
+}
+
+/// Into a shulker box and a bundle, through a save of these, and out again.
+#[test]
+fn a_saved_form_survives_a_trip_through_a_container() {
+    use crate::data_component_impl::{BundleContentsImpl, ContainerImpl};
+
+    for (item, name, value) in ONLY_SAVED {
+        let (stack, saved) = only_saved(item, name, value);
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(ContainerImpl {
+            items: vec![(4, stack.clone())],
+        });
+        let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+        bundle.set_data_component(BundleContentsImpl::new(vec![stack.clone()]));
+        let reload = |stack: &ItemStack| ItemStack::read_item_stack(&stack.to_nbt().unwrap());
+
+        let shulker = reload(&shulker).unwrap();
+        let container = shulker.get_data_component::<ContainerImpl>().unwrap();
+        let from_shulker = container.items[0].1.clone().create();
+        let from_bundle = reload(&bundle)
+            .unwrap()
+            .edit_data_component(BundleContentsImpl::try_extract)
+            .flatten()
+            .unwrap();
+        for out in [from_shulker, from_bundle] {
+            assert!(out.are_equal(&stack), "{name}");
+            assert_eq!(saved_value(&out, name), Some(saved.clone()));
+        }
+    }
+}
+
+/// `ItemStack.transmuteCopy` builds the patch again for the other item.
+#[test]
+fn a_transmuted_stack_is_cleaned_against_the_new_item() {
+    use crate::data_component_impl::MaxStackSizeImpl;
+
+    let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+    sword.set_data_component(MaxStackSizeImpl { size: 64 });
+    sword.remove_data_component(DataComponent::Tool);
+    sword.set_custom_name("kept".to_owned());
+    assert_eq!(sword.patch.len(), 3);
+    let stone = sword.transmute_copy(&Item::STONE, 1);
+    assert_eq!(patch_ids(&stone), [(DataComponent::CustomName, true)]);
 }

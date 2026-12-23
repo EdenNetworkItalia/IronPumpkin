@@ -632,6 +632,15 @@ impl std::fmt::Debug for ChargedProjectilesImpl {
     }
 }
 impl ChargedProjectilesImpl {
+    /// `ChargedProjectiles.itemCopies`: the stacks that the templates create.
+    #[must_use]
+    pub fn item_copies(&self) -> Vec<crate::item_stack::ItemStack> {
+        self.projectiles
+            .iter()
+            .map(|template| template.clone().create())
+            .collect()
+    }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let projectiles = entries(
             data.extract_list()?,

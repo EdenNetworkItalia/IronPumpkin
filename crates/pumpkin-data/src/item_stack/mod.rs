@@ -20,7 +20,6 @@ use rand;
 use std::borrow::Cow;
 use std::cmp::{max, min};
 use std::num::NonZero;
-use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod categories;
@@ -48,11 +47,14 @@ pub enum DamageResult {
     Broken,
 }
 
+/// An entry of `DataComponentPatch`: a value, or `None` for a removal.
+pub type PatchEntry = (DataComponent, Option<Box<dyn DataComponentImpl>>);
+
 #[derive(Clone)]
 pub struct ItemStack {
     pub item_count: u8,
     pub item: &'static Item,
-    pub patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
+    pub patch: Vec<PatchEntry>,
     /// The values of mod data component types, keyed by their id in
     /// [`crate::dynamic_registries`], in the NBT form of their codec. A mod component has no
     /// default on the item, so the stack only adds values.
@@ -203,7 +205,7 @@ impl ItemStack {
     }
 
     /// Vanilla `ItemStack.transmuteCopy(ItemLike, count)`: creates a new stack of `target_item`
-    /// with `count`, preserving `self.patch` (all explicit component overrides and removals).
+    /// with `count` and the patch of this stack, cleaned against the new item.
     #[must_use]
     pub fn transmute_copy(&self, target_item: &'static Item, count: u8) -> Self {
         if self.is_empty() {
@@ -212,11 +214,30 @@ impl ItemStack {
         Self {
             item_count: count,
             item: target_item,
-            patch: self.patch.clone(),
+            patch: apply_patch(target_item, self.patch.clone()),
             custom_components: self.custom_components.clone(),
             uid: ITEM_STACK_ID_GEN.next_id(),
         }
     }
+
+    /// The stack as a client has it after it decodes and cleans the patch: without an entry that
+    /// the patch keeps only for its saved form.
+    #[must_use]
+    pub fn client_form(&self) -> Cow<'_, Self> {
+        let only_saved = |(id, value): &PatchEntry| {
+            value.as_deref().is_some_and(|value| {
+                value.saved_form().is_some()
+                    && default_component(self.item, *id).is_some_and(|default| value.equal(default))
+            })
+        };
+        if !self.patch.iter().any(only_saved) {
+            return Cow::Borrowed(self);
+        }
+        let mut stack = self.clone();
+        stack.patch.retain(|entry| !only_saved(entry));
+        Cow::Owned(stack)
+    }
+
     /// Vanilla `ItemStackTemplate.create`: the stack built from a template has its patch cleaned
     /// against the item, while the template keeps the patch as read.
     #[must_use]
@@ -226,41 +247,26 @@ impl ItemStack {
     }
 
     /// Runs `edit` on a component in place and returns its result, or `None` when the stack has
-    /// no such component. The patch is clean again when this returns, which a borrow of
-    /// [`Self::get_data_component_mut`] kept in a `let` or an `if let` cannot promise to a
-    /// caller that moves the stack afterwards.
+    /// no such component. A component that the item has by default is copied into the patch for
+    /// the edit, and the patch drops it again when the edit leaves it equal to the default.
     pub fn edit_data_component<T: DataComponentImpl + 'static, R>(
         &mut self,
         edit: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
-        let mut component = self.get_data_component_mut::<T>()?;
-        Some(edit(&mut component))
-    }
-
-    /// Edits a component in place. A component that the item has by default is copied into the
-    /// patch for the edit, and the patch drops it again when the edit leaves it equal to the
-    /// default, as `PatchedDataComponentMap` does.
-    #[must_use]
-    pub fn get_data_component_mut<T: DataComponentImpl + 'static>(
-        &mut self,
-    ) -> Option<ComponentMut<'_, T>> {
         let id = T::get_enum();
-        if !self.patch.iter().any(|(entry, _)| *entry == id) {
+        let index = if let Some(index) = self.patch.iter().position(|(entry, _)| *entry == id) {
+            index
+        } else {
             let default = default_component(self.item, id)?;
             self.patch.push((id, Some(default.clone_dyn())));
+            self.patch.len() - 1
+        };
+        let component = self.patch[index].1.as_mut()?;
+        let result = edit(get_mut::<T>(component.as_mut()));
+        if is_redundant(self.item, id, Some(component.as_ref())) {
+            self.patch.remove(index);
         }
-        let component = self
-            .patch
-            .iter_mut()
-            .find(|(entry, _)| *entry == id)?
-            .1
-            .as_mut()?;
-        let value = NonNull::from(get_mut::<T>(component.as_mut()));
-        Some(ComponentMut {
-            stack: self,
-            id,
-            value,
-        })
+        Some(result)
     }
 
     #[must_use]
@@ -295,13 +301,13 @@ impl ItemStack {
     }
 
     pub fn add_enchantment(&mut self, enchantment: &'static Enchantment, level: u16) {
-        if let Some(mut enchantments) = self.get_data_component_mut::<EnchantmentsImpl>() {
-            let mut new_vec = enchantments.enchantment.to_vec();
-            new_vec.push((enchantment, level as i32));
-            enchantments.enchantment = Cow::Owned(new_vec);
-        } else {
+        let entry = (enchantment, i32::from(level));
+        let edited = self.edit_data_component(|enchantments: &mut EnchantmentsImpl| {
+            enchantments.enchantment.to_mut().push(entry);
+        });
+        if edited.is_none() {
             self.set_data_component(EnchantmentsImpl {
-                enchantment: Cow::Owned(vec![(enchantment, level as i32)]),
+                enchantment: Cow::Owned(vec![entry]),
             });
         }
     }
@@ -322,39 +328,13 @@ impl ItemStack {
         id: DataComponent,
         component: Box<dyn DataComponentImpl>,
     ) {
-        if default_component(self.item, id).is_some_and(|default| component.equal(default)) {
-            self.patch.retain(|(entry, _)| *entry != id);
-            return;
-        }
-        let boxed = Some(component);
-        if let Some((_, c)) = self.patch.iter_mut().find(|(entry, _)| *entry == id) {
-            *c = boxed;
-        } else {
-            self.patch.push((id, boxed));
-        }
-    }
-
-    /// Drops the patch entry of `id` when its value equals the default of the item, which
-    /// `PatchedDataComponentMap` never keeps.
-    fn drop_default_entry(&mut self, id: DataComponent) {
-        let Some(default) = default_component(self.item, id) else {
-            return;
-        };
-        self.patch.retain(|(entry, value)| {
-            *entry != id || !value.as_ref().is_some_and(|v| v.equal(default))
-        });
+        put_patch_entry(self.item, &mut self.patch, id, Some(component));
     }
 
     /// Vanilla `PatchedDataComponentMap.remove`: the patch records a removal only for a
     /// component that the item has by default.
     pub fn remove_data_component(&mut self, to_remove_id: DataComponent) {
-        if default_component(self.item, to_remove_id).is_none() {
-            self.patch.retain(|(id, _)| *id != to_remove_id);
-        } else if let Some((_, c)) = self.patch.iter_mut().find(|(id, _)| *id == to_remove_id) {
-            *c = None;
-        } else {
-            self.patch.push((to_remove_id, None));
-        }
+        put_patch_entry(self.item, &mut self.patch, to_remove_id, None);
     }
 
     pub fn add_lore(&mut self, line: pumpkin_util::text::TextComponent) {
@@ -439,20 +419,11 @@ impl ItemStack {
 
     pub fn set_damage(&mut self, damage: i32) {
         let damage = damage.max(0);
-        if damage == 0 {
-            self.patch.retain(|(id, _)| *id != DataComponent::Damage);
+        if damage == 0 && default_component(self.item, DataComponent::Damage).is_none() {
+            self.remove_data_component(DataComponent::Damage);
             return;
         }
-
-        for (id, component) in &mut self.patch {
-            if *id == DataComponent::Damage {
-                *component = Some(DamageImpl { damage }.to_dyn());
-                return;
-            }
-        }
-
-        self.patch
-            .push((DataComponent::Damage, Some(DamageImpl { damage }.to_dyn())));
+        self.set_data_component(DamageImpl { damage });
     }
 
     #[must_use]
@@ -639,8 +610,7 @@ impl ItemStack {
     }
 
     pub fn remove_custom_name(&mut self) {
-        self.patch
-            .retain(|(id, _)| *id != DataComponent::CustomName);
+        self.remove_data_component(DataComponent::CustomName);
     }
 
     #[must_use]
@@ -692,12 +662,7 @@ impl ItemStack {
     }
 
     pub fn set_repair_cost(&mut self, cost: i32) {
-        if cost <= 0 {
-            self.patch
-                .retain(|(id, _)| *id != DataComponent::RepairCost);
-            return;
-        }
-        self.set_data_component(crate::data_component_impl::RepairCostImpl { cost });
+        self.set_data_component(crate::data_component_impl::RepairCostImpl { cost: cost.max(0) });
     }
 
     #[must_use]
@@ -789,8 +754,7 @@ impl ItemStack {
         }
 
         if custom_data.is_empty() {
-            self.patch
-                .retain(|(id, _)| *id != DataComponent::CustomData);
+            self.remove_data_component(DataComponent::CustomData);
         } else {
             self.set_custom_data_component(custom_data);
         }
@@ -858,15 +822,14 @@ impl ItemStack {
             return;
         }
         let level = min(level, MAX_ENCHANTMENT_LEVEL);
-        if let Some(mut data) = self.get_data_component_mut::<EnchantmentsImpl>() {
-            for (enc, old_level) in data.enchantment.to_mut() {
-                if *enc == enchantment {
-                    *old_level = max(*old_level, level);
-                    return;
-                }
+        let edited = self.edit_data_component(|data: &mut EnchantmentsImpl| {
+            let enchantments = data.enchantment.to_mut();
+            match enchantments.iter_mut().find(|(enc, _)| *enc == enchantment) {
+                Some((_, old_level)) => *old_level = max(*old_level, level),
+                None => enchantments.push((enchantment, level)),
             }
-            data.enchantment.to_mut().push((enchantment, level));
-        } else {
+        });
+        if edited.is_none() {
             self.set_data_component(EnchantmentsImpl {
                 enchantment: Cow::Owned(vec![(enchantment, level)]),
             });
@@ -1215,44 +1178,6 @@ impl ItemStack {
     }
 }
 
-/// An edit of a component of an [`ItemStack`] in place. It derefs to the component, and
-/// dropping it removes a patch entry that the edit left equal to the default of the item.
-pub struct ComponentMut<'a, T: DataComponentImpl + 'static> {
-    stack: &'a mut ItemStack,
-    id: DataComponent,
-    value: NonNull<T>,
-}
-
-impl<T: DataComponentImpl + 'static> std::ops::Deref for ComponentMut<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        // SAFETY: `value` points into the box of the patch entry of `id`. The box has a stable
-        // address, and `stack` is borrowed mutably for the life of the guard, so nothing else
-        // reaches the entry.
-        unsafe { self.value.as_ref() }
-    }
-}
-
-impl<T: DataComponentImpl + 'static> std::ops::DerefMut for ComponentMut<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: as in `deref`, and `&mut self` makes this the only reference.
-        unsafe { self.value.as_mut() }
-    }
-}
-
-impl<T: DataComponentImpl + 'static> Drop for ComponentMut<'_, T> {
-    fn drop(&mut self) {
-        self.stack.drop_default_entry(self.id);
-    }
-}
-
-// SAFETY: the guard holds a `&mut ItemStack` and a pointer into it, so it moves between threads
-// when the component does.
-unsafe impl<T: DataComponentImpl + Send + 'static> Send for ComponentMut<'_, T> {}
-// SAFETY: a shared guard only gives `&T`.
-unsafe impl<T: DataComponentImpl + Sync + 'static> Sync for ComponentMut<'_, T> {}
-
 /// The value of a component in the prototype of `item`, vanilla `Item.components()`.
 fn default_component(item: &Item, id: DataComponent) -> Option<&'static dyn DataComponentImpl> {
     item.components
@@ -1260,43 +1185,62 @@ fn default_component(item: &Item, id: DataComponent) -> Option<&'static dyn Data
         .find_map(|(default_id, value)| (*default_id == id).then_some(*value))
 }
 
-/// Vanilla `PatchedDataComponentMap.applyPatch` of `patch` on an empty patch of `item`. A value
-/// equal to the default is dropped, a removal is kept only for a component that the item has,
-/// and a later entry for a type replaces an earlier one.
-#[must_use]
-pub fn apply_patch(
+/// Whether vanilla `PatchedDataComponentMap` keeps no entry for this value or removal: a value
+/// equal to the default of the item, or the removal of a component that the item does not have.
+///
+/// A value that did not load in full is kept, also when the part that did load is the default:
+/// the entry holds the saved form that the next save writes back.
+fn is_redundant(item: &Item, id: DataComponent, value: Option<&dyn DataComponentImpl>) -> bool {
+    match (default_component(item, id), value) {
+        (Some(default), Some(value)) => value.saved_form().is_none() && value.equal(default),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Puts one entry into a patch of `item`, as vanilla `PatchedDataComponentMap.applyPatch`: it
+/// replaces an earlier entry of the type, and a redundant one only drops the earlier entry.
+///
+/// A value equal to an earlier one that did not load in full changes nothing, so the earlier
+/// entry stays with its saved form.
+fn put_patch_entry(
     item: &Item,
-    patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
-) -> Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> {
-    let mut cleaned: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> =
-        Vec::with_capacity(patch.len());
-    for (id, value) in patch {
-        let default = default_component(item, id);
-        let entry = match value {
-            Some(value) if default.is_some_and(|default| value.equal(default)) => None,
-            Some(value) => Some(Some(value)),
-            None if default.is_some() => Some(None),
-            None => None,
-        };
-        let position = cleaned.iter().position(|(entry_id, _)| *entry_id == id);
-        match (position, entry) {
-            (Some(at), Some(value)) => cleaned[at].1 = value,
-            (Some(at), None) => {
-                cleaned.remove(at);
-            }
-            (None, Some(value)) => cleaned.push((id, value)),
-            (None, None) => {}
+    patch: &mut Vec<PatchEntry>,
+    id: DataComponent,
+    value: Option<Box<dyn DataComponentImpl>>,
+) {
+    let index = patch.iter().position(|(entry, _)| *entry == id);
+    if let (Some(index), Some(new)) = (index, value.as_deref())
+        && let Some(old) = patch[index].1.as_deref()
+        && old.saved_form().is_some()
+        && new.saved_form().is_none()
+        && new.equal(old)
+    {
+        return;
+    }
+    match (index, is_redundant(item, id, value.as_deref())) {
+        (Some(index), false) => patch[index].1 = value,
+        (Some(index), true) => {
+            patch.remove(index);
         }
+        (None, false) => patch.push((id, value)),
+        (None, true) => {}
+    }
+}
+
+/// Vanilla `PatchedDataComponentMap.fromPatch`: `patch` cleaned against the components of `item`.
+#[must_use]
+pub fn apply_patch(item: &Item, patch: Vec<PatchEntry>) -> Vec<PatchEntry> {
+    let mut cleaned = Vec::with_capacity(patch.len());
+    for (id, value) in patch {
+        put_patch_entry(item, &mut cleaned, id, value);
     }
     cleaned
 }
 
 /// A decoded `DataComponentPatch` is a map, so a later entry for a type replaces an earlier one.
-fn last_entry_wins(
-    patch: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
-) -> Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> {
-    let mut kept: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)> =
-        Vec::with_capacity(patch.len());
+fn last_entry_wins(patch: Vec<PatchEntry>) -> Vec<PatchEntry> {
+    let mut kept: Vec<PatchEntry> = Vec::with_capacity(patch.len());
     for (id, value) in patch {
         match kept.iter_mut().find(|(entry_id, _)| *entry_id == id) {
             Some(entry) => entry.1 = value,

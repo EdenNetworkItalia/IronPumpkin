@@ -222,6 +222,7 @@ fn serialize_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
+            let stack = &*stack.client_form();
             let (to_add, to_remove) = item_component_counts(stack, version.content_ids())?;
             write.put_var_int(&VarInt::from(stack.item_count))?;
             write.put_var_int(&VarInt::from(item_id))?;
@@ -286,6 +287,7 @@ fn serialize_length_prefixed_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
+            let stack = &*stack.client_form();
             let (to_add, to_remove) = item_component_counts(stack, version.content_ids())?;
             write.put_var_int(&VarInt::from(stack.item_count))?;
             write.put_var_int(&VarInt::from(item_id))?;
@@ -320,6 +322,7 @@ fn serialize_item_cost_with_id(
     version: EncodingKey,
     write: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
+    let stack = &*stack.client_form();
     let component_count =
         added_components(stack).count() + custom_components(stack, version.content_ids()).len();
     let component_count = i32::try_from(component_count)
@@ -1029,6 +1032,7 @@ impl OptionalItemStackHash {
 
 impl ItemComponentHash {
     fn matches(&self, stack: &ItemStack, ids: ContentIds) -> bool {
+        let stack = &*stack.client_form();
         // The client holds the patch as a map, so a repeated component counts once and its
         // last entry wins.
         let mut patch = BTreeMap::new();
@@ -1444,7 +1448,7 @@ mod tests {
         );
     }
 
-    /// A 26.3 creative slot stack for a diamond sword whose patch holds a value equal to the
+    /// A 26.4.1 creative slot stack for a diamond sword whose patch holds a value equal to the
     /// default of the item (`max_stack_size` 1) and a removal of a component that the sword
     /// lacks (`custom_name`). Vanilla builds the stack with `PatchedDataComponentMap.fromPatch`, which
     /// drops both entries.
@@ -1475,7 +1479,95 @@ mod tests {
         assert!(stack.patch.is_empty());
     }
 
-    /// The bytes of `HashedStack.STREAM_CODEC` from a 26.3 client for a plain diamond sword:
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn assert_slot_and_hash(name: &str, stack: &ItemStack, slot: &str, hashed: &str) {
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(stack.clone())
+            .write(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, unhex(slot), "{name}");
+        let hashed = unhex(hashed);
+        let hash = OptionalItemStackHash::read(&mut hashed.as_slice()).unwrap();
+        assert!(hash.hash_equals(stack, ContentIds::Display), "{name}");
+    }
+
+    /// Recorded from the 26.4.1 server classes: the bytes of `ItemStack.OPTIONAL_STREAM_CODEC`
+    /// and of `HashedStack.STREAM_CODEC` for the same steps.
+    #[test]
+    fn cleaned_stacks_have_the_bytes_and_the_hashes_of_vanilla() {
+        use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl};
+
+        assert_eq!(redundant_patch_sword(), unhex("01b108010101010106"));
+        let sword = read_creative_stack(&redundant_patch_sword())
+            .unwrap()
+            .to_stack();
+        assert_slot_and_hash("creative sword", &sword, "01b1080000", "01b108010000");
+
+        // A template keeps its patch: the sword has no `unbreakable` to remove.
+        let mut template = ItemStack::new(2, &Item::IRON_SWORD);
+        template.patch = vec![
+            (
+                DataComponent::Damage,
+                Some(DamageImpl { damage: 300 }.to_dyn()),
+            ),
+            (DataComponent::Unbreakable, None),
+        ];
+        let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+        bundle.set_data_component(BundleContentsImpl::new(vec![template]));
+        assert_slot_and_hash(
+            "bundle",
+            &bundle,
+            "01990901003501ac0802010103ac0204",
+            "01990901013582fadd5a00",
+        );
+        bundle.set_data_component(BundleContentsImpl::new(Vec::new()));
+        assert_slot_and_hash("emptied bundle", &bundle, "0199090000", "019909010000");
+
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(ContainerImpl { items: Vec::new() });
+        assert_slot_and_hash("empty box", &shulker, "01a6050000", "01a605010000");
+        shulker.set_data_component(ContainerImpl {
+            items: vec![(0, ItemStack::new(5, &Item::STONE))],
+        });
+        assert_slot_and_hash(
+            "filled box",
+            &shulker,
+            "01a60501004e010101050000",
+            "01a60501014e8ad6f10b00",
+        );
+        shulker.remove_data_component(DataComponent::Container);
+        assert_slot_and_hash(
+            "box without container",
+            &shulker,
+            "01a60500014e",
+            "01a6050100014e",
+        );
+
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.remove_data_component(DataComponent::CustomName);
+        assert_slot_and_hash("sword", &sword, "01ac080000", "01ac08010000");
+    }
+
+    /// The patch of the server keeps an entry only for its saved form. The client does not get
+    /// it, and the hash that it sends back matches.
+    #[test]
+    fn a_client_does_not_get_an_entry_that_holds_only_a_saved_form() {
+        let saved = pumpkin_nbt::snbt::parse_snbt(
+            r#"{id:"iron_sword",components:{enchantments:{"mymod:gone":1}}}"#,
+        )
+        .unwrap();
+        let sword = ItemStack::read_item_stack(saved.extract_compound().unwrap()).unwrap();
+        assert_eq!(sword.patch.len(), 1);
+        assert_slot_and_hash("sword", &sword, "01ac080000", "01ac08010000");
+    }
+
+    /// The bytes of `HashedStack.STREAM_CODEC` from a 26.4.1 client for a plain diamond sword:
     /// the item, count 1 and an empty patch.
     #[test]
     fn a_vanilla_client_hash_of_the_cleaned_stack_matches() {
