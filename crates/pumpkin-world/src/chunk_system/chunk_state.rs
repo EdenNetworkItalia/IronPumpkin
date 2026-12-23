@@ -323,6 +323,7 @@ impl Chunk {
         let structures = proto_chunk.structure_data();
         let mut sections = Self::build_level_sections(&proto_chunk, dimension);
         sections.block_biomes = proto_chunk.block_biomes.take().into();
+        let block_entities = proto_chunk.take_pending_block_entities();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
 
         // Move the light data instead of cloning it
@@ -336,7 +337,7 @@ impl Chunk {
 
         // Convert pending block entities from structure generation to actual block entities
         let mut pending_block_entities = FxHashMap::default();
-        for nbt in proto_chunk.pending_block_entities {
+        for nbt in block_entities {
             if let Some(x) = nbt.get_int("x")
                 && let Some(y) = nbt.get_int("y")
                 && let Some(z) = nbt.get_int("z")

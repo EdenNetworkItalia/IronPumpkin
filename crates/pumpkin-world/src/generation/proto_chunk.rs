@@ -1,7 +1,7 @@
 use crate::generation::structure::placement::StructureStartLookup;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use pumpkin_data::block_properties::is_air;
+use pumpkin_data::block_properties::{BLOCK_ENTITY_TYPES, is_air};
 use pumpkin_data::chunk::DoublePerlinNoiseParameters;
 use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::structures::{
@@ -998,8 +998,34 @@ impl ProtoChunk {
         }
     }
 
+    /// The recorded block entities whose block is still there. Vanilla `WorldGenRegion.setBlock`
+    /// removes the block entity when a later piece or feature replaces its block. The check runs
+    /// at the end, because [`Self::pending_block_entities`] is a log that a generator plugin can
+    /// roll back by index. An id outside the `minecraft` namespace is not judged.
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
-        std::mem::take(&mut self.pending_block_entities)
+        let mut block_entities = std::mem::take(&mut self.pending_block_entities);
+        block_entities.retain_mut(|nbt| {
+            let (Some(x), Some(y), Some(z)) =
+                (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+            else {
+                return false;
+            };
+            let block = Self::get_block_state(self, &Vector3::new(x, y, z)).to_block();
+            let block_type = BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type));
+            let id = nbt.get_string("id").unwrap_or_default();
+            if id == "DUMMY" {
+                // A vanilla proto chunk saves this for a block entity without data
+                // (`LevelChunk.promotePendingBlockEntity`).
+                let Some(block_type) = block_type else {
+                    return false;
+                };
+                nbt.put_string("id", format!("minecraft:{block_type}"));
+                return true;
+            }
+            let id = id.strip_prefix("minecraft:").unwrap_or(id);
+            id.contains(':') || block_type == Some(&id)
+        });
+        block_entities
     }
 
     /// A mob of a structure piece: vanilla runs `Mob.finalizeSpawn` before `addFreshEntity`.
