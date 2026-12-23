@@ -909,9 +909,18 @@ impl ChunkData {
         // Pumpkin builds before the 26.4 layout wrote `Status`, with the noise biomes under
         // `biomes`. Vanilla generates such a chunk again, so it is saved again in the new layout.
         let old_layout = root_tag.has("Status");
-        // A chunk that waits for its block biomes has another `status` here.
-        let has_block_biomes =
-            root_tag.get_string("status") == Some(chunk_status_name(ChunkStatus::Full));
+        // A chunk that waits for its block biomes has another `status` here. Before the features
+        // they are computed again from the exact noise biomes.
+        let mut has_block_biomes = root_tag.get_string("status").is_some_and(|status| {
+            matches!(
+                parse_chunk_status(status),
+                ChunkStatus::Features
+                    | ChunkStatus::InitializeLight
+                    | ChunkStatus::Light
+                    | ChunkStatus::Spawn
+                    | ChunkStatus::Full
+            )
+        });
         let status = match take_chunk_status(&mut root_tag) {
             // This server computes the noise biomes before the structures and vanilla after them,
             // so the biomes that vanilla saved here are placeholders. The structures of such a
@@ -992,17 +1001,20 @@ impl ChunkData {
                     }
 
                     let biomes = section_compound.get_compound("biomes");
-                    if let Some(noise_biomes) = section_compound
-                        .get_compound("noise_biomes")
-                        .or_else(|| biomes.filter(|_| old_layout))
-                    {
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(read_section_biomes(noise_biomes)?);
+                    let mut noise_biomes = section_compound.get_compound("noise_biomes");
+                    if old_layout {
+                        noise_biomes = noise_biomes.or(biomes);
                     } else if let Some(biomes) = biomes {
                         let biomes =
                             SectionBiomePalette::from_disk_nbt(read_section_biomes(biomes)?);
                         biome_palettes[index] = biomes.noise_biomes();
                         block_biomes[index] = biomes;
+                    } else if noise_biomes.is_some() {
+                        has_block_biomes = false;
+                    }
+                    if let Some(noise_biomes) = noise_biomes {
+                        biome_palettes[index] =
+                            BiomePalette::from_disk_nbt(read_section_biomes(noise_biomes)?);
                     }
                 }
             }

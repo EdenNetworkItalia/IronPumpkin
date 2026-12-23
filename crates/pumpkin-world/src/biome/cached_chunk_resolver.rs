@@ -6,6 +6,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::chunk::ChunkData;
 use crate::chunk::palette::SectionBiomePalette;
+use crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood;
 use crate::generation::biome::corner_offset;
 use crate::level::SyncChunk;
 
@@ -73,6 +74,31 @@ impl ChunkData {
                 CachedChunkBiomeResolver::new(self, neighbour, biome_zoom_seed).fill_sections()
             });
     }
+
+    /// [`Self::ensure_block_biomes`] for a chunk that generation completes: `biomes` has the noise
+    /// biomes of the chunk and its 8 neighbours.
+    pub(crate) fn ensure_generated_block_biomes(
+        &self,
+        biomes: &SurfaceBiomeNeighborhood,
+        biome_zoom_seed: i64,
+    ) {
+        self.section
+            .block_biomes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| {
+                CachedChunkBiomeResolver::from_columns(
+                    Vector2::new(self.x, self.z),
+                    self.section.min_y,
+                    self.section.count,
+                    biome_zoom_seed,
+                    |quart_x, quart_z, min_quart_y, column| {
+                        biomes.copy_column(quart_x, quart_z, min_quart_y, column);
+                    },
+                )
+                .fill_sections()
+            });
+    }
 }
 
 impl CachedChunkBiomeResolver {
@@ -86,19 +112,14 @@ impl CachedChunkBiomeResolver {
     ) -> Self {
         let chunk_min_quart_x = chunk.x << 2;
         let chunk_min_quart_z = chunk.z << 2;
-        let min_quart_x = chunk_min_quart_x - MARGIN;
-        let min_quart_y = (chunk.section.min_y >> 2) - MARGIN;
-        let min_quart_z = chunk_min_quart_z - MARGIN;
-        let y_size = chunk.section.count * QUART_PER_SECTION + 2 * MARGIN as usize;
-        let len = SIZE * y_size * SIZE;
-        let mut noise_biomes = vec![0u8; len].into_boxed_slice();
-        let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
         let own_pos = Vector2::new(chunk.x, chunk.z);
 
-        for x in 0..SIZE {
-            for z in 0..SIZE {
-                let quart_x = min_quart_x + x as i32;
-                let quart_z = min_quart_z + z as i32;
+        Self::from_columns(
+            own_pos,
+            chunk.section.min_y,
+            chunk.section.count,
+            biome_zoom_seed,
+            |quart_x, quart_z, min_quart_y, column| {
                 let pos = Vector2::new(quart_x >> 2, quart_z >> 2);
                 let source = if pos == own_pos { None } else { neighbour(pos) };
                 let (source, source_x, source_z) = source.as_deref().map_or_else(
@@ -119,19 +140,50 @@ impl CachedChunkBiomeResolver {
                     .unwrap_or_else(PoisonError::into_inner);
                 let source_min_quart_y = source.section.min_y >> 2;
                 let source_max_rel_y = (sections.len() * QUART_PER_SECTION).max(1) as i32 - 1;
-                for y in 0..y_size {
-                    let index = Self::index(x, y, z, y_size);
-                    let quart_y = min_quart_y + y as i32;
+                for (quart_y, biome) in (min_quart_y..).zip(column) {
                     let rel_y = (quart_y - source_min_quart_y).clamp(0, source_max_rel_y);
-                    noise_biomes[index] =
-                        sections.get((rel_y >> 2) as usize).map_or(0, |section| {
-                            section.get(
-                                (source_x & 3) as usize,
-                                (rel_y & 3) as usize,
-                                (source_z & 3) as usize,
-                            )
-                        });
-                    fiddle[index] = corner_offset(biome_zoom_seed, quart_x, quart_y, quart_z);
+                    *biome = sections.get((rel_y >> 2) as usize).map_or(0, |section| {
+                        section.get(
+                            (source_x & 3) as usize,
+                            (rel_y & 3) as usize,
+                            (source_z & 3) as usize,
+                        )
+                    });
+                }
+            },
+        )
+    }
+
+    /// `read_column` gets a quart x, a quart z, the lowest quart y and the column to fill upwards.
+    fn from_columns(
+        chunk_pos: Vector2<i32>,
+        min_y: i32,
+        section_count: usize,
+        biome_zoom_seed: i64,
+        read_column: impl Fn(i32, i32, i32, &mut [u8]),
+    ) -> Self {
+        let min_quart_x = (chunk_pos.x << 2) - MARGIN;
+        let min_quart_y = (min_y >> 2) - MARGIN;
+        let min_quart_z = (chunk_pos.y << 2) - MARGIN;
+        let y_size = section_count * QUART_PER_SECTION + 2 * MARGIN as usize;
+        let len = SIZE * y_size * SIZE;
+        let mut noise_biomes = vec![0u8; len].into_boxed_slice();
+        let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
+
+        for x in 0..SIZE {
+            for z in 0..SIZE {
+                let quart_x = min_quart_x + x as i32;
+                let quart_z = min_quart_z + z as i32;
+                let start = Self::index(x, 0, z, y_size);
+                let column = start..start + y_size;
+                read_column(
+                    quart_x,
+                    quart_z,
+                    min_quart_y,
+                    &mut noise_biomes[column.clone()],
+                );
+                for (quart_y, offset) in (min_quart_y..).zip(&mut fiddle[column]) {
+                    *offset = corner_offset(biome_zoom_seed, quart_x, quart_y, quart_z);
                 }
             }
         }

@@ -36,7 +36,7 @@ use super::{
 };
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
-use crate::chunk::palette::BlockPalette;
+use crate::chunk::palette::{BlockPalette, SectionBiomePalette};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::generator::StructureContext;
@@ -224,6 +224,9 @@ pub struct ProtoChunk {
     pub default_block: &'static BlockState,
     pub(crate) world_seed: u64,
     biome_mixer_seed: i64,
+    /// The biome of every block of a chunk that was saved with them. They can differ from what the
+    /// noise biomes give, because `/fillbiome` changes single blocks.
+    pub(crate) block_biomes: Option<Box<[SectionBiomePalette]>>,
     pub(crate) flat_block_map: Vec<BlockStateId>,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
     /// it can name a section that no longer emits, but never miss one that does.
@@ -573,6 +576,7 @@ impl ProtoChunk {
             default_block,
             world_seed: generator.seed(),
             biome_mixer_seed,
+            block_biomes: None,
             flat_block_map: Vec::new(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
@@ -698,6 +702,13 @@ impl ProtoChunk {
             .clone();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
+        proto_chunk.block_biomes.clone_from(
+            &chunk_data
+                .section
+                .block_biomes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -899,6 +910,11 @@ impl ProtoChunk {
     #[must_use]
     pub const fn bottom_y(&self) -> i8 {
         self.bottom_y
+    }
+
+    #[must_use]
+    pub(crate) const fn biome_mixer_seed(&self) -> i64 {
+        self.biome_mixer_seed
     }
 
     #[must_use]

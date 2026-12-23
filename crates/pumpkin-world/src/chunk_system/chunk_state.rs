@@ -144,7 +144,7 @@ impl StagedChunkEnum {
     #[must_use]
     pub const fn get_read_radius(self) -> i32 {
         match self {
-            Self::Surface => 1,
+            Self::Surface | Self::Full => 1,
             _ => self.get_write_radius(),
         }
     }
@@ -321,7 +321,8 @@ impl Chunk {
         proto_chunk.store_generation_metadata();
 
         let structures = proto_chunk.structure_data();
-        let sections = Self::build_level_sections(&proto_chunk, dimension);
+        let mut sections = Self::build_level_sections(&proto_chunk, dimension);
+        sections.block_biomes = proto_chunk.block_biomes.take().into();
         let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
 
         // Move the light data instead of cloning it
@@ -479,5 +480,14 @@ mod tests {
             StagedChunkEnum::Surface.get_direct_dependencies(),
             &[StagedChunkEnum::Noise, StagedChunkEnum::Biomes]
         );
+    }
+
+    #[test]
+    fn full_reads_neighbor_biomes_without_owning_neighbors() {
+        assert_eq!(StagedChunkEnum::Full.get_read_radius(), 1);
+        assert_eq!(StagedChunkEnum::Full.get_write_radius(), 0);
+        // The neighbours that it reads were already a dependency, so the graph has no new edge.
+        assert_eq!(StagedChunkEnum::Full.get_direct_radius(), 1);
+        assert!(StagedChunkEnum::Full.get_direct_dependencies()[1] >= StagedChunkEnum::Biomes);
     }
 }

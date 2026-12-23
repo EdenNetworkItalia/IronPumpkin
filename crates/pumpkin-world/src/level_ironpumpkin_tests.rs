@@ -589,3 +589,170 @@ async fn a_save_computes_block_biomes_from_the_neighbours() {
     }
     level.shutdown().await;
 }
+
+/// Each chunk has one biome, so all 9 biomes around a chunk show which neighbours were read.
+struct BiomePerChunk;
+
+const CHUNK_BIOMES: [&Biome; 9] = [
+    &Biome::PLAINS,
+    &Biome::DESERT,
+    &Biome::OCEAN,
+    &Biome::JUNGLE,
+    &Biome::SWAMP,
+    &Biome::TAIGA,
+    &Biome::SAVANNA,
+    &Biome::BADLANDS,
+    &Biome::BEACH,
+];
+
+fn chunk_biome(x: i32, z: i32) -> u8 {
+    CHUNK_BIOMES[(x.rem_euclid(3) * 3 + z.rem_euclid(3)) as usize].id
+}
+
+impl CustomChunkGenerator for BiomePerChunk {
+    fn dimension(&self) -> &Dimension {
+        &Dimension::OVERWORLD
+    }
+
+    fn seed(&self) -> u64 {
+        270
+    }
+
+    fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
+        let biome = chunk_biome(chunk.x, chunk.z);
+        chunk.flat_biome_map.fill(biome);
+        chunk.stage = StagedChunkEnum::Biomes;
+    }
+}
+
+/// Vanilla computes the block biomes of a chunk at the `biomes` status, from the noise biomes of
+/// its 8 neighbours. No neighbour of the chunk here gets further than the stage that a full chunk
+/// needs around it, so a later save would not find them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_chunk_has_the_biomes_of_neighbours_that_never_load() {
+    let temp_dir = TempDir::new().unwrap();
+    let level = Level::from_root_folder(
+        &LevelConfig::default(),
+        temp_dir.path().to_path_buf(),
+        270,
+        Dimension::OVERWORLD,
+    )
+    .unwrap();
+    level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(BiomePerChunk))));
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+
+    let pos = Vector2::new(0, 0);
+    let generated = level.get_or_fetch_chunk(pos, Arc::clone).await;
+    let neighbour = |pos: Vector2<i32>| {
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        let biome = chunk_biome(pos.x, pos.y);
+        for section in chunk.section.biome_sections.write().unwrap().iter_mut() {
+            *section = crate::chunk::palette::BiomePalette::Homogeneous(biome);
+        }
+        Some(chunk)
+    };
+    let expected = neighbour(pos).unwrap();
+    expected.ensure_block_biomes(neighbour, level.biome_zoom_seed());
+
+    let mut seen = FxHashSet::default();
+    for y in -64..320 {
+        for x in 0..16 {
+            for z in 0..16 {
+                let biome = generated.section.get_block_biome(x, y, z);
+                assert_eq!(
+                    biome,
+                    expected.section.get_block_biome(x, y, z),
+                    "block {x} {y} {z}"
+                );
+                seen.insert(biome.expect("the generated chunk stores its block biomes"));
+            }
+        }
+    }
+    assert_eq!(seen.len(), 9, "a neighbour was not read");
+    level.shutdown().await;
+}
+
+/// A chunk that only the `Full` step is missing for completes although a neighbour is refused and
+/// never arrives. Its block biomes then come from the save.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_step_does_not_wait_for_a_refused_neighbour() {
+    use pumpkin_config::chunk::{AnvilChunkConfig, ChunkCompression, ChunkConfig, Compression};
+    use std::io::Read;
+
+    let pos = Vector2::new(0, 0);
+    let refused = Vector2::new(1, 0);
+    let config = LevelConfig {
+        chunk: ChunkConfig::Anvil(AnvilChunkConfig {
+            compression: ChunkCompression {
+                algorithm: Compression::ZLib,
+                level: 1,
+            },
+        }),
+        ..LevelConfig::default()
+    };
+    let temp_dir = TempDir::new().unwrap();
+    let open = || {
+        let root = temp_dir.path().to_path_buf();
+        Level::from_root_folder(&config, root, 0, Dimension::OVERWORLD).unwrap()
+    };
+
+    let radius = StagedChunkEnum::FULL_RADIUS;
+    let saved = (-radius..=radius)
+        .flat_map(|x| (-radius..=radius).map(move |z| Vector2::new(x, z)))
+        .map(|chunk_pos| {
+            let (chunk_pos, chunk) = saved_chunk(chunk_pos, None);
+            if chunk_pos != pos {
+                return (chunk_pos, chunk);
+            }
+            let mut chunk = Arc::into_inner(chunk).unwrap();
+            chunk.status = ChunkStatus::Spawn;
+            (chunk_pos, Arc::new(chunk))
+        })
+        .collect();
+    let level = open();
+    let region = level.level_folder.region_folder.join("r.0.0.mca");
+    level.write_chunks(saved).await;
+    level.shutdown().await;
+
+    // Give the neighbour a data version that this server refuses to load. The changed copy goes
+    // to the end of the region file without compression (type 3).
+    let mut region_bytes = std::fs::read(&region).unwrap();
+    let header = refused.x as usize * 4;
+    let sector = u32::from_be_bytes([
+        0,
+        region_bytes[header],
+        region_bytes[header + 1],
+        region_bytes[header + 2],
+    ]);
+    let mut payload = Vec::new();
+    flate2::read::ZlibDecoder::new(&region_bytes[sector as usize * 4096 + 5..])
+        .read_to_end(&mut payload)
+        .unwrap();
+    let key = b"DataVersion";
+    let version = payload.windows(key.len()).position(|name| name == key);
+    let version = version.unwrap() + key.len();
+    payload[version..version + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+
+    region_bytes.resize(region_bytes.len().next_multiple_of(4096), 0);
+    let new_sector = (region_bytes.len() / 4096) as u32;
+    region_bytes.extend((payload.len() as u32 + 1).to_be_bytes());
+    region_bytes.push(3);
+    region_bytes.extend(payload);
+    region_bytes.resize(region_bytes.len().next_multiple_of(4096), 0);
+    let sectors = region_bytes.len() / 4096 - new_sector as usize;
+    let location = (new_sector << 8) | sectors as u32;
+    region_bytes[header..header + 4].copy_from_slice(&location.to_be_bytes());
+    std::fs::write(&region, region_bytes).unwrap();
+
+    let level = open();
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+    let chunk = timeout(
+        Duration::from_secs(20),
+        level.get_or_fetch_chunk(pos, Arc::clone),
+    )
+    .await
+    .expect("the full step waits for a chunk that never arrives");
+    assert_eq!(chunk.status, ChunkStatus::Full);
+    assert!(!level.is_chunk_loaded(&refused));
+    level.shutdown().await;
+}

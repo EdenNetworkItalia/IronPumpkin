@@ -1490,7 +1490,35 @@ mod layout_26_4 {
         let chunk = parse(root);
         assert_eq!(chunk.status, ChunkStatus::Features);
         assert_eq!(noise_biomes(&chunk, 0), pattern());
-        assert_eq!(block_biomes(&chunk, 0), None);
+        assert_eq!(block_biomes(&chunk, 0), Some(vec![Biome::OCEAN.id; 4096]));
+    }
+
+    /// A saved chunk that generation resumes, for example to light it, keeps the biomes that
+    /// `/fillbiome` set for single blocks. The noise biomes do not have them.
+    #[test]
+    fn a_resumed_chunk_keeps_its_block_biomes() {
+        use crate::chunk_system::Chunk;
+        use crate::generation::generator::{GeneratorInit, VanillaGenerator, WorldGenerator};
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::dimension::Dimension;
+
+        let saved = parse(chunk_with("minecraft:light", true));
+        saved
+            .section
+            .fill_block_biomes(1..=1, -64..=-64, 1..=1, Biome::OCEAN.id, |_| true);
+        let blocks = block_biomes(&saved, 0).expect("a chunk after the features has them");
+        assert_eq!(noise_biomes(&saved, 0), pattern());
+
+        let seed = pumpkin_util::world_seed::Seed(270);
+        let generator = VanillaGenerator::new(seed, Dimension::OVERWORLD);
+        let generator = WorldGenerator::Noise(std::sync::Arc::new(generator));
+        let proto = crate::ProtoChunk::from_chunk_data(&saved, &generator);
+        let mut resumed = Chunk::Proto(Box::new(proto));
+        resumed.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(resumed) = resumed else {
+            unreachable!()
+        };
+        assert_eq!(block_biomes(&resumed, 0), Some(blocks));
     }
 
     /// Chunks of older builds: `Status`, and 4x4x4 biomes under `biomes`. Vanilla cannot read them,

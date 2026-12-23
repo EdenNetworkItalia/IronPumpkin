@@ -545,15 +545,37 @@ impl GenerationSchedule {
         newly_created
     }
 
-    fn is_task_ready(&self, pos: ChunkPos, stage: StagedChunkEnum) -> bool {
+    pub(crate) fn is_task_ready(&self, pos: ChunkPos, stage: StagedChunkEnum) -> bool {
         let read_radius = stage.get_read_radius();
         (-read_radius..=read_radius).all(|dx| {
             (-read_radius..=read_radius).all(|dy| {
-                self.chunk_map
-                    .get(&pos.add_raw(dx, dy))
-                    .is_some_and(|h| h.chunk.is_some())
+                let holder = self.chunk_map.get(&pos.add_raw(dx, dy));
+                if holder.is_some_and(|h| h.chunk.is_some()) {
+                    return true;
+                }
+                // A full chunk only waits for a neighbour that a running task holds. One that
+                // failed or was refused may never come back, and the save computes the biomes.
+                stage == StagedChunkEnum::Full
+                    && (dx, dy) != (0, 0)
+                    && !holder.is_some_and(|h| self.graph.nodes.contains_key(h.occupied))
             })
         })
+    }
+
+    /// The noise biomes of the chunk and its 8 neighbours, if each of them has its biomes.
+    pub(crate) fn biome_neighborhood(&self, pos: ChunkPos) -> Option<SurfaceBiomeNeighborhood> {
+        let mut neighborhood = SurfaceBiomeNeighborhood::new(pos.x, pos.y);
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let chunk = self.chunk_map.get(&pos.add_raw(dx, dz))?.chunk.as_ref()?;
+                if chunk.get_stage_id() < StagedChunkEnum::Biomes as u8
+                    || !neighborhood.push_chunk(chunk)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(neighborhood)
     }
 
     /// Check if any tasks parked in `waiting_for_chunks` now have all their neighbor
@@ -1786,26 +1808,16 @@ impl GenerationSchedule {
                             write_radius << 1 | 1,
                         );
 
-                        if node.stage == StagedChunkEnum::Surface {
-                            let mut neighborhood =
-                                SurfaceBiomeNeighborhood::new(node.pos.x, node.pos.y);
-                            for dx in -1..=1 {
-                                for dz in -1..=1 {
-                                    let holder = self
-                                        .chunk_map
-                                        .get(&node.pos.add_raw(dx, dz))
-                                        .expect("surface biome dependency holder exists");
-                                    let chunk = holder
-                                        .chunk
-                                        .as_ref()
-                                        .expect("surface biome dependency is available");
-                                    assert!(
-                                        neighborhood.push_chunk(chunk),
-                                        "surface biome dependency has an incomplete palette"
-                                    );
-                                }
+                        if matches!(node.stage, StagedChunkEnum::Surface | StagedChunkEnum::Full) {
+                            if let Some(neighborhood) = self.biome_neighborhood(node.pos) {
+                                cache.set_surface_biomes(neighborhood);
+                            } else {
+                                assert_ne!(
+                                    node.stage,
+                                    StagedChunkEnum::Surface,
+                                    "surface biome dependency is not available"
+                                );
                             }
-                            cache.set_surface_biomes(neighborhood);
                         }
 
                         let occupy = self.graph.nodes.insert(Node::new(
