@@ -280,6 +280,7 @@ impl MansionTemplatePiece {
         random: &mut RandomGenerator,
         chunk_box: &BlockBox,
     ) {
+        let mut placed = Vec::new();
         for template_block in &self.template.blocks {
             let palette = &self.template.palette[template_block.state as usize];
             let position = self.world_position(template_block.pos);
@@ -317,7 +318,10 @@ impl MansionTemplatePiece {
             ) else {
                 continue;
             };
-            chunk.set_block_state(position.x, position.y, position.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &position, state,
+            );
+            placed.push(position);
             Self::place_block_entity(
                 chunk,
                 palette,
@@ -326,6 +330,8 @@ impl MansionTemplatePiece {
                 random,
             );
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
     }
 
     fn place_block_entity(

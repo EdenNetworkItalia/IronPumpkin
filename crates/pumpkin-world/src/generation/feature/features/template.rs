@@ -135,8 +135,7 @@ fn place<T: GenerationCache>(
         processors,
         random,
     );
-    update_shapes(placer.chunk, &placer.placed);
-    mark_shape_updates(placer.chunk, &placer.placed);
+    update_and_mark_shapes(placer.chunk, &placer.placed);
 
     // Vanilla `addEntitiesToWorld`: `WorldGenRegion.addFreshEntity` stores each entity in the
     // chunk of its block position.
@@ -216,6 +215,14 @@ impl<T: GenerationCache> BlockPlacer for CachePlacer<'_, T> {
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
         Some(GenerationCache::get_top_y(self.chunk, &heightmap, x, z))
     }
+}
+
+/// The shape update pass at the end of vanilla `StructureTemplate.placeInWorld`, which runs when
+/// the placement settings keep `knownShape` false: [`update_shapes`], then [`mark_shape_updates`]
+/// for the blocks that wait for the full chunk.
+pub(crate) fn update_and_mark_shapes<T: GenerationCache>(chunk: &mut T, placed: &[Vector3<i32>]) {
+    update_shapes(chunk, placed);
+    mark_shape_updates(chunk, placed);
 }
 
 /// Vanilla `WaterFluid.getTickDelay`.

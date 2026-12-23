@@ -477,6 +477,7 @@ impl StructurePieceBase for OceanRuinPiece {
         let box_limit = self.piece.bounding_box;
 
         let mut suspicious_count = 0;
+        let mut placed = Vec::new();
 
         for block in &self.template.blocks {
             let palette_entry = &self.template.palette[block.state as usize];
@@ -588,6 +589,7 @@ impl StructurePieceBase for OceanRuinPiece {
                     world_pos.z,
                     Block::SUSPICIOUS_SAND.default_state,
                 );
+                placed.push(world_pos);
 
                 let mut nbt = NbtCompound::new();
                 nbt.put_string("id", "minecraft:brushable_block".to_string());
@@ -617,6 +619,7 @@ impl StructurePieceBase for OceanRuinPiece {
                     world_pos.z,
                     Block::SUSPICIOUS_GRAVEL.default_state,
                 );
+                placed.push(world_pos);
 
                 let mut nbt = NbtCompound::new();
                 nbt.put_string("id", "minecraft:brushable_block".to_string());
@@ -659,7 +662,10 @@ impl StructurePieceBase for OceanRuinPiece {
                 }
             }
 
-            chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+            crate::generation::proto_chunk::GenerationCache::set_block_state(
+                chunk, &world_pos, state,
+            );
+            placed.push(world_pos);
 
             let final_block = Block::from_id(state.id.to_block_id());
             let block_entity_id =
@@ -698,5 +704,7 @@ impl StructurePieceBase for OceanRuinPiece {
                 chunk.add_block_entity(placed_nbt);
             }
         }
+        // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
+        crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
     }
 }

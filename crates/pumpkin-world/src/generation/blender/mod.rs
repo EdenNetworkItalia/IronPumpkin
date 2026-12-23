@@ -12,6 +12,77 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use rustc_hash::FxHashMap;
 
+/// Vanilla `Blender.generateBorderTicks`, after the features of a chunk of the old generation:
+/// the leaves and the fluids at the border of the old area are marked for post-processing.
+///
+/// A chunk is of the old generation when it has blending data (`ChunkAccess.isOldNoiseGeneration`).
+/// The old area is `min_y..max_y` of the blending data.
+pub fn generate_border_ticks<C: GenerationCache>(cache: &mut C) {
+    let center = cache.get_center_chunk();
+    let Some(blending_data) = center.blending_data.as_ref() else {
+        return;
+    };
+    let (chunk_x, chunk_z) = (center.x, center.z);
+    let old_min_y = blending_data.min_y;
+    let old_max_y = blending_data.max_y - 1;
+    // Vanilla `Direction.Plane.HORIZONTAL`: north, east, south, west.
+    let new_sides: Vec<(i32, i32)> = [(0, -1), (1, 0), (0, 1), (-1, 0)]
+        .into_iter()
+        .filter(|(dx, dz)| {
+            cache
+                .get_blending_data(chunk_x + dx, chunk_z + dz)
+                .is_none()
+        })
+        .collect();
+
+    let chunk = cache.get_center_chunk_mut();
+    let start_x = chunk_x << 4;
+    let start_z = chunk_z << 4;
+    for x in start_x..start_x + 16 {
+        for z in start_z..start_z + 16 {
+            for y in [old_min_y - 1, old_min_y, old_max_y, old_max_y + 1] {
+                generate_border_tick(chunk, x, y, z);
+            }
+        }
+    }
+    for (dx, dz) in new_sides {
+        let (min_x, max_x) = match dx {
+            1 => (15, 15),
+            -1 => (0, 0),
+            _ => (0, 15),
+        };
+        let (min_z, max_z) = match dz {
+            1 => (15, 15),
+            -1 => (0, 0),
+            _ => (0, 15),
+        };
+        for x in start_x + min_x..=start_x + max_x {
+            for z in start_z + min_z..=start_z + max_z {
+                // Vanilla `ChunkAccess.getHeight(MOTION_BLOCKING)` is the top block.
+                let top = chunk.top_motion_blocking_block_height_exclusive(x, z) - 1;
+                for y in old_min_y..=old_max_y.min(top) {
+                    generate_border_tick(chunk, x, y, z);
+                }
+            }
+        }
+    }
+}
+
+/// Vanilla `Blender.generateBorderTick`: leaves get a mark, and a fluid another one.
+fn generate_border_tick(chunk: &mut crate::ProtoChunk, x: i32, y: i32, z: i32) {
+    let state = chunk.get_block_state(&Vector3::new(x, y, z));
+    if state
+        .to_block_id()
+        .has_tag(pumpkin_data::tag::Block::MINECRAFT_LEAVES)
+    {
+        chunk.mark_pos_for_post_processing(x, y, z);
+    }
+    if pumpkin_data::fluid::Fluid::of_block_state(state).id != pumpkin_data::fluid::Fluid::EMPTY.id
+    {
+        chunk.mark_pos_for_post_processing(x, y, z);
+    }
+}
+
 pub struct BlendingOutput {
     pub alpha: f64,
     pub blending_offset: f64,
