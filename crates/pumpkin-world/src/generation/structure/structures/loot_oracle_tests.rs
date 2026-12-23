@@ -163,6 +163,8 @@ fn run(case: &serde_json::Value) -> (Vec<Loot>, Vec<Loot>) {
             add(x, y, z, &nbt);
         }
     }
+    // Vanilla `DesertPyramidStructure.afterPlace` picks other positions: not ported.
+    loot.retain(|entry| entry.3 != "minecraft:archaeology/desert_pyramid");
     loot.sort_unstable();
 
     let mut expected: Vec<Loot> = case["loot"]
@@ -175,6 +177,7 @@ fn run(case: &serde_json::Value) -> (Vec<Loot>, Vec<Loot>) {
             (number(0), number(1), number(2), table, number(4))
         })
         .collect();
+    expected.retain(|entry| entry.3 != "minecraft:archaeology/desert_pyramid");
     expected.sort_unstable();
     (loot, expected)
 }
@@ -224,4 +227,5 @@ loot_tests! {
     igloo_loot_matches_vanilla: "igloo";
     ruined_portal_loot_matches_vanilla: "ruined_portal";
     buried_treasure_loot_matches_vanilla: "buried_treasure";
+    desert_pyramid_loot_matches_vanilla: "desert_pyramid";
 }

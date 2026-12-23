@@ -8,9 +8,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     BlockDirection, HeightMap,
     math::{block_box::BlockBox, position::BlockPos},
-    random::{
-        RandomDeriverImpl, RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand,
-    },
+    random::{RandomDeriverImpl, RandomGenerator, RandomImpl},
 };
 
 use crate::{
@@ -182,10 +180,12 @@ impl DesertPyramidPiece {
         potential_positions.push(sus_pos);
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn try_place_chest(
         &mut self,
         chunk: &mut ProtoChunk,
         bb: &BlockBox,
+        random: &mut RandomGenerator,
         index: usize,
         x: i32,
         y: i32,
@@ -195,17 +195,10 @@ impl DesertPyramidPiece {
             return;
         }
 
-        let world_pos = self.piece.offset_pos(x, y, z);
-        let mut random = RandomGenerator::Legacy(LegacyRand::from_seed(hash_block_pos(
-            world_pos.x,
-            world_pos.y,
-            world_pos.z,
-        ) as u64));
-
         if self.piece.add_chest(
             chunk,
             bb,
-            &mut random,
+            random,
             x,
             y,
             z,
@@ -860,8 +853,9 @@ impl StructurePieceBase for DesertPyramidPiece {
         self.piece.add_block(chunk, chiseled, 10, -10, 13, bb);
         self.piece.add_block(chunk, cut, 10, -11, 13, bb);
 
-        for (index, x, z) in [(0, 10, 12), (1, 8, 10), (2, 10, 8), (3, 12, 10)] {
-            self.try_place_chest(chunk, bb, index, x, -11, z);
+        // Vanilla `Direction.Plane.HORIZONTAL`: north, east, south, west.
+        for (index, x, z) in [(2, 10, 8), (3, 12, 10), (0, 10, 12), (1, 8, 10)] {
+            self.try_place_chest(chunk, bb, random, index, x, -11, z);
         }
 
         self.add_cellar(chunk, bb, &mut level_random);
