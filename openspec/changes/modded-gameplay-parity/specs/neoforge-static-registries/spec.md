@@ -2,26 +2,26 @@
 
 ## Purpose
 
-Lets a ported mod add entries to the static registries that Pumpkin generates as closed sets and that a mod of the reference modpack uses. It also covers the registry sync rows, item abilities, special plantables, the farmland water hook and mod-defined registries.
+Lets a ported mod add entries to the static registries that Pumpkin generates as closed sets and that a mod of the reference modpack uses. It also covers the registry sync rows, item abilities, special plantables, the farmland water hook, dispense behaviours, block sound sets and mod-defined registries.
 
 ## ADDED Requirements
 
 ### Requirement: Registries with demand
-The server SHALL accept mod entries in the id table registries `particle_type`, `point_of_interest_type`, `potion`, `custom_stat` and `map_decoration_type`. The recipe, menu and fluid registries have their own specs. Status: planned (wave 1).
+The server SHALL accept mod entries in the id table registries `particle_type`, `point_of_interest_type`, `potion`, `custom_stat` and `map_decoration_type`. The recipe, menu and fluid registries have their own specs. Status: planned (task 6.1).
 
 #### Scenario: A listed registry
 - **WHEN** a mod registers an entry in `potion` before the freeze
 - **THEN** the registration succeeds
 
 ### Requirement: Decoder registries with demand
-The server SHALL accept decoder entries in `trigger_type`, `loot_function_type`, `loot_pool_entry_type`, `loot_condition_type`, `data_component_predicate_type` and `entity_sub_predicate_type`. The world generation registries and the enchantment registries have their own requirements. Status: planned (wave 1).
+The server SHALL accept decoder entries in `trigger_type`, `loot_function_type`, `loot_pool_entry_type`, `loot_condition_type`, `data_component_predicate_type`, `entity_sub_predicate_type` and `dispense_behavior_type`. The world generation registries and the enchantment registries have their own requirements. Status: planned (task 6.1).
 
 #### Scenario: A listed decoder registry
 - **WHEN** a mod registers a decoder in `loot_condition_type` before the freeze
 - **THEN** the registration succeeds
 
 ### Requirement: Registries without demand
-A mod uses a registry when it registers an entry into it, through the registry or through a helper such as `GameRules.register`. A registry that no mod of the reference modpack uses SHALL be `not supported` in the inventory. The reason SHALL be "no mod of the reference modpack uses it". Status: planned (wave 1).
+A mod uses a registry when it registers an entry into it, through the registry or through a helper such as `GameRules.register`. A registry that no mod of the reference modpack uses SHALL be `not supported` in the inventory. The reason SHALL be "no mod of the reference modpack uses it". Status: planned (task 6.1).
 
 #### Scenario: A registry without demand
 - **WHEN** a reader looks up `consume_effect_type` in the inventory
@@ -32,7 +32,7 @@ A mod uses a registry when it registers an entry into it, through the registry o
 - **THEN** the game rule row counts that mod as demand
 
 ### Requirement: Ids of id table entries
-At the freeze, each mod entry of an id table registry SHALL get an id after the vanilla entries, in name order. A lookup by vanilla name or vanilla id SHALL return the vanilla entry. Each registry SHALL have a test of its vanilla count and names against the generated lookups. Status: planned (wave 1).
+At the freeze, each mod entry of an id table registry SHALL get an id after the vanilla entries, in name order. A lookup by vanilla name or vanilla id SHALL return the vanilla entry. Each registry SHALL have a test of its vanilla count and names against the generated lookups. Status: planned (task 6.2).
 
 #### Scenario: A mod particle type
 - **WHEN** a mod registers the particle type `examplemod:spark`
@@ -51,14 +51,14 @@ At the freeze, each mod entry of an id table registry SHALL get an id after the 
 - **THEN** the freeze fails with `RegistryError::RangeExceeded` that names the registry
 
 ### Requirement: Display entry at registration
-A mod SHALL name the display entry of each particle type, potion and map decoration type at registration. A `Display` connection SHALL get that display entry where an encoder writes the id. Status: planned (wave 1).
+A mod SHALL name the display entry of each particle type, potion and map decoration type at registration. A `Display` connection SHALL get that display entry where an encoder writes the id. Status: planned (task 6.2).
 
 #### Scenario: A named display entry
 - **WHEN** a mod registers a potion with the display entry `minecraft:water`
 - **THEN** a `Display` connection receives `minecraft:water` for that potion
 
 ### Requirement: Point of interest types
-A mod SHALL register a point of interest type through the id table. The type SHALL work with `ExtendPoiTypesEvent` of M4. The POI storage SHALL keep the id of the type, and the POI save SHALL keep its name. The tags packet SHALL leave out mod point of interest ids on every connection. Status: planned (wave 1).
+A mod SHALL register a point of interest type through the id table. The type SHALL work with `ExtendPoiTypesEvent` of M4. The POI storage SHALL keep the id of the type, and the POI save SHALL keep its name. The tags packet SHALL leave out mod point of interest ids on every connection. Status: planned (task 6.2).
 
 #### Scenario: A mod POI type
 - **WHEN** a mod registers `examplemod:forge_station` and adds its block states in `ExtendPoiTypesEvent`
@@ -73,7 +73,7 @@ A mod SHALL register a point of interest type through the id table. The type SHA
 - **THEN** the sync sends no `minecraft:point_of_interest_type` row
 
 ### Requirement: Sync rows for carried ids
-The freeze SHALL build one sync row for each registry that NeoForge syncs and that a server packet carries mod ids of. The tags packet carries ids of `fluid` and `potion`. A registry without a mod entry SHALL get no row. A modpack without such entries SHALL send only the 7 base rows. Status: planned (wave 1).
+The freeze SHALL build one sync row for each registry that NeoForge syncs and that a server packet carries mod ids of. The tags packet carries ids of `fluid` and `potion`. A registry without a mod entry SHALL get no row. A modpack without such entries SHALL send only the 7 base rows. Status: planned (task 6.2).
 
 #### Scenario: A row for a carried id
 - **WHEN** a mod registers a particle type and a `Real` connection joins
@@ -88,25 +88,25 @@ The freeze SHALL build one sync row for each registry that NeoForge syncs and th
 - **THEN** the sync sends no row for its registry
 
 ### Requirement: Rows list every mod
-A row SHALL list the entries of every mod that registers in that registry. A NeoForge client needs the client half of every mod with synced content. Status: planned (wave 1).
+A row SHALL list the entries of every mod that registers in that registry. A NeoForge client needs the client half of every mod with synced content. Status: planned (task 6.2).
 
 #### Scenario: A mod without a required client half
 - **WHEN** a mod whose `client_required()` returns false registers a particle type
 - **THEN** the row lists that particle type
 
 ### Requirement: One id function
-A sync row and the packet encoders SHALL use the same id function. A row SHALL list the vanilla names, or the NeoForge built-in names for a registry that NeoForge owns, then the mod names in name order. The built-in names SHALL come from the generated lookups for a vanilla registry and from a NeoForge 26.3 capture for a NeoForge registry. Status: planned (wave 1).
+A sync row and the packet encoders SHALL use the same id function. A row SHALL list the vanilla names, or the NeoForge built-in names for a registry that NeoForge owns, then the mod names in name order. The built-in names SHALL come from the generated lookups for a vanilla registry and from a NeoForge `26.4.1.5-beta` capture for a NeoForge registry. Status: planned (task 6.2).
 
 #### Scenario: Ids match the packets
 - **WHEN** a test decodes a particle packet of a mod particle with the ids of the sync row
 - **THEN** the id resolves to the same particle
 
 #### Scenario: Built-in names
-- **WHEN** a test compares a row with a capture from a NeoForge 26.3 dedicated server
+- **WHEN** a test compares a row with a capture from a NeoForge `26.4.1.5-beta` dedicated server
 - **THEN** the built-in names have the order of the capture
 
 ### Requirement: Policy of id table registries
-For a `Display` connection, the encoders SHALL map a mod potion or map decoration type to its display entry. They SHALL map a mod particle type to an option-less vanilla particle. They SHALL leave a mod custom stat out of the statistics packet. They SHALL leave mod ids out of the tags packet. Status: planned (wave 1).
+For a `Display` connection, the encoders SHALL map a mod potion or map decoration type to its display entry. They SHALL map a mod particle type to an option-less vanilla particle. They SHALL leave a mod custom stat out of the statistics packet. They SHALL leave mod ids out of the tags packet. Status: planned (task 6.2).
 
 #### Scenario: A particle on a Display connection
 - **WHEN** the server sends a mod particle to a `Display` connection
@@ -121,7 +121,7 @@ For a `Display` connection, the encoders SHALL map a mod potion or map decoratio
 - **THEN** the tags packet omits the mod entry
 
 ### Requirement: Decoder registries
-A mod SHALL register a decoder in a decoder registry before the freeze. A decoder maps a name to a function that decodes the JSON of a data pack file into a behaviour of the mod. The registry SHALL reject a duplicate name. The registry SHALL reject the `minecraft` namespace. It SHALL close at the freeze. Status: planned (wave 1).
+A mod SHALL register a decoder in a decoder registry before the freeze. A decoder maps a name to a function that decodes the JSON of a data pack file into a behaviour of the mod. The registry SHALL reject a duplicate name. The registry SHALL reject the `minecraft` namespace. It SHALL close at the freeze. Status: planned (task 6.3).
 
 #### Scenario: The minecraft namespace
 - **WHEN** a mod registers the loot function type `minecraft:scale`
@@ -136,7 +136,7 @@ A mod SHALL register a decoder in a decoder registry before the freeze. A decode
 - **THEN** the decoder gets no numeric id and the sync sends no row for its registry
 
 ### Requirement: Use sites call the decoded behaviour
-A data pack file that names a mod decoder entry as its type SHALL use the behaviour of the mod where vanilla uses an entry of that registry. A decode error SHALL skip the file with a log line. A file that names an unregistered type SHALL be skipped with a log line. Status: planned (wave 2).
+A data pack file that names a mod decoder entry as its type SHALL use the behaviour of the mod where vanilla uses an entry of that registry. A decode error SHALL skip the file with a log line. A file that names an unregistered type SHALL be skipped with a log line. Status: planned (task 6.14).
 
 #### Scenario: A mod loot function
 - **WHEN** a loot table names the mod loot function type `examplemod:scale_by_depth`
@@ -151,14 +151,14 @@ A data pack file that names a mod decoder entry as its type SHALL use the behavi
 - **THEN** the server logs the table id and the type, skips that table, and loads the other tables
 
 ### Requirement: Decoder registries are server-only
-A `Display` connection and a `Real` connection SHALL receive no data of a decoder entry. Status: planned (wave 1).
+A `Display` connection and a `Real` connection SHALL receive no data of a decoder entry. Status: planned (task 6.3).
 
 #### Scenario: A client joins
 - **WHEN** a client joins a server whose mods register decoder entries
 - **THEN** the join succeeds and no packet holds a decoder name
 
 ### Requirement: Enchantment effect registries
-A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in `enchantment_effect_component_type` and `enchantment_entity_effect_type`. The decode path of a mod entry SHALL sit next to the vanilla decode path. Status: planned (wave 6).
+A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in `enchantment_effect_component_type` and `enchantment_entity_effect_type`. The decode path of a mod entry SHALL sit next to the vanilla decode path. Status: planned (tasks 6.36 and 6.37).
 
 #### Scenario: A data pack enchantment
 - **WHEN** a data pack enchantment names a vanilla effect
@@ -169,14 +169,14 @@ A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in
 - **THEN** the enchantment loads and the effect runs
 
 ### Requirement: Holder set types
-A mod SHALL register a custom holder set type in a decoder registry next to the tag reader. The server SHALL write a custom holder set as the direct list of its members. The server SHALL send no row for `neoforge:holder_set_type`. Status: planned (wave 2).
+A mod SHALL register a custom holder set type in a decoder registry next to the tag reader. The server SHALL write a custom holder set as the direct list of its members. The server SHALL send no row for `neoforge:holder_set_type`. Status: planned (task 6.13).
 
 #### Scenario: A custom holder set on the wire
 - **WHEN** the server sends a holder set of a mod holder set type
 - **THEN** the packet holds the list of its members
 
 ### Requirement: Saves keep mod entries by name
-A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged. A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (wave 1).
+A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged. A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (task 6.2).
 
 #### Scenario: A removed mod
 - **WHEN** a world saved with a stat of `examplemod` loads in a modpack without `examplemod`
@@ -187,7 +187,7 @@ A save SHALL record a mod entry of an id table registry by its name. A world tha
 - **THEN** no POI query returns the record and the next save writes it back
 
 ### Requirement: Item abilities
-The server SHALL answer `can_perform_action(stack, ability)` for each vanilla ability with its NeoForge default. A mod SHALL answer for its own item with a fixed answer or an answer that depends on the stack. Each vanilla site that tests an ability SHALL use this function. Sheep and snow golems SHALL keep their own shears check, as NeoForge 26.3 does. Status: planned (wave 1).
+The server SHALL answer `can_perform_action(stack, ability)` for each vanilla ability with its NeoForge default. A mod SHALL answer for its own item with a fixed answer or an answer that depends on the stack. Each vanilla site that tests an ability SHALL use this function. Sheep and snow golems SHALL accept only a shears item, because NeoForge 26.4.1 shears them from `ShearsItem`. Status: planned (task 6.6).
 
 #### Scenario: A mod item shears
 - **WHEN** a mod answers `shears_harvest` for its item and a player uses it on a beehive
@@ -202,7 +202,7 @@ The server SHALL answer `can_perform_action(stack, ability)` for each vanilla ab
 - **THEN** the tripwire is disarmed
 
 ### Requirement: Special plantables
-A mod SHALL register a special plantable for its item. The plantable SHALL answer whether a plant can be placed at a position. The plantable SHALL place it. The plantable SHALL say whether a villager may plant the item. The villager farming code and the villager pickup check SHALL call it, with the `neoforge:villager_farmlands` tag of M4. Status: planned (wave 1).
+A mod SHALL register a special plantable for its item. The plantable SHALL answer whether a plant can be placed at a position. The plantable SHALL place it. The plantable SHALL say whether a villager may plant the item. The villager farming code and the villager pickup check SHALL call it, with the `neoforge:villager_farmlands` tag of M4. Status: planned (task 6.7).
 
 #### Scenario: A villager plants a mod crop
 - **WHEN** a mod item has a special plantable that allows villagers and a farmer holds the item next to tilled farmland
@@ -217,7 +217,7 @@ A mod SHALL register a special plantable for its item. The plantable SHALL answe
 - **THEN** the villager picks it up
 
 ### Requirement: Farmland water tickets
-A mod SHALL add a water ticket for a box or a position with an owner. Farmland inside a ticket SHALL count as watered. A ticket SHALL leave when its chunk unloads. A world with no tickets SHALL pay one empty check per farmland random tick. Status: planned (wave 1).
+A mod SHALL add a water ticket for a box or a position with an owner. Farmland inside a ticket SHALL count as watered. A ticket SHALL leave when its chunk unloads. A world with no tickets SHALL pay one empty check per farmland random tick. Status: planned (task 6.7).
 
 #### Scenario: A ticket waters farmland
 - **WHEN** a mod adds a water ticket over dry farmland that has no water nearby
@@ -228,14 +228,66 @@ A mod SHALL add a water ticket for a box or a position with an owner. Farmland i
 - **THEN** the ticket is gone
 
 ### Requirement: Minecart collision handler
-The inventory SHALL mark `IMinecartCollisionHandler` `not supported`. The reason SHALL be "no mod of the reference modpack uses it". Status: planned (wave 1).
+The inventory SHALL mark `IMinecartCollisionHandler` `not supported`. The reason SHALL be "no mod of the reference modpack uses it". Status: planned (task 6.1).
 
 #### Scenario: The inventory row
 - **WHEN** a reader looks up `IMinecartCollisionHandler` in the inventory
 - **THEN** the row says `not supported` with that reason
 
+### Requirement: Dispense behaviour types
+A mod SHALL register a dispense behaviour type as a decoder entry. A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, the dispenser inventory and the stack. The result SHALL be success with the remaining stack, failure, or continue. Success and failure SHALL stop the list. The success sound, the failure sound and the animation SHALL have the vanilla defaults, and a behaviour MAY replace each of them. The type `neoforge:fluid_container` SHALL exist without a mod. Status: planned (task 6.43).
+
+#### Scenario: A mod behaviour
+- **WHEN** a dispenser fires a mod item whose behaviour list has a mod type that returns success with an empty stack
+- **THEN** the behaviour runs once, the slot is empty, and the success sound plays
+
+#### Scenario: Continue
+- **WHEN** the first behaviour of a list returns continue
+- **THEN** the second behaviour runs
+
+#### Scenario: No behaviour stops
+- **WHEN** each behaviour of a list returns continue
+- **THEN** the stack stays in the slot and the failure sound plays
+
+### Requirement: Dispense behaviour data
+The server SHALL load the files of `dispense_behavior` from the enabled data packs at startup. A file SHALL replace the vanilla list of the same key. A list SHALL accept vanilla types and mod types. An item SHALL name its list in the component `minecraft:dispense_behavior`. A mod item without that component SHALL use `minecraft:default`. A vanilla item SHALL dispense as before when no pack changes its list. A data pack reload SHALL keep the lists of the startup load. Status: planned (task 6.43).
+
+#### Scenario: A mod projectile
+- **WHEN** a mod pack has the list `examplemod:bolt` with `minecraft:shoot_projectile`, and a mod item names it
+- **THEN** a dispenser shoots the projectile of that item with the values of the file
+
+#### Scenario: A mod item without a component
+- **WHEN** a dispenser fires a mod item that names no list
+- **THEN** the dispenser drops one item
+
+#### Scenario: An unknown type
+- **WHEN** a file names a type that is not registered
+- **THEN** the server logs the id of the file and the type, and skips the file
+
+### Requirement: Dispense behaviours on a Display connection
+The registry data of a `Display` connection SHALL name vanilla dispense behaviour types only. The encoder SHALL replace a behaviour of another type by `minecraft:drop_item`. A `Real` connection SHALL receive the lists unchanged. Status: planned (task 6.43).
+
+#### Scenario: A vanilla client joins
+- **WHEN** a vanilla client joins a modpack whose list `examplemod:bolt` has a mod type
+- **THEN** the registry data holds `examplemod:bolt` with `minecraft:drop_item`, and the client completes the configuration phase
+
+### Requirement: Block sound sets
+A mod block SHALL name a block sound set by key, a vanilla key or a key of a mod data pack. A block with no key SHALL use the sound set of its display state. The step, place, break, hit and fall sounds of the server SHALL come from that set. The freeze SHALL fail when the vanilla sets and the mod sets exceed 255. The start SHALL fail when a block names a key that no enabled pack defines, with an error that names the block and the key. Status: planned (task 6.44).
+
+#### Scenario: A mod sound set
+- **WHEN** a mod block names `examplemod:crystal`, and the pack of the mod defines that set
+- **THEN** a step on the block plays the step sound of the set for the other players
+
+#### Scenario: No key
+- **WHEN** a mod block names no sound set and its display block is stone
+- **THEN** the block has the stone sounds
+
+#### Scenario: A missing set
+- **WHEN** a mod block names a set that no pack defines
+- **THEN** the server does not start, and the error names the block and the key
+
 ### Requirement: Mod-defined registries
-A mod SHALL define its own registry, as `NewRegistryEvent`, `RegistryBuilder` and `DeferredRegister#makeRegistry` do in NeoForge. The registry SHALL accept entries from the owner mod and from other mods before the freeze. It SHALL freeze with the other mod registries. Entries SHALL get ids in name order. The registry SHALL exist on the server only. Status: planned (wave 2).
+A mod SHALL define its own registry, as `NewRegistryEvent#create(RegistryBuilder)` does in NeoForge. The registry SHALL accept entries from the owner mod and from other mods before the freeze. It SHALL freeze with the other mod registries. Entries SHALL get ids in name order. The registry SHALL exist on the server only. Status: planned (task 6.13).
 
 #### Scenario: An addon registers into a base mod registry
 - **WHEN** a base mod defines `basemod:machine_types` and an addon mod registers `addon:press` into it
@@ -250,14 +302,14 @@ A mod SHALL define its own registry, as `NewRegistryEvent`, `RegistryBuilder` an
 - **THEN** the server sends no sync row for it
 
 ### Requirement: Synced mod-defined registries are refused
-A registration with `sync(true)` SHALL fail at the freeze with a "not supported" error. The error SHALL name the mod and the registry. Status: planned (wave 2).
+A registration with `sync(true)` SHALL fail at the freeze with a "not supported" error. The error SHALL name the mod and the registry. Status: planned (task 6.13).
 
 #### Scenario: A synced registration
 - **WHEN** a mod defines a registry with `sync(true)`
 - **THEN** the freeze fails with the "not supported" error
 
 ### Requirement: Registry callbacks
-`ModifyRegistriesEvent` and the registry callbacks SHALL attach to the mod tables. An add callback SHALL run once per entry at registration. A bake callback SHALL run once after the freeze. A clear callback SHALL NOT run. Status: planned (wave 2).
+`ModifyRegistriesEvent` and the registry callbacks SHALL attach to the mod tables. An add callback SHALL run once per entry at registration. A bake callback SHALL run once after the freeze. A clear callback SHALL NOT run. Status: planned (task 6.13).
 
 #### Scenario: Add and bake
 - **WHEN** a mod registers a registry with an add callback and a bake callback and adds 3 entries

@@ -14,7 +14,7 @@ The server SHALL save the vanilla forced chunks of each world and load them agai
 - **THEN** the chunk is still forced
 
 ### Requirement: Register a ticket controller
-A mod SHALL register a ticket controller with a unique id in `RegisterTicketControllersEvent`. A controller MAY have a validation callback. A second controller with the same id SHALL fail the registration. Status: planned (wave 2).
+A mod SHALL register a ticket controller with a unique id in `RegisterTicketControllersEvent`. A controller MAY have a validation callback. A second controller with the same id SHALL fail the registration. Status: planned (task 6.16).
 
 #### Scenario: Register
 - **WHEN** a mod registers the controller `examplemod:loaders`
@@ -25,7 +25,7 @@ A mod SHALL register a ticket controller with a unique id in `RegisterTicketCont
 - **THEN** the second registration fails
 
 ### Requirement: Force a chunk
-A controller SHALL add and remove a ticket for a chunk with a block position owner, an entity owner or a UUID owner. Each call SHALL take the `forceTicks` flag. A chunk with a ticket SHALL stay loaded and SHALL tick when no player is in range. A chunk with a `forceTicks` ticket SHALL count for natural spawning, as a player chunk does. Status: planned (wave 2).
+A controller SHALL add and remove a ticket for a chunk with a block position owner, an entity owner or a UUID owner. Each call SHALL take the `forceTicks` flag. A chunk with a ticket SHALL stay loaded and SHALL tick when no player is in range. A chunk with a `forceTicks` ticket SHALL count for natural spawning, as a player chunk does. Status: planned (task 6.16).
 
 #### Scenario: A loader block
 - **WHEN** a mod adds a ticket for a chunk with a block owner and all players leave
@@ -44,7 +44,7 @@ A controller SHALL add and remove a ticket for a chunk with a block position own
 - **THEN** the chunk stays loaded
 
 ### Requirement: Save and load
-The server SHALL save the tickets of each controller with the world in the vanilla ticket format, under the NeoForge `neo_ticket_data` key. A ticket of an absent mod SHALL stay in the save. It SHALL NOT keep a chunk loaded. Status: planned (wave 2).
+The server SHALL save the tickets of each controller with the world in the vanilla ticket format, under the NeoForge `neo_ticket_data` key. A ticket of an absent mod SHALL stay in the save. It SHALL NOT keep a chunk loaded. Status: planned (task 6.16).
 
 #### Scenario: Reload
 - **WHEN** a mod holds tickets, the server stops, and the server starts again
@@ -55,14 +55,14 @@ The server SHALL save the tickets of each controller with the world in the vanil
 - **THEN** the world loads, no chunk stays loaded for those tickets, and the next save keeps them
 
 ### Requirement: Validation callback
-On load, the controller callback SHALL receive the saved tickets and MAY remove a ticket. The server SHALL activate only the tickets that remain. A controller without a callback SHALL keep all its saved tickets. Status: planned (wave 2).
+On load, the controller callback SHALL receive the saved tickets and MAY remove a ticket. The server SHALL activate only the tickets that remain. A controller without a callback SHALL keep all its saved tickets. Status: planned (task 6.16).
 
 #### Scenario: Remove a stale ticket
 - **WHEN** the callback removes the ticket of a block that no longer exists
 - **THEN** that ticket does not load its chunk
 
 ### Requirement: Tickets are server-only
-A `Display` connection and a `Real` connection SHALL receive no data of a ticket. Status: planned (wave 2).
+A `Display` connection and a `Real` connection SHALL receive no data of a ticket. Status: planned (task 6.16).
 
 #### Scenario: A client joins
 - **WHEN** a client joins a world with mod tickets

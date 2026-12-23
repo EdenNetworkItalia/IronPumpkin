@@ -1,43 +1,59 @@
 # Tasks
 
-Each task mirrors one GitHub issue of this repository. A task gets its issue number when its wave is planned. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants), the files that the task creates or changes, and the acceptance criteria from the specs. An agent reports `question` on a contract that its issue does not fix. A wave 6 task gets a design note in its issue first.
+Each task mirrors one GitHub issue of this repository. A task gets its issue number when its wave is planned. The issue fixes the public API of the task in `ironpumpkin-mods` (names, signatures, error variants) and the acceptance criteria from the specs. An agent reports `question` on a contract that its issue does not fix. The tasks 6.30 to 6.35 get a design note in their issue first.
 
-Milestone: M5 Modded gameplay parity. Task numbers start with 6, the phase number. Each task names the tasks it needs. A task starts when they are done, so tasks of different waves can run at the same time.
+Milestone: M5 Modded gameplay parity. Task numbers start with 6, the phase number. A number is a name, not an order: the waves give the order. A task starts when the tasks in its "Needs" line are done.
 
-#189, #190, #191, #192, #193, #196 and #197 belong to M4 wave 10 (M4 tasks 2.48 to 2.51 and 2.53 to 2.55). A task of this change only checks that the fix has landed.
+#189, #190, #191, #192, #193, #196 and #197 landed in M4 wave 10. A task that names one of them builds on that code.
+
+The target is Minecraft 26.4.1 and NeoForge `26.4.1.5-beta`. The reference sources are `~/.cache/ironpumpkin-ref/vanilla-26.4.1/` and `~/.cache/ironpumpkin-ref/NeoForge-26.4.1/`.
+
+Paths in a "Files" line: `core/` is `crates/pumpkin-core/src/`, `data/` is `crates/pumpkin-data/src/`, `world/` is `crates/pumpkin-world/src/`, `mods/` is `crates/ironpumpkin-mods/src/`, `inventory/` is `crates/pumpkin-inventory/src/`. "new" marks a new file. A task may add tests next to its files.
 
 Rules for every task:
-- Add a test mod entry in `crates/ironpumpkin-test-mod`. Its test registers, uses, saves and reloads the entry.
+- Add a test mod entry in a new file of `crates/ironpumpkin-test-mod/src/`, with one `mod` line and one call in its `lib.rs`. Its test registers, uses, saves and reloads the entry.
 - Test each new play-phase payload and the chunk packet with a byte test against the decompiled stream codec.
-- Test each new registry sync row with the headless client `tools/pumpkin-neoforge-client` and a NeoForge 26.3.0.64-beta capture.
+- Test each new registry sync row with the headless client `tools/pumpkin-neoforge-client` and the NeoForge `26.4.1.5-beta` capture of task 6.42.
 - Test each new kind with a `Display` connection.
 - Run the performance guardrail when the task touches a tick, generation or lookup path.
 - Check the section "Migration" of design.md when the task adds save data.
+- Change only the files of the "Files" line. Report `question` when another file needs a change.
 - Follow `openspec/config.yaml` for reviews.
 
 ## 6. Modded gameplay parity
 
-### Wave 1: scope, id table, block entities, menus, abilities
+### Wave 1: inventory, id table, decoder registries
 
+- [ ] 6.42 Regenerate the inventory on 26.4.1
+  - Needs: M4 closed, the merged 26.4.1 tree compiles.
+  - Files: `tools/openspec-sync/`, `tools/modpack-scan/extension_moves.tsv`, the inventory (`design.md` and `mapping-table.md` of `openspec/changes/neoforge-shaped-plugin-api/`, or `docs/neoforge-inventory/` after M4 task 2.52), `docs/porting-from-neoforge/`, `tools/pumpkin-neoforge-client/`.
+  - Run `extension_methods.py` and `extension_table.py` on the NeoForge 26.4.1 sources.
+  - Add one line to `extension_moves.tsv` for each renamed hook, for example `IBlockExtension#getSounds` with the old key `IBlockExtension#getSoundType`. Compare the demand of each removed row with the new rows: a removed row with demand must have a move line or a written reason.
+  - Update the registry, data map, event, tag and payload tables: `fluid_type` goes, `command_suggestion_type` and `dispense_behavior_type` come, `rule_test` becomes `rule_test_type`, `game_rule` and `context_key_set` become synced, `FLUID_TEMPERATURES` comes, `DeferredRegister#makeRegistry` and `#getRegistry` go.
+  - Replace the version text of NeoForge 26.3 in the porting guide. Replace the `openMenu` data writer in its `menus.md` with `writeClientSideData`.
+  - Record the captures of a NeoForge `26.4.1.5-beta` dedicated server for the headless client, with and without the reference test mod, and the channel map `channels/neoforge-26.4.1.toml`.
+  - Verify: requirement "Inventory of the target version" of `neoforge-extension-hooks`.
+  - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` and the unit tests of `tools/openspec-sync/` pass.
 - [ ] 6.1 Apply the scope rule to the inventory
-  - Needs: M4 closed, including M4 task 2.52 that moves the inventory to `docs/neoforge-inventory/`.
-  - Edit the rows of the inventory by hand.
-  - Recount the `M5 engine extension:` rows outside the extension interface tables, and update the row map of design.md to that count and to the decisions of the new rows.
+  - Needs: 6.42.
+  - Files: the inventory tables, the row map of `design.md` of this change.
+  - Recount the `M5 engine extension:` rows outside the extension interface tables, and update the row map to that count.
   - Mark each `M5 engine extension:` row without demand `not supported` with the reason "no mod of the reference modpack uses it".
   - Keep `ModifyRegistriesEvent` and the registry callbacks, because mods use them.
   - Count a registration through a helper such as `GameRules.register` as use.
-  - Decide `NewDatapackRegistryEvent`, the fluid contact rules and the holder set types by demand.
+  - Mark `command_suggestion_type`, `context_key_set` and `FLUID_TEMPERATURES` with the reasons of the scope table of design.md.
+  - Decide `NewDatapackRegistryEvent` and the holder set types by demand.
   - Verify: requirements "Scope follows the modpack demand" and "Closed rows" of `neoforge-extension-hooks`.
   - Verify: requirements "Registries with demand", "Decoder registries with demand", "Registries without demand" and "Minecart collision handler" of `neoforge-static-registries`.
   - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
 - [ ] 6.2 Id table and run-time sync rows
   - Needs: 6.1.
+  - Files: `data/dynamic_ids.rs` (new), `data/dynamic.rs`, `data/lib.rs`, `world/poi/record.rs`, `world/poi/mod.rs`, `core/net/java/configuration_tasks.rs`, the encoders of particles, potions, map decorations and statistics in `crates/pumpkin-protocol/src/`, `core/entity/player/` (statistics), `mods/id_entries.rs` (new).
   - Build one id table in `pumpkin-data`, keyed by registry id, for `particle_type`, `point_of_interest_type`, `potion`, `custom_stat` and `map_decoration_type`.
   - Add one id function next to `Particle`, `PoiType`, `Potion` and `MapDecorationType`.
   - Let a mod name the display entry of each particle type, potion and map decoration type at registration.
-  - Build `SYNCED_REGISTRIES` at the freeze, as design.md describes.
-  - Make `PoiRecord` store the id of the id table, and keep the name in the POI save.
-  - Keep a POI record of an unknown type as a raw record that no query matches, and write it back (`poi/mod.rs`).
+  - Build `SYNCED_REGISTRIES` at the freeze, as design.md describes. A later task adds a row with one entry of a table, not with new code.
+  - Make `PoiRecord` store the id of the id table, and keep the name in the POI save. A record with an unknown name stays in the store, as today, and no query returns it.
   - Keep unknown stat keys in the stats file.
   - Apply the policy in the particle, potion, map decoration, statistics and tags encoders.
   - Verify: requirements "Ids of id table entries", "Display entry at registration", "Point of interest types" and "Sync rows for carried ids" of `neoforge-static-registries`.
@@ -47,14 +63,36 @@ Rules for every task:
   - Verify: a NeoForge capture for the built-in names and order of each new row.
 - [ ] 6.3 Decoder registries
   - Needs: 6.1.
+  - Files: `crates/pumpkin-util/src/decoder_registry.rs` (new), `crates/pumpkin-util/src/lib.rs`, `core/world/loot/modifiers.rs`, `core/data/decoder_types.rs` (new), `mods/decoders.rs` (new).
   - Add a generic `DecoderRegistry<T>` in `pumpkin-util`. Move `LootModifierTypes` onto it.
   - Reject a duplicate name and the `minecraft` namespace. Close the registry at the freeze.
-  - Add the six registries with demand in `pumpkin-core`, next to their use sites, with the traits that mods implement. Each trait takes the full `pumpkin-core` context.
+  - Add the six registries of task 6.14 in `core/data/decoder_types.rs`, with the traits that mods implement. Each trait takes the full `pumpkin-core` context. Do not change a use site.
   - Verify: requirements "Decoder registries" and "Decoder registries are server-only" of `neoforge-static-registries`.
+- [ ] 6.8 Structure template palette keeps mod block properties (#135)
+  - Needs: nothing in this change.
+  - Files: `world/generation/structure/template/structure_template.rs`, `world/generation/structure/template/processor.rs`, `world/block/state_nbt.rs`.
+  - Keep string properties in `PaletteEntry`. Resolve them through `state_nbt::block_state_from_compound`.
+  - Keep mod properties in the processor rule outputs of `processor.rs` the same way.
+  - Verify: requirement "Structure template palette keeps mod properties" of `neoforge-worldgen`.
+- [ ] 6.23 Entity tick bench
+  - Needs: nothing in this change.
+  - Files: `crates/pumpkin-core/benches/entity_tick.rs` (new), `crates/pumpkin-core/Cargo.toml`.
+  - Add a bench that ticks 1000 entities on land and 1000 entities in water.
+  - Record its baseline on master with the vanilla content.
+  - Verify: the bench runs and the baseline is in the issue.
+- [ ] 6.24 Placement modifiers check
+  - Needs: nothing in this change.
+  - Files: none.
+  - Check that `cuboid`, `random_chance` and `randomly_selected` of #189 work on the 26.4.1 tree.
+  - Verify: requirement "Vanilla placement modifiers" of `neoforge-worldgen`.
+
+### Wave 2: block entities, menus, abilities, commands, game rules, tags
+
 - [ ] 6.4 Mod block entity types
-  - Needs: 6.2, #192.
+  - Needs: 6.2.
+  - Files: `data/dynamic_types.rs`, `data/dynamic.rs`, `core/block/entities/mod.rs`, `core/block/placement.rs`, `core/entity/falling.rs`, `core/net/java/chunk_data/level_chunk.rs`, `core/server/server_test_manager.rs`, `core/world/block_placer.rs`, `core/world/chunks/generation_cache.rs`, `core/world/mod.rs`, `crates/pumpkin-wasm-host/src/world.rs`, `crates/pumpkin-protocol/src/codec/data_component.rs`, `mods/capabilities/mod.rs`, `mods/registration.rs`, `mods/block_entities.rs` (new).
   - Add a content kind with a creation set, a valid set, a factory and a loader.
-  - Add a block state parameter to the NBT load path and to each caller of `block_entity_from_nbt`.
+  - Add a block state parameter to `block_entity_from_nbt` and to each of its callers.
   - Extend the full-name helper of #192 to the other sites and to the mod table.
   - Fill the creation set through the M4 store `add_block_entity_block`.
   - Let `BlockEntityTypeAddBlocksEvent` set the creation type of a mod block that has none.
@@ -68,36 +106,58 @@ Rules for every task:
   - Verify: the section "Migration" of design.md (block entities).
 - [ ] 6.5 Mod menu types and data slots
   - Needs: 6.2.
-  - Register a menu type as an id table entry and build the `minecraft:menu` row.
+  - Files: `inventory/screen_handler.rs`, `inventory/sync_handler.rs`, `core/entity/player.rs` (`open_handled_screen`, `open_handled_screen_direct`, `enqueue_property_packet`), `mods/menus/`.
+  - Register a menu type as an id table entry and build the `minecraft:menu` row after the 26 vanilla types.
   - Add a second field for the mod menu type id to `ScreenHandlerBehaviour`.
-  - Add a `MenuError` variant that names the menu type, for a `Display` connection.
-  - Make `open_menu` take an extra data writer. Send `neoforge:advanced_open_screen` only for non-empty extra data.
+  - Add a `MenuError` variant that names the menu type, for a `Display` connection. Check it before the open menu closes.
+  - Add `write_client_side_data` to `MenuLogic` with an empty default. Call it after the creation of the menu and before the open packet. Keep the signature of `open_menu`.
+  - Send `neoforge:advanced_open_screen` when the method wrote at least one byte, else the vanilla open packet.
   - Carry the data slot value as `i32` from `sync_handler.rs` to the send. Send `neoforge:advanced_container_set_data` to a client with the channel.
   - Verify: requirements "Register a menu type", "Open a menu of a mod menu type", "No layout limit for mod menu types" and "Extra data" of `neoforge-menu-types`.
   - Verify: requirements "Policy for Display connections", "32-bit data slots" and "Menu logic for a mod menu type" of `neoforge-menu-types`.
   - Verify: byte tests of `advanced_open_screen` and `advanced_container_set_data` against the decompiled stream codecs.
 - [ ] 6.6 Item abilities
   - Needs: 6.1.
+  - Files: `core/item/abilities.rs` (new), `mods/abilities.rs` (new), and the call sites `core/world/loot/mod.rs`, `core/world/loot/generation.rs`, `core/entity/mod.rs`, `core/entity/player.rs`, `core/entity/passive/armadillo.rs`, `core/block/blocks/redstone/tripwire.rs`, `core/block/blocks/campfire.rs`, `core/block/blocks/beehive.rs`, `core/block/blocks/pumpkin.rs`, `core/item/items/ignite/ignition.rs`, `core/item/items/shears.rs`.
   - Add one `can_perform_action` function with the vanilla answers.
-  - Replace the vanilla checks in `loot.rs`, `generation.rs`, `entity/mod.rs`, `entity/player.rs`, `tripwire.rs`, `campfire.rs`, `ignition.rs`, `shears.rs`, `beehive.rs`, `pumpkin.rs` and `armadillo.rs`.
-  - Keep `mooshroom.rs` and `copper_golem.rs` as they are. Keep the own shears check of sheep and snow golems.
+  - Replace the vanilla item checks at the call sites.
+  - Keep `mooshroom.rs`, `copper_golem.rs`, `sheep.rs` and `snow_golem.rs` as they are.
   - Verify: requirement "Item abilities" of `neoforge-static-registries`.
   - Verify: a test per call site.
 - [ ] 6.7 Special plantables and farmland water
-  - Needs: 6.1, M4 #183 (`neoforge:villager_farmlands`).
-  - Add a plantable trait object on the item. Call it from `harvest_farmland.rs` and from the villager pickup check in `villager/mod.rs`.
-  - Add a water ticket store keyed by chunk. Read it in `is_water_nearby` of `farmland.rs`.
-  - Verify: requirements "Special plantables" and "Farmland water tickets" of `neoforge-static-registries`.
-- [ ] 6.8 Structure template palette keeps mod block properties (#135)
   - Needs: 6.1.
-  - Keep string properties in `PaletteEntry`. Resolve them through `state_nbt::block_state_from_compound`.
-  - Keep mod properties in the processor rule outputs of `processor.rs` the same way.
-  - Verify: requirement "Structure template palette keeps mod properties" of `neoforge-worldgen`.
-
-### Wave 2: conditions, recipes, registries, game rules, chunk tickets
-
+  - Files: `core/entity/ai/brain/behavior/work/harvest_farmland.rs`, `core/entity/passive/villager/mod.rs`, `core/block/blocks/farmland.rs` (`is_water_nearby`), `core/world/farmland_water.rs` (new), `mods/farming.rs` (new).
+  - Add a plantable trait object on the item. Call it from `harvest_farmland.rs` and from the villager pickup check.
+  - Add a water ticket store keyed by chunk. Read it in `is_water_nearby`.
+  - Verify: requirements "Special plantables" and "Farmland water tickets" of `neoforge-static-registries`.
+- [ ] 6.12 `command_argument_type`
+  - Needs: 6.2.
+  - Files: `crates/pumpkin-protocol/src/java/client/play/commands.rs`, `core/command/client_suggestions.rs`, `mods/command_arguments.rs` (new).
+  - Register a mod argument type as an id table entry, with an encoder for its stream form. Build the `command_argument_type` row. NeoForge has its own entry `neoforge:modid` in this registry, so take the built-in names from the capture.
+  - Leave its nodes out of the command tree for a `Display` connection.
+  - Send a suggestion provider of a mod as `minecraft:ask_server`, as the server does today. Add no `command_suggestion_type` entry.
+  - Verify: requirements "Command argument types" and "Command argument type row" of `neoforge-extension-hooks`.
+  - Verify: a NeoForge capture for the names and order of the row.
+- [ ] 6.15 Mod game rules
+  - Needs: 6.2.
+  - Files: `data/dynamic_game_rules.rs` (new), `world/world_info/data_files.rs`, `core/command/commands/gamerule.rs`, `core/net/java/play/client_command.rs`, `core/net/java/play/set_game_rule.rs`, `crates/pumpkin-protocol/src/java/client/play/game_rule_values.rs`, `crates/pumpkin-protocol/src/java/server/play/set_game_rule.rs`, the game rule event of `core/plugin/api/events/`, the v0.2 host conversion of that event, `mods/game_rules.rs` (new).
+  - Add a side table of mod rules with a typed handle. Save under `modid:rule` keys.
+  - Extend the `/gamerule` command and the values packet. Leave mod rules out for a `Display` connection.
+  - Build the `minecraft:game_rule` row when a mod rule exists. Accept the id of a mod rule in the packet `set_game_rule` from a `Real` connection. Refuse an id that no rule has, with a log line.
+  - Add the mod rule id to `GameRuleChangedEvent`. Send no mod rule change to the v0.2 host.
+  - Verify: requirements "Register a mod game rule", "The gamerule command", "Save and load", "Client values", "Set a rule from the client", "Change event", "Scope rule" and "Vanilla rules keep their interface" of `neoforge-game-rules`.
+  - Verify: the section "Migration" of design.md (game rules).
+  - Close the open question: does vanilla `GameRuleMap.CODEC` accept an unknown key, and which `LevelInfo` holds the rules of a second world.
+- [ ] 6.17 Shared flow code
+  - Needs: nothing in this change.
+  - Files: `core/block/registry.rs` (`register_fluid`), `core/block/fluid/mod.rs`, `core/block/fluid/flowing_trait.rs`, `core/block/fluid/physics.rs`, `core/block/fluid/water.rs`, `core/block/fluid/lava.rs`.
+  - Add a second registration function that takes the fluid id from the caller. Keep `FluidMetadata::ids()` for water and lava.
+  - Add `can_be_replaced_with` to `FluidBehaviour`. It receives the state of the fluid in the target position, the world, the position, the incoming fluid and the direction. Give water and lava the vanilla rules of `WaterFluid` and `LavaFluid`. Call it before `apply_spread` writes the block.
+  - Verify: requirement "Shared flow code" of `neoforge-fluids`, with a unit test on a fluid id that is not water.
+  - Verify: the water and lava flow tests give the vanilla results.
 - [ ] 6.41 Data pack tags
   - Needs: 6.2.
+  - Files: `core/data/datapack/tag_loader.rs`, `core/data/datapack/item_tags.rs`, `core/data/datapack/mod.rs`, `tools/pumpkin-codegen/src/tag.rs`, `data/dynamic_tags.rs` (new), `data/dynamic.rs`, `crates/pumpkin-protocol/src/java/client/config/update_tags.rs`, `crates/pumpkin-protocol/src/java/client/play/update_tags.rs`.
   - Build the effective tag table of each static registry at each data pack load and reload: the generated tags, the mod tags registered in code, then the tag files of the enabled packs in pack order, with `replace`, optional entries, nested tags and the NeoForge `remove` list.
   - Emit the direct `#` references of each generated tag from the codegen. Rebuild every generated tag that reaches a changed tag, in dependency order.
   - Skip a tag with a missing required entry, with the vanilla log line. Skip a tag in a reference cycle.
@@ -106,209 +166,233 @@ Rules for every task:
   - Fold `dynamic::set_data_pack_item_tags` of #191 into the table.
   - Verify: requirements "Data pack tags apply to tag checks", "Merge rules", "Missing references", "The tags packet" and "Cost of tag checks" of `neoforge-data-tags`.
   - Verify: a `has_tag` bench with and without a changed tag, on master and the branch.
+
+### Wave 3: conditions, registries, tickets, the fluid kind
+
 - [ ] 6.9 Data conditions
-  - Needs: 6.2, 6.3, 6.41.
+  - Needs: 6.3, 6.41.
+  - Files: `core/data/datapack/conditions.rs` (new), each loader in `core/data/datapack/`, `mods/data_maps/`, `core/data/datapack/loot_modifier_loader.rs`, `mods/conditions.rs` (new).
   - Add one module that evaluates `neoforge:conditions` after the JSON parse of each covered loader.
   - Run the loaders in two passes, tags first.
-  - Read the mod list from `plugin/startup.rs`. Answer `registered` from the Pumpkin lookups, false with a warning when none exists.
-  - Update the two Pumpkin tests that use the 21.1 names: `data_maps/tests.rs` and `loot/modifiers/tests.rs`.
+  - Read the mod list from `core/plugin/startup.rs` (`native_mods`). Answer `registered` from the Pumpkin lookups, false with a warning when none exists.
+  - Update the two Pumpkin tests that use the 21.1 names: `mods/data_maps/tests.rs` and the tests of the loot modifiers.
   - Verify: requirements "Evaluate conditions on load", "Condition types", "Registered without a lookup", "Feature flags", "Old condition names", "Mod loaded", "Tags load first", "Covered loaders", "Mod condition types" and "Conditions are server-only" of `neoforge-data-conditions`.
+- [ ] 6.13 Mod-defined registries and holder set types
+  - Needs: 6.1, 6.3, 6.41.
+  - Files: `mods/custom_registry.rs` (new), `mods/registry.rs`, `mods/registration.rs`, `core/data/datapack/holder_sets.rs` (new).
+  - Add `CustomRegistry<T>` to `ironpumpkin-mods` for `NewRegistryEvent#create(RegistryBuilder)`. Freeze it with the other mod registries.
+  - Fail the freeze for `sync(true)` with a "not supported" error.
+  - Run an add callback per entry and a bake callback once after the freeze.
+  - Add a decoder registry for custom holder set types when 6.1 keeps the row. Write the direct member list on the wire.
+  - Verify: requirements "Mod-defined registries", "Synced mod-defined registries are refused", "Registry callbacks" and "Holder set types" of `neoforge-static-registries`.
+- [ ] 6.16 Chunk tickets per mod
+  - Needs: 6.4 (the same file `core/world/mod.rs`).
+  - Files: `core/world/forced_chunk_owners.rs` (new), `core/world/mod.rs` (`count_natural_spawn_chunks`, the forced chunk functions), the ticket save in `world/world_info/data_files.rs`, `mods/tickets.rs` (new).
+  - Add an owner store that records the mod owner of each forced chunk. Save it under `neo_ticket_data`.
+  - Add `RegisterTicketControllersEvent`, the three owner kinds, the `forceTicks` flag and the validation callback.
+  - Add the chunks of `forceTicks` tickets to `count_natural_spawn_chunks`.
+  - Verify: requirement "Vanilla forced chunks save" of `neoforge-chunk-tickets` (#190).
+  - Verify: requirements "Register a ticket controller", "Force a chunk", "Save and load", "Validation callback" and "Tickets are server-only" of `neoforge-chunk-tickets`.
+  - Verify: the section "Migration" of design.md (tickets).
+  - Close the open question: does a world with only a forced chunk tick with no player.
+- [ ] 6.18 Fluid content kind
+  - Needs: 6.2, 6.17, 6.41.
+  - Files: `data/dynamic_fluids.rs` (new), `data/dynamic.rs`, `data/fluid.rs`, `tools/pumpkin-codegen/src/fluid.rs`, `data/generated/fluid.rs` (by codegen), `mods/data_maps/registries.rs`, `mods/fluids/mod.rs` and `mods/fluids/properties.rs` (new).
+  - Add `ContentKind::Fluid`, one fluid per liquid, and the property struct with the defaults of the spec.
+  - Register the liquid block with the property `level` (0 to 15) in the same call. Take its display states from the display fluid.
+  - Add the mod lookup to `from_registry_key`, `from_id` and `from_state_id`. Accept mod states in `to_state_id`. Add the `minecraft:` prefix only to a name without a namespace.
+  - Add the fluid tags. Build the `fluid` row with one table entry.
+  - Add `fluids::enable_milk()` for `minecraft:milk`.
+  - Check each caller of `Fluid::from_state_id` and `Fluid::of_block_state`: with a mod fluid the answer is the mod fluid. `has_random_ticking_fluid` in `world/chunk/palette.rs` reads the property `random_ticks`.
+  - Verify: requirements "Register a fluid", "Liquid block", "Fluid properties", "Registry sync", "Milk", "Policy for Display connections" and "Saves keep mod fluids" of `neoforge-fluids`.
+  - Verify: the section "Migration" of design.md (fluids). Codegen on a clean checkout changes nothing.
+
+### Wave 4: recipes, use sites, fluid flow, overlay, dispensers, sounds, enchantments
+
 - [ ] 6.10 Mod recipe types and the recipe snapshot
-  - Needs: 6.2, 6.9, #191.
-  - Add the recipe lookup bench in `pumpkin-core/benches`.
-  - Record its baseline on master with the vanilla recipes. Run it again with the test mod recipes.
+  - Needs: 6.2, 6.9.
+  - Files: `core/server/recipe.rs`, `core/data/datapack/recipe_loader.rs`, `crates/pumpkin-core/benches/recipe_lookup.rs` (new), `crates/pumpkin-core/Cargo.toml`, `mods/recipes.rs` (new).
+  - Add the recipe lookup bench. Record its baseline on master with the vanilla recipes. Run it again with the test mod recipes.
   - Register recipe type and serializer as id table entries, with a JSON decoder and a stream encoder.
   - Swap one immutable snapshot in `set_recipes`, with a per-type index.
   - Log a decode error with the recipe id.
   - Verify: requirements "Register a recipe type and a serializer", "Serializer codecs", "One recipe snapshot", "Query recipes by type" and "Recipe conditions" of `neoforge-recipes`.
   - Verify: requirement "Tag ingredient strings" of `neoforge-recipes`.
   - Verify: the recipe lookup bench shows no significant regression.
-- [ ] 6.11 Custom ingredients, recipe sync and recipe rows
-  - Needs: 6.10.
-  - Add a `Custom` arm to the ingredient type, with a trait object and a stream encoder.
-  - Register `neoforge:ingredient_serializer` as an id table entry. Support the six built-in types.
-  - Send `neoforge:recipe_content` for the types that a mod lists at registration. Refuse a vanilla type.
-  - Let the freeze decide the three rows.
-  - Verify: requirements "Custom ingredient types", "Ingredient wire form", "Recipe sync", "Recipe registry rows" and "Policy for Display connections" of `neoforge-recipes`.
-  - Verify: a byte test of `neoforge:recipe_content` against the NeoForge stream codec.
-- [ ] 6.12 `command_argument_type`
-  - Needs: 6.2.
-  - Register a mod argument type as an id table entry. Build the `command_argument_type` row.
-  - Leave its nodes out of the command tree for a `Display` connection.
-  - Verify: requirements "Command argument types" and "Command argument type row" of `neoforge-extension-hooks`.
-  - Verify: a NeoForge capture for the names and order of the row.
-- [ ] 6.13 Mod-defined registries and holder set types
-  - Needs: 6.1, 6.3.
-  - Add `CustomRegistry<T>` to `ironpumpkin-mods`. Freeze it with the other mod registries.
-  - Fail the freeze for `sync(true)` with a "not supported" error.
-  - Run an add callback per entry and a bake callback once after the freeze.
-  - Add a decoder registry for custom holder set types when 6.1 keeps the row. Write the direct member list on the wire.
-  - Verify: requirements "Mod-defined registries", "Synced mod-defined registries are refused", "Registry callbacks" and "Holder set types" of `neoforge-static-registries`.
 - [ ] 6.14 Decoder registry use sites
-  - Needs: 6.3.
+  - Needs: 6.3, 6.9.
+  - Files: `crates/pumpkin-util/src/loot_table.rs`, `crates/pumpkin-util/src/loot_table/`, `core/world/loot/`, `core/entity/player/advancement/trigger.rs`, `core/entity/player/advancement/predicate.rs`, `core/data/datapack/advancement_loader.rs`, `loot_table_loader.rs`, `predicate_loader.rs`, `item_modifier_loader.rs` and `slot_source_loader.rs` of the same folder.
   - Add the `Custom` arm at `DynamicLootCondition`, `LootFunctionKind`, `DynamicLootEntryKind`, `AdvancementTrigger` and the predicates.
   - Give each `pumpkin-util` arm a type-erased value with a manual `PartialEq`, and the parser a decode hook from `pumpkin-core`.
   - Cover `trigger_type`, `loot_function_type`, `loot_pool_entry_type`, `loot_condition_type`, `data_component_predicate_type` and `entity_sub_predicate_type`.
   - Expose a trigger fire call to mods.
   - Let the data pack loaders of #201 accept the mod types: the advancement loader checks a trigger against the vanilla names and `TRIGGER_TYPES`; the loot table, predicate, item modifier and slot source loaders check a `type` against the vanilla names and the decoder registry of the type.
   - Verify: requirement "Use sites call the decoded behaviour" of `neoforge-static-registries`.
-- [ ] 6.15 Mod game rules
-  - Needs: 6.1.
-  - Add a side table of mod rules with a typed handle. Save under `modid:rule` keys.
-  - Extend the `/gamerule` command and the values packet. Leave mod rules out for a `Display` connection.
-  - Add the mod rule id to `GameRuleChangedEvent`. Send no mod rule change to the v0.2 host.
-  - Verify: requirements "Register a mod game rule", "The gamerule command", "Save and load", "Client values", "Change event", "Scope rule" and "Vanilla rules keep their interface" of `neoforge-game-rules`.
-  - Verify: the section "Migration" of design.md (game rules).
-  - Close the open question: does vanilla `GameRuleMap.CODEC` accept an unknown key, and which `LevelInfo` holds the rules of a second world.
-- [ ] 6.16 Chunk tickets per mod
-  - Needs: 6.1, #190.
-  - Add an owner store that records the mod owner of each forced chunk. Save it under `neo_ticket_data`.
-  - Add `RegisterTicketControllersEvent`, the three owner kinds, the `forceTicks` flag and the validation callback.
-  - Add the chunks of `forceTicks` tickets to `count_natural_spawn_chunks` in `world/mod.rs`.
-  - Verify: requirement "Vanilla forced chunks save" of `neoforge-chunk-tickets` (the fix of #190 has landed).
-  - Verify: requirements "Register a ticket controller", "Force a chunk", "Save and load", "Validation callback" and "Tickets are server-only" of `neoforge-chunk-tickets`.
-  - Verify: the section "Migration" of design.md (tickets).
-  - Close the open question: does a world with only a forced chunk tick with no player.
-
-### Wave 3: fluids
-
-- [ ] 6.17 Shared flow code
-  - Needs: 6.1, #190.
-  - Take the fluid registration id from the fluid, not from a fixed list.
-  - Stop the replace rule from treating every fluid as water (`flowing_trait.rs`, `physics.rs`).
-  - Verify: requirements "Shared flow code" and "Fluid spread event" of `neoforge-fluids`, with a unit test on a non-water fluid id.
-- [ ] 6.18 Fluid content kind
-  - Needs: 6.2, 6.17.
-  - Change the codegen template of `fluid.rs`. Add leaked `Fluid` values and fallthrough lookups.
-  - Add fluid tags and the full name in fluid ticks. Drop a tick of an unknown fluid on load.
-  - Build the `fluid` row. Send no `neoforge:fluid_type` row.
-  - Map a mod fluid to a display fluid for a `Display` connection.
-  - Verify: requirements "Register a fluid pair", "Registry sync", "Policy for Display connections" and "Saves keep mod fluids" of `neoforge-fluids`.
-  - Verify: the section "Migration" of design.md (fluids). Codegen on a clean checkout changes nothing.
-- [ ] 6.19 Generic flowing fluid and `FluidType`
-  - Needs: 6.18.
-  - Add one generic flowing fluid that runs `FlowingFluid` with the parameters of the mod.
-  - Add `FluidType` as a trait object with the members that the engine reads.
-  - Verify: requirements "Flow", "Fluid contact rules" and "Fluid type" of `neoforge-fluids`.
+- [ ] 6.19 Mod fluid flow and contact rules
+  - Needs: 6.17, 6.18.
+  - Files: `core/block/fluid/mod_flowing.rs` (new), `core/block/fluid/contact_rules.rs` (new), `core/block/fluid/mod.rs`, one call each in `core/block/fluid/water.rs` and `core/block/fluid/lava.rs`, `mods/fluids/logic.rs` and `mods/fluids/interactions.rs` (new).
+  - Add the trait `FluidLogic` with the methods and the defaults of the spec, and `ModFlowingFluid`, which runs `FlowingFluid` with it. Register one per mod fluid at the freeze.
+  - Add the contact rule map and its check on placement and on a neighbour update, for mod fluids, water and lava.
+  - Verify: requirements "Fluid behaviour", "Flow", "Fluid contact rules" and "Fluid spread event" of `neoforge-fluids`.
   - Verify: the water and lava flow tests give the vanilla results.
-- [ ] 6.20 Buckets and the link check
-  - Needs: 6.19.
-  - Add one helper call after the vanilla arms of `bucket.rs`. Add a filled mod bucket as an item behaviour.
-  - Fail the freeze for a declared bucket link with a missing or wrong target.
-  - Verify: requirements "Buckets" and "Bucket and cauldron links" of `neoforge-fluids`.
-- [ ] 6.21 Entity interaction, step one
-  - Needs: 6.19, 6.23.
-  - Run the water branches with the `FluidType` values for a water-like mod fluid.
-  - Put the logic in a new file. Edit `entity/mod.rs`, `living.rs` and `player.rs` only at call sites.
-  - Verify: requirement "Entity interaction, water-like fluids" of `neoforge-fluids`.
-  - Verify: requirement "Entity fluid scan" of `neoforge-fluids` (the entity tick bench).
-- [ ] 6.22 Cauldron content and transfer handlers
-  - Needs: 6.20.
-  - Add the cauldron content table and one helper call in `cauldron.rs`.
-  - Add the fluid handler of a cauldron block to the M4 capabilities if they have none.
-  - Add the bucket and cauldron transfer handlers of the `transfer.fluid` package.
-  - Fail the freeze for a declared cauldron link whose target is missing or not a cauldron.
-  - Verify: requirements "Cauldron content and transfer" and "Bucket and cauldron links" of `neoforge-fluids`.
-  - Verify: a test of the freeze error for a missing cauldron target.
-- [ ] 6.23 Entity tick bench
-  - Needs: M4 closed.
-  - Add the entity tick bench.
-  - Record its baseline on master with the vanilla content. Run it again with the test mod content.
-  - Verify: the bench runs and the baseline is in the issue.
-
-### Wave 4: world generation
-
-- [ ] 6.24 Placement modifiers check
-  - Needs: M4 closed, #189.
-  - Check that `cuboid`, `random_chance` and `randomly_selected` have landed.
-  - Verify: requirement "Vanilla placement modifiers" of `neoforge-worldgen`.
-- [ ] 6.25 Startup load and feature overlay
+- [ ] 6.25 Feature overlay
   - Needs: 6.24.
-  - Move the `load_all` call of `server/mod.rs` before the world loop. Skip mod features and biome modifiers on reload.
+  - Files: `core/server/mod.rs` (`load_datapacks`), `world/generation/feature/mod_features.rs` (new), `world/generation/feature_order.rs`, `world/generation/feature/placed_features.rs`, `core/world/spawner/natural_spawner.rs`.
   - Add an overlay table keyed by full name beside the generated enums. Read it at the four biome feature list sites.
+  - Fill it in the first `load_datapacks` call, which already runs before the world loop. Freeze it there. Skip mod features and biome modifiers on reload.
   - Record the `cargo bench -p pumpkin-world` baseline on master first.
   - Verify: requirement "Startup load" of `neoforge-worldgen`, with an overlay entry built in code.
   - Verify: scenario "A vanilla feature" of requirement "JSON is the registration contract" of `neoforge-worldgen`.
   - Verify: `cargo bench -p pumpkin-world` shows no significant regression against the baseline.
-  - Close the open question: how the 65 feature files use `feature_name` beyond the biome check.
+  - Close the open question: how the feature files use `feature_name` beyond the biome check.
   - Close the open question: does an unknown structure start survive a save.
+- [ ] 6.43 Dispense behaviours
+  - Needs: 6.3, 6.9.
+  - Files: `core/block/blocks/redstone/dispenser.rs`, `core/block/dispense_types.rs` (new), `core/data/datapack/dispense_behavior_loader.rs` (new), `core/data/datapack/dynamic_registry_loader.rs` (one row), `core/data/datapack/dynamic_registry_manager.rs`, `mods/dispense.rs` (new).
+  - Add the decoder registry `dispense_behavior_type` with the trait and the vanilla defaults of design.md. Add the built-in entry `neoforge:fluid_container` over the fluid item capability.
+  - Load the directory `dispense_behavior` of the packs at startup. Decode the 24 vanilla types to `DispenseBehaviorKind` with their values.
+  - Ask the loaded table before the generated table in `run_behaviors`.
+  - Give a mod item with no component the behaviour `minecraft:default`.
+  - Replace a behaviour of a mod type by `minecraft:drop_item` in the registry data of a `Display` connection.
+  - Verify: requirements "Dispense behaviour types", "Dispense behaviour data" and "Dispense behaviours on a Display connection" of `neoforge-static-registries`.
+- [ ] 6.44 Block sound sets of mod blocks
+  - Needs: 6.18 and 6.43 (the same files).
+  - Files: `data/dynamic.rs` (`BlockDefinition`, the state loop), `data/block_state.rs` (`get_sound_type`), `data/dynamic_sounds.rs` (new), `core/data/datapack/dynamic_registry_manager.rs`, `mods/registration.rs`.
+  - Add an optional sound set key to `BlockDefinition`. Keep the copy from the display state when it is absent.
+  - Give each mod set an index after the generated table. Fill the table from the loaded registry before the first world loads.
+  - Fail the freeze above 255 sets. Fail the start for a key that no pack defines.
+  - Verify: requirement "Block sound sets" of `neoforge-static-registries`.
+- [ ] 6.36 Data pack enchantment effects
+  - Needs: 6.3, 6.9.
+  - Files: `core/data/datapack/dynamic_registry_loader.rs` (the enchantment entry), the enchantment effect code of `core/`.
+  - Make the effects of a data pack enchantment run, as vanilla does.
+  - Verify: scenario "A data pack enchantment" of requirement "Enchantment effect registries" of `neoforge-static-registries`.
+
+### Wave 5: recipe sync, buckets, entities in fluids, runtime reader
+
+- [ ] 6.11 Custom ingredients, recipe sync and recipe rows
+  - Needs: 6.10.
+  - Files: `core/server/recipe.rs`, `core/data/datapack/recipe_loader.rs`, `core/net/java/recipe_content.rs` (new), `mods/recipes.rs`, `mods/ingredients.rs` (new).
+  - Add a `Custom` arm to the ingredient type, with a trait object and a stream encoder.
+  - Register `neoforge:ingredient_serializer` as an id table entry. Support the six built-in types.
+  - Send `neoforge:recipe_content` for the types that a mod lists at registration. Refuse a vanilla type.
+  - Let the freeze decide the three rows.
+  - Verify: requirements "Custom ingredient types", "Ingredient wire form", "Recipe sync", "Recipe registry rows" and "Policy for Display connections" of `neoforge-recipes`.
+  - Verify: a byte test of `neoforge:recipe_content` against the NeoForge stream codec.
+- [ ] 6.20 Buckets and the link check
+  - Needs: 6.19, 6.43.
+  - Files: `core/item/items/bucket.rs`, `core/item/items/mod_bucket.rs` (new), `mods/fluids/bucket.rs` (new).
+  - Add the helper calls in `identify_fluid_pickup`, `bucket_content`, `bucket_evaporates` and `try_place_liquid`. Add a filled mod bucket as an item behaviour.
+  - Give a filled mod bucket the dispense behaviour `minecraft:filled_bucket` by default.
+  - Fail the freeze for a declared bucket item with a missing or wrong target.
+  - Verify: requirements "Buckets" and "Bucket and cauldron links" of `neoforge-fluids`.
+- [ ] 6.21 Entities in mod fluids
+  - Needs: 6.19, 6.23, 6.6.
+  - Files: `core/entity/mod_fluid.rs` (new), and call sites in `core/entity/mod.rs`, `core/entity/living.rs` and `core/entity/player.rs`, as the table in design.md lists.
+  - Select the slot by fluid id in `update_fluid_interaction`: water, lava or a mod tracker.
+  - Add the push, the fall distance, the air, the fire, the travel, the jump, the swim and the mining speed rules of the spec.
+  - Run the entity tick bench on the branch, with the test mod content.
+  - Verify: requirements "Entity fluid trackers" and "Entity effects of a mod fluid" of `neoforge-fluids`.
 - [ ] 6.26 Runtime JSON reader and differential test
-  - Needs: 6.9, 6.25.
+  - Needs: 6.8, 6.9, 6.25.
+  - Files: `world/generation/feature/json_reader.rs` (new), `world/generation/structure/structures/jigsaw.rs`, `world/generation/structure/template/processor.rs`, the derives in `world/generation/feature/configured_features.rs`, `world/generation/feature/placed_features.rs` and `world/generation/feature/features/`.
   - Add the reader in an IronPumpkin module of `pumpkin-world`. Extend the parsers of `jigsaw.rs` and `processor.rs`.
   - Derive `PartialEq` and `Debug` on the feature structs, one line per struct.
-  - Copy the gitignored `assets/datapack` into the worktree before the differential test.
+  - Copy the 26.4.1 datapack to the gitignored `assets/datapack/` of the worktree before the differential test. Check that `assets/datapack/data/minecraft/worldgen/feature/crevasse.json` exists: the 26.3 pack does not have it.
   - Verify: requirements "Runtime JSON reader" and "Differential test" of `neoforge-worldgen`.
+
+### Wave 6: cauldrons, boats and items, world generation types, first hooks
+
+- [ ] 6.22 Cauldron content and transfer handlers
+  - Needs: 6.20.
+  - Files: `core/block/blocks/cauldron.rs`, `core/block/blocks/speleothem.rs`, `core/block/cauldron_content.rs` (new), `mods/fluids/cauldron.rs` (new), `mods/transfer/fluid_blocks.rs` (new), `mods/transfer/mod.rs`, `mods/capabilities/mod.rs`.
+  - Add the cauldron content table with the three vanilla rows, and one helper call in `cauldron.rs`.
+  - Add the fluid handler of a cauldron block to the M4 capabilities if they have none.
+  - Add the bucket and cauldron transfer handlers of the `transfer.fluid` package.
+  - Add the drip of a mod fluid to `CauldronDripFluid` in `speleothem.rs`.
+  - Fail the freeze for a declared cauldron link whose target is missing.
+  - Verify: requirements "Cauldron content and transfer", "Cauldron drip" and "Bucket and cauldron links" of `neoforge-fluids`.
+  - Verify: a test of the freeze error for a missing cauldron target.
+- [ ] 6.38 Boats, items, plants and paths in mod fluids
+  - Needs: 6.21, 6.7.
+  - Files: `core/entity/vehicle/boat.rs`, `core/entity/item.rs`, `core/block/blocks/farmland.rs`, `core/block/blocks/plant/sugar_cane.rs`, `core/entity/ai/pathfinder/pathfinding_context.rs`, `core/entity/ai/pathfinder/walk_node_evaluator.rs`.
+  - Read the fluid properties at the sites that check `MINECRAFT_WATER` or `touching_water` today.
+  - Verify: requirement "Boats, items, plants and paths" of `neoforge-fluids`.
 - [ ] 6.27 Mod world generation types
   - Needs: 6.3, 6.26.
-  - Add one enum arm that calls a trait object for each of the nine registries of the requirement.
+  - Files: `world/generation/mod_types.rs` (new), `world/generation/feature/`, `world/generation/rule/mod.rs`, the height, int and block state provider enums of `crates/pumpkin-util/src/math/` and `world/generation/`.
+  - Add one enum arm that calls a trait object for each of the nine registries of the requirement. The registry of rule tests has the name `rule_test_type`.
   - Pass the world to the traits through an object-safe facade over `GenerationCache`.
   - Verify: requirement "Mod types with a trait object" of `neoforge-worldgen`.
 - [ ] 6.28 Biome modifiers
   - Needs: 6.26.
+  - Files: `world/generation/biome_modifiers.rs` (new), `core/data/datapack/biome_modifier_loader.rs` (new), `core/world/spawner/natural_spawner.rs`, `mods/biome_modifiers.rs` (new).
   - Apply `add_features`, `remove_features`, `add_spawns` and `remove_spawns` as an overlay per biome. Freeze it before the first chunk.
   - Verify: requirement "Biome modifiers" of `neoforge-worldgen`.
   - Verify: scenario "A mod ore" of requirement "JSON is the registration contract" of `neoforge-worldgen`.
   - Verify: requirement "Server-only content and cost" of `neoforge-worldgen`.
-
-### Wave 5: extension interface hooks
-
 - [ ] 6.29 Extension interface hooks, first group
-  - Needs: 6.1, 6.4, 6.18, #184.
+  - Needs: 6.1, 6.4, 6.21, 6.44.
+  - Files: `core/hooks/` (new), the call sites of the group, which the issue lists by `path:line`, `mods/registration.rs`.
   - Group the hooks by extension interface and target. Take the group with the highest demand in the Mods column of `mapping-table.md`.
   - Add hook registration to the builder of the target.
   - Build one slot table per implemented hook at the freeze.
   - Move the vanilla answer into a function that first resolves the M2 vanilla type.
   - Verify: requirements "Register a hook implementation", "Slot tables", "The vanilla answer in a function", "Hook tests" and "Cost of a hook" of `neoforge-extension-hooks`.
+
+### Wave 7: next hooks, last design pass, remaining rows
+
 - [ ] 6.30 Extension interface hooks, next groups
   - Needs: 6.29.
+  - Files: as task 6.29. Two groups run in parallel only when their call sites are in different files.
   - Open one task for each next group, in descending order of demand, when the wave is planned.
   - Verify: as task 6.29, for each group.
-
-### Wave 6: the last design pass, remaining rows
-
 - [ ] 6.31 The last world generation design pass
   - Needs: 6.28.
+  - Files: `design.md` of this change.
   - Cover `add_carvers`, `carver_type`, `chunk_generator`, `biome_source`, `density_function_type`, mod biomes and mod structures.
   - Choose option S1 or the source patch route. Record the choice and the reason in design.md.
   - Verify: requirement "The last design pass" of `neoforge-worldgen`.
   - Close the open question: option S1 or the source patch route.
 - [ ] 6.32 Implement the route of task 6.31
   - Needs: 6.31.
+  - Files: named by the design pass.
   - Open the tasks of the chosen route in the issue.
   - Verify: the scenarios of requirement "The last design pass" of `neoforge-worldgen`.
 - [ ] 6.33 Remaining rows
   - Needs: 6.1, 6.22.
+  - Files: named by the design note.
   - Write a design note first, then one task per row.
   - Make each row `supported` with a test or `not supported` with the reason.
   - Verify: requirement "Remaining rows" of `neoforge-extension-hooks`.
   - Verify: `python3 -I tools/openspec-sync/mapping_status.py --check` passes.
 - [ ] 6.34 `villager_profession`
   - Needs: 6.2.
+  - Files: named by the design note.
   - Make the registry `supported` with a test, or `not supported` with the reason. State the policy for a `Display` connection.
   - Verify: requirement "Registries with an engine change" of `neoforge-extension-hooks`.
 - [ ] 6.35 `memory_module_type` and `sensor_type`
   - Needs: 6.2.
+  - Files: named by the design note.
   - Treat each registry as its own issue. Apply the same checks as task 6.34.
   - Verify: requirement "Registries with an engine change" of `neoforge-extension-hooks`.
-- [ ] 6.36 Data pack enchantment effects
-  - Needs: 6.3.
-  - Make the effects of a data pack enchantment run, as vanilla does (`dynamic_registry_loader.rs`).
-  - Verify: scenario "A data pack enchantment" of requirement "Enchantment effect registries" of `neoforge-static-registries`.
 - [ ] 6.37 Enchantment effect registries
   - Needs: 6.3, 6.36.
+  - Files: the enchantment effect code that task 6.36 changed, `mods/enchantment_effects.rs` (new).
   - Add the decode path for `enchantment_effect_component_type` and `enchantment_entity_effect_type` next to the vanilla path.
   - Verify: scenario "A mod enchantment effect" of requirement "Enchantment effect registries" of `neoforge-static-registries`.
-- [ ] 6.38 Entity fluid scan, step two
-  - Needs: 6.21.
-  - Start only when a ported mod needs a fluid that is not water-like. Keep the fast path for generated fluids.
-  - Verify: requirement "Entity fluid scan" of `neoforge-fluids`, or mark the rows `not supported` with that reason.
+
+### Wave 8: the ported mod and the close
+
 - [ ] 6.39 Port one mod of the reference modpack
-  - Needs: 6.1 to 6.38.
+  - Needs: every other task except 6.40.
+  - Files: `examples/modpack/`.
   - Pick the mod with the fewest server classes whose kinds this change supports.
   - Port it into `examples/modpack`. Build and boot the modpack from the modpack blueprint.
   - Verify: the modpack boots and the mod works on a `Real` connection.
 - [ ] 6.40 Close the change
   - Needs: 6.39.
+  - Files: `docs/neoforge-inventory/`, `docs/porting-from-neoforge/`, this change.
   - Update the inventory in `docs/neoforge-inventory/` and the porting guide `docs/porting-from-neoforge/`.
   - Run all levels of the section "Test levels" and the full CI.
   - After the M4 archive, turn requirement "Open a menu of a mod menu type" of `neoforge-menu-types` into a MODIFIED delta of `neoforge-menus`.
