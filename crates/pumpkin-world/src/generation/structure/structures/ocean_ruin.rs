@@ -9,7 +9,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     HeightMap,
     math::{block_box::BlockBox, int_provider::IntProvider, position::BlockPos, vector3::Vector3},
-    random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand},
+    random::{RandomGenerator, RandomImpl},
 };
 
 use crate::{
@@ -522,7 +522,7 @@ impl StructurePieceBase for OceanRuinPiece {
         &mut self,
         chunk: &mut ProtoChunk,
         _block_registry: &dyn WorldPortalExt,
-        _random: &mut RandomGenerator,
+        random: &mut RandomGenerator,
         seed: i64,
         chunk_box: &BlockBox,
     ) {
@@ -613,12 +613,7 @@ impl StructurePieceBase for OceanRuinPiece {
                             "minecraft:chests/underwater_ruin_small"
                         };
                         chest_nbt.put_string("LootTable", loot_table.to_string());
-                        let mut rng = LegacyRand::from_seed(hash_block_pos(
-                            world_pos.x,
-                            world_pos.y,
-                            world_pos.z,
-                        ) as u64);
-                        chest_nbt.put_long("LootTableSeed", rng.next_i64());
+                        chest_nbt.put_long("LootTableSeed", random.next_i64());
                         chunk.add_block_entity(chest_nbt);
                     } else if metadata == "drowned" {
                         let mut entity_nbt = NbtCompound::new();
