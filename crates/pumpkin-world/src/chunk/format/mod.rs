@@ -846,7 +846,7 @@ impl ChunkData {
             && chunk_data[2] == 0x00;
 
         let mut cursor = std::io::Cursor::new(chunk_data);
-        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
         let nbt = if is_named {
             pumpkin_nbt::Nbt::read(&mut reader)
         } else {
@@ -2097,7 +2097,7 @@ impl ChunkData {
                 ));
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
@@ -2118,7 +2118,7 @@ impl ChunkData {
                 )));
             }
             let mut cursor = std::io::Cursor::new(&buf[..len]);
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(&mut cursor);
             let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
                 .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
                 .root_tag;
@@ -2349,7 +2349,7 @@ impl ChunkEntityData {
             && chunk_data[1] == 0x00
             && chunk_data[2] == 0x00;
         let mut cursor = std::io::Cursor::new(chunk_data);
-        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(
             pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
         );
         let nbt = if is_named {

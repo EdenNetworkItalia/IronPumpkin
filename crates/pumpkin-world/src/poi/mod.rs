@@ -243,7 +243,7 @@ impl PoiRegion {
         decoder.read_to_end(&mut uncompressed)?;
 
         let mut cursor = Cursor::new(uncompressed);
-        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(
             pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
         );
         let nbt = pumpkin_nbt::Nbt::read(&mut reader)

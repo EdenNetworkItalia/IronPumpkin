@@ -292,7 +292,7 @@ fn read_compound(mut file: File) -> Result<NbtCompound, ReadError> {
     }
     let mut bytes = Vec::new();
     file.take(MAX_PLAIN_NBT_BYTES).read_to_end(&mut bytes)?;
-    Ok(Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes)))?.root_tag)
+    Ok(Nbt::read(&mut NbtReadHelperJava::from_file(Cursor::new(bytes)))?.root_tag)
 }
 
 /// Reads an NBT file. A missing file gives `Ok(None)`.
