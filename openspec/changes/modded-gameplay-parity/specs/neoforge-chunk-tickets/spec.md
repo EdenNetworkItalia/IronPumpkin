@@ -66,15 +66,15 @@ The server SHALL save the tickets of the controllers with each world, in the van
 - **THEN** the validation callback receives those tickets, and the next save holds them in the same form
 
 ### Requirement: Tickets of an absent mod
-When the server reads the tickets of a world, it SHALL drop each entry whose controller is not registered, before a validation callback runs. For each such entry it SHALL log this warning, with the controller id in place of `{}`: `Found chunk loading data for controller id {} which is currently not available or active - it will be removed from the level save.` Status: planned (task 6.16).
+When the server reads the tickets of a world, it SHALL set aside each entry whose controller is not registered, before a validation callback runs. Such an entry SHALL load no chunk. Each write of the ticket file SHALL hold it unchanged. For each such entry the server SHALL log this warning once, with the controller id in place of `{}`: `Found chunk loading data for controller id {} which is currently not available or active - it stays in the level save and loads no chunk.` Status: planned (task 6.16).
 
 #### Scenario: A removed mod
 - **WHEN** a world with tickets of `examplemod` loads in a modpack without it
-- **THEN** the world loads, the log has one warning per controller of `examplemod` in that world, no chunk loads for those tickets, and the next write of the ticket file has no entry for these controllers
+- **THEN** the world loads, the log has one warning per controller of `examplemod` in that world, no chunk loads for those tickets, and the next write of the ticket file has the same entry for each of these controllers
 
 #### Scenario: The mod returns
-- **WHEN** the ticket file was written without `examplemod`, and the mod is in the pack again
-- **THEN** its validation callback does not run for the old tickets, and the mod must add them again
+- **WHEN** a world ran and saved without `examplemod`, and the mod is in the pack again
+- **THEN** its validation callback receives the old tickets, and the tickets that it keeps load their chunks
 
 ### Requirement: Validation callback
 After the server reads the tickets of a world, it SHALL call the callback of each controller that has a saved ticket in that world. The callback SHALL receive the saved tickets of its controller only, and MAY remove a ticket. After all callbacks, the server SHALL activate the tickets that remain. A controller without a callback SHALL keep all its saved tickets. Status: planned (task 6.16).
