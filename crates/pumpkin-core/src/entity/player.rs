@@ -7560,15 +7560,14 @@ impl Player {
     }
 
     fn spawn_dropped_item(&self, item_stack: ItemStack, thrown_from_hand: bool) {
-        self.increment_stat(
-            statistics::StatisticCategory::Dropped,
-            item_stack.item.id as i32,
-            item_stack.item_count as i32,
-        );
-        self.increment_custom_stat(
-            statistics::CustomStatistic::Drop,
-            item_stack.item_count as i32,
-        );
+        if thrown_from_hand {
+            self.increment_stat(
+                statistics::StatisticCategory::Dropped,
+                item_stack.item.id as i32,
+                item_stack.item_count as i32,
+            );
+            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
+        }
         let item = self.create_dropped_item(item_stack);
         if thrown_from_hand {
             item.set_thrower(self.living_entity.entity.entity_uuid);

@@ -1092,6 +1092,7 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
+    use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
     use pumpkin_data::{Enchantment, damage::DamageType};
     use pumpkin_inventory::screen_handler::InventoryPlayer;
     use pumpkin_nbt::compound::NbtCompound;
@@ -1220,6 +1221,15 @@ mod tests {
             assert!(item.get_entity().is_removed(), "{name}");
             assert_eq!(picker.has_advancement(advancement), thrown, "{name}");
         }
+        // Vanilla `ServerPlayer.drop` counts the two throws only, and `DROP` once for each.
+        assert_eq!(
+            thrower.get_stat(StatisticCategory::Dropped, i32::from(Item::STONE.id)),
+            6
+        );
+        assert_eq!(
+            thrower.get_stat(StatisticCategory::Custom, CustomStatistic::Drop as i32),
+            2
+        );
         Ok(())
     }
 }
