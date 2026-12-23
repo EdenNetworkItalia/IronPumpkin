@@ -21,6 +21,7 @@ pub mod spawn_placements;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use pumpkin_data::dynamic::{
     self, BlockDefinition, BlockPropertyDefinition, ContentKind, ContentTables,
@@ -30,6 +31,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::{Block, BlockId, BlockStateId, dynamic_types};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -524,31 +526,59 @@ fn write_manifest(path: &Path, manifest: &Manifest) -> Result<(), ContentError> 
     std::fs::rename(&temporary, path).map_err(error)
 }
 
-/// Whether a saved entity record has a placeholder type. Such a record never spawns: it stays in
-/// its chunk's saved data and is written back unchanged.
+/// Whether this server cannot spawn a saved entity record.
+///
+/// Its type is a placeholder, is not registered, or is absent. Such a record stays in its chunk's
+/// saved data and is written back unchanged, so the entity works again when its mod returns.
 #[must_use]
-pub fn is_placeholder_record(record: &NbtCompound) -> bool {
+pub fn is_inactive_record(record: &NbtCompound) -> bool {
     record
         .get_string("id")
-        // Custom names always carry their own namespace, so vanilla records skip the lookup.
-        .filter(|id| id.contains(':') && !id.starts_with("minecraft:"))
         .and_then(EntityType::from_name)
-        .is_some_and(EntityType::is_placeholder)
+        .is_none_or(EntityType::is_placeholder)
+}
+
+/// The unregistered entity types that [`warn_unregistered_type`] has reported.
+static REPORTED_TYPES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Warns once per entity type. The start reports the placeholder types.
+fn warn_unregistered_type(record: &NbtCompound) {
+    let id = record.get_string("id").unwrap_or_default();
+    if EntityType::from_name(id).is_some()
+        || !REPORTED_TYPES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned())
+    {
+        return;
+    }
+    let position: Vec<f64> = record
+        .get_list("Pos")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(NbtTag::as_numeric_double)
+        .collect();
+    warn!(
+        "[ironpumpkin] entity type \"{id}\" is not registered: the entity at {position:?} stays in its chunk, inactive. Other entities of this type are not logged"
+    );
 }
 
 /// Takes the records to spawn out of an entity chunk's saved data when the chunk goes live. The
-/// records of placeholder types stay.
+/// inactive records stay: see [`is_inactive_record`].
 pub fn take_spawnable_records(data: &mut Vec<NbtCompound>) -> Vec<NbtCompound> {
-    let (placeholders, spawnable) = std::mem::take(data)
+    let (inactive, spawnable) = std::mem::take(data)
         .into_iter()
-        .partition(is_placeholder_record);
-    *data = placeholders;
+        .partition(is_inactive_record);
+    *data = inactive;
+    for record in data.iter() {
+        warn_unregistered_type(record);
+    }
     spawnable
 }
 
 /// Rebuilds the saved data of a live entity chunk from the records of its live entities. The
-/// records of placeholder types stay.
+/// inactive records stay.
 pub fn rebuild_live_records(data: &mut Vec<NbtCompound>, fresh: Vec<NbtCompound>) {
-    data.retain(is_placeholder_record);
+    data.retain(is_inactive_record);
     data.extend(fresh);
 }

@@ -479,3 +479,25 @@ fn start_second_server(root: &Path) {
     assert!(!dynamic::is_registered(ContentKind::Block, "test:other"));
     assert!(Block::from_name("test:other").is_none());
 }
+
+/// The record of a type that no mod and no manifest registers, and one without a type, stay in
+/// the entity chunk when it goes live and when its live entities are saved.
+#[test]
+fn an_unregistered_entity_record_stays() {
+    let mut golem = NbtCompound::new();
+    golem.put_string("id", "gone:golem".to_string());
+    golem.put_uuid("UUID", Uuid::from_u128(1));
+    golem.put_int("charge", 7);
+    let mut untyped = NbtCompound::new();
+    untyped.put_uuid("UUID", Uuid::from_u128(2));
+    let mut zombie = NbtCompound::new();
+    zombie.put_string("id", "minecraft:zombie".to_string());
+    zombie.put_uuid("UUID", Uuid::from_u128(3));
+    let mut data = vec![golem.clone(), zombie.clone(), untyped.clone()];
+
+    assert_eq!(content::take_spawnable_records(&mut data), [zombie.clone()]);
+    assert_eq!(data, [golem.clone(), untyped.clone()]);
+
+    content::rebuild_live_records(&mut data, vec![zombie.clone()]);
+    assert_eq!(data, [golem, untyped, zombie]);
+}
