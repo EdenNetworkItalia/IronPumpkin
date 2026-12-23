@@ -197,8 +197,7 @@ impl MooshroomEntity {
             },
             |effects| {
                 let mut stew = ItemStack::new(1, &Item::SUSPICIOUS_STEW);
-                stew.patch
-                    .push((DataComponent::SuspiciousStewEffects, Some(effects.to_dyn())));
+                stew.set_data_component(effects);
                 (stew, Sound::EntityMooshroomSuspiciousMilk)
             },
         );

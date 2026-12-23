@@ -659,8 +659,7 @@ impl Generator<'_, '_> {
                         search_radius,
                         skip_existing_chunks: _,
                     } => {
-                        use pumpkin_data::data_component::DataComponent;
-                        use pumpkin_data::data_component_impl::{DataComponentImpl, MapIdImpl};
+                        use pumpkin_data::data_component_impl::MapIdImpl;
                         use pumpkin_data::map_decoration::MapDecorationType;
                         use pumpkin_util::math::position::BlockPos;
 
@@ -694,11 +693,7 @@ impl Generator<'_, '_> {
                             zoom,
                             decoration_id,
                         ) {
-                            stack.patch.retain(|(id, _)| *id != DataComponent::MapId);
-                            stack.patch.push((
-                                DataComponent::MapId,
-                                Some(MapIdImpl { id: map_id }.to_dyn()),
-                            ));
+                            set_component(&mut stack, MapIdImpl { id: map_id });
                         }
                     }
                     LootFunctionKind::DiscardWithoutMapId => {
@@ -712,26 +707,21 @@ impl Generator<'_, '_> {
                         }
                     }
                     LootFunctionKind::SetPotion(potion_name) => {
-                        use pumpkin_data::data_component::DataComponent;
-                        use pumpkin_data::data_component_impl::{
-                            DataComponentImpl, PotionContentsImpl,
-                        };
+                        use pumpkin_data::data_component_impl::PotionContentsImpl;
                         use pumpkin_data::potion::Potion;
 
                         let key = potion_name
                             .strip_prefix("minecraft:")
                             .unwrap_or(&potion_name);
                         if let Some(potion) = Potion::from_name(key) {
-                            set_patch_component(
-                                &mut stack.patch,
-                                DataComponent::PotionContents,
+                            set_component(
+                                &mut stack,
                                 PotionContentsImpl {
                                     potion_id: Some(i32::from(potion.id)),
                                     custom_color: None,
                                     custom_effects: Vec::new(),
                                     custom_name: None,
-                                }
-                                .to_dyn(),
+                                },
                             );
                         }
                     }
@@ -759,23 +749,13 @@ impl Generator<'_, '_> {
                         stack.patch = template.patch;
                     }
                     LootFunctionKind::SetOminousBottleAmplifier(amplifier) => {
-                        use pumpkin_data::data_component::DataComponent;
-                        use pumpkin_data::data_component_impl::{
-                            DataComponentImpl, OminousBottleAmplifierImpl,
-                        };
+                        use pumpkin_data::data_component_impl::OminousBottleAmplifierImpl;
 
                         let amp = self.number_int(amplifier).clamp(0, 4);
-                        set_patch_component(
-                            &mut stack.patch,
-                            DataComponent::OminousBottleAmplifier,
-                            OminousBottleAmplifierImpl { amplifier: amp }.to_dyn(),
-                        );
+                        set_component(&mut stack, OminousBottleAmplifierImpl { amplifier: amp });
                     }
                     LootFunctionKind::SetInstrument(options) => {
-                        use pumpkin_data::data_component::DataComponent;
-                        use pumpkin_data::data_component_impl::{
-                            DataComponentImpl, InstrumentImpl,
-                        };
+                        use pumpkin_data::data_component_impl::InstrumentImpl;
                         use pumpkin_data::tag::{self, RegistryKey};
 
                         let chosen = options.strip_prefix('#').map_or_else(
@@ -801,13 +781,11 @@ impl Generator<'_, '_> {
                             },
                         );
                         if let Some(instrument) = chosen {
-                            set_patch_component(
-                                &mut stack.patch,
-                                DataComponent::Instrument,
+                            set_component(
+                                &mut stack,
                                 InstrumentImpl {
                                     instrument: std::borrow::Cow::Owned(instrument),
-                                }
-                                .to_dyn(),
+                                },
                             );
                         }
                     }
@@ -816,36 +794,22 @@ impl Generator<'_, '_> {
                         is_translate,
                         target_item_name,
                     } => {
-                        use pumpkin_data::data_component::DataComponent;
-                        use pumpkin_data::data_component_impl::{
-                            CustomNameImpl, DataComponentImpl, ItemNameImpl,
-                        };
+                        use pumpkin_data::data_component_impl::{CustomNameImpl, ItemNameImpl};
                         use pumpkin_util::text::TextComponent;
 
                         if target_item_name {
-                            set_patch_component(
-                                &mut stack.patch,
-                                DataComponent::ItemName,
-                                ItemNameImpl { name }.to_dyn(),
-                            );
+                            set_component(&mut stack, ItemNameImpl { name });
                         } else {
                             let component = if is_translate {
                                 TextComponent::translate(name.into_owned(), [])
                             } else {
                                 TextComponent::text(name.into_owned())
                             };
-                            set_patch_component(
-                                &mut stack.patch,
-                                DataComponent::CustomName,
-                                CustomNameImpl { name: component }.to_dyn(),
-                            );
+                            set_component(&mut stack, CustomNameImpl { name: component });
                         }
                     }
                     LootFunctionKind::CopyState { block, properties } => {
-                        use pumpkin_data::data_component::DataComponent;
-                        use pumpkin_data::data_component_impl::{
-                            BlockStateImpl, DataComponentImpl,
-                        };
+                        use pumpkin_data::data_component_impl::BlockStateImpl;
 
                         let Some(state) = self.params.block_state else {
                             continue;
@@ -879,14 +843,9 @@ impl Generator<'_, '_> {
                             }
                         }
                         if !copied.is_empty() {
-                            set_patch_component(
-                                &mut template.patch,
-                                DataComponent::BlockState,
-                                BlockStateImpl {
-                                    properties: std::borrow::Cow::Owned(copied),
-                                }
-                                .to_dyn(),
-                            );
+                            template.set_data_component(BlockStateImpl {
+                                properties: std::borrow::Cow::Owned(copied),
+                            });
                         }
                         stack.patch = template.patch;
                     }
@@ -994,16 +953,13 @@ impl Generator<'_, '_> {
     }
 }
 
-fn set_patch_component(
-    patch: &mut Vec<(
-        pumpkin_data::data_component::DataComponent,
-        Option<Box<dyn pumpkin_data::data_component_impl::DataComponentImpl>>,
-    )>,
-    key: pumpkin_data::data_component::DataComponent,
-    value: Box<dyn pumpkin_data::data_component_impl::DataComponentImpl>,
-) {
-    patch.retain(|(id, _)| *id != key);
-    patch.push((key, Some(value)));
+/// `ItemStack.set`: a value equal to the default of the current item leaves no entry, so a later
+/// function that changes the item gives the default of the new item.
+fn set_component<T: DataComponentImpl + 'static>(stack: &mut Stack, component: T) {
+    let mut template = ItemStack::new(1, stack.item);
+    template.patch = std::mem::take(&mut stack.patch);
+    template.set_data_component(component);
+    stack.patch = template.patch;
 }
 
 fn resolve_enchantment_options(
@@ -1043,10 +999,7 @@ fn apply_loot_enchantment(
     level: i32,
     add: bool,
 ) {
-    use pumpkin_data::data_component::DataComponent;
-    use pumpkin_data::data_component_impl::{
-        DataComponentImpl, EnchantmentsImpl, StoredEnchantmentsImpl,
-    };
+    use pumpkin_data::data_component_impl::{EnchantmentsImpl, StoredEnchantmentsImpl};
 
     if stack.item == &Item::BOOK {
         stack.item = &Item::ENCHANTED_BOOK;
@@ -1082,23 +1035,13 @@ fn apply_loot_enchantment(
     }
 
     if use_stored {
-        set_patch_component(
-            &mut template.patch,
-            DataComponent::StoredEnchantments,
-            StoredEnchantmentsImpl {
-                enchantment: std::borrow::Cow::Owned(list),
-            }
-            .to_dyn(),
-        );
+        template.set_data_component(StoredEnchantmentsImpl {
+            enchantment: std::borrow::Cow::Owned(list),
+        });
     } else {
-        set_patch_component(
-            &mut template.patch,
-            DataComponent::Enchantments,
-            EnchantmentsImpl {
-                enchantment: std::borrow::Cow::Owned(list),
-            }
-            .to_dyn(),
-        );
+        template.set_data_component(EnchantmentsImpl {
+            enchantment: std::borrow::Cow::Owned(list),
+        });
     }
     stack.patch = template.patch;
 }

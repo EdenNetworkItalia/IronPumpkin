@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::inventory::Inventory;
-use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{EnchantmentsImpl, MaxDamageImpl, StoredEnchantmentsImpl};
 use pumpkin_data::enchantment::Enchantment;
 use pumpkin_data::item::Item;
@@ -201,12 +200,6 @@ pub fn set_enchantments(result: &mut ItemStack, enchantments: Vec<(&'static Ench
     if result.is_empty() {
         return;
     }
-    if enchantments.is_empty() {
-        result.patch.retain(|(id, _)| {
-            *id != DataComponent::Enchantments && *id != DataComponent::StoredEnchantments
-        });
-        return;
-    }
     if result.item == &Item::ENCHANTED_BOOK
         || result
             .get_data_component::<StoredEnchantmentsImpl>()
@@ -376,11 +369,12 @@ impl GrindstoneScreenHandler {
 
         let curses_count = curses.len();
 
+        // As vanilla: a book gets its enchantments cleared before it changes the item, while the
+        // empty value still is the default.
+        set_enchantments(&mut item, curses);
         if item.item == &Item::ENCHANTED_BOOK && curses_count == 0 {
             item = item.transmute_copy(&Item::BOOK, item.item_count);
         }
-
-        set_enchantments(&mut item, curses);
 
         let mut repair_cost = 0;
         for _ in 0..curses_count {
@@ -570,5 +564,26 @@ impl ScreenHandler for GrindstoneScreenHandler {
             self.update_result();
         }
         self.send_content_updates();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disenchanted_item_equals_a_new_one() {
+        let mut book = ItemStack::new(1, &Item::ENCHANTED_BOOK);
+        book.set_data_component(StoredEnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::SHARPNESS, 3)]),
+        });
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.enchant(&Enchantment::SHARPNESS, 3);
+        sword.set_repair_cost(7);
+        for (item, plain) in [(book, &Item::BOOK), (sword, &Item::IRON_SWORD)] {
+            let cleared = GrindstoneScreenHandler::remove_non_curses_from(item);
+            assert!(cleared.patch.is_empty(), "{}", plain.registry_key);
+            assert!(cleared.are_equal(&ItemStack::new(1, plain)));
+        }
     }
 }

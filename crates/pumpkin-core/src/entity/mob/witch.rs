@@ -49,21 +49,14 @@ const SPEED_MODIFIER_DRINKING_AMOUNT: f64 = -0.25;
 const HEAL_RAIDERS_COOLDOWN: i32 = 200;
 
 fn create_potion_stack(item: &'static Item, potion: &'static Potion) -> ItemStack {
-    use pumpkin_data::data_component::DataComponent;
-    use pumpkin_data::data_component_impl::{DataComponentImpl, PotionContentsImpl};
+    use pumpkin_data::data_component_impl::PotionContentsImpl;
     let mut stack = ItemStack::new(1, item);
-    stack.patch.push((
-        DataComponent::PotionContents,
-        Some(
-            PotionContentsImpl {
-                potion_id: Some(i32::from(potion.id)),
-                custom_color: None,
-                custom_effects: Vec::new(),
-                custom_name: None,
-            }
-            .to_dyn(),
-        ),
-    ));
+    stack.set_data_component(PotionContentsImpl {
+        potion_id: Some(i32::from(potion.id)),
+        custom_color: None,
+        custom_effects: Vec::new(),
+        custom_name: None,
+    });
     stack
 }
 

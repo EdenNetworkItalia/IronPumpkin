@@ -260,7 +260,7 @@ fn apply_sulfur_cube_content(bucket_stack: &ItemStack, mob: &dyn EntityBase) {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::BODY, sulfur_content.item.clone());
+            .put(&EquipmentSlot::BODY, sulfur_content.item.clone().create());
         if let Some(sulfur_cube) = mob
             .cast_any()
             .downcast_ref::<crate::entity::mob::sulfur_cube::SulfurCubeEntity>()
