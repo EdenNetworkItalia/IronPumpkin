@@ -178,6 +178,24 @@ fn loaded_chunk_data(
         .ok_or_else(|| wasmtime::Error::msg("Chunk unloaded"))
 }
 
+/// The biome of a block of a loaded chunk, as `World::get_biome` gives it. `pos` is relative to the
+/// chunk in x and z.
+fn chunk_biome_id(
+    state: &PluginHostState,
+    chunk: &Resource<WitChunk>,
+    pos: WitBlockPos,
+) -> wasmtime::Result<Option<u8>> {
+    let (world, chunk_data) = state.get(chunk)?;
+    Ok(chunk_data.upgrade().and_then(|chunk| {
+        let position = BlockPos::new(
+            chunk.x * 16 + (pos.x & 15),
+            pos.y,
+            chunk.z * 16 + (pos.z & 15),
+        );
+        world.level.get_biome_id(&position)
+    }))
+}
+
 async fn set_block_state_with_store(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
     world: Resource<World>,
@@ -1220,7 +1238,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(self
             .get(&world)?
             .level
-            .get_rough_biome_id(&BlockPos::new(pos.x, pos.y, pos.z)))
+            .get_biome_id(&BlockPos::new(pos.x, pos.y, pos.z)))
     }
 
     fn get_biome(
@@ -1243,20 +1261,9 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
         let internal_biome = from_wit_biome(biome)?;
-        let chunk_pos =
-            pumpkin_util::math::vector2::Vector2::new(pos.x.div_euclid(16), pos.z.div_euclid(16));
-        if let Some(chunk) = world_ref.level.loaded_chunks.get(&chunk_pos) {
-            let y_rel = pos.y - chunk.section.min_y;
-            if y_rel >= 0 {
-                let rel_x = (pos.x.rem_euclid(16) as usize >> 2) & 3;
-                let rel_y = y_rel as usize >> 2;
-                let rel_z = (pos.z.rem_euclid(16) as usize >> 2) & 3;
-                chunk
-                    .section
-                    .set_relative_biome(rel_x, rel_y, rel_z, internal_biome.id);
-                chunk.mark_dirty(true);
-            }
-        }
+        world_ref
+            .level
+            .set_cell_biome(&BlockPos::new(pos.x, pos.y, pos.z), internal_biome.id);
         Ok(())
     }
 
@@ -2640,12 +2647,7 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         chunk: Resource<WitChunk>,
         pos: WitBlockPos,
     ) -> wasmtime::Result<Option<u8>> {
-        let (_, data) = self.get(&chunk)?;
-        Ok(data.upgrade().and_then(|chunk| {
-            chunk
-                .section
-                .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
-        }))
+        chunk_biome_id(self, &chunk, pos)
     }
 
     fn get_biome(
@@ -2653,11 +2655,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         chunk: Resource<WitChunk>,
         pos: WitBlockPos,
     ) -> wasmtime::Result<pumpkin::plugin::biomes::Biome> {
-        let chunk_data = loaded_chunk_data(self, &chunk)?;
-        let id = chunk_data
-            .section
-            .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
-            .unwrap_or(0);
+        loaded_chunk_data(self, &chunk)?;
+        let id = chunk_biome_id(self, &chunk, pos)?.unwrap_or(0);
         let biome =
             pumpkin_data::biome::Biome::from_id(id).unwrap_or(&pumpkin_data::biome::Biome::PLAINS);
 
@@ -2672,15 +2671,11 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
     ) -> wasmtime::Result<()> {
         let chunk_data = loaded_chunk_data(self, &chunk)?;
         let internal_biome = from_wit_biome(biome)?;
-        let y_rel = pos.y - chunk_data.section.min_y;
-        if y_rel >= 0 && (0..16).contains(&pos.x) && (0..16).contains(&pos.z) {
-            let rel_x = (pos.x as usize >> 2) & 3;
-            let rel_y = y_rel as usize >> 2;
-            let rel_z = (pos.z as usize >> 2) & 3;
-            chunk_data
-                .section
-                .set_relative_biome(rel_x, rel_y, rel_z, internal_biome.id);
-            chunk_data.mark_dirty(true);
+        if (0..16).contains(&pos.x) && (0..16).contains(&pos.z) {
+            let (world, _) = self.get(&chunk)?;
+            let position =
+                BlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
+            world.level.set_cell_biome(&position, internal_biome.id);
         }
         Ok(())
     }

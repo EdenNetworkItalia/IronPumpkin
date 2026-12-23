@@ -35,6 +35,10 @@ impl World {
         if !has_marks {
             return;
         }
+        // Vanilla unloads chunks only between ticks, so the neighbours stay until the marks ran.
+        // The scheduler takes this lock before the chunk map. So no guard of the map and no lock
+        // of `update_active_chunks` may be held here.
+        let _unloads = self.level.hold_unloads();
         let neighbours_loaded = (-1..=1).all(|dx| {
             (-1..=1).all(|dz| {
                 self.level

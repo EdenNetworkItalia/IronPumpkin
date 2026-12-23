@@ -2,12 +2,22 @@ use crate::entity::player::Player;
 use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
 use pumpkin_data::Advancement;
 use pumpkin_util::identifier::Identifier;
+use pumpkin_world::data::safe_file::write_atomic;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
 use std::slice;
 use std::sync::Arc;
 use tracing::error;
 use uuid::Uuid;
+
+/// Replaces the advancements file of a player in one step.
+pub(crate) async fn write_file(path: PathBuf, json: String) -> Result<(), AdvancementDataError> {
+    tokio::task::spawn_blocking(move || write_atomic(&path, json.as_bytes()))
+        .await
+        .map_err(std::io::Error::from)
+        .flatten()
+        .map_err(AdvancementDataError::Io)
+}
 
 /// Manages player advancements, including data creation and saving.
 pub struct AdvancementManager {
@@ -79,9 +89,7 @@ impl AdvancementManager {
             return Err(AdvancementDataError::Io(e));
         }
         for (path, json) in to_write {
-            tokio::fs::write(&path, json)
-                .await
-                .map_err(AdvancementDataError::Io)?;
+            write_file(path, json).await?;
         }
         Ok(())
     }

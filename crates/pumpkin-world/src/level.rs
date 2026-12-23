@@ -1535,7 +1535,9 @@ impl Level {
 
     /// Every save of terrain goes through here, because a full chunk needs its neighbours to
     /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
-    /// left `loaded_chunks` already.
+    /// left `loaded_chunks` already. Generation computes them, so here they are only missing in a
+    /// chunk from an older layout, from the pump format, or generated next to a chunk that failed.
+    /// If a neighbour is missing, the file asks for them (`retrogen`) and nothing wrong is stored.
     pub(crate) async fn save_terrain(
         &self,
         chunks: Vec<(Vector2<i32>, SyncChunk)>,
@@ -1554,7 +1556,9 @@ impl Level {
                 saving
                     .par_iter()
                     .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
-                    .for_each(|(_, chunk)| chunk.ensure_block_biomes(neighbour, biome_zoom_seed));
+                    .for_each(|(_, chunk)| {
+                        chunk.ensure_exact_block_biomes(neighbour, biome_zoom_seed);
+                    });
             })
             .await;
             if let Err(err) = filled {
@@ -1660,9 +1664,58 @@ impl Level {
         id.flatten()
     }
 
+    /// Stores the block biomes of the loaded chunks from `min` to `max` and of the chunks around
+    /// them, and keeps them in every save. It runs before a change of the noise biomes in these
+    /// chunks, because block biomes that are computed after it would follow the change.
+    pub fn pin_block_biomes(&self, min: Vector2<i32>, max: Vector2<i32>) {
+        let loaded_chunk = |pos: Vector2<i32>| self.read_chunk_sync(&pos, Arc::clone);
+        for z in min.y - 1..=max.y + 1 {
+            for x in min.x - 1..=max.x + 1 {
+                let Some(chunk) = loaded_chunk(Vector2::new(x, z)) else {
+                    continue;
+                };
+                if chunk.section.keep_block_biomes.load(Ordering::Relaxed) {
+                    continue;
+                }
+                chunk.ensure_block_biomes(loaded_chunk, self.biome_zoom_seed);
+                chunk
+                    .section
+                    .keep_block_biomes
+                    .store(true, Ordering::Relaxed);
+                chunk.mark_dirty(true);
+            }
+        }
+    }
+
+    /// Sets the biome of the 4x4x4 cell of a block. Does nothing if the chunk is not loaded or the
+    /// block is outside its height.
+    pub fn set_cell_biome(&self, position: &BlockPos, biome_id: u8) {
+        let (chunk_pos, relative) = position.chunk_and_chunk_relative_position();
+        self.pin_block_biomes(chunk_pos, chunk_pos);
+        let Some(chunk) = self.read_chunk_sync(&chunk_pos, Arc::clone) else {
+            return;
+        };
+        let Ok(y) = usize::try_from(relative.y - chunk.section.min_y) else {
+            return;
+        };
+        chunk.section.set_relative_biome(
+            relative.x as usize >> 2,
+            y >> 2,
+            relative.z as usize >> 2,
+            biome_id,
+        );
+        chunk.mark_dirty(true);
+    }
+
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        self.get_biome_id(position).and_then(Biome::from_id)
+    }
+
+    /// The id of [`Self::try_get_biome`], which can be the id of a custom biome.
+    #[must_use]
+    pub fn get_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
@@ -1672,7 +1725,7 @@ impl Level {
             position.0.y,
             (position.0.z & 15) as usize,
         ) {
-            return Biome::from_id(id);
+            return Some(id);
         }
         let quart = crate::generation::biome::get_biome_blend_unclamped(
             self.biome_zoom_seed,
@@ -1684,21 +1737,19 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return neighbor
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z);
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),
-        )?)
+        )
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,

@@ -58,7 +58,7 @@ The table maps the 140 rows of the 26.3 inventory to the decisions below. On 26.
 - Each `M5 engine extension:` row of the inventory ends `supported`, with a test, or `not supported`, with the reason.
 - A NeoForge 26.4.1 client with the client half of a ported mod sees the mod content of each new kind. The registry sync carries the ids, and the payloads have the NeoForge 26.4.1 wire shape.
 - A vanilla client gets a defined result for each new kind. A NeoForge client needs the client half of every mod with synced content, as on NeoForge.
-- A world keeps the data of a mod that the pack no longer has: block entities, POI records, stats and game rules, as M2 does for blocks, items and entities (owner, 2026-12-23). Fluid ticks and chunk tickets are the exceptions: the load drops them, as vanilla and NeoForge do.
+- A world keeps the data of a mod that the pack no longer has: block entities, POI records, stats and game rules, fluid ticks and chunk tickets, as M2 does for blocks, items and entities. The fail-safe data rule of the owner (2026-12-23) decides this against NeoForge, which drops some of them: saved data stays, inactive, until its mod returns.
 - A server with no mod content runs at most one compare or one empty check at each call site that this change adds to an upstream file, and at most two at a hook call site. The performance guardrail holds.
 
 **Non-Goals:**
@@ -577,11 +577,11 @@ Rejected alternatives:
 #190 saves the vanilla forced chunks first. Then an owner store records the mod that owns each forced chunk of a world. A ticket with the NeoForge `forceNaturalSpawning` flag also makes its chunk count for natural spawning: `count_natural_spawn_chunks` (`crates/pumpkin-core/src/world/mod.rs:1405`) adds those chunks to the player chunks (`research/worldgen-tickets.md` section 4.4, T1). The owners save in the vanilla ticket file under the NeoForge key `neo_ticket_data`, in the NeoForge form `OwnedChunks`, which the spec gives. `RegisterTicketControllersEvent` registers a controller per mod.
 
 The load has the order of `ForcedChunkManager`:
-1. `readStoredTickets` decodes the list of the world. An entry of a controller that is not registered is dropped, with the NeoForge warning that the spec quotes. The other tickets are held inactive.
+1. `readStoredTickets` decodes the list of the world. An entry of a controller that is not registered goes to a separate list of raw entries, with one warning. It loads no chunk. The other tickets are held inactive.
 2. `activateAllDeactivatedTickets` calls the validation callback of each controller that has a ticket in the world. A callback sees only the tickets of its controller.
 3. The tickets that remain become active, first the block owners and then the entity owners.
 
-So the tickets of an absent mod leave the save at the next write of the ticket file (owner, 2026-12-23). The mod adds them again when it returns.
+Each write of the ticket file adds the raw entries again, unchanged. When the mod returns, its entries take the normal path, and its validation callback decides about them. NeoForge removes them at the load: this is a deliberate difference (owner, fail-safe data rule, 2026-12-23).
 
 Rejected alternative: replace the forced chunk set with the owner store (research T2). It needs more edits in `world/mod.rs`, an upstream file that changes often.
 
@@ -671,8 +671,8 @@ This change adds save data. It writes no new data into a world without mod conte
 - Mod block entities save under the full type name. A world that loses the mod keeps the NBT and writes it back.
 - Mod POI records and mod custom stats save under their names. A world that loses the mod keeps a POI record of an unknown type: the store keeps the name of each record, and a query skips a name that it does not know (`crates/pumpkin-world/src/poi/mod.rs:471`). The stats file keeps unknown stat keys.
 - Mod game rules save under `modid:rule` keys in the game rule data. Unknown keys stay.
-- Mod fluids save under the full fluid name in the scheduled fluid ticks. A world that loses the mod drops those ticks on load (`read_pump_v4_fluid_table`, `crates/pumpkin-world/src/chunk/format/mod.rs:535`), as vanilla drops a tick of an unknown fluid. The liquid block of an absent mod becomes an M2 placeholder with the liquid flag. It shows the display fluid, it does not flow, and it keeps its name and level in the save. `Fluid::of_block_state` answers water for it, so an entity in it is in water.
-- Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The load drops the tickets of an absent mod, as the decision "Chunk tickets" says.
+- Mod fluids save under the full fluid name in the scheduled fluid ticks. A world that loses the mod keeps those ticks: the chunk holds the saved form of a tick of an unknown fluid (`read_pump_v4_fluid_table`, `crates/pumpkin-world/src/chunk/format/mod.rs:535`) and writes it back, and the tick does not run. Vanilla drops it. The liquid block of an absent mod becomes an M2 placeholder with the liquid flag. It shows the display fluid, it does not flow, and it keeps its name and level in the save. `Fluid::of_block_state` answers water for it, so an entity in it is in water.
+- Forced chunks with owners save the NeoForge `neo_ticket_data` key next to the vanilla forced chunk data. The tickets of an absent mod stay in the file, inactive, as the decision "Chunk tickets" says.
 
 ## Wave planning
 
@@ -695,7 +695,7 @@ When a wave is planned, the orchestrator writes one issue per task. The issue fi
 - [Entity fluid interaction sits in upstream files that change often (`entity/mod.rs`, `living.rs`).] -> The fluid logic lives in a new file. These files get call sites only, and the two vanilla slots stay.
 - [World generation has the largest upstream merge cost.] -> The overlay keeps the generated enums. The last design pass handles carvers, biomes and structures.
 - [The runtime JSON reader and the codegen convert the same JSON twice and can drift.] -> The differential test compares both results for every vanilla feature of the supported types.
-- [A mod removed from a pack leaves block entities, fluids and rules in the world.] -> Saves use names, and the server writes unknown data back unchanged. The load drops two kinds of data, as vanilla and NeoForge do: a scheduled tick of an absent fluid, and the chunk tickets of an absent mod.
+- [A mod removed from a pack leaves block entities, fluids and rules in the world.] -> Saves use names, and the server writes unknown data back unchanged. This holds for the scheduled ticks and the chunk tickets of an absent mod too, which vanilla and NeoForge drop. They cost a few lines in the save and do nothing.
 - [A hook table costs memory over the whole id range.] -> A slot is one trait object reference (16 bytes on 64-bit targets). A table exists only for a hook that at least one mod implements.
 - [A mod decoder parses data pack JSON, and open screen extra data comes from mod code.] -> Data packs are trusted server content, as in vanilla. Decoders return errors, not panics, and a decode error skips the file with a log line. The decoder registries reject the `minecraft` namespace.
 - [The `u16` block entity type index (`u16::MAX - 1` types, because `u16::MAX` means none) and the `u8` biome id limit the number of mod entries.] -> The freeze fails with `RegistryError::RangeExceeded` when a kind exceeds its range. The last world generation design pass handles the biome id.

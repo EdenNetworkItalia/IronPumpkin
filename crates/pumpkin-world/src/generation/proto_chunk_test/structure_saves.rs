@@ -274,3 +274,64 @@ fn structure_tag_is_rebuilt_for_a_chunk_saved_before_structure_stages() {
         "the village reference is in the tag"
     );
 }
+
+/// Vanilla `WorldGenRegion.setBlock` removes the block entity of a block that a later piece or
+/// feature replaces. A cold ocean ruin does it: its brick, cracked and mossy pieces have the same
+/// position, and one puts gravel over the suspicious gravel of another.
+#[test]
+fn a_replaced_block_leaves_no_block_entity() {
+    use crate::chunk_system::chunk_state::Chunk;
+    use crate::generation::generator::{GeneratorInit, VanillaGenerator};
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::Block;
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::position::BlockPos;
+
+    let generator = VanillaGenerator::new(Seed(270), Dimension::OVERWORLD);
+    let generator = WorldGenerator::Noise(std::sync::Arc::new(generator));
+    let mut proto = ProtoChunk::new(-1, 2, &generator);
+    let mut place = |x: i32, block: &'static Block, id: Option<&str>| {
+        proto.set_block_state(x, 40, 33, block.default_state);
+        if let Some(id) = id {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", id.to_string());
+            nbt.put_int("x", x);
+            nbt.put_int("y", 40);
+            nbt.put_int("z", 33);
+            proto.add_block_entity(nbt);
+        }
+    };
+    let brushable = Some("minecraft:brushable_block");
+    // Kept, replaced by a block without and by one with a block entity.
+    place(-16, &Block::SUSPICIOUS_GRAVEL, brushable);
+    place(-15, &Block::SUSPICIOUS_GRAVEL, brushable);
+    place(-15, &Block::GRAVEL, None);
+    place(-14, &Block::SUSPICIOUS_GRAVEL, brushable);
+    place(-14, &Block::CHEST, Some("minecraft:chest"));
+    place(-13, &Block::SUSPICIOUS_GRAVEL, brushable);
+    place(-13, &Block::CHEST, None);
+    // The block of a mod or plugin entity is not known here.
+    place(-12, &Block::GRAVEL, Some("example:marker"));
+    // Vanilla saves a proto chunk with this id for a block entity without data.
+    place(-11, &Block::CHEST, Some("DUMMY"));
+    place(-10, &Block::GRAVEL, Some("DUMMY"));
+
+    let mut chunk = Chunk::Proto(Box::new(proto));
+    chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(chunk) = chunk else {
+        unreachable!()
+    };
+    let block_entities = chunk.pending_block_entities.lock().unwrap();
+    let id = |x| {
+        block_entities
+            .get(&BlockPos::new(x, 40, 33))?
+            .get_string("id")
+    };
+    assert_eq!(id(-16), brushable);
+    assert_eq!(id(-15), None);
+    assert_eq!(id(-14), Some("minecraft:chest"));
+    assert_eq!(id(-13), None);
+    assert_eq!(id(-12), Some("example:marker"));
+    assert_eq!(id(-11), Some("minecraft:chest"));
+    assert_eq!(id(-10), None);
+}

@@ -488,7 +488,7 @@ For a `Display` connection, the id function SHALL map a mod fluid to its display
 - **THEN** the chunk packet holds the real state ids of the liquid block
 
 ### Requirement: Saves keep mod fluids
-A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil format and in the Pump format. A chunk that holds a tick of an unregistered fluid SHALL load. The load SHALL drop that tick, as vanilla does. The liquid block SHALL save as each other mod block, by its name. Status: planned (task 6.18).
+A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil format and in the Pump format. A chunk that holds a tick of an unregistered fluid SHALL load. That tick SHALL not run, and each save SHALL hold it unchanged. The liquid block SHALL save as each other mod block, by its name. Status: planned (task 6.18).
 
 #### Scenario: A pending tick
 - **WHEN** a mod fluid has a scheduled tick and the chunk saves and reloads
@@ -496,7 +496,7 @@ A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil 
 
 #### Scenario: A removed mod
 - **WHEN** a chunk holds a tick of a fluid whose mod the modpack no longer has
-- **THEN** the chunk loads and the tick is dropped
+- **THEN** the chunk loads, the tick does not run, and a save and a load with the mod back give a scheduled tick again
 
 #### Scenario: A liquid block of a removed mod
 - **WHEN** a chunk holds the liquid block of a fluid whose mod the modpack no longer has

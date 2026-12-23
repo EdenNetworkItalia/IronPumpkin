@@ -120,6 +120,19 @@ the reader has no memory of this session: "the content registry task", "the choi
 mods written for NeoForge 21.1 (1.21.1) to 26.3 and pinning IronPumpkin to an old Pumpkin commit".
 Task ids, file paths, commands and commit hashes are fine when they are the subject itself.
 
+## Fail-safe data
+
+Owner rule (2026-12-23), stronger than parity with vanilla and NeoForge: the server keeps saved data
+and protects it, also when a mod, a data pack or a file is missing or broken.
+
+- Data of an unknown type or id stays in the save, inactive, and is written back unchanged. It works
+  again when its mod or pack returns.
+- Data that does not read is never overwritten or generated again before a copy of its original
+  bytes is safe. Without a copy, the server does not write.
+- A read error that can pass (IO, permission) is not corruption.
+- Unreadable data never gives more access than before.
+- Each case is logged once, with its place.
+
 ## Keep the issue list small
 
 Open issues are work that starts within the current phase, nothing more. Create issues for the

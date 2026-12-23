@@ -1,4 +1,4 @@
-use super::{AdvancementDataError, AdvancementProgress, CriterionProgress};
+use super::{AdvancementDataError, AdvancementProgress, CriterionProgress, renames::upgrade};
 use pumpkin_data::game_version::WORLD_VERSION;
 use pumpkin_util::identifier::Identifier;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -16,6 +16,9 @@ pub(super) struct Progress {
     #[serde(default = "default_done")]
     pub done: bool,
 }
+
+/// The version of a vanilla file that has no `DataVersion` (vanilla `PlayerAdvancements`).
+const VERSION_WITHOUT_DATA_VERSION: i32 = 1343;
 
 const fn default_done() -> bool {
     true
@@ -74,15 +77,22 @@ pub(super) fn decode(bytes: &[u8]) -> Result<BTreeMap<Identifier, Progress>, Adv
     let json: serde_json::Value =
         serde_json::from_slice(bytes).map_err(AdvancementDataError::Json)?;
     if json.get("DataVersion").is_some() {
-        let file: VanillaFile = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
-        if file.data_version != WORLD_VERSION {
+        let mut file: VanillaFile =
+            serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
+        if file.data_version > WORLD_VERSION {
             return Err(AdvancementDataError::Version(file.data_version));
         }
+        upgrade(&mut file.progress, file.data_version);
         return Ok(file.progress);
     }
 
-    let legacy: BTreeMap<Identifier, AdvancementProgress> =
-        serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
+    let Ok(legacy) =
+        serde_json::from_value::<BTreeMap<Identifier, AdvancementProgress>>(json.clone())
+    else {
+        let mut progress = serde_json::from_value(json).map_err(AdvancementDataError::Json)?;
+        upgrade(&mut progress, VERSION_WITHOUT_DATA_VERSION);
+        return Ok(progress);
+    };
     Ok(legacy
         .into_iter()
         .map(|(id, progress)| {

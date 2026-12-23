@@ -122,6 +122,8 @@ fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
 }
 
 mod ironpumpkin;
+mod pump_block_biomes;
+use pump_block_biomes::{PUMP_BLOCK_BIOMES_TAG, pump_block_biomes, read_pump_block_biomes};
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -696,25 +698,37 @@ const fn chunk_status_name(status: ChunkStatus) -> &'static str {
 }
 
 /// The status of a saved chunk. A chunk that waits for its block biomes has its real status in
-/// `retrogen` (vanilla `MoveNoiseBiomesFix`). The tag is taken out, or a later save would ask
-/// vanilla for that step again, unless it also holds the state of a below zero upgrade.
+/// `retrogen` (vanilla `MoveNoiseBiomesFix`). The tag is taken out, because a save writes a new one
+/// with the status of that time. Under `Status` an older build saved the real status, next to a tag
+/// that it had not updated.
+///
+/// The tag of a below zero upgrade stays: only vanilla can finish that upgrade. This server uses
+/// the chunk as it is. Its generation would replace the blocks of the old chunk.
 fn take_chunk_status(root_tag: &mut NbtCompound) -> ChunkStatus {
+    use pumpkin_nbt::tag::NbtTag;
+
+    let retrogen = match root_tag.child_tags.remove("retrogen") {
+        Some(NbtTag::Compound(retrogen)) if !root_tag.has("Status") => Some(retrogen),
+        _ => None,
+    };
     let status = root_tag
         .get_string("status")
         .or_else(|| root_tag.get_string("Status"))
         .unwrap_or("minecraft:empty");
-    let retrogen = root_tag
-        .get_compound("retrogen")
-        .filter(|_| status == NOISE_BIOMES_STATUS);
-    let Some(target_status) = retrogen.and_then(|tag| tag.get_string("target_status")) else {
-        return parse_chunk_status(status);
-    };
-    let target_status = parse_chunk_status(target_status);
-    let below_zero = retrogen.and_then(|tag| tag.get_bool("has_below_zero_retrogen"));
-    if below_zero != Some(true) {
-        root_tag.child_tags.remove("retrogen");
+    let waits = status == NOISE_BIOMES_STATUS;
+    let status = retrogen
+        .as_ref()
+        .filter(|retrogen| waits || is_below_zero_retrogen(retrogen))
+        .and_then(|retrogen| retrogen.get_string("target_status"))
+        .map_or_else(|| parse_chunk_status(status), parse_chunk_status);
+    if let Some(retrogen) = retrogen.filter(is_below_zero_retrogen) {
+        root_tag.put_compound("retrogen", retrogen);
     }
-    target_status
+    status
+}
+
+fn is_below_zero_retrogen(retrogen: &NbtCompound) -> bool {
+    retrogen.get_bool("has_below_zero_retrogen") == Some(true)
 }
 
 fn parse_chunk_status(name: &str) -> ChunkStatus {
@@ -909,9 +923,18 @@ impl ChunkData {
         // Pumpkin builds before the 26.4 layout wrote `Status`, with the noise biomes under
         // `biomes`. Vanilla generates such a chunk again, so it is saved again in the new layout.
         let old_layout = root_tag.has("Status");
-        // A chunk that waits for its block biomes has another `status` here.
-        let has_block_biomes =
-            root_tag.get_string("status") == Some(chunk_status_name(ChunkStatus::Full));
+        // A chunk that waits for its block biomes has another `status` here. Before the features
+        // they are computed again from the exact noise biomes.
+        let mut has_block_biomes = root_tag.get_string("status").is_some_and(|status| {
+            matches!(
+                parse_chunk_status(status),
+                ChunkStatus::Features
+                    | ChunkStatus::InitializeLight
+                    | ChunkStatus::Light
+                    | ChunkStatus::Spawn
+                    | ChunkStatus::Full
+            )
+        });
         let status = match take_chunk_status(&mut root_tag) {
             // This server computes the noise biomes before the structures and vanilla after them,
             // so the biomes that vanilla saved here are placeholders. The structures of such a
@@ -992,17 +1015,20 @@ impl ChunkData {
                     }
 
                     let biomes = section_compound.get_compound("biomes");
-                    if let Some(noise_biomes) = section_compound
-                        .get_compound("noise_biomes")
-                        .or_else(|| biomes.filter(|_| old_layout))
-                    {
-                        biome_palettes[index] =
-                            BiomePalette::from_disk_nbt(read_section_biomes(noise_biomes)?);
+                    let mut noise_biomes = section_compound.get_compound("noise_biomes");
+                    if old_layout {
+                        noise_biomes = noise_biomes.or(biomes);
                     } else if let Some(biomes) = biomes {
                         let biomes =
                             SectionBiomePalette::from_disk_nbt(read_section_biomes(biomes)?);
                         biome_palettes[index] = biomes.noise_biomes();
                         block_biomes[index] = biomes;
+                    } else if noise_biomes.is_some() {
+                        has_block_biomes = false;
+                    }
+                    if let Some(noise_biomes) = noise_biomes {
+                        biome_palettes[index] =
+                            BiomePalette::from_disk_nbt(read_section_biomes(noise_biomes)?);
                     }
                 }
             }
@@ -1027,6 +1053,7 @@ impl ChunkData {
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             block_biomes: RwLock::new(has_block_biomes.then(|| block_biomes.into_boxed_slice())),
+            keep_block_biomes: AtomicBool::new(has_block_biomes),
             min_y,
         };
 
@@ -1096,7 +1123,12 @@ impl ChunkData {
             .cloned()
             .unwrap_or_default();
         let mut post_processing = PostProcessing::read(&root_tag);
-        post_processing.take_legacy_sculk_veins(&mut custom_data, section.min_y, section.count);
+        post_processing.take_legacy_sculk_veins(
+            &mut custom_data,
+            position,
+            section.min_y,
+            section.count,
+        );
         let structures = root_tag
             .get_compound("structures")
             .cloned()
@@ -1215,20 +1247,26 @@ impl ChunkData {
                 | ChunkStatus::StructureReferences
                 | ChunkStatus::NoiseBiomes
         );
-        if before_block_biomes || block_biomes_lock.is_some() {
+        let below_zero = match root_compound.child_tags.remove("retrogen") {
+            Some(NbtTag::Compound(retrogen)) => Some(retrogen).filter(is_below_zero_retrogen),
+            _ => None,
+        };
+        // Vanilla reads the tag of a below zero upgrade only in the second form.
+        let block_biomes = block_biomes_lock.as_ref().filter(|_| below_zero.is_none());
+        if before_block_biomes || block_biomes.is_some() {
             root_compound.put_string("status", status.to_string());
         } else {
             // The form of vanilla `MoveNoiseBiomesFix`. When vanilla loads the chunk, it computes
             // the block biomes from the noise biomes of the chunk and its neighbours, and keeps
             // everything else.
             root_compound.put_string("status", NOISE_BIOMES_STATUS.to_string());
-            if !root_compound.has("retrogen") {
-                let mut retrogen = NbtCompound::new();
-                retrogen.put_string("target_status", status.to_string());
+            let mut retrogen = below_zero.unwrap_or_default();
+            retrogen.put_string("target_status", status.to_string());
+            if !retrogen.has("statuses_to_rerun") {
                 let rerun = NbtTag::String(chunk_status_name(ChunkStatus::Biomes).into());
                 retrogen.put_list("statuses_to_rerun", vec![rerun]);
-                root_compound.put_compound("retrogen", retrogen);
             }
+            root_compound.put_compound("retrogen", retrogen);
         }
 
         let mut heightmaps_compound = NbtCompound::new();
@@ -1266,7 +1304,7 @@ impl ChunkData {
             section_comp.put_compound("block_states", bs_comp);
 
             // biomes, or the noise biomes that they are computed from
-            if let Some(block_biomes) = block_biomes_lock.as_ref().and_then(|b| b.get(i)) {
+            if let Some(block_biomes) = block_biomes.and_then(|sections| sections.get(i)) {
                 let biomes = write_section_biomes(block_biomes.to_disk_nbt(), &biome_name);
                 section_comp.put_compound("biomes", biomes);
             } else {
@@ -1395,6 +1433,11 @@ impl ChunkData {
             .block_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_biomes_lock = self
+            .section
+            .block_biomes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let biome_lock = self
             .section
             .biome_sections
@@ -1429,16 +1472,6 @@ impl ChunkData {
             .as_deref()
             .filter(|a| a.len() == ChunkHeightmaps::LONGS);
         let has_custom = !custom_data.is_empty();
-        let has_preserved = !preserved_tags.is_empty();
-
-        let mut flags = u8::from(is_light_correct);
-        if has_custom {
-            flags |= 1 << 4;
-        }
-        // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
-        if has_preserved {
-            flags |= 1 << 5;
-        }
 
         let status_u8 = match self.status {
             ChunkStatus::Empty => 0,
@@ -1465,6 +1498,27 @@ impl ChunkData {
         for i in 0..self.section.count {
             block_lock[i].collect_pump_v4_states(&mut block_state_table, &mut block_state_index);
             biome_lock[i].collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
+        }
+        if let Some(sections) = block_biomes_lock.as_ref()
+            && self.section.keep_block_biomes.load(Ordering::Relaxed)
+        {
+            for section in sections {
+                section.collect_pump_v4_biomes(&mut biome_table, &mut biome_index);
+            }
+            preserved_tags.put_list(
+                PUMP_BLOCK_BIOMES_TAG,
+                pump_block_biomes(sections, &biome_lock, &biome_index),
+            );
+        }
+
+        let has_preserved = !preserved_tags.is_empty();
+        let mut flags = u8::from(is_light_correct);
+        if has_custom {
+            flags |= 1 << 4;
+        }
+        // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
+        if has_preserved {
+            flags |= 1 << 5;
         }
 
         let mut block_tick_table: Vec<&'static Block> = Vec::new();
@@ -1908,13 +1962,14 @@ impl ChunkData {
 
         let (random_tick_sections, randomly_ticking_mask) =
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
-        let section = ChunkSections {
+        let mut section = ChunkSections {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
             randomly_ticking_mask: crate::chunk::RandomTickMask::from_bits(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             block_biomes: RwLock::new(None),
+            keep_block_biomes: AtomicBool::new(false),
             min_y,
         };
         let light_engine = ChunkLight {
@@ -2094,9 +2149,33 @@ impl ChunkData {
                 &mut preserved_tags,
             );
         }
+        // The binary status is the real one, as `Status` in `take_chunk_status`.
+        if preserved_tags
+            .get_compound("retrogen")
+            .is_some_and(|retrogen| !is_below_zero_retrogen(retrogen))
+        {
+            preserved_tags.child_tags.remove("retrogen");
+        }
+        if let Some(pumpkin_nbt::tag::NbtTag::List(stored)) =
+            preserved_tags.child_tags.remove(PUMP_BLOCK_BIOMES_TAG)
+            && let Some((_, biome_table, _, _)) = &v4_tables
+        {
+            let sections = section
+                .biome_sections
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sections = read_pump_block_biomes(&stored, sections, biome_table);
+            section.keep_block_biomes = AtomicBool::new(sections.is_some());
+            section.block_biomes = RwLock::new(sections);
+        }
         let mut post_processing = PostProcessing::read(&preserved_tags);
         preserved_tags.child_tags.remove(POST_PROCESSING_TAG);
-        post_processing.take_legacy_sculk_veins(&mut custom_data, section.min_y, section.count);
+        post_processing.take_legacy_sculk_veins(
+            &mut custom_data,
+            position,
+            section.min_y,
+            section.count,
+        );
         let mut block_entities = FxHashMap::default();
         for nbt in block_entities_nbt {
             if let Some(x) = nbt.get_int("x")

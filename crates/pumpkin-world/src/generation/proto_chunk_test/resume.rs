@@ -331,6 +331,7 @@ fn block_entities_survive_chunk_data_resume() {
     let world_gen = get_world_gen(seed, Dimension::OVERWORLD, false, Vec::new(), String::new());
 
     let mut proto = ProtoChunk::new(3, -2, &world_gen);
+    proto.set_block_state(49, 64, -31, pumpkin_data::Block::CHEST.default_state);
     let mut chest = NbtCompound::new();
     chest.put_string("id", "minecraft:chest".to_string());
     chest.put_int("x", 49);
