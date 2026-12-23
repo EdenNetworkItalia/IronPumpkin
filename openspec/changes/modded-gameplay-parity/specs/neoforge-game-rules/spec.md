@@ -33,7 +33,7 @@ The `/gamerule` command SHALL list, read and set a mod rule with its qualified i
 - **THEN** the server reports the current value
 
 ### Requirement: Save and load
-The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. Status: planned (task 6.15).
+The server SHALL save mod rules under the key `modid:rule` with the vanilla rules. On load, a key with no registered rule SHALL load. The next save SHALL write that key back unchanged. A world of another root folder SHALL have its own values, as it has its own vanilla rules. Status: planned (task 6.15).
 
 #### Scenario: Persist a value
 - **WHEN** a rule has the value true, the server stops, and the server starts again

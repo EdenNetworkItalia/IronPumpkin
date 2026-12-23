@@ -94,7 +94,6 @@ The flow parameters SHALL be methods that receive the world, because 26.4.1 has 
 | `can_be_replaced_with` | true only for the direction down and a different fluid |
 | `before_destroying_block` | does nothing: the engine drops the loot of the block after it |
 | `random_tick` | does nothing |
-| `entity_inside` | does nothing |
 | `move_entity` | false: the engine moves the entity |
 | `set_item_movement` | the fluid movement of an item with `item_movement_multiplier` |
 | `bucket` | one item of `bucket_item` |
@@ -117,7 +116,7 @@ A fluid MAY declare a bucket item and a cauldron link. A fluid MAY have neither.
 - **THEN** the freeze succeeds
 
 ### Requirement: Shared flow code
-The block registry SHALL accept a fluid behaviour for an id that it gets at run time. The replace rule SHALL ask the fluid in the target position, with the state of that fluid, the world, the position, the incoming fluid and the direction. Status: planned (task 6.17).
+The block registry SHALL answer for a fluid id that is not generated with the behaviour that the content registry holds for that id, as it does for a mod block. The replace rule SHALL ask the fluid in the target position, with the state of that fluid, the world, the position, the incoming fluid and the direction. Status: planned (task 6.17).
 
 #### Scenario: A fluid that is not water
 - **WHEN** a flowing fluid that is not water reaches a position with another fluid
@@ -150,7 +149,7 @@ A mod SHALL register a contact rule for a fluid, as `FluidInteractionRegistry.ad
 - **THEN** the result is the vanilla block, with or without mod rules
 
 ### Requirement: Contact rule checks
-The server SHALL check the rules of a fluid when its liquid block is placed and when a neighbour changes. It SHALL check the neighbour above and the 4 horizontal neighbours, and SHALL run the first rule that matches. When a rule runs, the server SHALL NOT schedule the fluid tick. Status: planned (task 6.19).
+The server SHALL check the rules of a fluid when its liquid block is placed and when a neighbour changes. It SHALL check the neighbour above and the 4 horizontal neighbours, and SHALL stop at the first match. For each neighbour in the order above, north, south, west, east, the server SHALL test the rules in registration order. When a rule runs, the server SHALL NOT schedule the fluid tick. Status: planned (task 6.19).
 
 #### Scenario: A mod fluid and lava
 - **WHEN** a mod registers a rule that turns `examplemod:brine` next to lava into stone, and lava flows next to a brine block
@@ -206,7 +205,7 @@ The entity fluid scan SHALL keep one tracker for each fluid that the entity touc
 - **THEN** the bench reports no significant regression against the baseline
 
 ### Requirement: Movement in a mod fluid
-A living entity in a mod fluid SHALL move with the water movement, unless it is in lava or `move_entity` returns true. A player SHALL swim when the fluid is in the tag `minecraft:swimmable`. A player SHALL mine at the reduced speed when the fluid at the eyes is in the tag `minecraft:water`. Status: planned (task 6.21).
+A living entity in a mod fluid SHALL move with the water movement, unless it is in lava or `move_entity` returns true. A flying entity in a fluid SHALL scale its movement with the smallest `drag` of the fluids that it touches, as vanilla `travelFlying` does. A player SHALL swim when the fluid is in the tag `minecraft:swimmable`. A player SHALL mine at the reduced speed when the fluid at the eyes is in the tag `minecraft:water`. Status: planned (task 6.21).
 
 #### Scenario: Swim
 - **WHEN** a sprinting player is under the surface of a fluid in the tag `minecraft:swimmable`
@@ -216,6 +215,10 @@ A living entity in a mod fluid SHALL move with the water movement, unless it is 
 - **WHEN** a sprinting player is under the surface of a mod fluid that is not in the tag `minecraft:swimmable`
 - **THEN** the player does not swim and moves with the water movement
 
+#### Scenario: Drag
+- **WHEN** a ghast flies through a mod fluid with `drag` 0.5
+- **THEN** its movement after each tick is multiplied by 0.5
+
 #### Scenario: Custom movement
 - **WHEN** `move_entity` returns true
 - **THEN** the engine applies no other fluid movement in that tick
@@ -224,8 +227,7 @@ A living entity in a mod fluid SHALL move with the water movement, unless it is 
 A mod fluid SHALL act on an entity as NeoForge 26.4.1 defines it:
 - a living entity whose eyes are in the fluid loses air when `can_drown` is true, and keeps its air when it is false;
 - a burning entity stops burning when `can_extinguish` is true;
-- the fall distance is multiplied by `fall_distance_multiplier`, and the smallest value of the touched fluids applies;
-- `entity_inside` runs once per tick for each touched fluid.
+- the fall distance is multiplied by `fall_distance_multiplier`. The smallest value of the fluids that the entity touches applies. A fluid with the value 0 also applies when the entity only crossed it in this tick.
 
 Status: planned (task 6.21).
 
@@ -244,6 +246,10 @@ Status: planned (task 6.21).
 #### Scenario: Fall into a fluid
 - **WHEN** a player falls 20 blocks into a mod fluid with the default properties
 - **THEN** the player takes no fall damage
+
+#### Scenario: A thin layer
+- **WHEN** a player falls fast enough to cross a layer of one block of that fluid in one tick
+- **THEN** the fall distance is 0 after that tick
 
 ### Requirement: Boats, items, plants and paths
 The code outside the living entities SHALL use the properties of a mod fluid:
@@ -269,6 +275,21 @@ Status: planned (task 6.38).
 #### Scenario: An item
 - **WHEN** an item entity is in a mod fluid with the default behaviour
 - **THEN** it moves as an item in water does, with the multiplier 0.99
+
+### Requirement: Dispensed boats, arrows and wet blocks
+A dispenser SHALL put a boat on a fluid with `supports_boating` true. A burning arrow SHALL stop burning in a fluid with `can_extinguish` true. Coral blocks and concrete powder, also as a falling block, SHALL count a fluid with `can_hydrate` true as water. A sponge SHALL absorb such a fluid. Status: planned (task 6.38).
+
+#### Scenario: Concrete powder
+- **WHEN** concrete powder is next to a fluid with `can_hydrate` true
+- **THEN** it becomes concrete
+
+#### Scenario: A dispensed boat
+- **WHEN** a dispenser with a boat faces a source of a fluid with `supports_boating` true
+- **THEN** the boat appears on the fluid
+
+#### Scenario: A burning arrow
+- **WHEN** a burning arrow enters a fluid with `can_extinguish` true
+- **THEN** the fire stops
 
 ### Requirement: Cauldron content and transfer
 A mod SHALL link a cauldron block to a fluid, a volume and an optional level property. The registration SHALL reject a duplicate block, a duplicate fluid, a volume of 0 and a level property that does not start at 1. The cauldron code and the fluid handler of a cauldron block SHALL read one content table. The table SHALL hold the vanilla empty, water and lava cauldrons. A bucket SHALL fill and empty a linked cauldron. Status: planned (task 6.22).
@@ -334,7 +355,7 @@ For a `Display` connection, the id function SHALL map a mod fluid to its display
 - **THEN** the chunk packet holds the real state ids of the liquid block
 
 ### Requirement: Saves keep mod fluids
-A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil format and in the Pump format. A chunk that holds a tick of an unregistered fluid SHALL load. The load SHALL drop that tick, as vanilla does. Status: planned (task 6.18).
+A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil format and in the Pump format. A chunk that holds a tick of an unregistered fluid SHALL load. The load SHALL drop that tick, as vanilla does. The liquid block SHALL save as each other mod block, by its name. Status: planned (task 6.18).
 
 #### Scenario: A pending tick
 - **WHEN** a mod fluid has a scheduled tick and the chunk saves and reloads
@@ -343,6 +364,10 @@ A chunk SHALL save a fluid tick with the full name of a mod fluid, in the Anvil 
 #### Scenario: A removed mod
 - **WHEN** a chunk holds a tick of a fluid whose mod the modpack no longer has
 - **THEN** the chunk loads and the tick is dropped
+
+#### Scenario: A liquid block of a removed mod
+- **WHEN** a chunk holds the liquid block of a fluid whose mod the modpack no longer has
+- **THEN** the client sees the display fluid, the block does not flow, and the next save keeps the name and the level of the block
 
 ### Requirement: Fluid spread event
 The fluid spread event SHALL carry the positions and the block of the spread for a mod fluid. Status: planned (task 6.19).

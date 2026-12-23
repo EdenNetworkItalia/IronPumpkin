@@ -22,7 +22,7 @@ The inventory SHALL describe NeoForge `26.4.1.5-beta`. Each extension interface 
 - **THEN** the inventory gives the reason in writing
 
 ### Requirement: Scope follows the modpack demand
-The inventory SHALL apply the scope rule to every `M5 engine extension:` row. A row SHALL stay `planned` when a mod of the reference modpack scan uses it on the server. A row SHALL stay `planned` when a mod of `examples/modpack` needs it. Every other row SHALL become `not supported` with the reason "no mod of the reference modpack uses it". Status: planned (task 6.1).
+The inventory SHALL apply the scope rule to every `M5 engine extension:` row. A row SHALL stay `planned` when a mod of the reference modpack scan uses it on the server. The fluid methods that the scope rule of design.md excepts SHALL become `not supported` with the reason of that exception. A row SHALL stay `planned` when a mod of `examples/modpack` needs it. Every other row SHALL become `not supported` with the reason "no mod of the reference modpack uses it". Status: planned (task 6.1).
 
 #### Scenario: A row without demand
 - **WHEN** the scope rule runs and no mod of the scan uses a row

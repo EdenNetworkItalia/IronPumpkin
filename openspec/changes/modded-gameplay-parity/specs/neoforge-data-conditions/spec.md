@@ -72,7 +72,20 @@ The loaders SHALL run in two passes: tags first, then the other loaders. `neofor
 - **THEN** the recipe loads
 
 ### Requirement: Covered loaders
-The condition evaluation SHALL apply to the recipe, advancement, loot table, loot predicate, data map and loot modifier loaders. It SHALL apply to every other JSON loader that NeoForge patches. It SHALL NOT apply to tag files. One shared function SHALL do the evaluation. Status: planned (task 6.9).
+The condition evaluation SHALL apply to the loaders that the scenario "Each covered loader" lists. It SHALL NOT apply to tag files, functions, structure templates and the pack overlays of `pack.mcmeta`. One shared function SHALL do the evaluation. Status: planned (task 6.9).
+
+#### Scenario: Each covered loader
+- **WHEN** a file of a loader of the table has the condition `neoforge:never`
+- **THEN** the server does not load the file
+
+| Loader | Files |
+|:--|:--|
+| Dynamic registries at startup | each registry that Pumpkin loads from packs, for example enchantments, trades and dispense behaviours |
+| World generation of mods | features, placed features and biome modifiers |
+| Mod datapack registries | each registry that a mod defines |
+| Reloadable registries | recipes, advancements, loot tables, predicates, item modifiers, slot sources and context number providers |
+| Data maps | each file, and each entry of a file |
+| Global loot modifiers | each modifier file |
 
 #### Scenario: A data map entry
 - **WHEN** a data map file has an entry with a failing condition

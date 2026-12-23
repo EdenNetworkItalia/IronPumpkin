@@ -54,7 +54,7 @@ A mod SHALL query the recipes of one mod type by input. The query SHALL return t
 - **THEN** a query of one type does not scale with the recipes of other types
 
 ### Requirement: Custom ingredient types
-A mod SHALL register an ingredient serializer, with a stream encoder, as an entry of the id table. An ingredient JSON object with `neoforge:ingredient_type` SHALL decode through the registered type. The built-in types `compound`, `components`, `difference`, `intersection`, `block_tag` and `custom_display` SHALL work as on NeoForge 26.3. Status: planned (task 6.11).
+A mod SHALL register an ingredient serializer, with a stream encoder, as an entry of the id table. An ingredient JSON object with `neoforge:ingredient_type` SHALL decode through the registered type. The built-in types `compound`, `components`, `difference`, `intersection`, `block_tag` and `custom_display` SHALL work as on NeoForge 26.4.1. Status: planned (task 6.11).
 
 #### Scenario: A mod ingredient
 - **WHEN** a recipe uses an ingredient of a mod type that matches stacks with an energy level
@@ -63,6 +63,13 @@ A mod SHALL register an ingredient serializer, with a stream encoder, as an entr
 #### Scenario: A compound ingredient
 - **WHEN** a recipe uses a `neoforge:compound` ingredient of two children
 - **THEN** a stack that matches either child matches the ingredient
+
+### Requirement: Fluid ingredient types
+A mod SHALL register a fluid ingredient type, with a JSON decoder and a stream encoder, as an entry of the id table for `neoforge:fluid_ingredient_type`. The built-in types of NeoForge 26.4.1 SHALL exist without a mod. A decoded fluid ingredient SHALL answer whether a fluid stack matches. The freeze SHALL build the row `neoforge:fluid_ingredient_type` when a mod type exists. Only the recipes of mods hold a fluid ingredient. Status: planned (task 6.11).
+
+#### Scenario: A mod fluid ingredient
+- **WHEN** a recipe of a mod type decodes a fluid ingredient of the type `examplemod:hot`, which matches lava only
+- **THEN** a stack of lava matches and a stack of water does not
 
 ### Requirement: Ingredient wire form
 The flattened item list of a custom ingredient SHALL be its display form for every connection. The server SHALL send the NeoForge custom ingredient form only inside `neoforge:recipe_content`. Status: planned (task 6.11).

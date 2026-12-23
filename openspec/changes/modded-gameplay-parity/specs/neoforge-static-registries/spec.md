@@ -14,7 +14,7 @@ The server SHALL accept mod entries in the id table registries `particle_type`, 
 - **THEN** the registration succeeds
 
 ### Requirement: Decoder registries with demand
-The server SHALL accept decoder entries in `trigger_type`, `loot_function_type`, `loot_pool_entry_type`, `loot_condition_type`, `data_component_predicate_type`, `entity_sub_predicate_type` and `dispense_behavior_type`. The world generation registries and the enchantment registries have their own requirements. Status: planned (task 6.1).
+The server SHALL accept decoder entries in `trigger_type`, `loot_function_type`, `loot_pool_entry_type`, `loot_condition_type`, `data_component_predicate_type`, `entity_sub_predicate_type`, `context_int_provider_type`, `context_float_provider_type` and `dispense_behavior_type`. The world generation registries and the enchantment registries have their own requirements. Status: planned (task 6.1).
 
 #### Scenario: A listed decoder registry
 - **WHEN** a mod registers a decoder in `loot_condition_type` before the freeze
@@ -142,6 +142,10 @@ A data pack file that names a mod decoder entry as its type SHALL use the behavi
 - **WHEN** a loot table names the mod loot function type `examplemod:scale_by_depth`
 - **THEN** a drop from that table runs the function of the mod
 
+#### Scenario: A mod number provider
+- **WHEN** a loot table has a `set_count` function whose count names the mod type `examplemod:moon_phase`
+- **THEN** the count of the drop is the value of the mod, rounded as for a vanilla provider
+
 #### Scenario: A mod advancement trigger
 - **WHEN** a mod fires its trigger type for a player
 - **THEN** the advancements of that player that name the trigger type evaluate their criteria
@@ -169,11 +173,15 @@ A data pack enchantment SHALL run its effects. A mod SHALL register a decoder in
 - **THEN** the enchantment loads and the effect runs
 
 ### Requirement: Holder set types
-A mod SHALL register a custom holder set type in a decoder registry next to the tag reader. The server SHALL write a custom holder set as the direct list of its members. The server SHALL send no row for `neoforge:holder_set_type`. Status: planned (task 6.13).
+A mod SHALL register a custom holder set type in a decoder registry next to the tag reader. The types `neoforge:any`, `neoforge:and`, `neoforge:or` and `neoforge:not` SHALL exist without a mod. The server SHALL write a custom holder set as the direct list of its members. The server SHALL send no row for `neoforge:holder_set_type`. Status: planned (task 6.13).
 
 #### Scenario: A custom holder set on the wire
 - **WHEN** the server sends a holder set of a mod holder set type
 - **THEN** the packet holds the list of its members
+
+#### Scenario: A built-in type
+- **WHEN** a data file has a `neoforge:or` holder set of two tags
+- **THEN** the set holds the members of both tags
 
 ### Requirement: Saves keep mod entries by name
 A save SHALL record a mod entry of an id table registry by its name. A world that holds an entry of an absent mod SHALL load. The next save SHALL write the unknown data back unchanged. A POI record of an unknown type SHALL stay as a raw record that no query matches. The stats file SHALL keep unknown stat keys. Status: planned (task 6.2).
@@ -242,7 +250,7 @@ A mod SHALL register a dispense behaviour type as a decoder entry. The type `neo
 - **THEN** the list loads
 
 ### Requirement: Dispense behaviour contract
-A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, the dispenser inventory and the stack. The result SHALL be success with the remaining stack, failure, or continue. Success and failure SHALL stop the list. The success sound, the failure sound and the animation SHALL have the vanilla defaults, and a behaviour MAY replace each of them. Status: planned (task 6.43).
+A behaviour SHALL have the method `execute`, which receives the world, the dispenser position, the facing, the dispenser inventory and the stack. The result SHALL be success with the remaining stack, failure, or continue. Success and failure SHALL stop the list. In vanilla `DispenseBehavior` these results are `Success`, `StoppingFailure` and `Failure`: the vanilla `Failure` does not stop the list, so it is "continue" here. Status: planned (task 6.43).
 
 #### Scenario: A mod behaviour
 - **WHEN** a dispenser fires a mod item whose behaviour list has a mod type that returns success with an empty stack
@@ -255,6 +263,13 @@ A behaviour SHALL have the method `execute`, which receives the world, the dispe
 #### Scenario: No behaviour stops
 - **WHEN** each behaviour of a list returns continue
 - **THEN** the stack stays in the slot and the failure sound plays
+
+### Requirement: Dispense sounds and animation
+The success sound, the failure sound and the animation of a behaviour SHALL have the vanilla defaults. A behaviour MAY replace each of them. Status: planned (task 6.43).
+
+#### Scenario: An own success sound
+- **WHEN** a mod behaviour replaces the success sound and returns success
+- **THEN** the dispenser plays the sound of the mod and the vanilla animation
 
 ### Requirement: Dispense behaviour data
 The server SHALL load the files of `dispense_behavior` from the enabled data packs at startup. A file SHALL replace the vanilla list of the same key. A list SHALL accept vanilla types and mod types. An item SHALL name its list in the component `minecraft:dispense_behavior`. A mod item without that component SHALL use `minecraft:default`. A vanilla item SHALL dispense as before when no pack changes its list. A data pack reload SHALL keep the lists of the startup load. Status: planned (task 6.43).
@@ -282,8 +297,8 @@ The registry data of a `Display` connection SHALL name vanilla dispense behaviou
 A mod block SHALL name a block sound set by key, a vanilla key or a key of a mod data pack. A block with no key SHALL use the sound set of its display state. The step, place, break, hit and fall sounds of the server SHALL come from that set. The freeze SHALL fail when the vanilla sets and the mod sets exceed 255. The start SHALL fail when a block names a key that no enabled pack defines, with an error that names the block and the key. Status: planned (task 6.44).
 
 #### Scenario: A mod sound set
-- **WHEN** a mod block names `examplemod:crystal`, and the pack of the mod defines that set
-- **THEN** a step on the block plays the step sound of the set for the other players
+- **WHEN** a mod block names `examplemod:crystal`, and the pack of the mod defines that set with the mod sound `examplemod:crystal_step`
+- **THEN** a step on the block plays `examplemod:crystal_step` for the other players
 
 #### Scenario: No key
 - **WHEN** a mod block names no sound set and its display block is stone
@@ -292,6 +307,13 @@ A mod block SHALL name a block sound set by key, a vanilla key or a key of a mod
 #### Scenario: A missing set
 - **WHEN** a mod block names a set that no pack defines
 - **THEN** the server does not start, and the error names the block and the key
+
+### Requirement: Sounds of a sound set
+A sound set of a mod SHALL accept vanilla sound events and mod sound events. The start SHALL fail when a set names a sound with no registry entry, with an error that names the key of the set. Status: planned (task 6.44).
+
+#### Scenario: A sound with no entry
+- **WHEN** the set `examplemod:crystal` names the step sound `examplemod:missing`, which no mod registers
+- **THEN** the server does not start, and the error names `examplemod:crystal`
 
 ### Requirement: Mod-defined registries
 A mod SHALL define its own registry, as `NewRegistryEvent#create(RegistryBuilder)` does in NeoForge. The registry SHALL accept entries from the owner mod and from other mods before the freeze. It SHALL freeze with the other mod registries. Entries SHALL get ids in name order. The registry SHALL exist on the server only. Status: planned (task 6.13).
@@ -314,6 +336,32 @@ A registration with `sync(true)` SHALL fail at the freeze with a "not supported"
 #### Scenario: A synced registration
 - **WHEN** a mod defines a registry with `sync(true)`
 - **THEN** the freeze fails with the "not supported" error
+
+### Requirement: Mod datapack registries
+A mod SHALL define a datapack registry with a name, a decoder and an optional network encoder before the freeze, as `NewDatapackRegistryEvent` does. The server SHALL load its files from `data/<namespace>/<registry namespace>/<registry path>/` of the enabled packs at startup, with the conditions. A reload SHALL keep the entries. A file that does not decode SHALL stop the start with an error that names the registry and the file. Status: planned (task 6.45).
+
+#### Scenario: Read an entry
+- **WHEN** a mod defines the registry `examplemod:spell`, and a pack has `data/examplemod/examplemod/spell/fireball.json`
+- **THEN** a lookup of `examplemod:fireball` returns the decoded value after the start
+
+#### Scenario: A file that does not decode
+- **WHEN** the file of an entry of `examplemod:spell` does not decode
+- **THEN** the server does not start, and the error names the registry and the file
+
+### Requirement: Sync of mod datapack registries
+In the configuration phase, the server SHALL send the entries of a mod datapack registry with a network encoder to a `Real` connection. It SHALL send no data of the registry to a `Display` connection. Status: planned (task 6.45).
+
+#### Scenario: A synced registry
+- **WHEN** a `Real` connection joins and the registry has a network encoder
+- **THEN** the registry data of the configuration phase holds `examplemod:spell` with the entry `examplemod:fireball`
+
+#### Scenario: A vanilla client
+- **WHEN** a `Display` connection joins the same server
+- **THEN** no packet names `examplemod:spell`, and the client completes the configuration phase
+
+#### Scenario: A server-only registry
+- **WHEN** a registry has no network encoder
+- **THEN** no packet names it on any connection
 
 ### Requirement: Registry callbacks
 `ModifyRegistriesEvent` and the registry callbacks SHALL attach to the mod tables. An add callback SHALL run once per entry at registration. A bake callback SHALL run once after the freeze. A clear callback SHALL NOT run. Status: planned (task 6.13).

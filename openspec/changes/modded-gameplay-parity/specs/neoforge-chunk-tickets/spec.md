@@ -25,14 +25,14 @@ A mod SHALL register a ticket controller with a unique id in `RegisterTicketCont
 - **THEN** the second registration fails
 
 ### Requirement: Force a chunk
-A controller SHALL add and remove a ticket for a chunk with a block position owner, an entity owner or a UUID owner. Each call SHALL take the `forceTicks` flag. A chunk with a ticket SHALL stay loaded and SHALL tick when no player is in range. A chunk with a `forceTicks` ticket SHALL count for natural spawning, as a player chunk does. Status: planned (task 6.16).
+A controller SHALL add and remove a ticket for a chunk with a block position owner, an entity owner or a UUID owner. Each call SHALL take the `forceNaturalSpawning` flag. A chunk with a ticket SHALL stay loaded and SHALL tick when no player is in range. A chunk with a `forceNaturalSpawning` ticket SHALL count for natural spawning, as a player chunk does. Status: planned (task 6.16).
 
 #### Scenario: A loader block
 - **WHEN** a mod adds a ticket for a chunk with a block owner and all players leave
 - **THEN** the chunk stays loaded and its block entities tick
 
-#### Scenario: A forceTicks ticket
-- **WHEN** a ticket with `forceTicks` holds a chunk and no player is in range
+#### Scenario: A ticket that forces natural spawning
+- **WHEN** a ticket with `forceNaturalSpawning` holds a chunk and no player is in range
 - **THEN** `count_natural_spawn_chunks` includes that chunk
 
 #### Scenario: Remove
@@ -44,11 +44,29 @@ A controller SHALL add and remove a ticket for a chunk with a block position own
 - **THEN** the chunk stays loaded
 
 ### Requirement: Save and load
-The server SHALL save the tickets of each controller with the world in the vanilla ticket format, under the NeoForge `neo_ticket_data` key. A ticket of an absent mod SHALL stay in the save. It SHALL NOT keep a chunk loaded. Status: planned (task 6.16).
+The server SHALL save the tickets of the controllers with each world, in the vanilla ticket file under the key `neo_ticket_data`. The value SHALL have the NeoForge form, a list with one entry per controller. The scenario "The saved form" gives the fields. Status: planned (task 6.16).
+
+#### Scenario: The saved form
+- **WHEN** a controller holds a ticket with a block owner and the world saves
+- **THEN** its entry has the fields of the table
+
+| Field | Value |
+|:--|:--|
+| `controller` | the id of the controller |
+| `block_chunks` | a list of `{position, tickets}`, with a block position; may be absent when empty |
+| `entity_chunks` | a list of `{uuid, tickets}`, with a UUID as an int array; may be absent when empty |
+| `tickets` of both lists | `{normal, natural_spawning}`: two long arrays of chunk positions; each may be absent when empty |
 
 #### Scenario: Reload
 - **WHEN** a mod holds tickets, the server stops, and the server starts again
 - **THEN** the validation callback receives the saved tickets for each world
+
+#### Scenario: A NeoForge save
+- **WHEN** a world saved by NeoForge `26.4.1.5-beta` has the tickets of `examplemod:loaders`, and the server loads it with that controller registered
+- **THEN** the validation callback receives those tickets, and the next save holds them in the same form
+
+### Requirement: Tickets of an absent mod
+A ticket of an absent mod SHALL stay in the save. It SHALL NOT keep a chunk loaded. NeoForge drops the tickets of a controller that is not registered, so this is a deliberate difference. Status: planned (task 6.16).
 
 #### Scenario: A removed mod
 - **WHEN** a world with tickets of `examplemod` loads in a modpack without it

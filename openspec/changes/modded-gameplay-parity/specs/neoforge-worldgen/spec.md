@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Lets a ported mod add world generation: features and placed features as JSON, mod feature types and placement modifier types, and NeoForge biome modifiers. Carvers, mod biomes and mod structures follow in a last design pass.
+Lets a ported mod add world generation: features and placed features as JSON, mod feature types and placement modifier types, NeoForge biome modifiers and mod biome modifier types. Carvers, mod biomes and mod structures follow in a last design pass.
 
 ## ADDED Requirements
 
 ### Requirement: Vanilla placement modifiers
-World generation SHALL support the vanilla placement modifiers `cuboid`, `random_chance` and `randomly_selected`. Status: M4 wave 10 (#189), checked by task 6.24.
+World generation SHALL support the vanilla placement modifiers `cuboid`, `random_chance` and `randomly_selected`. Status: M4 wave 10 (#189), checked by task 6.25.
 
 #### Scenario: A vanilla placement
 - **WHEN** a placed feature uses one of these placement modifiers
 - **THEN** the feature places as the decompiled vanilla 26.4.1 code does
 
 ### Requirement: Startup load
-The server SHALL read the features, the placed features and the biome modifiers of the enabled data packs once, before the first world loads. A data pack reload SHALL skip the mod features and the biome modifiers. Status: planned (task 6.25).
+The server SHALL read the features, the placed features and the biome modifiers of the enabled data packs once, before the first world loads. A data pack reload SHALL skip the mod features and the biome modifiers. Status: planned (tasks 6.26 and 6.28).
 
 #### Scenario: A startup load
 - **WHEN** a mod data pack has a placed feature and the server starts
@@ -25,7 +25,7 @@ The server SHALL read the features, the placed features and the biome modifiers 
 - **THEN** world generation keeps the features of the startup load
 
 ### Requirement: JSON is the registration contract
-A mod SHALL register features and placed features as the 26.4.1 JSON of `worldgen/feature` and `worldgen/placed_feature`, in mod data packs or as JSON values in code. The public API of `ironpumpkin-mods` SHALL NOT expose the feature structs of `pumpkin-world`. Mod features SHALL have their full names in a table beside the vanilla names. A biome feature list SHALL accept vanilla and mod placed features. Status: planned (tasks 6.25 and 6.28).
+A mod SHALL register features and placed features as the 26.4.1 JSON of `worldgen/feature` and `worldgen/placed_feature`, in mod data packs or as JSON values in code. The public API of `ironpumpkin-mods` SHALL NOT expose the feature structs of `pumpkin-world`. Mod features SHALL have their full names in a table beside the vanilla names. A biome feature list SHALL accept vanilla and mod placed features. Status: planned (tasks 6.25, 6.26 and 6.28).
 
 #### Scenario: A mod ore
 - **WHEN** a mod registers an `ore` feature and a placed feature as JSON, and a biome modifier adds it to the overworld
@@ -34,6 +34,17 @@ A mod SHALL register features and placed features as the 26.4.1 JSON of `worldge
 #### Scenario: A vanilla feature
 - **WHEN** a chunk generates in a modpack with mod features
 - **THEN** the vanilla features place as in a modpack without mod features
+
+### Requirement: Order of mod features
+The mod features of a generation step SHALL run after all vanilla features of that step, in name order. A vanilla feature SHALL keep its index in the step, also when a biome modifier removes another vanilla feature. NeoForge sorts all features together, so this order is a deliberate difference. Status: planned (task 6.25).
+
+#### Scenario: The seed of a vanilla feature
+- **WHEN** a biome of the overworld has two mod features in a step, and a chunk of that biome generates
+- **THEN** each vanilla feature of the step gets the same index and the same seed as without the mod features
+
+#### Scenario: A removed vanilla feature
+- **WHEN** the overlay of a biome removes one vanilla feature of a step
+- **THEN** the other vanilla features of the step keep their index
 
 ### Requirement: Runtime JSON reader
 The server SHALL read features and placed features from JSON at run time. The supported feature types are `ore`, `scattered_ore`, `tree`, `simple_block`, `random_selector` and `weighted_random_selector`, with their placements. A feature file SHALL have its fields next to `type`, with no `config` object. A file SHALL pass the conditions of `neoforge-data-conditions`. An invalid file SHALL be skipped with a log line that names its id. Status: planned (task 6.26).
@@ -61,7 +72,7 @@ A test SHALL parse every vanilla feature of the supported types, and every vanil
 A mod SHALL register a type in each of these registries: `feature_type`, `placement_modifier_type`, `block_state_provider_type`, `trunk_placer_type`, `foliage_placer_type`, `tree_decorator_type`, `rule_test_type`, `height_provider_type` and `int_provider_type`. The server SHALL call the behaviour of the mod where vanilla uses an entry of that registry. The behaviour SHALL see the world through an object-safe facade. Status: planned (task 6.27).
 
 #### Scenario: A mod feature type
-- **WHEN** a mod registers the feature type `examplemod:crystal_cluster` and a biome modifier adds a placed feature of that type
+- **WHEN** a mod registers the feature type `examplemod:crystal_cluster` and a placed feature of that type is in the overlay of a biome
 - **THEN** chunk generation calls the behaviour of the mod at each position
 
 #### Scenario: A mod placement modifier
@@ -87,6 +98,13 @@ The server SHALL apply the NeoForge biome modifiers `add_features`, `remove_feat
 - **WHEN** a modifier file loads after the first chunk generates
 - **THEN** it does not apply, and the server logs it
 
+### Requirement: Biome modifier types
+A mod SHALL register a biome modifier type in a decoder registry. Its behaviour SHALL receive the biome, the phase and a builder with the feature lists and the spawn lists of that biome. The server SHALL run the phases in the order of `BiomeModifier.Phase`: `BEFORE_EVERYTHING`, `ADD`, `REMOVE`, `MODIFY`, `AFTER_EVERYTHING`. In a phase, the modifiers SHALL run in name order. The four built-in types SHALL use the same contract. Status: planned (task 6.28).
+
+#### Scenario: A mod modifier type
+- **WHEN** a mod registers the type `examplemod:add_if_cold`, and a modifier file of that type adds a placed feature in the phase `ADD` to each cold biome
+- **THEN** new chunks of `minecraft:snowy_plains` place the feature, and new chunks of `minecraft:desert` do not
+
 ### Requirement: Structure template palette keeps mod properties
 A structure template SHALL keep the block properties of a mod block when it parses and when it saves. A template block of a mod SHALL place with its state. Status: planned (task 6.8).
 
@@ -99,7 +117,7 @@ A structure template SHALL keep the block properties of a mod block when it pars
 - **THEN** the property is still in the palette
 
 ### Requirement: The last design pass
-One design pass SHALL cover `add_carvers`, `carver_type`, `chunk_generator`, `biome_source` and `density_function_type`. The same pass SHALL cover mod biomes and mod structures. It SHALL decide between the engine change of option S1 and the source patch route. It SHALL decide the biome id width, the structure keys and the structure save keys. Status: planned (tasks 6.31 and 6.32).
+One design pass SHALL cover `add_carvers`, `carver_type`, `chunk_generator`, `biome_source` and `density_function_type`. The same pass SHALL cover mod biomes, mod structures, `structure_modifier` and `structure_modifier_serializers`. It SHALL decide between the engine change of option S1 and the source patch route. It SHALL decide the biome id width, the structure keys and the structure save keys. Status: planned (tasks 6.31 and 6.32).
 
 #### Scenario: The decision
 - **WHEN** the design pass ends
