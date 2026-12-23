@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 use pumpkin_core::block::blocks::command::CommandBlock;
 use pumpkin_core::block::{BlockBehaviour, BlockPlaceContext, OnScheduledTickArgs};
 use pumpkin_core::entity::player::Player;
-use pumpkin_data::block_properties::LecternLikeProperties;
+use pumpkin_data::block_properties::{
+    LecternLikeProperties, StructureBlockLikeProperties, StructureblockMode,
+};
 use pumpkin_data::data_component_impl::BlockEntityDataImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -331,6 +333,34 @@ fn a_command_block_placed_with_auto_runs_its_command() {
 
     assert!(!without_auto);
     assert!(with_auto);
+}
+
+/// Vanilla `StructureBlockEntity.loadAdditional` calls `updateBlockState`, which copies the
+/// loaded mode to the block state.
+#[test]
+fn a_structure_block_placed_with_a_mode_shows_it() {
+    let _serial = support::serial();
+    let world = support::world();
+    let player = creative("gm_structure_mode", PermissionLvl::Two);
+    let floor = spot(7);
+    let pos = floor.up();
+    set(floor, &Block::STONE);
+    set(pos, &Block::AIR);
+    let mut nbt = NbtCompound::new();
+    nbt.put_string("id", "minecraft:structure_block".to_owned());
+    nbt.put_string("mode", "CORNER".to_owned());
+    player
+        .inventory()
+        .set_held_item(with_block_entity_data(&Item::STRUCTURE_BLOCK, nbt));
+
+    assert!(place_on_top(&player, &Block::STRUCTURE_BLOCK, floor));
+    let state = StructureBlockLikeProperties::from_state_id(world.get_block_state_id(&pos));
+    let saved = saved_data(pos);
+    world.remove_block_entity(&pos);
+    set(pos, &Block::AIR);
+
+    assert_eq!(saved.get_string("mode"), Some("CORNER"));
+    assert_eq!(state.mode, StructureblockMode::Corner);
 }
 
 /// Vanilla `LecternBlock.getStateForPlacement` sets `has_book` when a player who

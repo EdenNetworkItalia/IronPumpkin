@@ -390,7 +390,8 @@ impl BlockRegistry {
                         }
                     }
                     if let Some(reloaded) = block_entity_from_nbt(&nbt) {
-                        world.add_block_entity(reloaded);
+                        world.add_block_entity(reloaded.clone());
+                        reloaded.on_nbt_loaded(&world, Some(existing_be.as_ref()));
                     }
                 }
             }
