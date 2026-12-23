@@ -39,16 +39,16 @@ fn missing_translation_key_prints_bare() {
 
 #[test]
 fn translate_with_plain_string_arguments_parses_from_nbt() {
-    // The configuration disconnect body of a NeoForge 26.3.0.64-beta server (run c): network
-    // NBT of {with:["NeoForge 26.3.0.64-beta"], translate:"multiplayer.disconnect.incompatible"}.
-    const BODY: &str = "0a09000477697468080000000100174e656f466f7267652032362e332e302e36342d\
+    // The configuration disconnect body of a NeoForge 26.4.1.5-beta server (run c): network
+    // NBT of {with:["NeoForge 26.4.1.5-beta"], translate:"multiplayer.disconnect.incompatible"}.
+    const BODY: &str = "0a09000477697468080000000100164e656f466f7267652032362e342e312e352d\
                         626574610800097472616e736c61746500236d756c7469706c617965722e646973\
                         636f6e6e6563742e696e636f6d70617469626c6500";
     let bytes: Vec<u8> = (0..BODY.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&BODY[i..i + 2], 16).unwrap())
         .collect();
-    assert_eq!(bytes.len(), 88);
+    assert_eq!(bytes.len(), 87);
     let mut reader =
         pumpkin_nbt::deserializer::NbtReadHelperJava::new(std::io::Cursor::new(bytes.as_slice()));
     let tag = pumpkin_nbt::tag::NbtTag::deserialize(&mut reader).unwrap();
@@ -64,7 +64,7 @@ fn translate_with_plain_string_arguments_parses_from_nbt() {
     assert_eq!(with.len(), 1);
     assert_eq!(
         TextComponent(with[0].clone()).get_text(),
-        "NeoForge 26.3.0.64-beta"
+        "NeoForge 26.4.1.5-beta"
     );
 }
 

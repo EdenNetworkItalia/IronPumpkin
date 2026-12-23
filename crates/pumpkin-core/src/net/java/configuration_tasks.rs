@@ -1274,7 +1274,7 @@ mod tests {
     #[tokio::test]
     async fn common_version_reply_with_version_one_is_accepted() {
         let (mut connection, _client) = configuring_connection().await;
-        // The client's `c:version` of run (b), seq 87.
+        // The client's `c:version` of run (b).
         let reply = TaskReply::for_channel(CommonVersionPayload::CHANNEL).unwrap();
         connection
             .handle_task_reply(reply, &[0x01, 0x01])
@@ -1311,7 +1311,7 @@ mod tests {
         );
     }
 
-    /// The client's `c:register` of run (b), seq 89: its 9 optional clientbound play channels.
+    /// The client's `c:register` of run (b): its 9 optional clientbound play channels.
     const RUN_B_COMMON_REGISTER_REPLY: &str = concat!(
         "0104706c6179091c6e656f666f7267653a616476616e6365645f6164645f656e74697479246e656f666f72",
         "67653a616476616e6365645f636f6e7461696e65725f7365745f646174611d6e656f666f7267653a616476",
@@ -1336,7 +1336,7 @@ mod tests {
     #[tokio::test]
     async fn empty_data_map_reply_keeps_no_data_map() {
         let (mut connection, _client) = configuring_connection().await;
-        // The client's reply of run (b), seq 92.
+        // The reply of a client that knows no data map.
         let reply = TaskReply::for_channel(KnownRegistryDataMapsReplyPayload::CHANNEL).unwrap();
         connection.handle_task_reply(reply, &[0x00]).await.unwrap();
         assert!(connection.client_channels.known_data_maps.is_empty());

@@ -198,7 +198,7 @@ fn neoforge_client_plays_a_script() {
         port,
         username: PLAYER.to_owned(),
         brand: "neoforge".to_owned(),
-        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.4.toml")).unwrap()),
         timeout: SESSION_TIMEOUT,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -228,11 +228,12 @@ fn neoforge_client_gets_the_data_maps_on_join_and_reload() {
     use pumpkin_neoforge_client::record::{Direction, State};
 
     const SYNC: &str = "neoforge:registry_data_map_sync";
-    // block, block_transformer, entity_type, game_event, villager_profession, worldgen/biome.
-    const REGISTRIES: usize = 6;
+    // block, block_transformer, entity_type, fluid, game_event, villager_profession,
+    // worldgen/biome.
+    const REGISTRIES: usize = 7;
     // `the_sync_of_the_defaults_has_the_size_of_the_play_boot_test`: the values of vanilla that the
     // server gives the loader.
-    const BUILTIN_BYTES: usize = 19223;
+    const BUILTIN_BYTES: usize = 34025;
 
     if std::env::var_os(SERVER_DIR).is_some() {
         return;
@@ -247,7 +248,7 @@ fn neoforge_client_gets_the_data_maps_on_join_and_reload() {
         port,
         username: PLAYER.to_owned(),
         brand: "neoforge".to_owned(),
-        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.4.toml")).unwrap()),
         timeout: SESSION_TIMEOUT,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -348,7 +349,7 @@ fn neoforge_client_gets_the_spawn_data_between_the_spawn_packet_and_the_entity_d
         port,
         username: PLAYER.to_owned(),
         brand: "neoforge".to_owned(),
-        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.3.toml")).unwrap()),
+        channels: Some(ChannelMap::load(&client_path("channels/neoforge-26.4.toml")).unwrap()),
         timeout: SESSION_TIMEOUT,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()

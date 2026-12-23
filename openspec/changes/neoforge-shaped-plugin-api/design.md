@@ -4,13 +4,13 @@ The inventory tables are hand-written. A task edits the rows of its issue, recou
 
 ## Context
 
-See proposal.md for the motivation. This design holds two things. The section "Native channel" fixes how ported mods run: as native Rust crates compiled into the server binary, against the native API `ironpumpkin-mods`, which takes the semantics and the catalogue of NeoForge in Pumpkin shape, and with source patches that the modpack build applies. The inventory of the NeoForge 26.3.x API surface (#34) is the contract of M4 Native API with NeoForge semantics: every row says what a mod author gets when a mod is ported to IronPumpkin. The mapping table (`mapping-table.md`, NeoForge class -> `ironpumpkin-mods` item or Pumpkin event) is built from these rows and is the porting guide. The sibling document `modpack-usage.md` (#46) lists what the reference modpack (FTB StoneBlock 4) uses.
+See proposal.md for the motivation. This design holds two things. The section "Native channel" fixes how ported mods run: as native Rust crates compiled into the server binary, against the native API `ironpumpkin-mods`, which takes the semantics and the catalogue of NeoForge in Pumpkin shape, and with source patches that the modpack build applies. The inventory of the NeoForge 26.4.1 API surface (#34) is the contract of M4 Native API with NeoForge semantics: every row says what a mod author gets when a mod is ported to IronPumpkin. The mapping table (`mapping-table.md`, NeoForge class -> `ironpumpkin-mods` item or Pumpkin event) is built from these rows and is the porting guide. The sibling document `modpack-usage.md` (#46) lists what the reference modpack (FTB StoneBlock 4) uses.
 
 ### Sources
 
 | Source | Version | Used for |
 |:--|:--|:--|
-| neoforged/NeoForge, branch 26.3.x | commit `89f2d71c9ff34aee172c1523653805e64a2fd4ef` | `src/main/java`, `src/client/java`, `patches`, `src/main/resources/META-INF/injected-interfaces.json`, `src/generated/resources/reports/registry_order.json`, `gradle.properties` |
+| neoforged/NeoForge, branch 26.4.x | commit `827c61cfc12318b2618280233699b9c28a8983be` | `src/main/java`, `src/client/java`, `patches`, `src/main/resources/META-INF/injected-interfaces.json`, `src/generated/resources/reports/registry_order.json`, `gradle.properties` |
 | FancyModLoader sources jar (maven.neoforged.net) | 12.0.8 | FML lifecycle and config events, `@Mod`, `@EventBusSubscriber`, `ModContainer`, `ModList`, `ModConfig`, `neoforge.mods.toml` keys |
 | NeoForge eventbus sources jar (maven.neoforged.net) | 8.0.5 | `Event`, `ICancellableEvent`, `IEventBus`, `EventPriority`, `@SubscribeEvent`, the abstract event rule |
 | IronPumpkin working tree | this checkout | Pumpkin events (`crates/pumpkin-core/src/plugin/api/events`), their fire sites, WIT v0.2 `event.wit`, `metadata.wit`, `context.rs`, the phase 1 codecs (`crates/pumpkin-protocol/src/java/neoforge/`), the generated tags |
@@ -88,15 +88,15 @@ The class lists, buses, sides, cancel flags, results, method counts, channel ids
 
 A Pumpkin event that exists but fires only for a subset of NeoForge's cases is `planned`, with the gap in the reason (for example `ArrowLooseEvent`: Pumpkin fires `EntityShootBowEvent` only from mob goals). Smaller gaps that keep the event usable stay `supported` and are named in the reason (for example `ExplosionEvent.Start` has no `ServerExplosion` fields: no damage source and no block interaction). The mapping table verifies each supported row with a test.
 
-### Names follow NeoForge 26.3, not older guides
+### Names follow NeoForge 26.4, not older guides
 
-Some NeoForge 26.3 names differ from older porting guides and from the roadmap text in #29. Block breaking is `net.neoforged.neoforge.event.level.block.BreakBlockEvent`, not `BlockEvent.BreakEvent`. Config types are `LOCAL`, `CLIENT`, `SYNCED` and `STARTUP` in FancyModLoader 12.0.8. The event names of the Pumpkin events follow the 26.3 names.
+Some NeoForge 26.4 names differ from older porting guides and from the roadmap text in #29. Block breaking is `net.neoforged.neoforge.event.level.block.BreakBlockEvent`, not `BlockEvent.BreakEvent`. Config types are `LOCAL`, `CLIENT`, `SYNCED` and `STARTUP` in FancyModLoader 12.0.8. The event names of the Pumpkin events follow the 26.4 names.
 
 ### World data format
 
-IronPumpkin loads vanilla worlds. A world that IronPumpkin wrote is not meant to go back to vanilla: mod blocks and entities would be lost there. The readers are the primary target. The writers produce the 26.3 shape, so IronPumpkin stays aligned with upstream Pumpkin.
+IronPumpkin loads vanilla worlds. A world that IronPumpkin wrote is not meant to go back to vanilla: mod blocks and entities would be lost there. The readers are the primary target. The writers produce the 26.4.1 shape, and vanilla 26.4.1 opens a world without mods (#270).
 
-- Chunks, entity chunks, POI and player data declare DataVersion 5023 (`WORLD_DATA_VERSION`). `level.dat` keeps the version it read. At 5023 vanilla runs no data fixer, so every writer must produce the 26.3 shape. The audit of the 16 vanilla fixes between 4903 and 5023 is on #144.
+- Chunks, entity chunks, POI, player data and `level.dat` declare DataVersion 5141 (`WORLD_DATA_VERSION`). At 5141 vanilla 26.4.1 runs no data fixer, so every writer must produce the 26.4.1 shape. `pumpkin-datafix` converts chunks, entity chunks, player files and `level.dat` from version 4671 on. The server refuses an older world, and its files stay untouched.
 - Block states use the keys of 26.3 `StateHolder.codec`: `id` and `properties`. The readers also take `Name`/`Properties` (26.2 and older) and a bare name (a default state).
 - Pot decorations are the map of 26.3 `PotDecorations.CODEC`, in the item component and in the decorated pot `sherds`: one optional item per side, and only the present sides are written. The readers also take the old list and pad it with bricks, as `PotDecorationsComponentUnflatteningFix` does.
 - The item reader drops `minecraft:map_color` and splits `minecraft:swing_animation` into `minecraft:attack_animation` and `minecraft:interact_animation`, as `MapColorComponentRemovalFix` and `SwingAnimationComponentSplitFix` do. 26.3 has neither key, and an unknown component name fails the whole stack.
@@ -111,16 +111,30 @@ IronPumpkin loads vanilla worlds. A world that IronPumpkin wrote is not meant to
   Smaller differences (#208, tracked in #244 where they need work). The fluid tick check compares the fluid kind, not the exact type as `ServerLevel.tickFluid` does, because `FlowingWater` schedules `FLOWING_WATER` ticks at sources: two fluid ticks can run at one position where vanilla runs one. `/place` in a loaded chunk runs the marks at the flush, and vanilla `LevelChunk` drops such a mark with a warning. The countdown reset of potent sulfur is not ported. An empty mark list writes no `PostProcessing` tag, and vanilla always writes one: both sides read the other form. A fluid tick with delay 0 that a block tick schedules runs on the next step, and vanilla runs it in the same step: `ServerLevel.tick` runs the block ticks and then collects the fluid ticks (`LevelTicks.collectTicks`), but `World.tick_chunks` collects both kinds before it runs any (issue #251, also in upstream Pumpkin). A tick with delay 1 or more is not affected. The vanilla order needs the fluid queues to step after the block ticks ran, with a different slot for a fluid tick scheduled before that step, in `Level.get_tick_data` and `ChunkTickScheduler`. The callers in the block code pass the tick delay of the fluid, which is never 0 (`BlockPlacer` passes the delay of its caller), so a delay of 0 is rare and the change waits for a case that needs it. The pump chunk format stores the delay of a saved tick in one byte, so it saves an overdue tick with delay 0: the tick still runs on the next step and loses only its age in the drain order. The NBT format keeps the negative delay.
   The other mark sources of vanilla (task 2.72, #225). `GenerationCache::set_block_state` is `WorldGenRegion.setBlock`: it marks the position of the `postProcess` property (brown and red mushrooms mark themselves, soul sand and magma blocks the block above). `set_block_state_in_chunk` is `ChunkAccess.setBlockState` without the mark, for the ore feature (vanilla `BulkSectionAccess`) and for the writers with flag 16 (`TreeFeature`, its decorators and the decorators of `FallenTreeFeature`): a mark would remove the mushrooms of a fallen tree in daylight. The noise stage marks the fluids that `Aquifer.shouldScheduleFluidUpdate` names (from a similarity of -0.76 on), and the carvers mark their fluids instead of a scheduled tick, as `NoiseBasedChunkGenerator` does. The surface stage marks a fluid that a surface rule sets (`ChunkTerrainBuilder.fillColumn`). The disk feature and the logs of a fallen tree mark the blocks above (`Feature.markAboveForPostProcessing`). Glow lichen marks its position, and a generated sculk vein marks it once per placed face (`MultifaceSpreader`). The sculk veins use the same list as the other marks. Upstream keeps a second list in the custom data of the chunk, `pumpkin:sculk_vein_postprocessing`: the chunk readers of both formats move it into `PostProcessing`, so an upstream merge must not bring back `VeinRules::postprocess` or `World::finish_sculk_veins`. The blender marks leaves and fluids at the border of a chunk of the old generation (`Blender.generateBorderTicks`); no chunk of IronPumpkin has blending data yet, so it never runs. The template structure pieces (igloo, shipwreck, ocean ruin, ruined portal, nether fossil, end city, mansion) keep `knownShape` false in vanilla, so they get the shape pass of the template feature: an update at placement for speleothems and potent sulfur, a mark for the other blocks. `capped` follows `CappedProcessor.finalizeProcessing`: a piece with it processes the whole template in every chunk, and the delegate changes the blocks of a shuffled order seeded with the world seed and the piece position, checked against a Java oracle. The ocean ruin places its template with `block_rot` and `capped`, as `OceanRuinPiece.makeSettings` does. The marks of whole terrain chunks, of the features and the suspicious blocks of the ocean ruins equal captures of the 26.4.1 server jar (`tools/vanilla-oracle`).
 
+- Block biomes (#270). A full 26.4 chunk has the root key `status` and the biome of every block in `biomes`: 4096 entries per section, with as many bits as the palette needs. It has no `noise_biomes`. `ChunkSections::block_biomes` holds these biomes, and `biome_sections` holds the noise biomes, one per 4x4x4 cell. The `Full` step computes the block biomes from the noise biomes of the chunk and its 8 neighbours, as vanilla does at the `biomes` status. The step reads radius 1 and owns only its own chunk. It waits for a neighbour only while another task holds that neighbour, so a neighbour that failed or was refused does not stop it. Measured with seed 270: 400 full chunks have the same biome as vanilla 26.4.1 in every block, also at the border of the generated area. The step costs no measurable time. The block biomes take 4 KiB of memory per section with two or more biomes, about 37 KiB per chunk in that area.
+  A full chunk without block biomes comes from an older layout or from the pump format, or a neighbour failed when the chunk became full. A save computes them only if all 8 neighbours are loaded or in the same save. Otherwise it writes the form of vanilla `MoveNoiseBiomesFix`: `status` is `noise_biomes`, the sections have `noise_biomes`, and `retrogen` has the real status. Vanilla then loads the neighbours, computes the block biomes and keeps everything else. The writer always takes `target_status` from the status of the chunk, because an old value makes generation run again over the blocks of players.
+  The first 26.4 builds wrote `Status`, with the noise biomes under `biomes`. Vanilla generates such a chunk again. IronPumpkin rewrites it when it loads the chunk, and `--force-upgrade` rewrites the whole world. A world of these builds needs `--force-upgrade` before it goes to vanilla.
+  A chunk that was saved with block biomes only has no exact noise biomes. The reader takes the block 2,2,2 of each cell, which has another biome in about 0.6 % of the cells. Vanilla takes block 0,0,0 of a full neighbour (`ChunkStatusTasks.makeNoiseBiomeResolver`). So a chunk that is generated or completed next to a full chunk can have other biomes within 2 blocks of that border, in vanilla too.
+  A change of single biomes (`/fillbiome`, the plugin setters) calls `Level::pin_block_biomes` first. It stores the block biomes of the changed chunks and of the chunks around them, so the change has the exact shape and a neighbour does not follow it later. It needs them at once: if a neighbour is not loaded, the edge of the chunk replaces it.
+  The pump sections have a field for the noise biomes only. Block biomes that can differ from them travel as the preserved root tag `PumpkinBlockBiomes`: after a change of single biomes, or in a chunk that came from Anvil. To store them in every chunk would add 13 % to the chunk data (seed 270, zlib).
+  Vanilla finishes the below zero upgrade of a chunk from before 1.18 by generating only the part below zero. IronPumpkin generates whole columns, which would replace the old blocks. So it uses such a chunk with the status that the upgrade aims at, and keeps the `retrogen` tag: vanilla can still finish the upgrade.
+- Saved data files (#270). Vanilla `SavedDataStorage` reads `DataVersion` at the root of a file in `data/minecraft`, beside `data`. If it is missing there, vanilla takes version 1343 and runs every data fix: a `world_gen_settings.dat` then loads with seed 0. The writers put it at the root (`saved_data` in `world_info/data_files.rs`), and the readers also take the place inside `data` that older builds used. Vanilla does not get the objectives, the custom boss bars, the world border size, rain and thunder, and a paused clock from an IronPumpkin world, because IronPumpkin does not write them to these files.
+- Block entities of generated blocks (#270). `ProtoChunk::take_pending_block_entities` drops a recorded block entity whose block a later piece or feature replaced, as vanilla `WorldGenRegion.setBlock` does. The brick, cracked and mossy pieces of a cold ocean ruin have the same position, so one puts gravel over the suspicious gravel of another.
+
+- Unreadable files (#267). A read error never ends with default data over the only copy. The JSON lists (`ops`, `whitelist`, `banned-players`, `banned-ips`, `usercache`) start with their default, and the unreadable file stays under a `_corrupted_` name. If no copy can be made, the server does not save that file until a copy is possible or the file is readable. A list that is a link to a missing file gets no default file. An unreadable advancements file stays in place, and the progress of that player is not saved until the file is repaired or removed. A missing or unreadable `level.dat` is restored from `level.dat_old`, as in vanilla. If the restore fails, the server starts with the data of `level.dat_old` and changes neither file. A `level.dat` that is readable NBT is never replaced by `level.dat_old`. If neither file can be used, the server refuses to start. An advancements file of an older `DataVersion` gets all vanilla renames; a file without `DataVersion` is version 1343. A file of a newer version is not changed.
+
 - Raids (#242). A raid is active when its centre chunk is full, as in vanilla `Raid.tick` (`ServerLevel.hasChunkAt`). IronPumpkin adds two waits that vanilla does not have. The raid also waits for the live entities of its centre chunk. A raid that restores its raiders, after a restart or after a time without its centre chunk, also waits until every full chunk within 7 chunks of the centre has live entities. IronPumpkin makes the entities of a chunk live in a task after the chunk becomes full, and a raid does not save its raiders. Without the wait, a raid that ticks before its raiders load counts them as dead: it starts the next wave or ends in a victory. The wait ends when the loads end: chunks that are not full do not hold it.
 
 - NBT depth (#232). Every binary NBT reader counts each list and compound as one level, the root included, and reads 512 levels, as vanilla `NbtAccounter.pushDepth` does. The chunk, entity chunk and player file readers, the NBT of network packets, the SNBT parser of commands and the NBT trees of Wasm plugins agree, so data that one path writes at the limit, another path reads. A typed array is no level, as in vanilla. A list with mixed element types is written with a wrapper compound around each element (vanilla `ListTag`), so a value at the limit in memory writes one level deeper and does not read back, in vanilla as here. One gap stays, as in vanilla: custom data that a creative client sends can fit the network limit and pass 512 levels once it is saved. A stack in a player file adds four levels above its custom data (the root, `Inventory`, the stack, `components`), a stack in a chest six, and each bundle or container around it more. That player file or chunk then does not read: the player gets default data and the chunk regenerates. Vanilla `CustomData.STREAM_CODEC` reads with `NbtAccounter.defaultQuota()` and nothing checks where the stack lands. IronPumpkin keeps the vanilla limit on both sides: a lower network limit cannot know where the stack ends up, and a disk reader above 512 would read files that vanilla rejects.
 - Text nesting (#232). A text component decodes with at most `MAX_TEXT_NESTING` (128) components inside each other, counted over `extra`, `with`, hover texts and the list form, and from at most `MAX_TEXT_NBT_DEPTH` (256) NBT lists and compounds. A deeper component decodes as empty text, as any malformed component does; on the protocol reader (`get_component`) it fails the packet. Vanilla has no limit of its own: its list form (`ComponentSerialization.createFromList`) spends one NBT level per component, so a 512-level NBT holds 511 nested components, and every recursive function over a component (decode, translation, JSON and NBT output, legacy and console text, hash, clone) takes one frame per level. JSON stops earlier in `serde_json`, at 128 levels. Measured in a debug build at the limits, the worst decode takes 1.05 MiB (a hover chain) and the worst output 0.51 MiB (JSON of a `with` chain), so the deepest component works on a 2 MiB Tokio worker. The `/data get` print builds its text from NBT, not from a decoder: it is one flat text, and a list or compound 64 levels deep prints folded, as in vanilla `TextComponentTagVisitor`. On save, a saved text keeps its original tag when the server does not decode it, or, on a sign line, when the line's JSON does not read back (`serde_json` stops a sign line at 64 `extra` levels). The server shows empty text in its place and writes the tag back unchanged until the text changes, so a vanilla server that opens the world still shows it. This holds for the front and back lines of a sign, an entity `CustomName`, the `CustomName` and `LastOutput` of a command block minecart, the mannequin description and the copper golem statue name. The kept tag stays with its holder: a statue made from a named copper golem, or an item made from a sign, gets the empty text. Item names and lore keep no tag: an item stack saves the empty text in their place.
 
+- Block entity data of an item (#261). Item placement treats `block_entity_data` without an `id` as absent, because vanilla `TypedEntityData` has no form without a type. After it loads the data, placement calls `BlockEntity::on_nbt_loaded`, so a structure block shows the loaded mode. A lectern placed by a game master gets `has_book` from the `Book` key before `BlockPlaceEvent` fires.
+
 Open rows, raw NBT that Pumpkin does not convert:
 
-- A block entity stays raw NBT in the chunk until the world touches it, and an entity record of an unknown type stays raw. Pumpkin writes this NBT back unchanged under 5023. Data from a world below 5023 keeps its old shape there: a decorated pot that never woke up keeps the `sherds` list. IronPumpkin reads both shapes, vanilla 26.3 does not.
+- A block entity stays raw NBT in the chunk until the world touches it, and an entity record of an unknown type stays raw. The datafix chain converts it with its chunk, and Pumpkin writes it back unchanged after that.
 - `SignsOpFlagFix` also acts on a sign in item `block_entity_data` (a sign item in a chest or an inventory). IronPumpkin applies it only to chunk block entities: the item reader has no data version.
-- Fixes for worlds between 4435 (the oldest `level.dat` Pumpkin accepts) and 4903 that IronPumpkin does not apply: `TridentAnimationFix` (a `minecraft:consumable` animation `spear` becomes `trident`; Pumpkin fails the stack) and `ExplorerMapItemFix` (a `minecraft:filled_map` with a `+` decoration stays a filled map instead of the 26.3 explorer map item). For worlds below 5013, `MergeTerrainChunkStatusFix` maps the chunk status `noise` and `surface` to `biomes` and drops the blocks. IronPumpkin maps them to `terrain`, so a proto-chunk that had no surface yet skips the surface step.
+- `TridentAnimationFix` is not in the chain: a `minecraft:consumable` animation `spear` of an old world must become `trident`.
 
 Reader follow-ups from the audit of a vanilla 26.3 world (the losses on load, with the vanilla codec as reference):
 
@@ -214,6 +228,9 @@ These Pumpkin events that upstream already has get a new contract here. A plugin
 - `ChunkLoad` carries the chunk as `Arc<ChunkData>`. `ChunkLoad` and `ChunkUnloadEvent` now fire from the world tick; upstream Pumpkin never fires them.
 - `LivingEntity::visibility_percent` takes the targeting entity, as vanilla `getVisibilityPercent(Entity)` does, in place of its entity type.
 - `Player::handle_killed` takes a closure that builds the damage source of the death, for `LivingDropsEvent` (#249).
+- An item that a player throws from the hand (held item drop, container click, bundle, creative drop) has the player as its thrower (#266), as vanilla `LivingEntity.createItemStackToDrop` with `thrownFromHand`. `Player::throw_item` sets it and counts the drop statistics. `Player::drop_item` is the drop without a thrower, for an item that does not fit in the inventory.
+- A message argument has at most 256 UTF-16 units, and the reasons of `/kick`, `/ban` and `/ban-ip` resolve selectors (#266).
+- `CreateFluidSourceEvent` has the new field `fluid`, and `new()` takes it as the first argument (#272).
 
 The event layouts, the signature of `LivingEntity::visibility_percent` (#137) and the signatures of `check_spawn_rules` and `spawn_util::try_spawn_mob` (#138) changed, the damage events (#185: `EntityDamageEvent` and `LivingDamageEventPre` keep the damage in a container behind accessors, `LivingDamageEventPost` and `DamageReductions` have new fields, and `LivingEntity::get_damage_after_magic_absorb` and `Mob::actually_hurt` take the container) and the merge of upstream Pumpkin (#140) changed more layouts: `EntityBreedEvent` has `experience`, `CreatureSpawnEvent` has the `Bucket` reason, `GameRuleChangedEvent` has the `world` field (#187), and `plugin::level::EntitySpawnReason` is the upstream `entity::mob::spawn::EntitySpawnReason`. So the fork's native ABI differs from upstream's: `PLUGIN_API_VERSION` is 1_000_000 plus the fork revision (1_000_007 now), so it never matches an upstream number, and a native plugin built for another version does not load. The WIT v0.2 records of these events carry the new fields, and `neoforge-events.wit` holds the records of the events that IronPumpkin adds (#131, #136, #137, #138). A v0.2 handler of a `neoforge-events.wit` event writes back only the fields that NeoForge can set; the host keeps the others. The merged Pumpkin events (`BlockBreakEvent`, `PlayerInteractEvent`, `EntityExplodeEvent` and the others of `event.wit`) keep the upstream write-back of their old fields, such as the block, the position and the player, and keep the new fields that NeoForge cannot set. The change is source-compatible, but the new record fields and the new cases of `event-type` and `event` change the component type, so a prebuilt v0.2 guest must be rebuilt. The package stays `pumpkin:plugin@0.2.1` because v0.2 is unreleased behind the `plugin-v0_2` feature.
 
@@ -357,25 +374,25 @@ The server crates are GPL-3.0. A mod linked into a pack binary is a derivative w
 | Family | Rows | Supported | Planned | Client-only | Not supported |
 |:--|:--|:--|:--|:--|:--|
 | Events, server and common | 283 | 236 | 26 | 1 | 20 |
-| Events, client | 189 | 0 | 0 | 189 | 0 |
-| Registries | 150 | 37 | 99 | 0 | 14 |
+| Events, client | 174 | 0 | 0 | 174 | 0 |
+| Registries | 147 | 36 | 99 | 0 | 12 |
 | Capabilities | 35 | 33 | 0 | 0 | 2 |
 | Attachments | 26 | 23 | 0 | 0 | 3 |
-| Data maps | 24 | 24 | 0 | 0 | 0 |
+| Data maps | 26 | 25 | 1 | 0 | 0 |
 | Config | 37 | 30 | 0 | 1 | 6 |
 | Networking | 88 | 59 | 4 | 0 | 25 |
 | Lifecycle and metadata | 82 | 42 | 0 | 10 | 30 |
 | Loot and conditions | 25 | 5 | 18 | 0 | 2 |
-| Extension interfaces | 373 | 12 | 253 | 27 | 81 |
+| Extension interfaces | 478 | 11 | 315 | 33 | 119 |
 | Client-only subsystems | 9 | 0 | 0 | 9 | 0 |
-| Other server-side packages | 87 | 23 | 23 | 0 | 41 |
-| Total | 1408 | 523 | 424 | 237 | 224 |
+| Other server-side packages | 88 | 20 | 27 | 0 | 41 |
+| Total | 1498 | 520 | 490 | 228 | 260 |
 
 Method: each family row counts the Status cells of the tables in one section of this inventory. The section "Events" gives two families: the table "Client events" and all other event tables. Every other section gives one family. The Total row is the sum of the family rows. `python3 -I tools/openspec-sync/mapping_status.py` compares the Total row with the Status cells of all inventory tables.
 
 ### Events
 
-Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or common: 282. Client: 189. Abstract classes: 71.
+Event classes found: 456 (78 on the mod bus, 378 on the game bus). Server or common: 282. Client: 174. Abstract classes: 71.
 
 #### `event` (38: 22 supported, 6 planned, 1 client-only, 9 not supported)
 
@@ -509,7 +526,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | LivingHealEvent | game | both | yes | - | supported | `EntityRegainHealthEvent` | fired at the start of `LivingEntity::heal`, for every call, also with an amount of 0 and for the dead; `amount` is settable and a value that is not finite keeps the amount before the event; a cancel heals nothing; then an amount that is not above 0 heals nothing (`if (heal <= 0) return`), so the negative amount of an overflowing instant health amplifier takes no health, unlike vanilla; WIT v0.2; tests `change_a_settable_field_living_heal_event`, `living_heal_event_fires_for_every_heal_and_heals_only_a_positive_amount` |
 | LivingIncomingDamageEvent | game | both | yes | - | supported | `EntityDamageEvent` | fired in `entity/item.rs`, `entity/living.rs`, after the invulnerability, death and fire returns; a living entity's hit with a negative damage returns false before the event and fires no event, as NeoForge (`LivingEntity.java.patch`, "Avoid negative base damage"), where vanilla clamps it to 0 and goes on (owner decision, 2026-12-11), test `a_hit_with_a_negative_damage_returns_false_and_fires_no_event`; the check is in `living.rs` only, an item takes the damage as it is; the rolled-up armadillo and the closed shulker keep their reduced negative damage for this return (no clamp, as `Armadillo.hurtServer` has none), tests `a_rolled_up_armadillo_fires_no_incoming_event_for_a_hit_below_one` and `a_closed_shulker_fires_no_incoming_event_for_a_negative_damage`; a handler that kills the entity in the event, in `EntityDamageByEntityEvent` or in `EntityDamageByBlockEvent` stops the hit, as NeoForge's `isDeadOrDying` check does, so the entity dies once, tests `a_hit_whose_incoming_handler_killed_the_entity_stops`, `a_by_entity_handler_that_kills_the_entity_gives_one_death_event`, `a_by_block_handler_that_kills_the_entity_gives_one_death_event`; a damage that is NaN or infinite shows a handler the largest float, and the hit takes the container's damage back only from a handler that changed it, so the result does not depend on whether a handler listens (tests `a_nan_damage_from_the_front_kills_when_a_handler_changes_nothing`, `an_infinite_damage_from_the_front_kills_when_a_handler_changes_nothing`, `a_nan_damage_does_not_destroy_an_item_when_a_handler_changes_nothing`); a handler changes the container through its methods and does not replace it, a replacement drops the reduction functions, the source and the blocked damage that other handlers set; WIT v0.2; EntityDamageByEntityEvent and EntityDamageByBlockEvent carry the source, and a negative damage that a handler of one of them writes becomes 0, tests `a_negative_damage_of_a_by_entity_handler_does_not_raise_the_next_hit_in_the_cooldown` and `a_negative_damage_of_a_by_block_handler_does_not_raise_the_next_hit_in_the_cooldown`; `damage()` and `set_damage` read and write the damage of `container` (`DamageContainer`), the only holder of the damage; `container` takes `add_modifier` for each `Reduction`, the new damage and the post attack invulnerability ticks, and the host applies them; tests `a_function_of_the_armor_reduction_changes_the_final_damage`, `a_function_of_the_enchantment_reduction_changes_the_final_damage`, `a_function_of_the_mob_effect_reduction_changes_the_final_damage`, `a_function_of_the_invulnerability_reduction_changes_the_damage_within_the_cooldown`, `the_incoming_container_changes_the_damage_and_the_cooldown` (`crates/pumpkin-core/tests/damage_container.rs`); only a living entity has the container |
 | LivingKnockBackEvent | game | both | yes | - | supported | `LivingKnockBackEvent` (`pumpkin_core::plugin::living`) | fired before the knockback resistance for the knockback of a damage and of a player attack (`combat::handle_knockback`); a mob that replaces the knockback (`Mob::mob_knockback`, the sulfur cube with a body item) fires no event, as vanilla `SulfurCube.knockback` does not call `super.knockback`, where NeoForge posts the event; `strength`, `ratio_x` and `ratio_z` apply, and a negative or not finite strength or a ratio that is not finite keeps the values before the event; a cancel gives no knockback; upstream `EntityKnockbackEvent` stays unfired; gap: Pumpkin knocks back before the health changes, where vanilla runs `actuallyHurt` first; WIT v0.2, test `a_plugin_changes_a_knockback_a_fall_and_a_drown` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `cancel_living_knock_back_event`, `change_a_settable_field_living_knock_back_event`, `a_plugin_that_writes_back_a_nan_knockback_keeps_the_vanilla_knockback` (`crates/pumpkin-wasm-host-v0_2/tests`) |
-| LivingShieldBlockEvent | game | both | no | - | supported | `LivingShieldBlockEvent` (`pumpkin_core::plugin::living`) | fired in `LivingEntity::damage_with_context` for a damage to an entity that holds up a shield, also for a damage that bypasses the shield (`original_blocked` is `false`, the blocked damage follows the facing of the shield), not for a damage of 0 and not for a NaN damage, which no shield blocks (NeoForge fires it with NaN, with the same outcome: no block, no durability loss); `blocked`, `blocked_damage` and `shield_damage` apply, and the rest of a partly blocked damage goes on; gap: it also fires for an arrow with piercing, where vanilla blocks nothing before the event; WIT v0.2, test `a_plugin_unblocks_a_shield_and_sets_its_durability_loss` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `change_a_settable_field_living_shield_block_event`, `change_a_settable_field_living_shield_block_event_partly` |
+| LivingShieldBlockEvent | game | both | no | - | supported | `LivingShieldBlockEvent` (`pumpkin_core::plugin::living`) | fired in `LivingEntity::damage_with_context` for a damage to an entity that holds up a shield, also for a damage that bypasses the shield (`original_blocked` is `false`, the blocked damage follows the facing of the shield), not for a damage of 0 (a damage type that bypasses the shield is then not blocked, as in NeoForge 26.4) and not for a NaN damage, which no shield blocks (NeoForge fires it with NaN, with the same outcome: no block, no durability loss); `blocked`, `blocked_damage` and `shield_damage` apply, and the rest of a partly blocked damage goes on; gap: it also fires for an arrow with piercing, where vanilla blocks nothing before the event; WIT v0.2, test `a_plugin_unblocks_a_shield_and_sets_its_durability_loss` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `change_a_settable_field_living_shield_block_event`, `change_a_settable_field_living_shield_block_event_partly` |
 | LivingSwapItemsEvent (abstract) | game | both | no | - | supported | shared fields of 1 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 1 supported |
 | LivingSwapItemsEvent.Hands | game | both | yes | - | supported | `PlayerSwapHandItemsEvent` | fired in `entity/player.rs`; WIT v0.2; players only |
 | LivingUseTotemEvent | game | both | yes | - | supported | `EntityResurrectEvent` | fired in `entity/living.rs`; WIT v0.2 |
@@ -535,7 +552,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | AnvilCraftEvent (abstract) | game | both | no | - | supported | shared fields of 2 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 2 supported |
 | AnvilCraftEvent.Post | game | both | no | - | supported | `AnvilCraftEventPost` | fired by `player_events::fire_anvil_take` after the slot click released the screen-handler lock, after the levels are paid, the inputs are used and the anvil update event fired; not fired after a cancelled Pre, a closed anvil or a changed input; WIT v0.2, test `a_plugin_cancels_an_anvil_take_and_reads_the_post` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `cancel_anvil_craft_event_pre`, `anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs` |
 | AnvilCraftEvent.Pre | game | both | yes | - | supported | `AnvilCraftEventPre` | the anvil result slot records the take when a handler listens (`InventoryPlayer::listens_to_anvil_craft`), and `player_events::fire_anvil_take` fires the event after the slot click released the screen-handler lock, before the cost is paid; a cancel skips the end of the take (levels, inputs, anvil damage) as `AnvilMenu#onTake` returns, and the handler does that work through `current_screen_handler`; a handler that closes the anvil or changes an input gets the same result; WIT v0.2, test `a_plugin_cancels_an_anvil_take_and_reads_the_post` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `cancel_anvil_craft_event_pre`, `anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs` |
-| ArrowLooseEvent | game | both | yes | - | supported | `ArrowLooseEvent` | fired in `BowItem::release_bow` for players; `charge` written back, a cancel shoots nothing; WIT v0.2, test `a_plugin_sets_the_action_of_a_nock_and_the_charge_of_a_loose` (`crates/pumpkin-wasm-host-v0_2/tests`); test `change_a_settable_field_arrow_loose_event` |
+| ArrowLooseEvent | game | both | yes | - | supported | `ArrowLooseEvent` | fired in `BowItem::release_bow` for players; `charge` written back, a cancel shoots nothing; WIT v0.2, test `a_plugin_sets_the_action_of_a_nock_and_the_charge_of_a_loose` (`crates/pumpkin-wasm-host-v0_2/tests`); test `change_a_settable_field_arrow_loose_event`; `has_ammo` has no NeoForge 26.4 member |
 | ArrowNockEvent | game | both | yes | setAction(InteractionResult) | supported | `ArrowNockEvent` | fired in the bow `normal_use`; a cancel or a set `action` stops the draw, Pumpkin's item use returns no result; WIT v0.2, test `a_plugin_sets_the_action_of_a_nock_and_the_charge_of_a_loose` (`crates/pumpkin-wasm-host-v0_2/tests`); test `cancel_arrow_nock_event` |
 | AttackEntityEvent | game | both | yes | - | supported | `EntityDamageByEntityEvent` | fired in `entity/living.rs`; WIT v0.2; fires later, after the damage is computed |
 | BonemealEvent | game | both | yes | - | supported | `BlockFertilizeEvent` | fired in `block/registry.rs`; WIT v0.2 |
@@ -609,7 +626,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | BlockEvent.EntityMultiPlaceEvent | game | both | yes | - | supported | `BlockMultiPlaceEvent` | fired by `level_events::player_place` in `BlockRegistry::place_block` after `BlockPlaceEvent` and before the blocks change, for a bed, a door, a tall plant or a small dripleaf, with `placed_blocks` and `replaced_blocks`; a cancel places no block; NeoForge posts one `EntityMultiPlaceEvent`, which an `EntityPlaceEvent` listener also gets, after the placement and restores the snapshots on a cancel; WIT v0.2 with `replaced_blocks`, the cancel written back, test `a_plugin_receives_the_replaced_blocks_of_a_multi_place` (`crates/pumpkin-wasm-host-v0_2/tests`); test `cancel_entity_multi_place_event` |
 | BlockEvent.EntityPlaceEvent | game | both | yes | - | supported | `BlockPlaceEvent`, `BlockEventEntityPlaceEvent` (`pumpkin_core::plugin::level`) | a player placement fires `BlockPlaceEvent` in `BlockRegistry::place_block` with `placed_state` and `replaced_state`; an enderman placement fires `BlockEventEntityPlaceEvent` in `PlaceBlockGoal::tick` with the entity, because `BlockPlaceEvent` needs a player; both fire before the block changes, where NeoForge fires a player placement after it and restores the snapshot on a cancel; NeoForge 26.3 builds the enderman snapshot at the block below the target, IronPumpkin gives the target; a cancelled block item placement re-sends the slot of the hand, as `onPlaceItemIntoWorld`; every other item use on a block goes through `JavaClient::use_on_block_with_place_events` (`use_item_on_ironpumpkin.rs`), which ports `CommonHooks.onPlaceItemIntoWorld`: `BlockCapture` (`world/ironpumpkin.rs`, a thread-local hook in `World::on_block_state_set`) records the blocks that the use sets, and when the use consumed the action, `BlockPlaceEvent` fires for one block and `BlockMultiPlaceEvent` alone for more (flint and steel, fire charge, axe, hoe, shovel, bone meal, shears trim and any other item that sets blocks); here the event fires after the change, as NeoForge: a cancel restores the blocks in reverse order, restores the stack, re-sends the slot and fails the use; `Stats.ITEM_USED` counts only a use that consumed the action and that no handler cancelled (`handle_use_item_on` awards it after the place event, as `onPlaceItemIntoWorld`; a cancelled `RightClickBlock` or place event counts none), tests `a_cancelled_item_use_does_not_count_as_used` and `a_cancelled_right_click_block_does_not_count_as_used`; held back while the use runs, as `Level.captureBlockSnapshots` does: `World::on_block_state_set` writes the chunk, removes the block entity and runs `on_state_replaced` (vanilla's `affectNeighborsAfterRemoval`, which runs in the chunk write in `LevelChunk.java.patch`), creates the block entity, but skips `placed`, the client sync, the neighbour updates and the POI update (`Level.java.patch` skips `markAndNotifyBlock`); after a non-cancelled event `World::apply_captured_block_updates` runs `placed` and `World::notify_block_state_set` per snapshot, in order, with the flags of the snapshot (`CommonHooks.onPlaceItemIntoWorld`; `SKIP_BLOCK_ADDED_CALLBACK` still skips `placed`, where NeoForge calls `onPlace` anyway: IronPumpkin callers set the flag to avoid work that their own `placed` does and that vanilla's `onPlace` does not, so a replay of `placed` would run it twice or loop: the `placed` of a tall plant places the upper half, which `place_tall_grass` of bone meal already placed, and the `placed` of a powered TNT primes it, which the restore after a cancelled priming must not do), so flint and steel in an obsidian frame posts one event for the fire and the portal forms after it, and a cancel runs none of them; captures do not nest, as in NeoForge; the powder snow bucket, a `BlockItem` in vanilla that NeoForge captures, takes the same capture in `FilledBucketItem::normal_use_with_hand` and, as `BlockItem.place`, overwrites a replaceable block (a plant) with one `setBlock`, without a break, so it posts one `BlockPlaceEvent` whose replaced state is the plant, and the other buckets are excluded as NeoForge does (`BucketItem`); gaps: block entity data is not part of a snapshot, a dispenser and an entity use send no event (NeoForge fires only from `ItemStack.useOn`), and no Bedrock code fires it; WIT v0.2 with the states, and `BlockEventEntityPlaceEvent` in `neoforge-events.wit`, tests `a_plugin_receives_the_states_of_a_block_place` and `world_place_block_by_an_entity_reaches_plugins_and_mods` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `flint_and_steel_posts_the_place_event_for_the_fire`, `fire_charge_posts_the_place_event_for_the_fire`, `axe_posts_the_place_event_for_the_stripped_block`, `hoe_posts_the_place_event_for_the_farmland`, `shovel_posts_the_place_event_for_the_path`, `bone_meal_posts_the_place_event_for_a_crop`, `bone_meal_posts_the_multi_place_event_for_grass`, `shears_post_the_place_event_for_the_trimmed_plant`, `a_cancelled_item_use_restores_the_blocks_and_the_stack`, `a_cancelled_placement_resyncs_the_slot_of_the_hand`, `flint_and_steel_in_a_portal_frame_posts_one_place_event_for_the_fire`, `a_cancelled_portal_lighting_restores_the_frame`, `a_cancelled_wax_keeps_the_chest_contents`, `a_cancelled_item_use_resyncs_the_slot_of_the_hand`, `a_powder_snow_bucket_posts_the_place_event`, `a_cancelled_powder_snow_bucket_keeps_the_air_and_the_bucket`, `a_powder_snow_bucket_on_a_plant_posts_one_place_event`, `a_cancelled_powder_snow_bucket_keeps_the_plant`, `the_replay_of_a_capture_keeps_skipping_placed_for_the_skip_flag`, `entity_multi_place_event_carries_the_second_block_of_each_kind`, `one_event_per_fire_site_entity_place_event`, `cancel_entity_place_event`, `one_event_per_fire_site_entity_place_event_of_an_entity`, `cancel_entity_place_event_of_an_entity`; parity trace slice 2 |
 | BlockEvent.FarmlandTrampleEvent | game | both | yes | - | supported | `BlockEventFarmlandTrampleEvent` | fired by `plugin::level_events::farmland_trample` in `FarmlandBlock::on_landed_upon` (vanilla `FarmlandBlock.fallOn` with `CommonHooks.onFarmlandTrample`) after `Entity.canTrample` allowed it: a living entity, a random roll below `fall_distance - 0.5`, the spawn protection for a player or `EventHooks.canEntityGrief` (`EntityMobGriefingEvent`) for another entity, and a size above 0.512; a cancel keeps the farmland; then `EntityChangeBlockEvent` fires, and the farmland turns to dirt with `Block.pushEntitiesUp` and the `block_change` game event; tests `a_player_tramples_farmland`, `a_mob_tramples_farmland_only_with_mob_griefing`, `a_small_mob_does_not_trample_farmland`, `cancel_farmland_trample_event`; WIT v0.2, test `a_plugin_cancels_a_farmland_trample` |
-| BlockEvent.FluidPlaceBlockEvent | game | both | yes | - | supported | `BlockFormEvent` | fired in `block/fluid/lava.rs`; WIT v0.2; lava and water forming stone, cobblestone or obsidian |
+| BlockEvent.FluidPlaceBlockEvent | game | both | yes | - | supported | `BlockFormEvent` | fired in `block/fluid/lava.rs` and `water.rs`; WIT v0.2; lava and water forming stone, cobblestone or obsidian, and water by blue ice forming brittle ice |
 | BlockEvent.NeighborNotifyEvent | game | both | yes | - | supported | `BlockPhysicsEvent` | fired in `world/mod.rs`; WIT v0.2; neighbour update |
 | BlockEvent.PortalSpawnEvent | game | both | yes | - | supported | `PortalCreateEvent` | fired in `item/items/ignite/fire_charge.rs`, `item/items/ignite/flint_and_steel.rs`; WIT v0.2; fired from flint and steel and fire charge only |
 | BlockGrowFeatureEvent | game | both | yes | - | supported | `StructureGrowEvent` | fired in `block/blocks/plant/mangrove_propagule.rs`, `block/blocks/plant/mushroom_plant.rs`, `block/blocks/plant/sapling.rs`; WIT v0.2 |
@@ -649,7 +666,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | Event | Bus | Side | Cancel | Result | Status | Pumpkin event or concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|:--|
 | BreakBlockEvent | game | both | yes | - | supported | `BlockBreakEvent` | fired in `World::break_block` and `World::destroy_block` (vanilla `Level.destroyBlock`, with the player that owns the breaker in `player`) before the block changes; NeoForge posts no `BreakBlockEvent` from `Level.destroyBlock`, so a break by a projectile, a mob or a machine fires one only on IronPumpkin; with `player`, `state`, `block_position`, `exp` and `drop`; `exp` is the experience that the break drops when it drops items and is settable (NeoForge 26.3 sets it in `BlockDropsEvent`); a creaking heart has none, and pops its own 20 to 24 outside the event, as vanilla `CreakingHeartBlock.playerWillDestroy` (upstream Pumpkin puts it in `exp`), test `heart_break_event_sets_the_drop_experience_without_preserving_the_protector`; Pumpkin also fires it without a player where NeoForge posts nothing: a block that loses its support, a piston that breaks a block, a bed or a respawn anchor that explodes, a hatched egg, a sheep that eats grass, and a machine or a mob without a player owner, which a `FakePlayer` does in NeoForge; a port reads `player == None` as such a break; gap: no `notifyClient` (the Java client always gets the block back), and no pre-cancelled event for a held item that cannot break the block or a game master block; WIT v0.2 with the state, test `a_plugin_receives_the_state_of_a_block_break_and_sets_its_drops` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `one_event_per_fire_site_break_block_event`, `cancel_break_block_event`, `change_a_settable_field_break_block_event`, `a_mod_cancels_the_break_of_another_mods_block` (`crates/ironpumpkin-mods/tests`); parity trace slice 2 |
-| CreateFluidSourceEvent | game | server | no | - | supported | `CreateFluidSourceEvent` (`pumpkin_core::plugin::level`) | fired in `FlowingFluid::get_new_liquid` and `check_infinite_source_formation` for each source next to a flowing fluid; `can_convert` settable; Pumpkin also checks a new source when the fluid spreads, so the event fires more often than in NeoForge; WIT v0.2, `can_convert` written back, test `a_plugin_sets_can_convert_of_create_fluid_source` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `one_event_per_fire_site_create_fluid_source_event`, `change_a_settable_field_create_fluid_source_event` |
+| CreateFluidSourceEvent | game | server | no | - | supported | `CreateFluidSourceEvent` (`pumpkin_core::plugin::level`) | fired in `FlowingFluid::get_new_liquid` and `check_infinite_source_formation` for each source next to a flowing fluid; `fluid` is the flowing fluid (`getFluid`), in the Rust API only; `can_convert` settable; Pumpkin also checks a new source when the fluid spreads, so the event fires more often than in NeoForge; WIT v0.2, `can_convert` written back, test `a_plugin_sets_can_convert_of_create_fluid_source` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `one_event_per_fire_site_create_fluid_source_event`, `change_a_settable_field_create_fluid_source_event` |
 | CropGrowEvent (abstract) | game | both | no | - | supported | shared fields of 2 subclasses | abstract: the bus rejects listeners on abstract events; subclasses: 2 supported |
 | CropGrowEvent.Post | game | both | no | - | supported | `CropGrowEventPost` (`pumpkin_core::plugin::level`) | fired after the growth in the random tick of each block that NeoForge patches: `CropBlockBase::random_tick` (wheat, carrots, potatoes, beetroots, torchflower), the stem, the sweet berry bush, sugar cane (at the new block above), the nether wart (with the grown state as the original one, as `NetherWartBlock.randomTick` reassigns `state` before it posts), the growing plant heads (kelp, weeping vines, twisting vines, cave vines; at the new head), cactus, bamboo, the chorus flower and cocoa; WIT v0.2, test `a_plugin_receives_a_crop_grow_post` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `one_event_per_fire_site_crop_grow_event_post` and `one_event_per_fire_site_crop_grow_event_post_of_a_stem`, `_of_a_sweet_berry_bush`, `_of_sugar_cane`, `_of_a_nether_wart`, `_of_a_growing_plant_head`, `_of_a_cactus`, `_of_a_bamboo`, `_of_a_chorus_flower` and `_of_a_cocoa` |
 | CropGrowEvent.Pre | game | both | no | setResult(Result) | supported | `CropGrowEventPre` (`pumpkin_core::plugin::level`) | fired before the growth roll on each random tick where the block can grow, in `CropBlockBase::random_tick` (wheat, carrots, potatoes, beetroots, torchflower) and in the stem, the sweet berry bush, sugar cane, the nether wart, the growing plant heads (kelp, weeping vines, twisting vines, cave vines), cactus, bamboo, the chorus flower and cocoa, as the sites of `CropGrowEvent.Post`; the position is the plant, except for the growing plant heads (the block that the head grows into: `canCropGrow(level, pos.relative(growthDirection), state, ...)` in `GrowingPlantHeadBlock.java.patch`), the cactus (`canCropGrow(level, above, state, true)` right after the empty above check, before the column count, in `CactusBlock.java.patch`) and the chorus flower (`canCropGrow(level, above, state, true)` in `ChorusFlowerBlock.java.patch`), which carry the block above; `CropGrowEvent.Post` keeps the position of the plant; bamboo fires only below the height of 16 (`height < 16 && canCropGrow(...)` in `BambooStalkBlock.java.patch`); `result` is settable: `Grow` grows without the roll, `DoNotGrow` skips the growth, `Default` keeps the roll; a block with no roll in vanilla grows on `Grow` and `Default`; `BlockGrowEvent` stays the event of the crop growth in `CropBlockBase::random_tick` and fires after this one; checked against the `NeoForge` 26.3 patches of `CropBlock`, `StemBlock`, `SweetBerryBushBlock`, `SugarCaneBlock`, `NetherWartBlock`, `GrowingPlantHeadBlock`, `CactusBlock`, `BambooStalkBlock`, `ChorusFlowerBlock` and `CocoaBlock` for the condition, the position and the state of each `canCropGrow` and `fireCropGrowPost` call; `CommonHooks.canCropGrow(level, pos, state, def)` takes the vanilla roll as the `def` argument, so NeoForge evaluates it before it posts, while `CropGrowEventPre` posts first and rolls only on `Default`; a handler does not need the roll: `CropGrowEvent.Pre` has no field for it and `Grow` and `DoNotGrow` ignore it, and the roll uses `rand::rng()`, a source that no world seed or tick reproduces, so the draws that `Grow` and `DoNotGrow` skip are not observable either; the order stays as it is; WIT v0.2, test `a_plugin_sets_the_result_of_a_crop_grow_pre` (`crates/pumpkin-wasm-host-v0_2/tests`); tests `one_event_per_fire_site_crop_grow_event_pre`, and `crop_grow_event_pre_grows_*` and `crop_grow_event_pre_stops_*` for a crop, a stem, a sweet berry bush, sugar cane, a nether wart, kelp, weeping vines, twisting vines, cave vines, a cactus, a bamboo, a chorus flower and a cocoa pod (the cactus and the chorus flower at the block above), `cactus_pre_carries_the_block_above`, `chorus_flower_pre_carries_the_block_above`, `a_full_cactus_column_still_fires_pre` and `a_bamboo_of_height_16_does_not_fire_pre` |
@@ -727,7 +744,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | RegisterPayloadHandlersEvent (`network.event`) | mod | both | no | - | supported | `ironpumpkin_mods::network::RegisterPayloadHandlersEvent` (`pumpkin_core::plugin::api::events::network`) | fires once after `load_complete` and before the synced configs load, as `NetworkRegistry.setup`; `registrar` gives a `PayloadRegistrar`; parity trace slice 1, tests `lifecycle_runs_in_neoforge_order_on_each_mod_and_delivers_imc`, `neoforge_lifecycle_events` |
 | ModifyRegistriesEvent (`registries`) | mod | both | no | - | planned | engine extension point (M5) | M5 engine extension: registry callbacks need mutable registries; Pumpkin registries are generated |
 | NewDatapackRegistryEvent (`registries`) | mod | both | no | - | planned | engine extension point (M5) | M5 engine extension: the datapack registry list in `dynamic_registry_loader.rs` is fixed; no custom registry types |
-| NewRegistryEvent (`registries`) | mod | both | no | - | planned | engine extension point (M5) | M5 engine extension: new static registries need registry sync for arbitrary types; phase 2 covers block, item and entity type |
+| NewRegistryEvent (`registries`) | mod | both | no | - | planned | engine extension point (M5) | M5 engine extension: new static registries need registry sync for arbitrary types; phase 2 covers block, item and entity type; NeoForge 26.4 has no `DeferredRegister#makeRegistry` any more, so a mod creates each registry here |
 | RegisterEvent (`registries`) | mod | both | no | - | supported | `pumpkin_core::plugin::registries::RegisterEvent`; a handler registers through `ironpumpkin_mods::content::RegisterEventExt` | fires after the last `init` and before `common_setup`, for `minecraft:block`, `minecraft:entity_type` and `minecraft:item` only, in that order; test `register_event_fires_once_per_registry_between_init_and_common_setup` |
 | DataMapsUpdatedEvent (`registries.datamaps`) | game | both | no | - | supported | `pumpkin_core::plugin::data_maps::DataMapsUpdatedEvent` | fired after each load (startup and `/reload`) for every registry that had a data map file, with cause `ServerReload` |
 | RegisterDataMapTypesEvent (`registries.datamaps`) | mod | both | no | - | supported | `NativeMod::register_data_map_types` with `ironpumpkin_mods::data_maps::RegisterDataMapTypesEvent` | called for every mod in load order, host first with the `NeoForgeDataMaps` types, after `RegisterCapabilitiesEvent` and before `ExtendPoiTypesEvent` (`RegistrationEvents.init`); closes after the last mod; tests `register_rejects_a_duplicate_id`, `registration_closes_after_the_event` |
@@ -735,7 +752,7 @@ Event classes found: 471 (93 on the mod bus, 378 on the game bus). Server or com
 | PermissionGatherEvent.Handler (`server.permission.events`) | game | server | no | - | not supported | - | Pumpkin has one permission manager; PlayerPermissionCheckEvent overrides single checks |
 | PermissionGatherEvent.Nodes (`server.permission.events`) | game | server | no | - | supported | `Context::register_permission` (API, no event) | API call instead of an event |
 
-#### Client events (189, all client-only)
+#### Client events (174, all client-only)
 
 Every class below lives in the client source set (`src/client/java`) or is posted only from client code, so it never fires on a dedicated server. Status: client-only.
 
@@ -744,6 +761,7 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | AddClientReloadListenersEvent | client.event | mod | client | no | client-only | client source set |
 | AddDebugSubscriptionFlagsEvent | client.event | game | client | no | client-only | client source set |
 | AddSectionGeometryEvent | client.event | game | client | no | client-only | client source set |
+| AppendDebugScreenProfilesEvent | client.event | mod | client | no | client-only | client source set |
 | CalculateDetachedCameraDistanceEvent | client.event | game | client | no | client-only | client source set |
 | CalculatePlayerTurnEvent | client.event | game | client | no | client-only | client source set |
 | ClientChatEvent | client.event | game | client | yes | client-only | client source set |
@@ -764,14 +782,13 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | ClientTickEvent.Pre | client.event | game | client | no | client-only | client source set |
 | ComputeFovModifierEvent | client.event | game | client | no | client-only | client source set |
 | ConfigureMainRenderTargetEvent | client.event | mod | client | no | client-only | client source set |
-| CustomizeGuiOverlayEvent (abstract) | client.event | game | client | no | client-only | client source set |
-| CustomizeGuiOverlayEvent.BossEventProgress | client.event | game | client | yes | client-only | client source set |
-| CustomizeGuiOverlayEvent.Chat | client.event | game | client | no | client-only | client source set |
+| CustomizeHudOverlayEvent (abstract) | client.event | game | client | no | client-only | client source set |
+| CustomizeHudOverlayEvent.BossEventProgress | client.event | game | client | yes | client-only | client source set |
+| CustomizeHudOverlayEvent.Chat | client.event | game | client | no | client-only | client source set |
 | EntityRenderersEvent (abstract) | client.event | mod | client | no | client-only | client source set |
 | EntityRenderersEvent.AddLayers | client.event | mod | client | no | client-only | client source set |
 | EntityRenderersEvent.CreateSkullModels | client.event | mod | client | no | client-only | client source set |
 | EntityRenderersEvent.RegisterLayerDefinitions | client.event | mod | client | no | client-only | client source set |
-| EntityRenderersEvent.RegisterRenderers | client.event | mod | client | no | client-only | client source set |
 | ExtractBlockOutlineRenderStateEvent | client.event | game | client | yes | client-only | client source set |
 | ExtractBlockScreenEffectEvent | client.event | game | client | yes | client-only | client source set |
 | ExtractLevelRenderStateEvent | client.event | game | client | no | client-only | client source set |
@@ -789,56 +806,41 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | ModelEvent (abstract) | client.event | game | client | no | client-only | client source set |
 | ModelEvent.BakingCompleted | client.event | mod | client | no | client-only | client source set |
 | ModelEvent.ModifyBakingResult | client.event | mod | client | no | client-only | client source set |
-| ModelEvent.RegisterLoaders | client.event | mod | client | no | client-only | client source set |
 | ModelEvent.RegisterStandalone | client.event | mod | client | no | client-only | client source set |
 | MovementInputUpdateEvent | client.event | game | client | no | client-only | client source set |
 | PlayerHeartTypeEvent | client.event | game | client | no | client-only | client source set |
 | PrepareRenderBuffersEvent | client.event | game | client | no | client-only | client source set |
 | RecipesReceivedEvent | client.event | game | client | no | client-only | client source set |
 | RegisterBlockModelsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterBlockStateModels | client.event | mod | client | no | client-only | client source set |
 | RegisterClientCommandsEvent | client.event | game | client | no | client-only | client source set |
 | RegisterClientTooltipComponentFactoriesEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterColorHandlersEvent (abstract) | client.event | mod | client | no | client-only | client source set |
 | RegisterColorHandlersEvent.BlockTintSources | client.event | mod | client | no | client-only | client source set |
 | RegisterColorHandlersEvent.ColorResolvers | client.event | mod | client | no | client-only | client source set |
-| RegisterColorHandlersEvent.ItemTintSources | client.event | mod | client | no | client-only | client source set |
-| RegisterConditionalItemModelPropertyEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterCustomEnvironmentEffectRendererEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterDebugEntriesEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterDebugRenderersEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterDimensionTransitionScreenEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterEntitySpectatorShadersEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterFeatureRenderersEvent | client.event | game | client | no | client-only | client source set |
 | RegisterFluidModelsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterGuiLayersEvent | client.event | mod | client | no | client-only | client source set |
+| RegisterHudLayersEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterItemDecorationsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterItemModelsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterJsonAnimationTypesEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterKeyMappingsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterMenuScreensEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterParticleGroupsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterParticleProvidersEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterPictureInPictureRenderersEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterPresetEditorsEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterRangeSelectItemModelPropertyEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterRecipeBookSearchCategoriesEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterRenderPipelinesEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterSelectItemModelPropertyEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterSpecialModelRendererEvent | client.event | mod | client | no | client-only | client source set |
-| RegisterSpriteSourcesEvent | client.event | mod | client | no | client-only | client source set |
 | RegisterTextureAtlasesEvent | client.event | mod | client | no | client-only | client source set |
 | RenderArmEvent | client.event | game | client | yes | client-only | client source set |
 | RenderFrameEvent (abstract) | client.event | game | client | no | client-only | client source set |
 | RenderFrameEvent.Post | client.event | game | client | no | client-only | client source set |
 | RenderFrameEvent.Pre | client.event | game | client | no | client-only | client source set |
-| RenderGuiEvent (abstract) | client.event | game | client | no | client-only | client source set |
-| RenderGuiEvent.Post | client.event | game | client | no | client-only | client source set |
-| RenderGuiEvent.Pre | client.event | game | client | yes | client-only | client source set |
-| RenderGuiLayerEvent (abstract) | client.event | game | client | no | client-only | client source set |
-| RenderGuiLayerEvent.Post | client.event | game | client | no | client-only | client source set |
-| RenderGuiLayerEvent.Pre | client.event | game | client | yes | client-only | client source set |
 | RenderHandEvent | client.event | game | client | yes | client-only | client source set |
+| RenderHudEvent (abstract) | client.event | game | client | no | client-only | client source set |
+| RenderHudEvent.Post | client.event | game | client | no | client-only | client source set |
+| RenderHudEvent.Pre | client.event | game | client | yes | client-only | client source set |
+| RenderHudLayerEvent (abstract) | client.event | game | client | no | client-only | client source set |
+| RenderHudLayerEvent.Post | client.event | game | client | no | client-only | client source set |
+| RenderHudLayerEvent.Pre | client.event | game | client | yes | client-only | client source set |
 | RenderItemInFrameEvent | client.event | game | client | yes | client-only | client source set |
 | RenderLevelStageEvent (abstract) | client.event | game | client | no | client-only | client source set |
 | RenderLevelStageEvent.AfterLevel | client.event | game | client | no | client-only | client source set |
@@ -924,9 +926,9 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | SoundEvent.SoundSourceEvent (abstract) | client.event.sound | game | client | no | client-only | client source set |
 | RegisterClientExtensionsEvent | client.extensions.common | mod | client | no | client-only | client source set |
 | RegisterGameRuleEntryFactoryEvent | client.gamerules | mod | client | no | client-only | client source set |
-| RegisterMapDecorationRenderersEvent | client.gui.map | mod | client | no | client-only | client source set |
 | RegisterClientPayloadHandlersEvent | client.network.event | mod | client | no | client-only | client source set |
-| RegisterPipelineModifiersEvent | client.pipeline | mod | client | no | client-only | client source set |
+| ModifyClientRegistriesEvent | client.registries | mod | client | no | client-only | client source set |
+| NewClientRegistryEvent | client.registries | mod | client | no | client-only | client source set |
 | RegisterRenderStateModifiersEvent | client.renderstate | mod | client | no | client-only | client source set |
 | TagsUpdatedEvent.ClientPacketReceived | event | game | client | no | client-only | posted only from client code |
 | FMLClientSetupEvent | fml.event.lifecycle | mod | client | no | client-only | FML client dist |
@@ -950,8 +952,6 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | `DeferredRegister#createDataComponents` | method, 1 overload | both | supported | `ModInit::register_data_component_type` with `data_components::DataComponentTypeBuilder` | item stacks store mod components next to the generated vanilla ones; tests `a_mod_component_on_an_item_survives_a_save_and_reaches_a_synced_client`, `persistent_mod_components_survive_a_save_and_load` |
 | `DeferredRegister#createEntities` | method, 1 overload | both | supported | `ModInit::register_entity_type` with `content::EntityTypeBuilder` | test `a_mod_registers_an_entity_type_with_its_factory` |
 | `DeferredRegister#register` | method, 3 overloads | both | supported | `ModInit::register_block`, `register_item`, `register_entity_type`, `register_sound_event`, `register_mob_effect`, `register_attribute`, `register_data_component_type` | tests `a_mod_registers_a_block_and_an_item_that_the_registry_holds`, `a_mod_registers_an_entity_type_with_its_factory`, `the_entries_bind_after_the_vanilla_ids` |
-| `DeferredRegister#makeRegistry` | method, 1 overload | both | planned | engine extension point (M5) | M5 engine extension: creates a new registry; see NewRegistryEvent |
-| `DeferredRegister#getRegistry` | method, 1 overload | both | supported | `ModInit::registry`, a `registry::Registry` handle | the handle has the lookups of `ironpumpkin_mods::registry` (`contains`, `id_of`, `key_of`, `keys`, `is_in_tag`, `tag_entries`); a registry that `makeRegistry` would create does not exist (M5); test `the_registry_handle_answers_the_lookups_of_the_registry_module` |
 | `DeferredRegister#createTagKey` | method, 2 overloads | both | supported | a tag is its name: `content::TagBuilder`, `registry::is_in_tag`, `registry::tag_entries` | test `tag_lookups_answer_for_generated_and_mod_tags` |
 | `DeferredRegister#addAlias` | method, 1 overload | both | planned | aliases in the `frozen_registry` snapshot | M5 engine extension: the content registry has no alias map, so a lookup of an old name does not resolve, and the snapshot sends no aliases (`RegistrySnapshot::aliases` stays empty) |
 | `DeferredRegister#getEntries` | method, 1 overload | both | supported | `ModInit::entries` inside `init`, `registry::mod_entries` after it | the names that the mod registered through `ModInit` in a registry, in registration order, without tags and without failed registrations; one list per mod and registry, so two registers of one registry give one merged list; content that a `RegisterEvent` handler registers is not listed; tests `entries_list_what_the_mod_registered_in_registration_order`, `a_mod_reads_its_entries_in_common_setup` |
@@ -967,7 +967,6 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | `DeferredRegister.Items#registerSimpleBlockItem` | method, 6 overloads | both | supported | `ModInit::register_item` with `ItemBuilder::places` | test `a_mod_registers_a_block_and_an_item_that_the_registry_holds` |
 | `DeferredRegister.Items#registerItem` | method, 3 overloads | both | supported | `ModInit::register_item` with `ItemBuilder::behaviour` | tests `a_mod_registers_a_block_and_an_item_that_the_registry_holds`, `the_item_registry_runs_the_behaviour_of_a_custom_item` |
 | `DeferredRegister.Items#registerSimpleItem` | method, 3 overloads | both | supported | `ModInit::register_item` with `ItemBuilder::new` | test `a_mod_registers_a_block_and_an_item_that_the_registry_holds` |
-| `GameData` | class, 9 public methods | both | not supported | - | internal (`@ApiStatus.Internal`) |
 | `IRegistryExtension` | interface, 12 public methods | both | planned | `ironpumpkin_mods::registry` (`contains`, `id_of`, `key_of` for `getKey` and `getKeyOrNull`, `keys`), `data_maps::DataMapType::get_data` for `getDataMap` | M5 engine extension: partial; `addAlias`, `resolve`, `getMaxId`, `doesSync` and `addCallback` have no counterpart because the content registry has no alias map, no id limit and no registration callbacks |
 | `NeoForgeRegistries` | class, 0 public methods | both | planned | the registry names of the NeoForge registries table | M5 engine extension: 2 of 10 registries are supported (`attachment_types`, `global_loot_modifier_serializers`); the others have no registration API, see the NeoForge registries table |
 | `NeoForgeRegistries.Keys` | class, 0 public methods | both | planned | the registry names of the NeoForge registries table | M5 engine extension: 2 of 12 keys are supported (`attachment_types`, `global_loot_modifier_serializers`); the others have no registration API, see the NeoForge registries table |
@@ -975,7 +974,6 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | `RegisterEvent.RegisterHelper#register` | method, 2 overloads | both | supported | `ironpumpkin_mods::content::RegisterEventExt` (`register_block`, `register_item`, `register_entity_type`) | registers only on the fire of its registry, as `RegisterEvent#register` does; test `register_event_fires_once_per_registry_between_init_and_common_setup` |
 | `RegistryBuilder` | class, 11 public methods | both | planned | engine extension point (M5) | M5 engine extension: builds new registries; see NewRegistryEvent |
 | `RegistryManager` | class, 13 public methods | both | not supported | - | internal (`@ApiStatus.Internal`) |
-| `RegistryManager.SnapshotType` | enum, 0 public methods | both | not supported | - | member of `RegistryManager`, which is `@ApiStatus.Internal`; `SYNC_TO_CLIENT` is what `SYNCED_REGISTRIES` sends, and `FULL` is the Java backup that reverts a registry |
 | `RegistrySnapshot` | class, 3 public methods | both | supported | `pumpkin_protocol::java::neoforge::RegistrySnapshot` (`ids`, `aliases`) | the ids of one synced registry; `aliases` stays empty (see `DeferredRegister#addAlias`), and `getFullBackup` is the Java revert backup; tests `frozen_registry_decodes_java_bytes`, `frozen_registry_writes_java_bytes`; boot test `neoforge_client_syncs_custom_content` |
 
 #### Registries NeoForge adds (`NeoForgeRegistries.Keys`, plus `registry_order.json` entries in `neoforge:`)
@@ -986,7 +984,6 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | `neoforge:global_loot_modifier_serializers` | `GLOBAL_LOOT_MODIFIER_SERIALIZERS` | static | no | both | supported | `ModInit::register_loot_modifier_type` (`ironpumpkin_mods::loot`) | the registry is the set of modifier types, each a callback that decodes a data pack file; no `RegisterEvent` fires for it and it is not synced; tests `a_duplicate_type_fails`, `modifiers_load_from_world_data_packs_and_change_the_rolls` (`crates/ironpumpkin-mods/tests`) |
 | `neoforge:biome_modifier_serializers` | `BIOME_MODIFIER_SERIALIZERS` | static | no | both | planned | engine extension point (M5) | M5 engine extension: biome modifiers change worldgen data; Pumpkin worldgen is Rust code |
 | `neoforge:structure_modifier_serializers` | `STRUCTURE_MODIFIER_SERIALIZERS` | static | no | both | planned | engine extension point (M5) | M5 engine extension: structure modifiers change worldgen data; Pumpkin worldgen is Rust code |
-| `neoforge:fluid_type` | `FLUID_TYPES` | static | yes | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin fluids are the generated vanilla set; phase 3 syncs only the built-in entries |
 | `neoforge:holder_set_type` | `HOLDER_SET_TYPES` | static | yes | both | planned | engine extension point (M5) | M5 engine extension: custom holder set codecs in data files; the datapack loader reads vanilla holder sets only |
 | `neoforge:ingredient_serializer` | `INGREDIENT_TYPES` | static | yes | both | planned | engine extension point (M5) | M5 engine extension: custom ingredient types; the recipe loader reads vanilla ingredients only |
 | `neoforge:fluid_ingredient_type` | `FLUID_INGREDIENT_TYPES` | static | yes | both | planned | engine extension point (M5) | M5 engine extension: fluid ingredients belong to the NeoForge fluid API, which has no Pumpkin equivalent |
@@ -996,7 +993,7 @@ Every class below lives in the client source set (`src/client/java`) or is poste
 | `neoforge:structure_modifier` | `STRUCTURE_MODIFIERS` | datapack | no | both | planned | engine extension point (M5) | M5 engine extension: datapack registry of structure modifiers; Pumpkin worldgen is Rust code |
 | `neoforge:synced_attachment_types` | `AttachmentSync.SYNCED_ATTACHMENT_TYPES` | static | yes | both | supported | the types with a sync handler, in registration order (`plugin::attachments::SYNCED_ATTACHMENT_TYPES`) | sent by the registry sync, so the ids of `neoforge:sync_attachments` are those of the server |
 
-#### Static registries a `DeferredRegister` can target (95 vanilla, from `registry_order.json`)
+#### Static registries a `DeferredRegister` can target (97 vanilla, from `registry_order.json`)
 
 Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoForge client expects the M3 NeoForge handshake and registry sync `frozen_registry` snapshot for it.
 
@@ -1017,7 +1014,7 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `block_entity_type` | yes | both | planned | block entities (phase 6) | M5 engine extension: no registration API for a new block entity type; `BlockEntityTypeAddBlocksEvent` adds mod blocks to the vanilla types, and the block entity reader is a fixed table |
 | `custom_stat` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `chunk_status` | no | both | planned | engine extension point (M5) | M5 engine extension: world generation stages are internal to pumpkin-world |
-| `rule_test` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `rule_test_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `rule_block_entity_modifier` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `pos_rule_test` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `menu` | yes | both | planned | menus and `advanced_open_screen` (phase 6) | M5 engine extension: no registration API for a mod menu type; `ironpumpkin_mods::menus` opens the vanilla menu types |
@@ -1025,6 +1022,7 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `recipe_serializer` | yes | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin crafts with a fixed set of recipe types; custom types need code in the recipe loader |
 | `position_source_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `command_argument_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: Pumpkin command arguments are a fixed set in pumpkin-command; clients need the type to parse the tree |
+| `command_suggestion_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: custom suggestion providers; the command tree carries their ids |
 | `stat_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `villager_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `villager_profession` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
@@ -1066,7 +1064,7 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `creative_mode_tab` | no | both | not supported | `ModInit::register_creative_mode_tab` accepts the entry, logs one line and ignores it | creative tabs are client UI; the server never reads them; test `a_creative_mode_tab_is_accepted_and_ignored` |
 | `trigger_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `number_format_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `game_rule` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `game_rule` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `entity_sub_predicate_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `data_component_predicate_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `map_decoration_type` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
@@ -1095,7 +1093,8 @@ Synced = listed in `NeoForgeRegistriesSetup.VANILLA_SYNC_REGISTRIES`, so a NeoFo
 | `environment_attribute` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `attribute_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
 | `slot_source_type` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
-| `context_key_set` | no | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `context_key_set` | yes | both | planned | engine extension point (M5) | M5 engine extension: no registration API; the phase 2 content registry covers block, item and entity type only |
+| `dispense_behavior_type` | no | both | planned | engine extension point (M5) | M5 engine extension: custom behaviour types of the `dispense_behavior` data |
 | `test_function` | no | both | not supported | - | game test framework |
 
 #### Other registry packages
@@ -1211,12 +1210,14 @@ The `capabilities` and `transfer` modules of `ironpumpkin-mods` (task 2.7, #153)
 | `DataMapsUpdatedEvent.UpdateCause` | enum, 0 public methods | both | supported | `pumpkin_core::plugin::data_maps::UpdateCause` | the server fires only `ServerReload` |
 | `IWithData` | interface, 1 public method | both | supported | `DataMapType::get_data(entry)` | the entry is named by its id; Pumpkin holders have no `getData` |
 
-#### Built-in data maps (`NeoForgeDataMaps`, 11)
+#### Built-in data maps (`NeoForgeDataMaps`, 13)
 
 | Data map | Registry | Value | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|:--|
 | `ACCEPTABLE_VILLAGER_DISTANCES` | EntityType<?> | AcceptableVillagerDistance | both | supported | `ironpumpkin_mods::data_maps::builtin::ACCEPTABLE_VILLAGER_DISTANCES` | registered, loaded and synced; read by the hostile sensor of villagers with the vanilla distance table as fallback, as `VillagerHostilesSensor` does; the defaults are the vanilla table; tests `a_data_map_distance_makes_an_entity_hostile_and_vanilla_stays_the_fallback`, `a_pack_changes_the_villager_distance` |
 | `BLOCK_TRANSFORM_APPENDERS` | BlockTransformer | BlockTransformAppender | both | supported | `ironpumpkin_mods::data_maps::builtin::BLOCK_TRANSFORM_APPENDERS` | registered, loaded and synced; entries join the axe, hoe and shovel transformers after the vanilla entries (`DataMapHooks.appendDatamapTransformers`); a transform with a provider other than `rule_based`, `simple` or `copy_properties`, a predicate other than `true`, `matching_blocks`, `matching_block_tag` or `all_of`, block state properties, or a mod sound is ignored with a warning, and equal transforms share one entry across reloads; no defaults, as NeoForge ships none; tests `a_pack_appends_a_transform_to_a_block_transformer`, `appenders_and_transformables_extend_the_block_transformer_after_the_vanilla_entries` |
+| `FLAMMABLE` | Block | Flammable | both | planned | `ironpumpkin_mods::data_maps::builtin::FLAMMABLE` | landed: registered, loaded and synced, with the ignite and burn odds of vanilla as defaults, test `the_default_files_hold_the_vanilla_values_of_neoforge`; planned: the fire behaviour still reads the generated block data, so a value of a data pack does not change how a block burns |
+| `FLUID_TEMPERATURES` | Fluid | FluidTemperature | both | supported | `ironpumpkin_mods::data_maps::builtin::FLUID_TEMPERATURES` | registered, loaded and synced; the defaults are 300 K for water and 1300 K for lava; no NeoForge code reads the map; test `the_default_files_hold_the_vanilla_values_of_neoforge` |
 | `MONSTER_ROOM_MOBS` | EntityType<?> | MonsterRoomMob | both | supported | `ironpumpkin_mods::data_maps::builtin::MONSTER_ROOM_MOBS` | registered, loaded and synced; read by the dungeon feature of pumpkin-world as a weighted pick (`MonsterRoomHooks`); the default weights keep the vanilla pick, so a seed generates the same dungeons; an empty map keeps the vanilla pick, where NeoForge throws; tests `a_pack_changes_the_monster_room_mobs`, `a_data_pack_weight_changes_the_spawner_mob`, `the_default_data_map_keeps_the_vanilla_pick_for_a_seed` |
 | `OXIDIZABLES` | Block | Oxidizable | both | supported | `ironpumpkin_mods::data_maps::builtin::OXIDIZABLES` | registered, loaded and synced; read by the next and previous copper stage (`DataMapHooks.getNextOxidizedStage`); `generate_block_transform` adds a scrape to the axe; defaults from the vanilla weathering data, test `oxidizables_give_the_next_stage_of_copper`; a block outside the copper family gets no random tick, because the engine ticks only blocks with a behaviour; the age and the weathering copper check stay on the vanilla copper family, and the walk back has a cap; tests `a_pack_changes_the_oxidation_of_a_block`, `a_replacing_file_hides_the_defaults`, `a_cyclic_oxidizables_map_cannot_hang_the_walks`, `a_non_copper_entry_does_not_make_a_block_weathering_copper`, `a_pack_that_removes_the_first_link_keeps_the_age_of_the_next_block` |
 | `PARROT_IMITATIONS` | EntityType<?> | ParrotImitation | both | supported | `ironpumpkin_mods::data_maps::builtin::PARROT_IMITATIONS` | registered, loaded and synced; read by the nearby imitation and the ambient sound of a parrot (`Parrot.getImitatedSound`); the vanilla table still names the types; only vanilla sounds play; tests `a_data_map_entry_adds_a_type_and_sets_its_sound`, `a_pack_changes_the_parrot_imitations` |
@@ -1229,7 +1230,7 @@ The `capabilities` and `transfer` modules of `ironpumpkin-mods` (task 2.7, #153)
 
 | Package | Public types | Types | Side | Status | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `registries.datamaps.builtin` | 12 | AcceptableVillagerDistance, BiomeVillagerType, BlockTransformAppender, MonsterRoomMob, Oxidizable, ParrotImitation, RaidHeroGift, Transformable, Transformable.Remover, VibrationFrequency, VillagerCompostable, Waxable | both | supported | value types in `ironpumpkin_mods::data_maps::builtin`; a block transform is kept as its JSON object |
+| `registries.datamaps.builtin` | 14 | AcceptableVillagerDistance, BiomeVillagerType, BlockTransformAppender, Flammable, FluidTemperature, MonsterRoomMob, Oxidizable, ParrotImitation, RaidHeroGift, Transformable, Transformable.Remover, VibrationFrequency, VillagerCompostable, Waxable | both | supported | value types in `ironpumpkin_mods::data_maps::builtin`; a block transform is kept as its JSON object |
 
 ### Config
 
@@ -1327,7 +1328,7 @@ Codec = a codec for the channel exists in `crates/pumpkin-protocol/src/java/neof
 |:--|:--|:--|:--|:--|:--|:--|
 | `neoforge:advanced_add_entity` | AdvancedAddEntityPayload | no | both | supported | spawn data of a mod entity type (`IEntityWithComplexSpawn`) | `EntityBase::write_spawn_data`; `network_events::spawn_data_packet` builds the entity id and the length-prefixed bytes, which the pairing queue of `TrackedEntity::add_pairing` sends after the spawn packet and before the entity data, to a client that negotiated the channel; tests `an_entity_with_spawn_data_sends_it_to_a_neoforge_client_that_tracks_it`, `an_entity_without_spawn_data_sends_nothing`, `a_vanilla_client_gets_no_spawn_data` (`crates/ironpumpkin-mods/tests/advanced_add_entity.rs`, a loopback socket; the boot test with the headless client is not written) |
 | `neoforge:advanced_container_set_data` | AdvancedContainerSetDataPayload | no | both | planned | 32-bit data slots of a mod menu | M5 engine extension: no codec yet; `ironpumpkin_mods::menus` sends the data slots of a vanilla menu type as 16-bit values, as vanilla does |
-| `neoforge:advanced_open_screen` | AdvancedOpenScreenPayload | no | both | planned | extra data of `openMenu` and mod menu types | M5 engine extension: no codec yet; `menus::open_menu` opens vanilla menu types, which the client builds itself, and a mod menu type has no registration API |
+| `neoforge:advanced_open_screen` | AdvancedOpenScreenPayload | no | both | planned | extra data of `IMenuProviderExtension#writeClientSideData` and mod menu types | M5 engine extension: no codec yet; `menus::open_menu` opens vanilla menu types, which the client builds itself, and a mod menu type has no registration API |
 | `neoforge:auxiliary_light_data` | AuxiliaryLightDataPayload | no | both | planned | engine extension point (M5) | M5 engine extension: no codec yet; per-position light from block entities (AuxiliaryLightManager); Pumpkin lighting has no such hook |
 | `c:register` | CommonRegisterPayload | yes | both | supported | `ConfigurationTask::CommonRegister`; codec in `pumpkin-protocol/src/java/neoforge/common.rs` | tests `register_decodes_java_bytes`, `register_writes_java_bytes`, `common_register_reply_keeps_the_client_play_channels`; boot test `neoforge_client_syncs_custom_content` |
 | `c:version` | CommonVersionPayload | yes | both | supported | `ConfigurationTask::CommonVersion`; codec in `pumpkin-protocol/src/java/neoforge/common.rs` | tests `version_decodes_java_bytes`, `version_writes_java_bytes`, `common_version_reply_with_version_one_is_accepted`, `common_version_reply_without_version_one_disconnects` |
@@ -1381,7 +1382,7 @@ Codec = a codec for the channel exists in `crates/pumpkin-protocol/src/java/neof
 | `ConfigSync` | network | class | both | not supported | - | internal (`@ApiStatus.Internal`); phase 3 reimplements the wire behaviour, see the phase 1 design |
 | `ConfigurationInitialization` | network | class | both | not supported | - | internal (`@ApiStatus.Internal`); phase 3 reimplements the wire behaviour, see the phase 1 design |
 | `DualStackUtils` | network | class | both | not supported | - | IPv4 and IPv6 address helpers for the client connect screen |
-| `IContainerFactory` | network | interface | both | planned | menus and `advanced_open_screen` | M5 engine extension: builds a menu from the extra data of `neoforge:advanced_open_screen`; `ironpumpkin_mods::menus` opens vanilla menu types only, and a mod menu type has no registration API |
+| `ExtendedMenuSupplier` | network | interface | both | planned | menus and `advanced_open_screen` | M5 engine extension: builds the client menu from the extra data of `neoforge:advanced_open_screen`; `ironpumpkin_mods::menus` opens vanilla menu types only, and a mod menu type has no registration API |
 
 #### Other network packages
 
@@ -1540,7 +1541,31 @@ The global loot modifiers (task 2.16, #166) keep the NeoForge 26.3 behaviour wit
 
 One row per public method name of each interface, from `net/neoforged/neoforge/common/extensions` (overloads are counted in the Kind column). Targets come from `src/main/resources/META-INF/injected-interfaces.json`. `python3 -I tools/openspec-sync/extension_table.py` writes these tables and the family of `mapping-table.md` from the NeoForge sources and `tools/openspec-sync/extension_rows.tsv`: edit the TSV, not the tables. A `supported` row names the Pumpkin trait method or function and a test. A `planned` row with the prefix `M5 engine extension:` waits for an engine call site; the other `planned` rows wait for a mod API accessor.
 
-400 public methods in 57 interfaces: 366 default, 32 abstract, 2 static. They form 371 rows, one per method name. 2 more rows are types without a public method. The two largest, `IBlockExtension` and `IBlockStateExtension`, hold the block hooks that ported blocks override most.
+516 public methods in 88 interfaces: 474 default, 40 abstract, 2 static. They form 476 rows, one per method name. 2 more rows are types without a public method. The two largest, `IBlockExtension` and `IBlockStateExtension`, hold the block hooks that ported blocks override most.
+
+#### `AABBExtension` (target `AABB`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `AABBExtension#isInfinite` | default method | both | not supported | - | Java box helper; the native API uses pumpkin-util math types |
+
+#### `AdvancementHolderExtension` (target `AdvancementHolder`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `AdvancementHolderExtension#register` | default method | both | not supported | - | Java holder lookup helper |
+
+#### `ArrowItemExtension` (target `ArrowItem`; 1 row: 1 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ArrowItemExtension#isInfinite` | default method | both | planned | ItemBehaviour, new hook | M5 engine extension: no mod hook or accessor yet |
+
+#### `BlockItemExtension` (target `BlockItem`; 1 row: 1 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `BlockItemExtension#onBlockPlacedBy` | default method | both | planned | BlockBehaviour placed path, new hook | M5 engine extension: no mod hook or accessor yet |
 
 #### `BootstrapContextAccessExtension` (target `BootstrapContextAccess`; 1 row: 1 not supported)
 
@@ -1554,12 +1579,98 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `BootstrapContextExtension#register` | default method | both | not supported | - | data generation of datapack registries |
 
+#### `BundlerInfoExtension` (target `BundlerInfo`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `BundlerInfoExtension#unbundlePacket` | default method | both | not supported | - | Netty packet pipeline internals |
+
+#### `ClockManagerExtension` (target `ClockManager`; 1 row: 1 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ClockManagerExtension#setRate` | default method | both | planned | world clocks (`world/environment/time.rs`) | M5 engine extension: no mod hook or accessor yet |
+
+#### `ConnectionProtocolExtension` (target `ConnectionProtocol`; 2 rows: 2 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ConnectionProtocolExtension#isPlay` | default method | both | not supported | - | Java protocol helper |
+| `ConnectionProtocolExtension#isConfiguration` | default method | both | not supported | - | Java protocol helper |
+
 #### `ContainerExtension` (target `Container`; 2 rows: 2 planned)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `ContainerExtension#setItem` | default method | both | planned | `Inventory` trait (pumpkin-inventory), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `ContainerExtension#onTransfer` | default method | both | planned | `Inventory` trait (pumpkin-inventory), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+
+#### `CustomPacketPayloadExtension` (target `CustomPacketPayload`; 2 rows: 2 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `CustomPacketPayloadExtension#toVanillaClientbound` | default method | both | not supported | - | Java packet wrapper helper |
+| `CustomPacketPayloadExtension#toVanillaServerbound` | default method | both | not supported | - | Java packet wrapper helper |
+
+#### `DataComponentGetterExtension` (target `DataComponentGetter`; 3 rows: 3 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `DataComponentGetterExtension#get` | default method | both | planned | `ironpumpkin_mods::components` | M5 engine extension: no mod hook or accessor yet |
+| `DataComponentGetterExtension#getOrDefault` | default method | both | planned | `ironpumpkin_mods::components` | M5 engine extension: no mod hook or accessor yet |
+| `DataComponentGetterExtension#has` | default method, 2 overloads | both | planned | `ironpumpkin_mods::components` | M5 engine extension: no mod hook or accessor yet |
+
+#### `FeatureFlagRegistryExtension` (target `FeatureFlagRegistry`; 3 rows: 3 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `FeatureFlagRegistryExtension#getAllFlags` | abstract method | both | not supported | - | mod feature flags are not supported; Pumpkin has one fixed flag set |
+| `FeatureFlagRegistryExtension#getFlag` | default method | both | not supported | - | mod feature flags are not supported; Pumpkin has one fixed flag set |
+| `FeatureFlagRegistryExtension#hasAnyModdedFlags` | default method | both | not supported | - | mod feature flags are not supported; Pumpkin has one fixed flag set |
+
+#### `FileToIdConverterExtension` (target `FileToIdConverter`; 2 rows: 2 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `FileToIdConverterExtension#listMatchingResourcesFromNamespace` | default method | both | not supported | - | Java resource listing helper; data packs load through DatapackManager |
+| `FileToIdConverterExtension#listMatchingResourceStacksFromNamespace` | default method | both | not supported | - | Java resource listing helper; data packs load through DatapackManager |
+
+#### `FireBlockExtension` (target `FireBlock`; 1 row: 1 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `FireBlockExtension#canBurn` | default method | both | planned | fire block, new hook | M5 engine extension: no mod hook or accessor yet |
+
+#### `FlowerPotBlockExtension` (target `FlowerPotBlock`; 3 rows: 3 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `FlowerPotBlockExtension#getEmptyPot` | abstract method | both | planned | flower pot block, new table | M5 engine extension: no mod hook or accessor yet |
+| `FlowerPotBlockExtension#getFullPots` | default method | both | planned | flower pot block, new table | M5 engine extension: no mod hook or accessor yet |
+| `FlowerPotBlockExtension#getFullPot` | default method | both | planned | flower pot block, new table | M5 engine extension: no mod hook or accessor yet |
+
+#### `FluidPropertiesExtension` (target `Fluid.Properties`; 18 rows: 18 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `FluidPropertiesExtension#descriptionId` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#canPushEntity` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#canDrown` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#canExtinguish` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#supportsBoating` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#itemMovementMultiplier` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#pathType` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#adjacentPathType` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#canHydrate` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#lightEmission` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#rarity` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#dripstoneTransfer` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#soundEvent` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#sound` | default method, 2 overloads | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#applyExtendedEmptyProperties` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#applyExtendedWaterProperties` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#applyExtendedLavaProperties` | default method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
+| `FluidPropertiesExtension#getExtendedProperties` | abstract method | both | planned | mod fluid properties | M5 engine extension: replaces `FluidType.Properties`; Pumpkin fluids are the generated vanilla set |
 
 #### `GameTestHelperExtension` (target `GameTestHelper`; 3 rows: 3 not supported)
 
@@ -1569,11 +1680,40 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `GameTestHelperExtension#getCapability` | default method | both | not supported | - | game test framework |
 | `GameTestHelperExtension#requireCapability` | default method | both | not supported | - | game test framework |
 
+#### `HolderGetterExtension` (target `HolderGetter`; 2 rows: 2 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `HolderGetterExtension#getCompleteHolderSet` | default method | both | not supported | - | Java holder lookup helper for datapack loading |
+| `HolderGetterExtension#getCompleteHolderSetOrThrow` | default method | both | not supported | - | Java holder lookup helper for datapack loading |
+
+#### `HolderGetterProviderExtension` (target `HolderGetter.Provider`; 2 rows: 2 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `HolderGetterProviderExtension#getCompleteHolderSet` | default method | both | not supported | - | Java holder lookup helper for datapack loading |
+| `HolderGetterProviderExtension#getCompleteHolderSetOrThrow` | default method | both | not supported | - | Java holder lookup helper for datapack loading |
+
+#### `HolderLookupRegistryLookupDelegateExtension` (target `HolderLookup.RegistryLookup.Delegate`; 3 rows: 2 planned, 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `HolderLookupRegistryLookupDelegateExtension#getData` | default method | both | planned | `ironpumpkin_mods::data_maps::DataMapType::get_data` | lookup by registry name exists; the accessor on a registry lookup waits |
+| `HolderLookupRegistryLookupDelegateExtension#getDataMap` | default method | both | planned | `ironpumpkin_mods::data_maps::DataMapType::get_data` | lookup by registry name exists; the accessor on a registry lookup waits |
+| `HolderLookupRegistryLookupDelegateExtension#getCompleteHolderSet` | default method | both | not supported | - | Java holder lookup helper |
+
+#### `HolderLookupRegistryLookupExtension` (target `HolderLookup.RegistryLookup`; 2 rows: 2 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `HolderLookupRegistryLookupExtension#getData` | default method | both | planned | `ironpumpkin_mods::data_maps::DataMapType::get_data` | lookup by registry name exists; the accessor on a registry lookup waits |
+| `HolderLookupRegistryLookupExtension#getDataMap` | default method | both | planned | `ironpumpkin_mods::data_maps::DataMapType::get_data` | lookup by registry name exists; the accessor on a registry lookup waits |
+
 #### `IAbstractBoatExtension` (target `AbstractBoat`; 1 row: 1 planned)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IAbstractBoatExtension#canBoatInFluid` | default method, 2 overloads | both | planned | boat entity, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IAbstractBoatExtension#canBoatInFluid` | default method | both | planned | boat entity, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
 #### `IAdvancementBuilderExtension` (target `Advancement.Builder`; 1 row: 1 not supported)
 
@@ -1599,7 +1739,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IBaseRailBlockExtension#isFlexibleRail` | abstract method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBaseRailBlockExtension#canMakeSlopes` | default method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBaseRailBlockExtension#getRailDirection` | abstract method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBaseRailBlockExtension#getRailShape` | abstract method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getRailDirection`) |
 | `IBaseRailBlockExtension#isValidRailShape` | default method | both | planned | rail `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
 #### `IBlockEntityExtension` (target `BlockEntity`; 9 rows: 1 supported, 3 planned, 4 client-only, 1 not supported)
@@ -1616,13 +1756,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockEntityExtension#invalidateCapabilities` | default method | both | supported | `ironpumpkin_mods::capabilities::invalidate_capabilities` | a block entity that goes or arrives invalidates the caches of its position; a plain block calls the function itself |
 | `IBlockEntityExtension#applyStructureRotation` | default method | both | planned | `BlockEntity` trait (pumpkin-core `block/entities/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
-#### `IBlockExtension` (target `Block`; 58 rows: 51 planned, 6 client-only, 1 not supported)
+#### `IBlockExtension` (target `Block`; 60 rows: 51 planned, 8 client-only, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IBlockExtension#getFriction` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/living.rs:2229` and no hook that a mod can override |
 | `IBlockExtension#hasDynamicLightEmission` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the server calls it in vanilla (`ChunkAccess.java:321`, to find light sources); the Pumpkin light engine reads the state luminance at `pumpkin-world/src/lighting/engine.rs:537` and has no hook |
 | `IBlockExtension#getLightEmission` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-world/src/lighting/engine.rs:537` and no hook that a mod can override |
+| `IBlockExtension#isEmissiveRendering` | default method | client | client-only | - | used by the client only |
 | `IBlockExtension#ignitedByLava` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#isLadder` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/living.rs:2511` and no hook that a mod can override |
 | `IBlockExtension#makesOpenTrapdoorAboveClimbable` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1643,10 +1784,9 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockExtension#getExpDrop` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#rotate` | default method | both | planned | `BlockBehaviour::rotate` | M5 engine extension: `BlockBehaviour::rotate` is the vanilla state rotation and takes no level or position; `rotate(state, level, pos, rotation)` has no call site |
 | `IBlockExtension#getEnchantPowerBonus` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/enchanting_table.rs:105` and no hook that a mod can override |
-| `IBlockExtension#onNeighborChange` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#shouldCheckWeakPower` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#getWeakChanges` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#getSoundType` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/living.rs:2849` and no hook that a mod can override |
+| `IBlockExtension#handlesAnalogSignal` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `onNeighborChange`) |
+| `IBlockExtension#getSounds` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/living.rs:2849` and no hook that a mod can override (NeoForge 26.3 `getSoundType`) |
 | `IBlockExtension#getBeaconColorMultiplier` | default method | both | not supported | - | sets the colour of the beacon beam; display only |
 | `IBlockExtension#getStateAtViewpoint` | default method | client | client-only | - | only the client calls it (`Camera.java`), to pick the fog of the camera block |
 | `IBlockExtension#getBlockPathType` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1654,10 +1794,10 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockExtension#isSlimeBlock` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:81` and no hook that a mod can override |
 | `IBlockExtension#isStickyBlock` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:81` and no hook that a mod can override |
 | `IBlockExtension#canStickTo` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/piston/mod.rs:85` and no hook that a mod can override |
-| `IBlockExtension#getFlammability` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override |
 | `IBlockExtension#isFlammable` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override |
+| `IBlockExtension#getIgniteOdds` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override (NeoForge 26.3 `getFireSpreadSpeed`) |
+| `IBlockExtension#getBurnOdds` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override (NeoForge 26.3 `getFlammability`) |
 | `IBlockExtension#onCaughtFire` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IBlockExtension#getFireSpreadSpeed` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/fire/fire.rs:37` and no hook that a mod can override |
 | `IBlockExtension#isFireSource` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#canEntityDestroy` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/boss/wither.rs:170` and no hook that a mod can override |
 | `IBlockExtension#canDropFromExplosion` | default method | both | planned | `BlockBehaviour::should_drop_items_on_explosion` | M5 engine extension: the engine calls the hook in `world/explosion.rs`, but the hook takes no state, position or explosion, and no test covers it |
@@ -1678,6 +1818,8 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockExtension#shouldHideAdjacentFluidFace` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockExtension#getBounceRestitution` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockExtension#getRelocability` | default method | both | planned | `BlockBehaviour` (pumpkin-core `block/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBlockExtension#canBeConnectedTo` | default method | both | planned | fence, pane and wall connections, new hook | M5 engine extension: no mod hook or accessor yet |
+| `IBlockExtension#getModelData` | default method | client | client-only | - | used by the client only |
 
 #### `IBlockGetterExtension` (target `BlockGetter`; 2 rows: 1 planned, 1 client-only)
 
@@ -1686,13 +1828,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockGetterExtension#getAuxLightManager` | default method, 2 overloads | both | planned | `World` light engine | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IBlockGetterExtension#getModelData` | default method | client | client-only | - | model data is a client rendering feature |
 
-#### `IBlockStateExtension` (target `BlockState`; 55 rows: 48 planned, 6 client-only, 1 not supported)
+#### `IBlockStateExtension` (target `BlockState`; 59 rows: 50 planned, 8 client-only, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IBlockStateExtension#getFriction` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getFriction`, which has no hook; the engine code is at `entity/living.rs:2229` |
 | `IBlockStateExtension#hasDynamicLightEmission` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: the server calls it in vanilla (`ChunkAccess.java:321`, to find light sources); the Pumpkin light engine reads the state luminance at `pumpkin-world/src/lighting/engine.rs:537` and has no hook |
 | `IBlockStateExtension#getLightEmission` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getLightEmission`, which has no hook; the engine code is at `pumpkin-world/src/lighting/engine.rs:537` |
+| `IBlockStateExtension#isEmissiveRendering` | default method | client | client-only | - | used by the client only |
 | `IBlockStateExtension#ignitedByLava` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#isLadder` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isLadder`, which has no hook; the engine code is at `entity/living.rs:2511` |
 | `IBlockStateExtension#canHarvestBlock` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#canHarvestBlock`, which has no hook; the engine code is at `block/mod.rs:622` |
@@ -1711,19 +1854,20 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockStateExtension#getExpDrop` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#rotate` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#rotate`, which has no hook with a level and a position |
 | `IBlockStateExtension#getEnchantPowerBonus` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getEnchantPowerBonus`, which has no hook; the engine code is at `block/blocks/enchanting_table.rs:105` |
-| `IBlockStateExtension#onNeighborChange` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#shouldCheckWeakPower` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#getWeakChanges` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#getSoundType` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getSoundType`, which has no hook; the engine code is at `entity/living.rs:2849` |
+| `IBlockStateExtension#handlesAnalogSignal` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site (NeoForge 26.3 `onNeighborChange`) |
+| `IBlockStateExtension#getSoundsKey` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`) |
+| `IBlockStateExtension#getSoundsAsHolder` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`) |
+| `IBlockStateExtension#getSounds` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getSounds`, which has no hook; the engine code is at `entity/living.rs:2849` (NeoForge 26.3 `getSoundType`) |
 | `IBlockStateExtension#getBeaconColorMultiplier` | default method | both | not supported | - | sets the colour of the beacon beam; display only |
 | `IBlockStateExtension#getStateAtViewpoint` | default method | client | client-only | - | only the client calls it (`Camera.java`), to pick the fog of the camera block |
 | `IBlockStateExtension#isSlimeBlock` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isSlimeBlock`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:81` |
 | `IBlockStateExtension#isStickyBlock` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isStickyBlock`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:81` |
 | `IBlockStateExtension#canStickTo` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#canStickTo`, which has no hook; the engine code is at `block/blocks/piston/mod.rs:85` |
-| `IBlockStateExtension#getFlammability` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getFlammability`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` |
 | `IBlockStateExtension#isFlammable` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#isFlammable`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` |
+| `IBlockStateExtension#getIgniteOdds` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getIgniteOdds`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` (NeoForge 26.3 `getFireSpreadSpeed`) |
+| `IBlockStateExtension#getBurnOdds` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getBurnOdds`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` (NeoForge 26.3 `getFlammability`) |
 | `IBlockStateExtension#onCaughtFire` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IBlockStateExtension#getFireSpreadSpeed` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#getFireSpreadSpeed`, which has no hook; the engine code is at `block/blocks/fire/fire.rs:37` |
 | `IBlockStateExtension#isFireSource` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#canEntityDestroy` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to `IBlockExtension#canEntityDestroy`, which has no hook; the engine code is at `entity/boss/wither.rs:170` |
 | `IBlockStateExtension#isBurning` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
@@ -1745,19 +1889,35 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IBlockStateExtension#shouldHideAdjacentFluidFace` | default method | client | client-only | - | only the client calls it: dynamic light, face culling or the rendered appearance |
 | `IBlockStateExtension#getBounceRestitution` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IBlockStateExtension#getRelocability` | default method | both | planned | `BlockState` forwarding to `BlockBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IBlockStateExtension#canBeConnectedTo` | default method | both | planned | fence, pane and wall connections, new hook | M5 engine extension: no mod hook or accessor yet |
+| `IBlockStateExtension#getModelData` | default method | client | client-only | - | used by the client only |
 
-#### `IBucketPickupExtension` (target `BucketPickup`; 1 row: 1 planned)
+#### `IBucketPickupExtension` (target `BucketPickup`; 2 rows: 2 planned)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IBucketPickupExtension#getPickupSound` | default method | both | planned | bucket `ItemBehaviour` (pumpkin-core `item/items/bucket.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IBucketPickupExtension#pickupFluid` | default method | both | planned | bucket pickup, returns a fluid stack | M5 engine extension: no mod hook or accessor yet |
 
-#### `IClientCommonPacketListenerExtension` (target `ClientCommonPacketListener`; 2 rows: 2 client-only)
+#### `IClientCommonPacketListenerExtension` (target `ClientCommonPacketListener`; 3 rows: 3 client-only)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IClientCommonPacketListenerExtension#send` | default method | client | client-only | - | client packet listener; a dedicated server never runs it |
 | `IClientCommonPacketListenerExtension#disconnect` | default method | client | client-only | - | client packet listener; a dedicated server never runs it |
+| `IClientCommonPacketListenerExtension#enabledFeatures` | default method | client | client-only | - | used by the client only |
+
+#### `ICombinedAppenderExtension` (target `BlockItemTagsProvider.CombinedAppender`; 7 rows: 7 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ICombinedAppenderExtension#addAllOptional` | abstract and default method, 2 overloads | both | not supported | - | data generation of tags |
+| `ICombinedAppenderExtension#addOptionalTag` | abstract and default method, 2 overloads | both | not supported | - | data generation of tags |
+| `ICombinedAppenderExtension#addOptional` | default method | both | not supported | - | data generation of tags |
+| `ICombinedAppenderExtension#replace` | abstract and default method, 2 overloads | both | not supported | - | data generation of tags |
+| `ICombinedAppenderExtension#removeAll` | abstract and default method, 2 overloads | both | not supported | - | data generation of tags |
+| `ICombinedAppenderExtension#removeTag` | abstract and default method, 2 overloads | both | not supported | - | data generation of tags |
+| `ICombinedAppenderExtension#remove` | default method | both | not supported | - | data generation of tags |
 
 #### `ICommandSourceExtension` (target `CommandSource`; 1 row: 1 planned)
 
@@ -1765,7 +1925,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `ICommandSourceExtension#getGameProfile` | default method | both | planned | `CommandSender` (pumpkin-core `command/mod.rs`) | the Pumpkin type has the data; no mod API reads it yet |
 
-#### `ICommandSourceStackExtension` (target `CommandSourceStack`; 4 rows: 4 planned)
+#### `ICommandSourceStackExtension` (target `CommandSourceStack`; 5 rows: 5 planned)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1773,6 +1933,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `ICommandSourceStackExtension#getAdvancement` | default method | both | planned | `CommandSender`, advancement lookup | the Pumpkin type has the data; no mod API reads it yet |
 | `ICommandSourceStackExtension#getUnsidedLevel` | default method | both | planned | `CommandSender` world | the Pumpkin type has the data; no mod API reads it yet |
 | `ICommandSourceStackExtension#getSourceProfile` | default method | both | planned | `CommandSender` (pumpkin-core `command/mod.rs`) | the Pumpkin type has the data; no mod API reads it yet |
+| `ICommandSourceStackExtension#player` | default method | both | planned | `CommandSource` | M5 engine extension: no mod hook or accessor yet |
 
 #### `ICommonPacketListener` (not injected (used through a cast or a patch); 6 rows: 2 supported, 2 planned, 2 not supported)
 
@@ -1803,7 +1964,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IDispensibleContainerItemExtension#emptyContents` | default method | both | planned | bucket `ItemBehaviour` (pumpkin-core `item/items/bucket.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
-#### `IEntityExtension` (target `Entity`; 29 rows: 27 planned, 1 client-only, 1 not supported)
+#### `IEntityExtension` (target `Entity`; 27 rows: 25 planned, 1 client-only, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1811,28 +1972,26 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IEntityExtension#getPersistentData` | abstract method | both | not supported | `Entity::attachments` | design difference: data attachments hold the persistent data of an entity |
 | `IEntityExtension#shouldRiderSit` | default method | client | client-only | - | only the client calls it (`HumanoidMobRenderer.java:62`), for the sitting pose |
 | `IEntityExtension#canRiderInteract` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#canBeRiddenUnderFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IEntityExtension#dismountsUnderFluid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `canBeRiddenUnderFluidType`) |
 | `IEntityExtension#canTrample` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `block/blocks/farmland.rs:73` and no hook that a mod can override |
 | `IEntityExtension#getClassification` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#isAddedToLevel` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#onAddedToLevel` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#onRemovedFromLevel` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#revive` | abstract method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#isMultipartEntity` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#getParts` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#getFluidTypeHeight` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#getMaxHeightFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#isInFluidType` | default method, 4 overloads | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#getFirstEyeInFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#isEyeInFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#canStartSwimming` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IEntityExtension#isInFluidMatching` | default method, 2 overloads | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isInFluidType`) |
+| `IEntityExtension#isEyeInFluid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isEyeInFluidType`) |
+| `IEntityExtension#isEyeInFluidMatching` | default method, 2 overloads | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isEyeInFluidType`) |
+| `IEntityExtension#getFluidHeight` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getFluidTypeHeight`) |
+| `IEntityExtension#getMaxHeightFluid` | default method, 2 overloads | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getMaxHeightFluidType`) |
+| `IEntityExtension#getMaxHeightFluidMatching` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getMaxHeightFluidType`) |
+| `IEntityExtension#getFirstEyeInFluid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `getFirstEyeInFluidType`) |
 | `IEntityExtension#getFluidMotionScale` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#isPushedByFluid` | default method | both | planned | `EntityBase::is_pushed_by_fluids` | M5 engine extension: the hook takes no fluid type, because Pumpkin has no fluid types |
-| `IEntityExtension#canSwimInFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IEntityExtension#isInShallowLiquid` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `isInFluidType`) |
 | `IEntityExtension#canFluidExtinguish` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#getFluidFallDistanceModifier` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#canHydrateInFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IEntityExtension#getSoundFromFluidType` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#sendPairingData` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#copyAttachmentsFrom` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IEntityExtension#getBlockBounciness` | default method | both | planned | `EntityBase` trait (pumpkin-core `entity/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/mod.rs:3430` and no hook that a mod can override |
@@ -1843,32 +2002,47 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IFallableExtension#fallingTick` | default method | both | planned | falling block `BlockBehaviour`, new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
-#### `IFluidExtension` (target `Fluid`; 9 rows: 8 planned, 1 not supported)
+#### `IFluidExtension` (target `Fluid`; 26 rows: 25 planned, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IFluidExtension#getExplosionResistance` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IFluidExtension#getFluidType` | abstract method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IFluidExtension#canConvertToSource` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IFluidExtension#canPushEntity` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#canDrownIn` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#supportsBoating` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IFluidExtension#move` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#setItemMovement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getLightEmission` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getRarity` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#isVaporizedOnPlacement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#onVaporize` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getDripInfo` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#handleCauldronDrip` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#getBlockPathType` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IFluidExtension#getAdjacentBlockPathType` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IFluidExtension#canHydrate` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `IFluidExtension#canExtinguish` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IFluidExtension#canHydrate` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IFluidExtension#canExtinguish` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IFluidExtension#isReducedMiningSpeed` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getBucket` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getStateForPlacement` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 | `IFluidExtension#appendHoverText` | default method | both | not supported | - | tooltip text for display |
+| `IFluidExtension#getSound` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getDescription` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getDescriptionId` | default method, 2 overloads | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#onPlace` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getFluidTypeFromLevel` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getFluidStackFromItemStack` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidExtension#getExtendedProperties` | abstract method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 
-#### `IFluidStateExtension` (target `FluidState`; 8 rows: 8 planned)
+#### `IFluidStateExtension` (target `FluidState`; 6 rows: 6 planned)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IFluidStateExtension#getExplosionResistance` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IFluidStateExtension#getFluidType` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IFluidStateExtension#canConvertToSource` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IFluidStateExtension#supportsBoating` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IFluidStateExtension#getBlockPathType` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IFluidStateExtension#getAdjacentBlockPathType` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IFluidStateExtension#canHydrate` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IFluidStateExtension#canExtinguish` | default method | both | planned | `FluidState` forwarding to `FluidBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IFluidStateExtension#onPlace` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
+| `IFluidStateExtension#getFluidTypeFromLevel` | default method | both | planned | `FluidBehaviour` (pumpkin-core `block/fluid/mod.rs`), new hook | M5 engine extension: replaces the `FluidType` member; no engine call site |
 
 #### `IFriendlyByteBufExtension` (target `FriendlyByteBuf`; 5 rows: 5 not supported)
 
@@ -1880,13 +2054,12 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IFriendlyByteBufExtension#readMap` | default method | both | not supported | - | Java-only: helpers of the Java wire buffer; a payload in `ironpumpkin_mods::network` is a Rust type with its own codec |
 | `IFriendlyByteBufExtension#writeMap` | default method | both | not supported | - | Java-only: helpers of the Java wire buffer; a payload in `ironpumpkin_mods::network` is a Rust type with its own codec |
 
-#### `IHolderExtension` (target `Holder`; 5 rows: 3 supported, 2 not supported)
+#### `IHolderExtension` (target `Holder`; 4 rows: 2 supported, 2 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IHolderExtension#getDelegate` | default method | both | not supported | `registry::key_of`, `registry::id_of` | Java-only: IronPumpkin has no holder object; the mod keeps the name |
 | `IHolderExtension#unwrapLookup` | default method | both | not supported | `registry::key_of`, `registry::id_of` | Java-only: IronPumpkin has no holder object; the mod keeps the name |
-| `IHolderExtension#getKey` | default method | both | supported | `ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin) | answers for vanilla and mod entries; the mod already holds the name, and `key_of` maps an id to it |
 | `IHolderExtension#key` | default method | both | supported | `ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin) | answers for vanilla and mod entries; the mod already holds the name, and `key_of` maps an id to it |
 | `IHolderExtension#keyOrNull` | default method | both | supported | `ironpumpkin_mods::registry::key_of` (a holder is a name in IronPumpkin) | answers for vanilla and mod entries; the mod already holds the name, and `key_of` maps an id to it |
 
@@ -1905,7 +2078,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IHolderSetExtension#serializationType` | default method | both | not supported | `registry::tag_entries` | Java-only: a holder set is a tag name, and `tag_entries` answers its members |
 | `IHolderSetExtension#isImmediatelyResolvable` | default method | both | not supported | `registry::tag_entries` | Java-only: a holder set is a tag name, and `tag_entries` answers its members |
 
-#### `IItemExtension` (target `Item`; 46 rows: 42 planned, 3 client-only, 1 not supported)
+#### `IItemExtension` (target `Item`; 46 rows: 41 planned, 4 client-only, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
@@ -1919,6 +2092,7 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemExtension#getXpRepairRatio` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/player.rs:6759` and no hook that a mod can override |
 | `IItemExtension#onStopUsing` | default method | both | planned | `ItemBehaviour::on_stopped_using` | M5 engine extension: `ItemBehaviour::on_stopped_using` is the vanilla `releaseUsing`; NeoForge calls `onStopUsing` on every stop (`LivingEntity.java:3750`), also when the item is not released |
 | `IItemExtension#onLeftClickEntity` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `IItemExtension#clientInventoryTick` | default method | client | client-only | - | used by the client only |
 | `IItemExtension#getCraftingRemainder` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:358` and no hook that a mod can override |
 | `IItemExtension#getEntityLifespan` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/item.rs:92` and no hook that a mod can override |
 | `IItemExtension#hasCustomEntity` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
@@ -1926,7 +2100,6 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemExtension#onEntityItemUpdate` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#doesSneakBypassUse` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#canEquip` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/data_component_impl/combat.rs:670` and no hook that a mod can override |
-| `IItemExtension#getEquipmentSlot` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `entity/mob/equipment.rs:809` and no hook that a mod can override |
 | `IItemExtension#onEntitySwing` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#getDamage` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 | `IItemExtension#getMaxDamage` | default method | both | planned | `ItemBehaviour` (pumpkin-core `item/mod.rs`), new hook | M5 engine extension: the engine has the vanilla code at `pumpkin-data/src/item_stack/mod.rs:363` and no hook that a mod can override |
@@ -1971,7 +2144,6 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemStackExtension#isPrimaryItemFor` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#supportsEnchantment` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#getAllEnchantments` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
-| `IItemStackExtension#getEquipmentSlot` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#getEquipmentSlot`, which has no hook; the engine code is at `entity/mob/equipment.rs:809` |
 | `IItemStackExtension#onEntitySwing` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#onStopUsing` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#onStopUsing`, which has no hook for every stop |
 | `IItemStackExtension#getEntityLifespan` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#getEntityLifespan`, which has no hook; the engine code is at `entity/item.rs:92` |
@@ -1995,14 +2167,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IItemStackExtension#getAttributeModifiers` | default method | both | planned | `ItemStack` attribute modifier component | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#canFitInsideContainerItems` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `IItemStackExtension#onGlideDamage` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
+| `IItemStackExtension#getCreatorModId` | default method | both | planned | ItemStack forwarding to ItemBehaviour, new hook | M5 engine extension: no mod hook or accessor yet |
 
-#### `ILevelExtension` (target `Level`; 7 rows: 2 supported, 1 client-only, 4 not supported)
+#### `ILevelExtension` (target `Level`; 6 rows: 2 supported, 1 planned, 1 client-only, 2 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `ILevelExtension#getMaxEntityRadius` | abstract method | both | not supported | - | Java-only: the size of the entity lookup of the Java engine |
-| `ILevelExtension#increaseMaxEntityRadius` | abstract method | both | not supported | - | Java-only: the size of the entity lookup of the Java engine |
 | `ILevelExtension#getModelDataManager` | default method | client | client-only | - | model data is a client rendering feature |
+| `ILevelExtension#getSessionData` | default method | both | planned | server session attachments | M5 engine extension: no mod hook or accessor yet |
 | `ILevelExtension#getCapability` | default method, 4 overloads | both | supported | `ironpumpkin_mods::capabilities::BlockCapability::get_capability` | four overloads; the lookup goes through the providers of the mods and of vanilla blocks |
 | `ILevelExtension#invalidateCapabilities` | default method, 2 overloads | both | supported | `ironpumpkin_mods::capabilities::invalidate_capabilities` and `invalidate_capabilities_in_chunk` | a plain block calls it; the host calls it for chunk loads and unloads |
 | `ILevelExtension#getDescriptionKey` | default method | both | not supported | - | display name of the dimension |
@@ -2016,16 +2188,15 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `ILevelReaderExtension#holderOrThrow` | default method | both | not supported | `registry::contains`, `registry::id_of` | Java-only: returns a holder object; the mod asks the registry by name |
 | `ILevelReaderExtension#holder` | default method | both | not supported | `registry::contains`, `registry::id_of` | Java-only: returns a holder object; the mod asks the registry by name |
 
-#### `ILivingEntityExtension` (target `LivingEntity`; 7 rows: 6 planned, 1 not supported)
+#### `ILivingEntityExtension` (target `LivingEntity`; 6 rows: 5 planned, 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `ILivingEntityExtension#self` | default method | both | not supported | - | Java-only: returns the receiver of the interface |
-| `ILivingEntityExtension#canSwimInFluidType` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `ILivingEntityExtension#jumpInFluid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `ILivingEntityExtension#sinkInFluid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
-| `ILivingEntityExtension#canDrownInFluidType` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `ILivingEntityExtension#goDownInLiquid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `sinkInFluid`) |
+| `ILivingEntityExtension#canBreatheUnderFluid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `canDrownInFluidType`) |
 | `ILivingEntityExtension#moveInFluid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
+| `ILivingEntityExtension#jumpInLiquid` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site (NeoForge 26.3 `jumpInFluid`) |
 | `ILivingEntityExtension#onDamageTaken` | default method | both | planned | `LivingEntity` (pumpkin-core `entity/living.rs`), new hook | M5 engine extension: no Pumpkin hook exists for this method and the engine has no call site |
 
 #### `IMenuProviderExtension` (target `MenuProvider`; 2 rows: 2 planned)
@@ -2041,17 +2212,25 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `IMenuTypeExtension#create` | abstract and static method, 2 overloads | both | planned | `registration.menu-type-definition.extra-data` | M5 engine extension: mod menu types with extra data wait for `neoforge:advanced_open_screen` |
 
-#### `IMobEffectExtension` (target `MobEffect`; 1 row: 1 client-only)
+#### `IMinecraftServerExtension` (target `MinecraftServer`; 2 rows: 2 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `IMinecraftServerExtension#getSessionData` | abstract method | both | planned | server session attachments | M5 engine extension: no mod hook or accessor yet |
+| `IMinecraftServerExtension#handleCustomClickAction` | default method | both | planned | `CustomClickActionEvent` | M5 engine extension: no mod hook or accessor yet |
+
+#### `IMobEffectExtension` (target `MobEffect`; 2 rows: 1 planned, 1 client-only)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IMobEffectExtension#getSortOrder` | default method | client | client-only | - | sorts the effects in GUIs; the server never calls it |
+| `IMobEffectExtension#canAffectEntity` | default method | both | planned | mob effect behaviour, new hook | M5 engine extension: no mod hook or accessor yet |
 
 #### `IOwnedSpawner` (target `BaseSpawner, TrialSpawner`; 1 row: 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IOwnedSpawner#getOwner` | abstract method | both | not supported | - | finds the owner entity of a spawner for spawn events; Pumpkin spawners have no owner link |
+| `IOwnedSpawner#getOwner` | default method | both | not supported | - | finds the owner entity of a spawner for spawn events; Pumpkin spawners have no owner link |
 
 #### `IPacketFlowExtension` (target `PacketFlow`; 4 rows: 4 not supported)
 
@@ -2066,8 +2245,8 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
+| `IPlayerExtension#hasCorrectToolForDrops` | default method | both | planned | `Player::can_harvest` | M5 engine extension: no mod hook or accessor yet |
 | `IPlayerExtension#isCloseEnough` | default method | both | planned | `Player` (pumpkin-core `entity/player.rs`) | the Pumpkin type has the data; no mod API reads it yet |
-| `IPlayerExtension#openMenu` | default method, 2 overloads | both | planned | `ironpumpkin_mods::menus::open_menu` | M5 engine extension: `openMenu(provider)` works through `open_menu`; the overloads with extra data or a position wait for `neoforge:advanced_open_screen` |
 | `IPlayerExtension#mayFly` | default method | both | supported | `Player::may_fly` (pumpkin-core `entity/player/ironpumpkin.rs`, public through `ironpumpkin_mods::entity`) | true for the allow-flying ability or the `neoforge:creative_flight` attribute; the engine calls it in `request_flying` and `stop_flying_unless_may_fly` |
 | `IPlayerExtension#isFakePlayer` | default method | both | not supported | - | design difference: Pumpkin has no fake player type, so a player is never a fake player |
 
@@ -2079,12 +2258,13 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `IPlayerListExtension#broadcastAll` | default method, 2 overloads | both | planned | `ironpumpkin_mods::network` payload send helpers | M5 engine extension: the payload send helpers of the mod API are not complete |
 | `IPlayerListExtension#broadcast` | default method, 2 overloads | both | planned | `ironpumpkin_mods::network` payload send helpers | M5 engine extension: the payload send helpers of the mod API are not complete |
 
-#### `IRecipeOutputExtension` (target `RecipeOutput`; 2 rows: 2 not supported)
+#### `IRecipeOutputExtension` (target `RecipeOutput`; 3 rows: 3 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `IRecipeOutputExtension#accept` | abstract method | both | not supported | - | data generation of recipes |
 | `IRecipeOutputExtension#withConditions` | default method | both | not supported | - | data generation of recipes |
+| `IRecipeOutputExtension#withContext` | default method | both | not supported | - | data generation of recipes |
 
 #### `IServerChunkCacheExtension` (target `ServerChunkCache`; 3 rows: 2 planned, 1 not supported)
 
@@ -2122,12 +2302,13 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `ITagAppenderExtension#replace` | abstract and default method, 2 overloads | both | not supported | - | data generation of tags |
 | `ITagAppenderExtension#remove` | abstract and default method, 4 overloads | both | not supported | - | data generation of tags |
 
-#### `ITagBuilderExtension` (target `TagBuilder`; 2 rows: 2 not supported)
+#### `ITagBuilderExtension` (target `TagBuilder`; 3 rows: 3 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `ITagBuilderExtension#removeElement` | default method | both | not supported | - | data generation of tags |
 | `ITagBuilderExtension#removeTag` | default method | both | not supported | - | data generation of tags |
+| `ITagBuilderExtension#replace` | default method | both | not supported | - | data generation of tags |
 
 #### `ITransformationExtension` (target `Transformation`; 7 rows: 7 not supported)
 
@@ -2141,6 +2322,12 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `ITransformationExtension#blockCornerToCenter` | default method | both | not supported | - | model transformation math for client models |
 | `ITransformationExtension#applyOrigin` | default method | both | not supported | - | model transformation math for client models |
 
+#### `IdentifierExtension` (target `Identifier`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `IdentifierExtension#compareNamespaced` | default method | both | not supported | - | Java ordering helper |
+
 #### `ItemInstanceExtension` (target `ItemInstance`; 4 rows: 4 planned)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
@@ -2150,11 +2337,24 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `ItemInstanceExtension#getEnchantmentLevel` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to the hook of the block, item or fluid of the same name, which has no call site |
 | `ItemInstanceExtension#getCraftingRemainder` | default method | both | planned | `ItemStack` forwarding to `ItemBehaviour`, new hook | M5 engine extension: forwards to `IItemExtension#getCraftingRemainder`, which has no hook; the engine code is at `pumpkin-data/src/item_stack/mod.rs:358` |
 
+#### `LanguageExtension` (target `Language`; 2 rows: 2 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `LanguageExtension#getLanguageData` | default method | both | not supported | - | server-side translation internals |
+| `LanguageExtension#getComponent` | default method | both | not supported | - | server-side translation internals |
+
 #### `LootTableSubProviderContextExtension` (target `LootTableSubProvider.Context`; 1 row: 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `LootTableSubProviderContextExtension#withConditions` | default method | both | not supported | - | data generation of loot tables |
+
+#### `NbtAccounterExtension` (target `NbtAccounter`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `NbtAccounterExtension#readUTF` | default method | both | not supported | - | Java NBT read accounting; pumpkin-nbt bounds reads itself |
 
 #### `PackMetadataResourcesExtension` (target `PackMetadataResources`; 1 row: 1 not supported)
 
@@ -2162,11 +2362,64 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 |:--|:--|:--|:--|:--|:--|
 | `PackMetadataResourcesExtension#isHidden` | default method | both | not supported | - | pack resource internals |
 
+#### `PackOutputExtension` (target `PackOutput`; 4 rows: 4 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `PackOutputExtension#getModId` | default method | both | not supported | - | data generation |
+| `PackOutputExtension#getModIdOrThrow` | default method | both | not supported | - | data generation |
+| `PackOutputExtension#getModIdOrDefault` | default method | both | not supported | - | data generation |
+| `PackOutputExtension#withModId` | default method | both | not supported | - | data generation |
+
 #### `PendingTagsExtension` (target `Registry.PendingTags`; 1 row: 1 not supported)
 
 | Method | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `PendingTagsExtension#contents` | abstract method | both | not supported | - | internal tag loading state |
+
+#### `ProjectileWeaponItemExtension` (target `ProjectileWeaponItem`; 4 rows: 4 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ProjectileWeaponItemExtension#getSupportedHeldProjectiles` | default method | both | planned | ItemBehaviour, new hook | M5 engine extension: no mod hook or accessor yet |
+| `ProjectileWeaponItemExtension#getAllSupportedProjectiles` | default method | both | planned | ItemBehaviour, new hook | M5 engine extension: no mod hook or accessor yet |
+| `ProjectileWeaponItemExtension#customArrow` | default method | both | planned | ItemBehaviour, new hook | M5 engine extension: no mod hook or accessor yet |
+| `ProjectileWeaponItemExtension#getDefaultCreativeAmmo` | default method | both | planned | ItemBehaviour, new hook | M5 engine extension: no mod hook or accessor yet |
+
+#### `RegistrySetBuilderPatchedRegistriesExtension` (target `RegistrySetBuilder.PatchedRegistries`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `RegistrySetBuilderPatchedRegistriesExtension#patchesWithConditions` | default method | both | not supported | - | data generation of datapack registries |
+
+#### `ResourceKeyExtension` (target `ResourceKey`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ResourceKeyExtension#compareTo` | default method | both | not supported | - | Java ordering helper |
+
+#### `RotationExtension` (target `Rotation`; 1 row: 1 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `RotationExtension#getInverse` | default method | both | not supported | - | structure math helper |
+
+#### `ServerPlayerExtension` (target `ServerPlayer`; 5 rows: 5 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `ServerPlayerExtension#getTabListHeader` | abstract method | both | planned | `Player` tab list | M5 engine extension: no mod hook or accessor yet |
+| `ServerPlayerExtension#getTabListFooter` | abstract method | both | planned | `Player` tab list | M5 engine extension: no mod hook or accessor yet |
+| `ServerPlayerExtension#setTabListHeader` | default method | both | planned | `Player::set_tab_list_header_footer` | M5 engine extension: no mod hook or accessor yet |
+| `ServerPlayerExtension#setTabListFooter` | default method | both | planned | `Player::set_tab_list_header_footer` | M5 engine extension: no mod hook or accessor yet |
+| `ServerPlayerExtension#setTabListHeaderFooter` | abstract method | both | planned | `Player::set_tab_list_header_footer` | M5 engine extension: no mod hook or accessor yet |
+
+#### `StructureProcessorExtension` (target `StructureProcessor`; 2 rows: 2 planned)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `StructureProcessorExtension#processBlock` | default method | both | planned | `pumpkin-world` `processor.rs`, new hook | M5 engine extension: no mod hook or accessor yet |
+| `StructureProcessorExtension#processEntity` | default method | both | planned | `pumpkin-world` `processor.rs`, new hook | M5 engine extension: no mod hook or accessor yet |
 
 #### `TooltipFlagExtension` (target `TooltipFlag`; 4 rows: 4 not supported)
 
@@ -2176,6 +2429,14 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 | `TooltipFlagExtension#hasShiftDown` | default method | both | not supported | - | tooltip display only |
 | `TooltipFlagExtension#hasAltDown` | default method | both | not supported | - | tooltip display only |
 | `TooltipFlagExtension#shouldDisplayAllInformation` | default method | both | not supported | - | tooltip display only |
+
+#### `TriStateExtension` (target `TriState`; 3 rows: 3 not supported)
+
+| Method | Kind | Side | Status | Pumpkin concept | Reason |
+|:--|:--|:--|:--|:--|:--|
+| `TriStateExtension#isTrue` | default method | both | not supported | - | Java helper on TriState; Rust Option<bool> covers it |
+| `TriStateExtension#isDefault` | default method | both | not supported | - | Java helper on TriState; Rust Option<bool> covers it |
+| `TriStateExtension#isFalse` | default method | both | not supported | - | Java helper on TriState; Rust Option<bool> covers it |
 
 #### `TypedInstanceExtension` (target `TypedInstance`; 1 row: 1 supported)
 
@@ -2202,24 +2463,24 @@ One row per public method name of each interface, from `net/neoforged/neoforge/c
 
 | Interface | Kind | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
-| `IEnchantmentExtension` | interface, no public method | both | not supported | - | declares no methods in 26.3 |
+| `IEnchantmentExtension` | interface, no public method | both | not supported | - | declares no methods in 26.4 |
 | `IHolderSetExtension.SerializationType` | interface, no public method | both | not supported | - | enum of the Java holder set serialization; a holder set is a tag name in `registry::tag_entries` |
 
 ### Client-only subsystems (families with counts)
 
 | Family | Public types | Packages | Side | Status | Reason |
 |:--|:--|:--|:--|:--|:--|
-| client event helper types | 6 | `client.event` 6 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
-| rendering | 62 | `client` 32, `client.color.item` 1, `client.entity.animation` 2, `client.entity.animation.json` 5, `client.fluid` 3, `client.pipeline` 3, `client.renderstate` 4, `client.stencil` 3, `client.submit` 4, `client.textures` 4, `client.util` 1 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
-| model loaders | 74 | `client.model` 18, `client.model.ao` 1, `client.model.block` 5, `client.model.generators.blockstate` 5, `client.model.generators.loaders` 3, `client.model.generators.template` 8, `client.model.item` 6, `client.model.obj` 9, `client.model.pipeline` 3, `client.model.quad` 9, `client.model.standalone` 7 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
-| screens and GUI | 48 | `client.config` 1, `client.gamerules` 4, `client.gui` 24, `client.gui.map` 2, `client.gui.modlist` 6, `client.gui.widget` 8, `client.loading` 1, `client.loading.earlydisplay` 2 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
+| client event helper types | 5 | `client.event` 5 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
+| rendering | 58 | `client` 31, `client.color.item` 1, `client.entity.animation` 2, `client.entity.animation.json` 5, `client.fluid` 3, `client.pipeline` 3, `client.renderstate` 4, `client.submit` 4, `client.textures` 4, `client.util` 1 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
+| model loaders | 75 | `client.model` 19, `client.model.ao` 1, `client.model.block` 5, `client.model.generators.blockstate` 5, `client.model.generators.loaders` 3, `client.model.generators.template` 8, `client.model.item` 6, `client.model.obj` 9, `client.model.pipeline` 3, `client.model.quad` 9, `client.model.standalone` 7 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
+| screens and GUI | 49 | `client.config` 1, `client.gamerules` 4, `client.gui` 24, `client.gui.map` 2, `client.gui.modlist` 6, `client.gui.widget` 8, `client.loading` 2, `client.loading.earlydisplay` 2 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
 | key mappings and input | 4 | `client.settings` 4 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
 | client networking | 3 | `client.network` 1, `client.network.handling` 1, `client.network.registration` 1 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
-| client extension interfaces | 28 | `client.extensions` 22, `client.extensions.common` 6 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
+| client extension interfaces | 40 | `client.extensions` 34, `client.extensions.common` 6 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
 | client data generation | 4 | `client.data` 2, `client.data.internal` 2 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
-| client registries and resources | 5 | `client.internal` 2, `client.registries` 1, `client.resources` 2 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
+| client registries and resources | 14 | `client.internal` 2, `client.registries` 10, `client.resources` 2 | client | client-only | client source set (`src/client/java`); never loaded on a dedicated server |
 
-Client events (189) are counted in the event tables, not here.
+Client events (174) are counted in the event tables, not here.
 
 ### Other packages
 
@@ -2230,25 +2491,25 @@ The root `common` package mixes families, so its types have one row each in the 
 | Package | Public types | Side | Status | Pumpkin concept | Reason |
 |:--|:--|:--|:--|:--|:--|
 | `common.advancements.critereon` | 5 | both | planned | engine extension point (M5) | M5 engine extension: custom advancement predicates; Pumpkin advancement criteria are a fixed set. Types: ItemAbilityPredicate, PiglinCurrencyItemPredicate, PiglinNeutralArmorEntityPredicate, SnowBootsEntityPredicate, TridentEntityPredicate |
-| `common.command` | 2 | both | planned | engine extension point (M5) | M5 engine extension: custom entity selector types; selectors are parsed by pumpkin-command. Types: EntitySelectorManager, IEntitySelectorType |
-| `common.crafting` | 14 | both | planned | engine extension point (M5) | M5 engine extension: custom ingredient types; the recipe loader reads vanilla ingredients only. Types: BlockTagIngredient, CompoundIngredient, ConditionalRecipeOutput, CustomDisplayIngredient, DataComponentIngredient, DifferenceIngredient, ICustomIngredient, IRecipeContainer, ... |
+| `common.command` | 3 | both | planned | engine extension point (M5) | M5 engine extension: custom entity selector types and suggestion contexts; selectors are parsed by pumpkin-command. Types: CommandSourceSuggestionContext, EntitySelectorManager, IEntitySelectorType |
+| `common.crafting` | 13 | both | planned | engine extension point (M5) | M5 engine extension: custom ingredient types; the recipe loader reads vanilla ingredients only. Types: BlockTagIngredient, CompoundIngredient, CustomDisplayIngredient, DataComponentIngredient, DifferenceIngredient, ICustomIngredient, IRecipeContainer, IngredientCodecs, ... |
 | `common.damagesource` | 5 | both | planned | `living::DamageContainer` (`pumpkin_core::plugin::api::events::living`), carried by `EntityDamageEvent`, `LivingDamageEventPre` and `LivingDamageEventPost` | landed: `DamageContainer`, `Reduction` and `IReductionFunction` (a closure `Fn(&DamageContainer, f32) -> f32`, added with `add_modifier` in the incoming event); the host passes the container through `LivingEntity::damage_with_context` and `actually_hurt` (the armor, enchantment, mob effect, innate resistance, invulnerability and absorption reductions run the functions, and the new damage, the post attack invulnerability ticks and the side effects apply); tests per reduction kind in `crates/pumpkin-core/tests/damage_container.rs` and the unit tests of `damage_container.rs`. M5 engine extension: `IScalingFunction` and `IDeathMessageProvider` belong to custom `DamageScaling` and `DeathMessageType` values, and the damage type enums of Pumpkin are generated and fixed; the default behaviour is the player damage path and the combat tracker. Types: DamageContainer, DamageContainer.Reduction, IDeathMessageProvider, IReductionFunction, IScalingFunction |
-| `common.data` | 18 | both | not supported | - | data generation providers; ported mods ship the generated files. Types: BlockTagCopyingItemTagProvider, BlockTagsProvider, ConditionalLootTableSubProviderContext, DataMapProvider, DataMapProvider.AdvancedBuilder, DataMapProvider.Builder, DatapackBuiltinEntriesProvider, GeneratingOverlayMetadataSection, ... |
+| `common.data` | 17 | both | not supported | - | data generation providers; ported mods ship the generated files. Types: BlockTagsProvider, ConditionalLootTableSubProviderContext, DataMapProvider, DataMapProvider.AdvancedBuilder, DataMapProvider.Builder, DatapackBuiltinEntriesProvider, GeneratingOverlayMetadataSection, ... |
 | `common.data.fixes` | 1 | both | not supported | - | internal DataFixer additions. Types: NeoForgeEntityLegacyAttributesFix |
-| `common.data.internal` | 16 | both | not supported | - | internal NeoForge data generation. Types: NeoForgeAdvancementProvider, NeoForgeBiomeTagsProvider, NeoForgeBlockTagsProvider, NeoForgeDamageTypeTagsProvider, NeoForgeDataMapsProvider, NeoForgeEnchantmentTagsProvider, NeoForgeEntityTypeTagsProvider, NeoForgeFluidTagsProvider, ... |
+| `common.data.internal` | 17 | both | not supported | - | internal NeoForge data generation. Types: NeoForgeAdvancementProvider, NeoForgeBiomeTagsProvider, NeoForgeBlockItemTagsProvider, NeoForgeBlockTagsProvider, NeoForgeDamageTypeTagsProvider, NeoForgeDataMapsProvider, NeoForgeEnchantmentTagsProvider, NeoForgeEntityTypeTagsProvider, ... |
 | `common.enums` | 1 | both | not supported | - | bubble column direction for IBlockExtension; follows that interface. Types: BubbleColumnDirection |
 | `common.ticket` | 5 | both | planned | engine extension point (M5) | M5 engine extension: per-mod chunk tickets; not exposed by the pumpkin-world chunk system. Types: AABBTicket, ChunkTicketManager, ITicketGetter, ITicketManager, SimpleTicket |
 | `common.tooltip` | 3 | both | not supported | - | tooltip display only. Types: ItemTooltipHandler, TooltipAppender, TooltipLocation |
-| `common.util` | 46 | both | not supported | - | Java helpers (Lazy, maps, codecs, FakePlayer); Rust std covers the helpers, Pumpkin has no fake players. Types: AttributeTooltipContext, AttributeUtil, BlockRelocability, BlockRelocability.Multiblock, BlockRelocability.No, BlockRelocability.Yes, BlockSnapshot, CenterChunkPosComparator, ... |
+| `common.util` | 45 | both | not supported | - | Java helpers (Lazy, maps, codecs, FakePlayer); Rust std covers the helpers, Pumpkin has no fake players. Types: AttributeTooltipContext, AttributeUtil, BlockRelocability, BlockRelocability.Multiblock, BlockRelocability.No, BlockRelocability.Yes, BlockSnapshot, CenterChunkPosComparator, ... |
 | `common.util.flag` | 1 | both | not supported | - | mod feature flags stay excluded. Types: FeatureFlagLoader |
 | `common.util.strategy` | 2 | both | not supported | - | Java hash strategies. Types: BasicStrategy, IdentityStrategy |
 | `common.world` | 35 | both | planned | engine extension point (M5) | M5 engine extension: biome and structure modifiers and their builders; Pumpkin worldgen is Rust code. Types: AuxiliaryLightManager, BiomeGenerationSettingsBuilder, BiomeModifier, BiomeModifier.Phase, BiomeModifiers, BiomeModifiers.AddCarversBiomeModifier, BiomeModifiers.AddFeaturesBiomeModifier, BiomeModifiers.AddSpawnCostsBiomeModifier, ... |
 | `common.world.chunk` | 7 | both | planned | engine extension point (M5) | M5 engine extension: forced chunk tickets per mod. Types: ForcedChunkManager, ForcedChunkManager.OwnedChunks, ForcedChunkManager.TicketTracker, LoadingValidationCallback, TicketController, TicketHelper, TicketSet |
 | `common.world.poi` | 2 | both | supported | `ExtendPoiTypesEvent` (`NativeMod::extend_poi_types`) over the POI storage (pumpkin-world `poi/mod.rs`) | `PoiTypeExtender` fires `ExtendPoiTypesEvent`, and `PoiStateSet` is its internal set of block states; the event row has the gap of a part of the states; tests `the_poi_storage_records_the_mod_poi` (`crates/ironpumpkin-mods/tests/registration_events.rs`), `a_block_joins_one_poi_type_only` and `a_block_of_a_poi_type_without_a_profession_joins_no_other_one` (`registration.rs`). Types: PoiStateSet, PoiTypeExtender |
-| `data.event` | 6 | both | not supported | - | data generation. Types: DataGeneratorConfig, GatherDataEvent.GatherDataEventGenerator, PackGenerator, PackGenerator.DataProviderFromOutput, PackGenerator.DataProviderFromOutputLookup, PackGenerator.ItemTagsProvider |
-| `data.loading` | 1 | both | not supported | - | data generation. Types: DatagenModLoader |
+| `data.event` | 5 | both | not supported | - | data generation. Types: DataGeneratorConfig, GatherDataEvent.GatherDataEventGenerator, PackGatherer, PackGatherer.FactoryWithRegistries, PackGatherer.WithRegistries |
+| `data.loading` | 3 | both | not supported | - | data generation. Types: DatagenModLoader, ModIdAwarePackOutput, RegistryPackGatherer |
 | `entity` | 2 | both | planned | `EntityBase::write_spawn_data` and `neoforge:advanced_add_entity` | landed: `IEntityWithComplexSpawn` (the server writes the spawn data; the NeoForge client reads it); tests in the `neoforge:advanced_add_entity` row. M5 engine extension: `PartEntity`. Pumpkin has a part entity already: `EnderDragonPart` (`entity/boss/ender_dragon.rs`) forwards its damage to the dragon and the dragon reserves 8 entity ids for its parts. The missing piece is a world call that adds an entity with no spawn packet to the entity lookup and the collision queries: the parts never join the world (the `add_entity_silent` call in `EnderDragonEntity::new` is a TODO), so no tracker, id lookup or hit query reaches a part. Types: IEntityWithComplexSpawn, PartEntity |
-| `fluids` | 18 | both | planned | engine extension point (M5) | M5 engine extension: FluidType, FluidStack and flowing fluids; Pumpkin fluids are the generated vanilla set. Types: BaseFlowingFluid, BaseFlowingFluid.Flowing, BaseFlowingFluid.Properties, BaseFlowingFluid.Source, CauldronFluidContent, FluidInstance, FluidInteractionRegistry, FluidInteractionRegistry.FluidInteraction, ... |
+| `fluids` | 16 | both | planned | engine extension point (M5) | M5 engine extension: FluidStack and mod fluids; Pumpkin fluids are the generated vanilla set. Types: BaseFlowingFluid, CauldronFluidContent, DripstoneDripInfo, ExtendedFluidProperties, ExtendedFluidProperties.Builder, FluidInstance, FluidInteractionRegistry, FluidInteractionRegistry.FluidInteraction, ... |
 | `fluids.crafting` | 10 | both | planned | engine extension point (M5) | M5 engine extension: fluid ingredients. Types: CompoundFluidIngredient, CustomDisplayFluidIngredient, DataComponentFluidIngredient, DifferenceFluidIngredient, FluidIngredient, FluidIngredientCodecs, FluidIngredientType, IntersectionFluidIngredient, ... |
 | `fluids.crafting.display` | 5 | both | not supported | - | fluid slot displays for recipe viewers. Types: FluidSlotDisplay, FluidStackContentsFactory, FluidStackSlotDisplay, FluidTagSlotDisplay, ForFluidStacks |
 | `gametest` | 2 | both | not supported | - | game test framework. Types: BlockPosValueConverter, GameTestHooks |
@@ -2259,7 +2520,7 @@ The root `common` package mixes families, so its types have one row each in the 
 | `model.data` | 4 | both | not supported | - | model data for client rendering. Types: ModelData, ModelData.Builder, ModelDataManager, ModelProperty |
 | `resource` | 10 | both | supported | `AddServerReloadListenersEvent` (`add_listener`, `add_dependency`) | `ReloadListenerSort` is the dependency sort of `add_dependency`, with the error on a cycle; `NeoForgeReloadListeners` names listeners of NeoForge data (loot modifiers, data maps, recipe priorities, creative tabs) that IronPumpkin loads in host code, so no key exists to depend on and every mod listener runs after them, in registration order; `ListenerKey` and `ContextAwareReloadListener` are the key and the context of a listener of a Java mod; `EmptyPackResources`, `JarContentsPackResources` and `ResourcePackLoader` read the packs of mod jars, which a native mod does not have (data packs come from `include_data_pack`); tests `add_server_reload_listeners_event_runs_the_listeners_in_order`, `a_cycle_of_reload_listener_dependencies_fails_the_sort`. Types: ContextAwareReloadListener, EmptyPackResources, EmptyPackResources.EmptyResourcesSupplier, JarContentsPackResources, JarContentsPackResources.JarContentsResourcesSupplier, ListenerKey, NeoForgeReloadListeners, ReloadListenerSort, ... |
 | `server` | 2 | both | not supported | - | internal server lifecycle hooks. Types: LanguageHook, ServerLifecycleHooks |
-| `server.command` | 7 | both | not supported | - | the `/neoforge` command tree. Types: CommandHelper, CommandUtils, EnumArgument, EnumArgument.Info, EnumArgument.Info.Template, ModIdArgument, NeoForgeCommand |
+| `server.command` | 4 | both | not supported | - | the `/neoforge` command tree. Types: CommandHelper, CommandUtils, ModIdArgument, NeoForgeCommand |
 | `server.command.generation` | 5 | both | not supported | - | chunk pre-generation command. Types: CoarseOnionIterator, GenerationBar, GenerationTask, GenerationTask.Listener, OnionIterator |
 | `server.console` | 1 | both | not supported | - | NeoForge console. Types: TerminalHandler |
 | `server.dedicated` | 1 | both | not supported | - | NeoForge dedicated server hooks. Types: DedicatedLanServerPinger |
@@ -2267,7 +2528,7 @@ The root `common` package mixes families, so its types have one row each in the 
 | `server.loading` | 1 | both | not supported | - | server mod loading. Types: ServerModLoader |
 | `server.permission` | 1 | both | supported | `Context::player_has_permission` (API) | PermissionAPI.getPermission. Types: PermissionAPI |
 | `server.permission.exceptions` | 1 | both | not supported | - | permission handler errors. Types: UnregisteredPermissionException |
-| `server.permission.handler` | 3 | both | not supported | - | custom permission handlers; Pumpkin has one permission manager. Types: DefaultPermissionHandler, IPermissionHandler, IPermissionHandlerFactory |
+| `server.permission.handler` | 5 | both | not supported | - | custom permission handlers; Pumpkin has one permission manager. Types: DefaultPermissionHandler, IPermissionHandler, IPermissionHandlerFactory, IPermissionSetSupplierExtension, NeoPermissionProviderCheck |
 | `server.permission.nodes` | 6 | both | supported | `ironpumpkin_mods::permissions` (`PermissionNode`, `PermissionApi`) over the permission manager of Pumpkin | `PermissionType` and `PermissionTypes` are the value types `bool`, `i32`, `String` and `TextComponent`; `PermissionNode` has the default resolver, the dynamic keys and `set_information`; a boolean node reads an attachment or a wildcard grant of the manager before the resolver; `PermissionApi::register` adds the node to the manager as `modid:path` and `get_permission` and `get_offline_permission` resolve it; gap: a wildcard that denies a node does not win over the resolver, and an integer, string or component node never reads the manager; tests in `permissions.rs` (`a_boolean_node_takes_its_default_resolver`, `an_integer_a_string_and_a_component_node_take_their_default_resolver`, `the_resolver_of_a_node_reads_the_dynamic_contexts`, `an_attachment_of_the_player_wins_over_the_default_of_a_boolean_node`, `a_wildcard_grant_wins_over_the_default_of_a_boolean_node`); an online player goes through `Player::has_permission`, so the permission level of the player and `PlayerPermissionCheckEvent` count, and a denial of that event wins over an attachment that grants the node, tests `a_denial_of_the_permission_check_event_wins_over_a_granting_attachment` and `an_online_check_reads_the_permission_check_event_and_the_level_of_the_player` (`crates/ironpumpkin-mods/tests/permissions_online.rs`); `PermissionApi::of` gives every mod of a server one registry, so a node of one mod resolves through another and a duplicate across mods (the same name and type) is an error, as a node of the same name and another type is another node, tests `the_mods_of_a_server_share_one_registry_of_nodes` and `a_node_of_the_same_name_and_another_type_is_another_node`. Types: PermissionDynamicContext, PermissionDynamicContextKey, PermissionNode, PermissionNode.PermissionResolver, PermissionType, PermissionTypes |
 | `server.timings` | 2 | both | not supported | - | NeoForge tick timing statistics. Types: ObjectTimings, TimeTracker |
 | `transfer` | 13 | both | planned | `ironpumpkin_mods::transfer` | landed: `ResourceHandler` (indexed `insert_at` and `extract_at`), `CombinedResourceHandler`, `ResourceStacksResourceHandler`, `is_full` (`ResourceHandlerUtil.isFull`), `DelegatingResourceHandler`, `EmptyResourceHandler`, `InfiniteResourceHandler`, `RangedResourceHandler` and `VoidingResourceHandler` (`transfer::handlers`, unit tests of each), and the other `ResourceHandlerUtil` functions in `transfer::util` (`is_empty`, `is_valid`, `get_redstone_signal_from_resource_handler`, `insert_stacking`, `extract_first`, `move_resources`, `move_stacking`, `move_first`, `move_first_stacking`, `contains`, `index_of`, `find_extractable_resource`, a unit test each); planned: the item access resource handler. `IndexModifier` is a callback of the stacks handler that `with_on_contents_changed` covers. Types: CombinedResourceHandler, DelegatingResourceHandler, EmptyResourceHandler, IndexModifier, InfiniteResourceHandler, ItemAccessResourceHandler, RangedResourceHandler, ResourceHandler, ... |
@@ -2306,16 +2567,17 @@ The root `common` package mixes families, so its types have one row each in the 
 | `OnlyInWarningsHandler` | class, 0 public methods | both | not supported | - | internal (`@ApiStatus.Internal`) |
 | `PercentageAttribute` | class, 1 public method | both | supported | `entity_attributes::AttributeBuilder::ranged` | a ranged attribute; the percentage format is display only; tests `ranged_and_boolean_attributes_sanitize_like_neoforge`, `swim_speed_scales_the_swim_speed_of_a_mob_in_water` |
 | `SoundAction` | class, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: fluid sound actions of the NeoForge fluid API |
-| `SoundActions` | 4 constants | both | planned | engine extension point (M5) | M5 engine extension: fluid sound actions of the NeoForge fluid API |
+| `SoundActions` | 3 constants | both | planned | engine extension point (M5) | M5 engine extension: fluid sound actions of the NeoForge fluid API |
 | `SpecialPlantable` | interface, 3 public methods | both | planned | engine extension point (M5) | M5 engine extension: custom plantable items for villagers and dispensers; no Pumpkin hook |
-| `Tags` | class, 0 public methods | both | supported | tag names: `registry::is_in_tag`, `registry::tag_entries` over the generated `c:` and `neoforge:` tags | holder rule: all 10 nested classes are supported and every tag id is present; tag names resolve through `registry::is_in_tag` and `registry::tag_entries`, test `tag_lookups_answer_for_generated_and_mod_tags`; ids of the generated tags are checked by `crates/pumpkin-data/tests/neoforge_tags.rs` |
+| `Tags` | class, 0 public methods | both | planned | tag names: `registry::is_in_tag`, `registry::tag_entries` over the generated `c:` and `neoforge:` tags | holder rule: 9 of the 11 nested classes are supported; `Tags.BlockItems` and `Tags.Fluids` miss 4 tag ids of NeoForge 26.4; tag names resolve through `registry::is_in_tag` and `registry::tag_entries`, test `tag_lookups_answer_for_generated_and_mod_tags`; ids of the generated tags are checked by `crates/pumpkin-data/tests/neoforge_tags.rs` |
 | `Tags.Biomes` | 94 constants, 94 tag ids (94 `c:`, 0 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; `c:primary_wood_type/poplar` copied from the NeoForge 26.3.x generated tags |
-| `Tags.Blocks` | 138 constants, 137 tag ids (132 `c:`, 5 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; `neoforge:` content copied from the NeoForge 26.3.x generated tags; `needs_wood_tool`, `needs_gold_tool` and `needs_netherite_tool` are empty as in NeoForge and no NeoForge code reads them (the tier-to-tag switch in `CommonHooks` is commented out); Pumpkin reads `neoforge:villager_farmlands` in the farmer harvest behaviour and `neoforge:enderman_place_on_blacklist` in `PlaceBlockGoal`; 1 constant is built another way (for example `DyeColor.getTag()`), not checked |
+| `Tags.BlockItems` | 130 constants, 129 tag ids (129 `c:`, 0 `neoforge:`) | both | planned | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | each id is a block tag and an item tag; `c:ice` is missing, the other ids are present |
+| `Tags.Blocks` | 9 constants, 9 tag ids (4 `c:`, 5 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; `neoforge:` content copied from the NeoForge 26.3.x generated tags; `needs_wood_tool`, `needs_gold_tool` and `needs_netherite_tool` are empty as in NeoForge and no NeoForge code reads them (the tier-to-tag switch in `CommonHooks` is commented out); Pumpkin reads `neoforge:villager_farmlands` in the farmer harvest behaviour and `neoforge:enderman_place_on_blacklist` in `PlaceBlockGoal`; 1 constant is built another way (for example `DyeColor.getTag()`), not checked |
 | `Tags.DamageTypes` | 7 constants, 7 tag ids (0 `c:`, 7 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; content copied from the NeoForge 26.3.x generated tags; `neoforge:poison` is a NeoForge damage type that Pumpkin does not have, so `neoforge:is_poison` has no id; NeoForge reads `no_flinch` only on the client; Pumpkin has no reader of the other tags |
 | `Tags.Enchantments` | 7 constants, 7 tag ids (7 `c:`, 0 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present |
 | `Tags.EntityTypes` | 6 constants, 6 tag ids (6 `c:`, 0 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present |
-| `Tags.Fluids` | 12 constants, 12 tag ids (12 `c:`, 0 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present |
-| `Tags.Items` | 276 constants, 258 tag ids (254 `c:`, 4 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; content copied from the NeoForge 26.3.x generated tags; NeoForge code reads the bow and crossbow tags in the mob item checks and does not read `enchanting_fuels`; Pumpkin mobs pick their weapon by item, not by these tags, so Pumpkin reads none of them; 18 constants are built another way (for example `DyeColor.getTag()`), not checked |
+| `Tags.Fluids` | 15 constants, 15 tag ids (13 `c:`, 2 `neoforge:`) | both | planned | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | 12 ids present; `c:lighter_than_air`, `neoforge:converts_zombies_to_drowned` and `neoforge:dismounts_entities` are missing |
+| `Tags.Items` | 147 constants, 146 tag ids (142 `c:`, 4 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; content copied from the NeoForge 26.3.x generated tags; NeoForge code reads the bow and crossbow tags in the mob item checks and does not read `enchanting_fuels`; Pumpkin mobs pick their weapon by item, not by these tags, so Pumpkin reads none of them; 18 constants are built another way (for example `DyeColor.getTag()`), not checked |
 | `Tags.Potions` | 1 constants, 1 tag ids (1 `c:`, 0 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present |
 | `Tags.Structures` | 2 constants, 2 tag ids (2 `c:`, 0 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present |
 | `Tags.WorldClocks` | 2 constants, 2 tag ids (0 `c:`, 2 `neoforge:`) | both | supported | conventional tags in pumpkin-data (`generated/tag.rs`, from `assets/conventional_tags`) | all ids present; both tags are empty as in NeoForge main (only the NeoForge test mod fills them); Pumpkin has no pause command or advance time rule check that reads them |
@@ -2327,7 +2589,7 @@ The root `common` package mixes families, so its types have one row each in the 
 - [The side column is a heuristic. An event built in `EventHooks` or `CommonHooks` counts as `both` even when only one side calls the hook.] -> Status does not depend on `both` versus `server`; a port in M4 Native API with NeoForge semantics checks the call site in the NeoForge source before it maps the event.
 - [A `supported` row can still differ in detail: payload fields, cancel semantics, fire order.] -> The mapping table has a test per supported row, and the reason column names the known gaps.
 - [Pumpkin adds or starts firing events upstream, so statuses go stale.] -> Rerun the generator after each `git merge upstream/master`. Downgrades from unfired events show up on their own.
-- [NeoForge 26.3.x moves on: classes, payloads and registries change per release.] -> Rerun against the new commit and diff the tables.
+- [NeoForge 26.4.x moves on: classes, payloads and registries change per release.] -> Rerun against the new commit and diff the tables.
 - [Method rows group overloads. A port can need one overload that the native API lacks.] -> The mapping table lists overloads where a ported mod uses them.
 - [Most rows are `planned`.] -> That is the gap that M4 Native API with NeoForge semantics and M5 Modded gameplay parity close. A row with the reason prefix `M5 engine extension:` waits for an extension point of the engine. Pick the order from `modpack-usage.md` (#46), not from this list.
 - [The internal hooks that fire NeoForge events touch upstream functions, so `git merge upstream/master` can conflict there.] -> The hooks are host code in bounded modules, and each event has a test; a merge conflict moves the hook, and the API version of mods does not change.

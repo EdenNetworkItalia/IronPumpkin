@@ -1,7 +1,7 @@
 use crate::generation::structure::placement::StructureStartLookup;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use pumpkin_data::block_properties::is_air;
+use pumpkin_data::block_properties::{BLOCK_ENTITY_TYPES, is_air};
 use pumpkin_data::chunk::DoublePerlinNoiseParameters;
 use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::structures::{
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
-use crate::chunk::palette::BlockPalette;
+use crate::chunk::palette::{BlockPalette, SectionBiomePalette};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
 use crate::generation::generator::StructureContext;
@@ -224,6 +224,9 @@ pub struct ProtoChunk {
     pub default_block: &'static BlockState,
     pub(crate) world_seed: u64,
     biome_mixer_seed: i64,
+    /// The biome of every block of a chunk that was saved with them. They can differ from what the
+    /// noise biomes give, because `/fillbiome` changes single blocks.
+    pub(crate) block_biomes: Option<Box<[SectionBiomePalette]>>,
     pub(crate) flat_block_map: Vec<BlockStateId>,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
     /// it can name a section that no longer emits, but never miss one that does.
@@ -573,6 +576,7 @@ impl ProtoChunk {
             default_block,
             world_seed: generator.seed(),
             biome_mixer_seed,
+            block_biomes: None,
             flat_block_map: Vec::new(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
@@ -698,6 +702,13 @@ impl ProtoChunk {
             .clone();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
+        proto_chunk.block_biomes.clone_from(
+            &chunk_data
+                .section
+                .block_biomes
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -902,6 +913,11 @@ impl ProtoChunk {
     }
 
     #[must_use]
+    pub(crate) const fn biome_mixer_seed(&self) -> i64 {
+        self.biome_mixer_seed
+    }
+
+    #[must_use]
     pub const fn generation_height(&self) -> u16 {
         self.generation_height
     }
@@ -982,8 +998,34 @@ impl ProtoChunk {
         }
     }
 
+    /// The recorded block entities whose block is still there. Vanilla `WorldGenRegion.setBlock`
+    /// removes the block entity when a later piece or feature replaces its block. The check runs
+    /// at the end, because [`Self::pending_block_entities`] is a log that a generator plugin can
+    /// roll back by index. An id outside the `minecraft` namespace is not judged.
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
-        std::mem::take(&mut self.pending_block_entities)
+        let mut block_entities = std::mem::take(&mut self.pending_block_entities);
+        block_entities.retain_mut(|nbt| {
+            let (Some(x), Some(y), Some(z)) =
+                (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+            else {
+                return false;
+            };
+            let block = Self::get_block_state(self, &Vector3::new(x, y, z)).to_block();
+            let block_type = BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type));
+            let id = nbt.get_string("id").unwrap_or_default();
+            if id == "DUMMY" {
+                // A vanilla proto chunk saves this for a block entity without data
+                // (`LevelChunk.promotePendingBlockEntity`).
+                let Some(block_type) = block_type else {
+                    return false;
+                };
+                nbt.put_string("id", format!("minecraft:{block_type}"));
+                return true;
+            }
+            let id = id.strip_prefix("minecraft:").unwrap_or(id);
+            id.contains(':') || block_type == Some(&id)
+        });
+        block_entities
     }
 
     /// A mob of a structure piece: vanilla runs `Mob.finalizeSpawn` before `addFreshEntity`.

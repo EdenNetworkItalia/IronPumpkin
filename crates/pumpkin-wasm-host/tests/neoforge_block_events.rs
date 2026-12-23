@@ -38,7 +38,7 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_data::{
-    Block, BlockDirection, BlockState, BlockStateId, entity::EntityType, item::Item,
+    Block, BlockDirection, BlockState, BlockStateId, entity::EntityType, fluid::Fluid, item::Item,
     item_stack::ItemStack,
 };
 use pumpkin_util::{
@@ -439,7 +439,13 @@ fn a_plugin_sets_can_convert_of_create_fluid_source() {
 
     let event = fire(
         &manager,
-        CreateFluidSourceEvent::new(support::world(), BlockPos::new(11, 64, 11), state, true),
+        CreateFluidSourceEvent::new(
+            &Fluid::WATER,
+            support::world(),
+            BlockPos::new(11, 64, 11),
+            state,
+            true,
+        ),
     );
 
     assert!(!event.can_convert);

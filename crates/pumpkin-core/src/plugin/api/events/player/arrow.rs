@@ -63,6 +63,7 @@ pub struct ArrowLooseEvent {
     pub player: Arc<Player>,
     pub bow: ItemStack,
     pub world: Arc<World>,
+    /// Whether the player has an arrow for the bow. `NeoForge` 26.4 has no such member.
     pub has_ammo: bool,
     pub charge: i32,
 }

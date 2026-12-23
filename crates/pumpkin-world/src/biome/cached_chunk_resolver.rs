@@ -1,11 +1,13 @@
 use std::sync::PoisonError;
 
 use dashmap::DashMap;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_util::math::{square_f64, vector2::Vector2};
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::chunk::ChunkData;
 use crate::chunk::palette::SectionBiomePalette;
+use crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood;
 use crate::generation::biome::corner_offset;
 use crate::level::SyncChunk;
 
@@ -23,37 +25,139 @@ pub struct CachedChunkBiomeResolver {
     min_quart_z: i32,
 }
 
+impl ChunkData {
+    /// The biome of every block: the stored ones, or the ones that the noise biomes give.
+    #[must_use]
+    pub fn block_biomes(
+        &self,
+        loaded_chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+        biome_zoom_seed: i64,
+    ) -> Box<[SectionBiomePalette]> {
+        let stored = self
+            .section
+            .block_biomes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        stored.unwrap_or_else(|| {
+            let neighbour =
+                |pos: Vector2<i32>| loaded_chunks.get(&pos).map(|entry| entry.value().clone());
+            CachedChunkBiomeResolver::new(self, neighbour, biome_zoom_seed).fill_sections()
+        })
+    }
+
+    /// Stores the biome of every block, as vanilla does at the `biomes` status, unless the chunk
+    /// holds them already. The edge of the chunk replaces a neighbour that is missing, so near it
+    /// the result can differ from vanilla. A save uses [`Self::ensure_exact_block_biomes`].
+    pub fn ensure_block_biomes(
+        &self,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
+        biome_zoom_seed: i64,
+    ) {
+        self.compute_block_biomes(neighbour, biome_zoom_seed, false);
+    }
+
+    /// [`Self::ensure_block_biomes`], but only when all 8 neighbours have their noise biomes.
+    pub fn ensure_exact_block_biomes(
+        &self,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
+        biome_zoom_seed: i64,
+    ) {
+        self.compute_block_biomes(neighbour, biome_zoom_seed, true);
+    }
+
+    fn compute_block_biomes(
+        &self,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
+        biome_zoom_seed: i64,
+        exact: bool,
+    ) {
+        let block_biomes = &self.section.block_biomes;
+        if block_biomes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            return;
+        }
+        // `neighbour` may wait for the chunk map, and a holder of the map may wait for the biomes
+        // of this chunk. So it runs before the lock.
+        let neighbours: FxHashMap<Vector2<i32>, SyncChunk> = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |z| (x, z)))
+            .filter(|offset| *offset != (0, 0))
+            .filter_map(|(x, z)| {
+                let pos = Vector2::new(self.x + x, self.z + z);
+                Some((pos, neighbour(pos)?))
+            })
+            .filter(|(_, chunk)| {
+                !matches!(
+                    chunk.status,
+                    ChunkStatus::Empty
+                        | ChunkStatus::StructureStarts
+                        | ChunkStatus::StructureReferences
+                )
+            })
+            .collect();
+        if exact && neighbours.len() < 8 {
+            return;
+        }
+        block_biomes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| {
+                let neighbour = |pos| neighbours.get(&pos).cloned();
+                CachedChunkBiomeResolver::new(self, neighbour, biome_zoom_seed).fill_sections()
+            });
+    }
+
+    /// [`Self::ensure_block_biomes`] for a chunk that generation completes: `biomes` has the noise
+    /// biomes of the chunk and its 8 neighbours.
+    pub(crate) fn ensure_generated_block_biomes(
+        &self,
+        biomes: &SurfaceBiomeNeighborhood,
+        biome_zoom_seed: i64,
+    ) {
+        self.section
+            .block_biomes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| {
+                CachedChunkBiomeResolver::from_columns(
+                    Vector2::new(self.x, self.z),
+                    self.section.min_y,
+                    self.section.count,
+                    biome_zoom_seed,
+                    |quart_x, quart_z, min_quart_y, column| {
+                        biomes.copy_column(quart_x, quart_z, min_quart_y, column);
+                    },
+                )
+                .fill_sections()
+            });
+    }
+}
+
 impl CachedChunkBiomeResolver {
     // Vanilla reads the margin from neighbours that are at least at the noise biome status. A
-    // neighbour that isn't loaded here is replaced by the chunk's own edge.
+    // chunk that `neighbour` doesn't have is replaced by the chunk's own edge.
     #[must_use]
     pub fn new(
         chunk: &ChunkData,
-        loaded_chunks: &DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+        neighbour: impl Fn(Vector2<i32>) -> Option<SyncChunk>,
         biome_zoom_seed: i64,
     ) -> Self {
         let chunk_min_quart_x = chunk.x << 2;
         let chunk_min_quart_z = chunk.z << 2;
-        let min_quart_x = chunk_min_quart_x - MARGIN;
-        let min_quart_y = (chunk.section.min_y >> 2) - MARGIN;
-        let min_quart_z = chunk_min_quart_z - MARGIN;
-        let y_size = chunk.section.count * QUART_PER_SECTION + 2 * MARGIN as usize;
-        let len = SIZE * y_size * SIZE;
-        let mut noise_biomes = vec![0u8; len].into_boxed_slice();
-        let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
         let own_pos = Vector2::new(chunk.x, chunk.z);
 
-        for x in 0..SIZE {
-            for z in 0..SIZE {
-                let quart_x = min_quart_x + x as i32;
-                let quart_z = min_quart_z + z as i32;
+        Self::from_columns(
+            own_pos,
+            chunk.section.min_y,
+            chunk.section.count,
+            biome_zoom_seed,
+            |quart_x, quart_z, min_quart_y, column| {
                 let pos = Vector2::new(quart_x >> 2, quart_z >> 2);
-                let neighbour = if pos == own_pos {
-                    None
-                } else {
-                    loaded_chunks.get(&pos).map(|entry| entry.value().clone())
-                };
-                let (source, source_x, source_z) = neighbour.as_deref().map_or_else(
+                let source = if pos == own_pos { None } else { neighbour(pos) };
+                let (source, source_x, source_z) = source.as_deref().map_or_else(
                     || {
                         (
                             chunk,
@@ -71,19 +175,50 @@ impl CachedChunkBiomeResolver {
                     .unwrap_or_else(PoisonError::into_inner);
                 let source_min_quart_y = source.section.min_y >> 2;
                 let source_max_rel_y = (sections.len() * QUART_PER_SECTION).max(1) as i32 - 1;
-                for y in 0..y_size {
-                    let index = Self::index(x, y, z, y_size);
-                    let quart_y = min_quart_y + y as i32;
+                for (quart_y, biome) in (min_quart_y..).zip(column) {
                     let rel_y = (quart_y - source_min_quart_y).clamp(0, source_max_rel_y);
-                    noise_biomes[index] =
-                        sections.get((rel_y >> 2) as usize).map_or(0, |section| {
-                            section.get(
-                                (source_x & 3) as usize,
-                                (rel_y & 3) as usize,
-                                (source_z & 3) as usize,
-                            )
-                        });
-                    fiddle[index] = corner_offset(biome_zoom_seed, quart_x, quart_y, quart_z);
+                    *biome = sections.get((rel_y >> 2) as usize).map_or(0, |section| {
+                        section.get(
+                            (source_x & 3) as usize,
+                            (rel_y & 3) as usize,
+                            (source_z & 3) as usize,
+                        )
+                    });
+                }
+            },
+        )
+    }
+
+    /// `read_column` gets a quart x, a quart z, the lowest quart y and the column to fill upwards.
+    fn from_columns(
+        chunk_pos: Vector2<i32>,
+        min_y: i32,
+        section_count: usize,
+        biome_zoom_seed: i64,
+        read_column: impl Fn(i32, i32, i32, &mut [u8]),
+    ) -> Self {
+        let min_quart_x = (chunk_pos.x << 2) - MARGIN;
+        let min_quart_y = (min_y >> 2) - MARGIN;
+        let min_quart_z = (chunk_pos.y << 2) - MARGIN;
+        let y_size = section_count * QUART_PER_SECTION + 2 * MARGIN as usize;
+        let len = SIZE * y_size * SIZE;
+        let mut noise_biomes = vec![0u8; len].into_boxed_slice();
+        let mut fiddle = vec![[0.0; 3]; len].into_boxed_slice();
+
+        for x in 0..SIZE {
+            for z in 0..SIZE {
+                let quart_x = min_quart_x + x as i32;
+                let quart_z = min_quart_z + z as i32;
+                let start = Self::index(x, 0, z, y_size);
+                let column = start..start + y_size;
+                read_column(
+                    quart_x,
+                    quart_z,
+                    min_quart_y,
+                    &mut noise_biomes[column.clone()],
+                );
+                for (quart_y, offset) in (min_quart_y..).zip(&mut fiddle[column]) {
+                    *offset = corner_offset(biome_zoom_seed, quart_x, quart_y, quart_z);
                 }
             }
         }

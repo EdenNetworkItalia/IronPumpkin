@@ -194,7 +194,7 @@ fn body(entry: &Entry) -> Vec<u8> {
 fn neoforge_channels() -> ChannelMap {
     ChannelMap::load(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/pumpkin-neoforge-client/channels/neoforge-26.3.toml"),
+            .join("../../tools/pumpkin-neoforge-client/channels/neoforge-26.4.toml"),
     )
     .unwrap()
 }
@@ -258,7 +258,7 @@ fn check_neoforge_client(server: &Server, port: u16, synced_config: &[u8]) {
 
     // The generated entries keep their ids and the custom entry takes the first free id.
     let expectations = RegistryExpectations::parse(include_str!(
-        "../../../tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-test-mod-registries-26.4.toml"
+        "../../../tools/pumpkin-neoforge-client/expected/pumpkin-neoforge-test-mod-registries.toml"
     ))
     .unwrap();
     let custom: Vec<&str> = expectations
@@ -346,7 +346,7 @@ fn check_modded_tasks(entries: &[Entry], synced_config: &[u8]) {
         "{tags} {positions:?} {finish}"
     );
 
-    // Run (b), seq 88: version 1, protocol play, the channel neoforge:split. The test mod adds
+    // Run (b): version 1, protocol play, the channel neoforge:split. The test mod adds
     // its optional server-bound play channel test-mod:echo, as `CommonRegisterTask` lists every
     // optional play channel that accepts server-bound payloads.
     let register = &entries[positions[1]];

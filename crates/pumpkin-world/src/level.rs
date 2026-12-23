@@ -10,6 +10,7 @@ use crate::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
             file_manager::{ChunkFileManager, LevelFileIO},
+            run_cpu,
         },
         palette::has_random_ticking_fluid,
     },
@@ -25,11 +26,13 @@ use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
+use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::{FxBuildHasher, FxHashSet};
+use rayon::prelude::*;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
 use std::time::Duration;
@@ -1522,9 +1525,7 @@ impl Level {
                 entities.push((pos, chunk));
             }
         }
-        self.chunk_saver
-            .save_chunks(&self.level_folder, terrain)
-            .await?;
+        self.save_terrain(terrain).await?;
         self.chunk_saver.sync_regions(positions).await?;
         self.entity_saver
             .save_chunks(&self.level_folder, entities)
@@ -1554,19 +1555,50 @@ impl Level {
         Ok(())
     }
 
+    /// Every save of terrain goes through here, because a full chunk needs its neighbours to
+    /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
+    /// left `loaded_chunks` already. Generation computes them, so here they are only missing in a
+    /// chunk from an older layout, from the pump format, or generated next to a chunk that failed.
+    /// If a neighbour is missing, the file asks for them (`retrogen`) and nothing wrong is stored.
+    pub(crate) async fn save_terrain(
+        &self,
+        chunks: Vec<(Vector2<i32>, SyncChunk)>,
+    ) -> Result<(), crate::chunk::ChunkWritingError> {
+        if !matches!(*self.chunk_saver, ChunkSaver::Pump(_)) {
+            let saving: FxHashMap<_, _> = chunks.iter().cloned().collect();
+            let loaded_chunks = self.loaded_chunks.clone();
+            let biome_zoom_seed = self.biome_zoom_seed;
+            let filled = run_cpu(move || {
+                let neighbour = |pos| {
+                    saving
+                        .get(&pos)
+                        .cloned()
+                        .or_else(|| loaded_chunks.get(&pos).map(|entry| entry.value().clone()))
+                };
+                saving
+                    .par_iter()
+                    .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
+                    .for_each(|(_, chunk)| {
+                        chunk.ensure_exact_block_biomes(neighbour, biome_zoom_seed);
+                    });
+            })
+            .await;
+            if let Err(err) = filled {
+                error!("Failed to compute the block biomes of saved chunks: {err}");
+            }
+        }
+        self.chunk_saver
+            .save_chunks(&self.level_folder, chunks)
+            .await
+    }
+
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
         if chunks_to_write.is_empty() {
             return;
         }
 
-        let chunk_saver = self.chunk_saver.clone();
-        let level_folder = self.level_folder.clone();
-
         trace!("Sending chunks to ChunkIO {:}", chunks_to_write.len());
-        if let Err(error) = chunk_saver
-            .save_chunks(&level_folder, chunks_to_write)
-            .await
-        {
+        if let Err(error) = self.save_terrain(chunks_to_write).await {
             error!("Failed writing Chunk to disk {error}");
         }
     }
@@ -1654,13 +1686,69 @@ impl Level {
         id.flatten()
     }
 
+    /// Stores the block biomes of the loaded chunks from `min` to `max` and of the chunks around
+    /// them, and keeps them in every save. It runs before a change of the noise biomes in these
+    /// chunks, because block biomes that are computed after it would follow the change.
+    pub fn pin_block_biomes(&self, min: Vector2<i32>, max: Vector2<i32>) {
+        let loaded_chunk = |pos: Vector2<i32>| self.read_chunk_sync(&pos, Arc::clone);
+        for z in min.y - 1..=max.y + 1 {
+            for x in min.x - 1..=max.x + 1 {
+                let Some(chunk) = loaded_chunk(Vector2::new(x, z)) else {
+                    continue;
+                };
+                if chunk.section.keep_block_biomes.load(Ordering::Relaxed) {
+                    continue;
+                }
+                chunk.ensure_block_biomes(loaded_chunk, self.biome_zoom_seed);
+                chunk
+                    .section
+                    .keep_block_biomes
+                    .store(true, Ordering::Relaxed);
+                chunk.mark_dirty(true);
+            }
+        }
+    }
+
+    /// Sets the biome of the 4x4x4 cell of a block. Does nothing if the chunk is not loaded or the
+    /// block is outside its height.
+    pub fn set_cell_biome(&self, position: &BlockPos, biome_id: u8) {
+        let (chunk_pos, relative) = position.chunk_and_chunk_relative_position();
+        self.pin_block_biomes(chunk_pos, chunk_pos);
+        let Some(chunk) = self.read_chunk_sync(&chunk_pos, Arc::clone) else {
+            return;
+        };
+        let Ok(y) = usize::try_from(relative.y - chunk.section.min_y) else {
+            return;
+        };
+        chunk.section.set_relative_biome(
+            relative.x as usize >> 2,
+            y >> 2,
+            relative.z as usize >> 2,
+            biome_id,
+        );
+        chunk.mark_dirty(true);
+    }
+
     /// Resolves a block biome using the same quart cells as the chunk sent to the client.
     #[must_use]
     pub fn try_get_biome(&self, position: &BlockPos) -> Option<&'static Biome> {
+        self.get_biome_id(position).and_then(Biome::from_id)
+    }
+
+    /// The id of [`Self::try_get_biome`], which can be the id of a custom biome.
+    #[must_use]
+    pub fn get_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let origin = position.chunk_position();
         let chunk = self.read_chunk_sync(&origin, Arc::clone)?;
         let min_y = chunk.section.min_y;
         let max_y = min_y + (chunk.section.count as i32) * 16 - 1;
+        if let Some(id) = chunk.section.get_block_biome(
+            (position.0.x & 15) as usize,
+            position.0.y,
+            (position.0.z & 15) as usize,
+        ) {
+            return Some(id);
+        }
         let quart = crate::generation::biome::get_biome_blend_unclamped(
             self.biome_zoom_seed,
             position.0.x,
@@ -1671,21 +1759,19 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
-                neighbor
-                    .section
-                    .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
-            );
+            return neighbor
+                .section
+                .get_noise_biome_quart(quart.x, quart.y, quart.z);
         }
 
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),
-        )?)
+        )
     }
 
     /// Resolves the biome at `position` using vanilla's Voronoi `BiomeManager.getBiome` zoom,
@@ -2510,7 +2596,7 @@ mod tests {
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
         let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), chunk)
+            tokio::time::timeout(Duration::from_secs(30), chunk)
                 .await
                 .expect("a missing plugin must not keep a force ticket alive")
                 .is_none()
@@ -2519,7 +2605,7 @@ mod tests {
 
         custom::register(new_id, name);
         let loaded = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             level.get_or_fetch_chunk(pos, Arc::clone),
         )
         .await

@@ -1,5 +1,5 @@
 # Clientbound configuration payloads that IronPumpkin sends to a NeoForge client, with
-# detect_neoforge_clients = true and the channel map channels/neoforge-26.3.toml.
+# detect_neoforge_clients = true and the channel map channels/neoforge-26.4.toml.
 # The probe:
 minecraft:unregister
 minecraft:register

@@ -524,3 +524,536 @@ fn a_chunk_published_again_during_the_tick_step_keeps_its_ticks() {
         "{lost} of {iterations} publishes lost the registration"
     );
 }
+
+/// Vanilla fills the block biomes of a chunk from the noise biomes of its neighbours
+/// (`ChunkStatusTasks`, status `biomes`). A save does it from the chunks that are saved with it,
+/// which may have left the level, and from the loaded ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_computes_block_biomes_from_the_neighbours() {
+    let (_folder, level) = level_with_seed_270();
+    let column = |x: i32, biome: &Biome| -> Vec<_> {
+        (-1..=1).map(|z| chunk_of_one_biome(x, z, biome)).collect()
+    };
+    let west = column(-1, &Biome::DESERT);
+    let middle = column(0, &Biome::PLAINS);
+    for (pos, chunk) in column(1, &Biome::OCEAN) {
+        level.loaded_chunks.insert(pos, chunk);
+    }
+    level
+        .write_chunks([west.clone(), middle.clone()].concat())
+        .await;
+    let middle = &middle[1];
+
+    // The desert reaches over the west border and the ocean over the east one.
+    let count = |x: usize, biome: &Biome| {
+        (-64..320)
+            .flat_map(|y| (0..16).map(move |z| (y, z)))
+            .filter(|(y, z)| middle.1.section.get_block_biome(x, *y, *z) == Some(biome.id))
+            .count()
+    };
+    assert!(count(0, &Biome::DESERT) > 0);
+    assert!(count(15, &Biome::OCEAN) > 0);
+    assert_eq!(count(8, &Biome::PLAINS), 384 * 16);
+
+    level.chunk_saver.flush_all().await;
+    level.loaded_chunks.clear();
+    let loaded = level.get_or_fetch_chunk(middle.0, Arc::clone).await;
+    for y in -64..320 {
+        for x in 0..16 {
+            for z in 0..16 {
+                assert_eq!(
+                    loaded.section.get_block_biome(x, y, z),
+                    middle.1.section.get_block_biome(x, y, z)
+                );
+            }
+        }
+    }
+    level.shutdown().await;
+}
+
+/// While `loads_fail` is set, each chunk that loads from disk fails and starts again. The noise
+/// stage fails while `noise_fails` is set.
+struct FailingGenerator {
+    loads_fail: AtomicBool,
+    noise_fails: bool,
+}
+
+impl CustomChunkGenerator for FailingGenerator {
+    fn dimension(&self) -> &Dimension {
+        &Dimension::OVERWORLD
+    }
+
+    fn seed(&self) -> u64 {
+        0
+    }
+
+    /// Only the load of a saved chunk calls this in these tests.
+    fn global_structure_cache(
+        &self,
+    ) -> Option<&crate::generation::structure::placement::GlobalStructureCache> {
+        if self.loads_fail.load(Ordering::Relaxed) {
+            // Skips the panic hook, which would print thousands of backtraces.
+            std::panic::resume_unwind(Box::new("the load fails"));
+        }
+        None
+    }
+
+    fn step_to_noise_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        _vanilla: Option<&crate::generation::generator::VanillaGenerator>,
+        _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) -> bool {
+        if !self.noise_fails {
+            self.step_to_noise(chunk);
+        }
+        !self.noise_fails
+    }
+}
+
+/// The centre of the saved chunks whose loads fail, far from the chunk that parks.
+const BUSY: Vector2<i32> = Vector2::new(100, 0);
+
+/// Requests the chunk at `pos`, which parks, while the scheduler always has a task to dispatch.
+/// The scheduler must still release the request, `repair` removes the cause, and the chunk loads.
+/// `level` holds the chunks around [`BUSY`] on disk.
+///
+/// Failed loads fill the queue and stay below the limit of tasks in flight, so neither an empty
+/// queue nor that limit ends the dispatch loop.
+async fn a_parked_chunk_recovers_in_a_busy_level(
+    level: &Arc<Level>,
+    pos: Vector2<i32>,
+    noise_fails: bool,
+    repair: impl FnOnce(&Level),
+) {
+    let generator = Arc::new(FailingGenerator {
+        loads_fail: AtomicBool::new(true),
+        noise_fails,
+    });
+    level.set_world_gen(Arc::new(WorldGenerator::Custom(generator.clone())));
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+
+    // Surface is the lowest target that runs the noise stage of `pos`, and it generates only the
+    // biomes of the neighbours. A priority position goes ahead of the failed loads.
+    let surface_level = ChunkLoading::MAX_LEVEL - 1;
+    let parked = level.chunk_listener.add_single_chunk_listener(pos);
+    {
+        let mut loading = level.chunk_loading.lock().unwrap();
+        loading.high_priority.push(pos);
+        loading.is_priority_dirty = true;
+        loading.add_ticket(pos, surface_level);
+        loading.add_ticket(BUSY, ChunkLoading::FULL_CHUNK_LEVEL);
+        loading.send_change();
+    };
+    let released = timeout(Duration::from_secs(15), parked).await;
+
+    generator.loads_fail.store(false, Ordering::Relaxed);
+    repair(level);
+    let loaded = timeout(
+        Duration::from_secs(30),
+        level.try_get_or_fetch_chunk(pos, |_| ()),
+    )
+    .await;
+    level.shutdown().await;
+    assert!(
+        matches!(released, Ok(Err(_))),
+        "the request of the parked chunk was not released"
+    );
+    assert_eq!(
+        loaded,
+        Ok(Some(())),
+        "the chunk did not load after the repair"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_scheduler_retries_a_chunk_that_waits_for_its_biome() {
+    use crate::biome::custom;
+    use crate::chunk::palette::BiomePalette;
+
+    let (id, name) = (245, "pumpkin_test:busy_biome");
+    let pos = Vector2::new(0, 0);
+    let (_, saved) = saved_chunk(pos, None);
+    saved.section.biome_sections.write().unwrap()[0] = BiomePalette::Homogeneous(id);
+    custom::register(id, name);
+    let (_temp_dir, level) = level_with_saved_area(BUSY).await;
+    level.write_chunks(vec![(pos, saved)]).await;
+    level.chunk_saver.flush_all().await;
+    // The chunk on disk keeps the name, which no biome has now.
+    custom::register(id, "pumpkin_test:busy_reused_id");
+    a_parked_chunk_recovers_in_a_busy_level(&level, pos, false, |_| {
+        custom::register(id, name);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_scheduler_retries_a_chunk_whose_noise_failed() {
+    let (_temp_dir, level) = level_with_saved_area(BUSY).await;
+    a_parked_chunk_recovers_in_a_busy_level(&level, Vector2::new(0, 0), true, |level| {
+        level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(
+            FailingGenerator {
+                loads_fail: AtomicBool::new(false),
+                noise_fails: false,
+            },
+        ))));
+    })
+    .await;
+}
+
+/// Each chunk has one biome, so all 9 biomes around a chunk show which neighbours were read.
+struct BiomePerChunk;
+
+const CHUNK_BIOMES: [&Biome; 9] = [
+    &Biome::PLAINS,
+    &Biome::DESERT,
+    &Biome::OCEAN,
+    &Biome::JUNGLE,
+    &Biome::SWAMP,
+    &Biome::TAIGA,
+    &Biome::SAVANNA,
+    &Biome::BADLANDS,
+    &Biome::BEACH,
+];
+
+fn chunk_biome(x: i32, z: i32) -> u8 {
+    CHUNK_BIOMES[(x.rem_euclid(3) * 3 + z.rem_euclid(3)) as usize].id
+}
+
+impl CustomChunkGenerator for BiomePerChunk {
+    fn dimension(&self) -> &Dimension {
+        &Dimension::OVERWORLD
+    }
+
+    fn seed(&self) -> u64 {
+        270
+    }
+
+    fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
+        let biome = chunk_biome(chunk.x, chunk.z);
+        chunk.flat_biome_map.fill(biome);
+        chunk.stage = StagedChunkEnum::Biomes;
+    }
+}
+
+/// Vanilla computes the block biomes of a chunk at the `biomes` status, from the noise biomes of
+/// its 8 neighbours. No neighbour of the chunk here gets further than the stage that a full chunk
+/// needs around it, so a later save would not find them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_generated_chunk_has_the_biomes_of_neighbours_that_never_load() {
+    let temp_dir = TempDir::new().unwrap();
+    let level = Level::from_root_folder(
+        &LevelConfig::default(),
+        temp_dir.path().to_path_buf(),
+        270,
+        Dimension::OVERWORLD,
+    )
+    .unwrap();
+    level.set_world_gen(Arc::new(WorldGenerator::Custom(Arc::new(BiomePerChunk))));
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+
+    let pos = Vector2::new(0, 0);
+    let generated = level.get_or_fetch_chunk(pos, Arc::clone).await;
+    let neighbour = |pos: Vector2<i32>| {
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        let biome = chunk_biome(pos.x, pos.y);
+        for section in chunk.section.biome_sections.write().unwrap().iter_mut() {
+            *section = crate::chunk::palette::BiomePalette::Homogeneous(biome);
+        }
+        Some(chunk)
+    };
+    let expected = neighbour(pos).unwrap();
+    expected.ensure_block_biomes(neighbour, level.biome_zoom_seed());
+
+    let mut seen = FxHashSet::default();
+    for y in -64..320 {
+        for x in 0..16 {
+            for z in 0..16 {
+                let biome = generated.section.get_block_biome(x, y, z);
+                assert_eq!(
+                    biome,
+                    expected.section.get_block_biome(x, y, z),
+                    "block {x} {y} {z}"
+                );
+                seen.insert(biome.expect("the generated chunk stores its block biomes"));
+            }
+        }
+    }
+    assert_eq!(seen.len(), 9, "a neighbour was not read");
+    level.shutdown().await;
+}
+
+/// A chunk that only the `Full` step is missing for completes although a neighbour is refused and
+/// never arrives. Its block biomes then come from the save.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_step_does_not_wait_for_a_refused_neighbour() {
+    use pumpkin_config::chunk::{AnvilChunkConfig, ChunkCompression, ChunkConfig, Compression};
+    use std::io::Read;
+
+    let pos = Vector2::new(0, 0);
+    let refused = Vector2::new(1, 0);
+    let config = LevelConfig {
+        chunk: ChunkConfig::Anvil(AnvilChunkConfig {
+            compression: ChunkCompression {
+                algorithm: Compression::ZLib,
+                level: 1,
+            },
+        }),
+        ..LevelConfig::default()
+    };
+    let temp_dir = TempDir::new().unwrap();
+    let open = || {
+        let root = temp_dir.path().to_path_buf();
+        Level::from_root_folder(&config, root, 0, Dimension::OVERWORLD).unwrap()
+    };
+
+    let radius = StagedChunkEnum::FULL_RADIUS;
+    let saved = (-radius..=radius)
+        .flat_map(|x| (-radius..=radius).map(move |z| Vector2::new(x, z)))
+        .map(|chunk_pos| {
+            let (chunk_pos, chunk) = saved_chunk(chunk_pos, None);
+            if chunk_pos != pos {
+                return (chunk_pos, chunk);
+            }
+            let mut chunk = Arc::into_inner(chunk).unwrap();
+            chunk.status = ChunkStatus::Spawn;
+            (chunk_pos, Arc::new(chunk))
+        })
+        .collect();
+    let level = open();
+    let region = level.level_folder.region_folder.join("r.0.0.mca");
+    level.write_chunks(saved).await;
+    level.shutdown().await;
+
+    // Give the neighbour a data version that this server refuses to load. The changed copy goes
+    // to the end of the region file without compression (type 3).
+    let mut region_bytes = std::fs::read(&region).unwrap();
+    let header = refused.x as usize * 4;
+    let sector = u32::from_be_bytes([
+        0,
+        region_bytes[header],
+        region_bytes[header + 1],
+        region_bytes[header + 2],
+    ]);
+    let mut payload = Vec::new();
+    flate2::read::ZlibDecoder::new(&region_bytes[sector as usize * 4096 + 5..])
+        .read_to_end(&mut payload)
+        .unwrap();
+    let key = b"DataVersion";
+    let version = payload.windows(key.len()).position(|name| name == key);
+    let version = version.unwrap() + key.len();
+    payload[version..version + 4].copy_from_slice(&i32::MAX.to_be_bytes());
+
+    region_bytes.resize(region_bytes.len().next_multiple_of(4096), 0);
+    let new_sector = (region_bytes.len() / 4096) as u32;
+    region_bytes.extend((payload.len() as u32 + 1).to_be_bytes());
+    region_bytes.push(3);
+    region_bytes.extend(payload);
+    region_bytes.resize(region_bytes.len().next_multiple_of(4096), 0);
+    let sectors = region_bytes.len() / 4096 - new_sector as usize;
+    let location = (new_sector << 8) | sectors as u32;
+    region_bytes[header..header + 4].copy_from_slice(&location.to_be_bytes());
+    std::fs::write(&region, region_bytes).unwrap();
+
+    let level = open();
+    level.world_portal.store(Arc::new(Some(Arc::new(NoPortal))));
+    let chunk = timeout(
+        Duration::from_secs(20),
+        level.get_or_fetch_chunk(pos, Arc::clone),
+    )
+    .await
+    .expect("the full step waits for a chunk that never arrives");
+    assert_eq!(chunk.status, ChunkStatus::Full);
+    assert!(!level.is_chunk_loaded(&refused));
+    level.shutdown().await;
+}
+
+/// A level in a new folder, and a full chunk of the layout before 26.4 with one biome.
+fn level_with_seed_270() -> (TempDir, Arc<Level>) {
+    let folder = TempDir::new().unwrap();
+    let level = Level::from_root_folder(
+        &LevelConfig::default(),
+        folder.path().to_path_buf(),
+        270,
+        Dimension::OVERWORLD,
+    )
+    .unwrap();
+    (folder, level)
+}
+
+fn chunk_of_one_biome(x: i32, z: i32, biome: &Biome) -> (Vector2<i32>, SyncChunk) {
+    use crate::chunk::palette::BiomePalette;
+
+    let chunk = ChunkData::empty_sync(x, z);
+    for section in chunk.section.biome_sections.write().unwrap().iter_mut() {
+        *section = BiomePalette::Homogeneous(biome.id);
+    }
+    chunk.light_populated.store(true, Ordering::Relaxed);
+    chunk.mark_dirty(true);
+    (Vector2::new(x, z), chunk)
+}
+
+/// The west neighbour is generated and saved, but not loaded, when the chunk is
+/// saved. Vanilla loads it (`ChunkPyramid`, status `biomes`, radius 1) before it fills the block
+/// biomes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_without_a_loaded_neighbour_stores_no_block_biomes() {
+    use crate::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
+
+    let (_folder, level) = level_with_seed_270();
+    let west = chunk_of_one_biome(-1, 0, &Biome::DESERT);
+    let middle = chunk_of_one_biome(0, 0, &Biome::PLAINS);
+    level.write_chunks(vec![west.clone()]).await;
+    level.chunk_saver.flush_all().await;
+    level.write_chunks(vec![middle.clone()]).await;
+
+    let exact = CachedChunkBiomeResolver::new(
+        &middle.1,
+        |pos| (pos == west.0).then(|| west.1.clone()),
+        level.biome_zoom_seed(),
+    )
+    .fill_sections();
+    let mut different = 0;
+    if let Some(stored) = middle.1.section.block_biomes.read().unwrap().as_ref() {
+        for (stored, exact) in stored.iter().zip(&exact) {
+            for block in 0..4096usize {
+                let (x, y, z) = (block % 16, block / 256, block / 16 % 16);
+                different += usize::from(stored.get(x, y, z) != exact.get(x, y, z));
+            }
+        }
+    }
+    assert_eq!(
+        different, 0,
+        "stored block biomes that vanilla computes differently"
+    );
+
+    // Without them the file asks vanilla for the step, and the chunk is as complete as before.
+    level.chunk_saver.flush_all().await;
+    let loaded = timeout(
+        Duration::from_secs(5),
+        level.get_or_fetch_chunk(middle.0, Arc::clone),
+    )
+    .await
+    .expect("the saved chunk loads without its neighbours");
+    assert_eq!(loaded.status, ChunkStatus::Full);
+    assert!(loaded.section.block_biomes.read().unwrap().is_none());
+    assert_eq!(
+        loaded.section.get_noise_biome(0, 0, 0, 0),
+        Some(Biome::PLAINS.id)
+    );
+
+    // With every neighbour a later save stores them.
+    for x in -1..=1 {
+        for z in -1..=1 {
+            if (x, z) != (0, 0) {
+                let (pos, chunk) = chunk_of_one_biome(x, z, &Biome::DESERT);
+                level.loaded_chunks.insert(pos, chunk);
+            }
+        }
+    }
+    level.write_chunks(vec![(middle.0, loaded.clone())]).await;
+    assert!(loaded.section.block_biomes.read().unwrap().is_some());
+    level.shutdown().await;
+}
+
+/// Saves of the same chunks from several tasks, next to biome changes, chunk packets, loads and
+/// unloads, all end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn concurrent_saves_of_neighbours_end() {
+    use rayon::prelude::*;
+
+    let (_folder, level) = level_with_seed_270();
+    let biomes = [&Biome::DESERT, &Biome::PLAINS, &Biome::OCEAN];
+    let mut chunks = Vec::new();
+    for x in 0..12 {
+        for z in 0..12 {
+            let chunk = chunk_of_one_biome(x, z, biomes[((x * 7 + z * 3) % 3) as usize]);
+            level.loaded_chunks.insert(chunk.0, chunk.1.clone());
+            chunks.push(chunk);
+        }
+    }
+    let run = async {
+        for _ in 0..20 {
+            for (_, chunk) in &chunks {
+                *chunk.section.block_biomes.write().unwrap() = None;
+            }
+            let mut tasks = tokio::task::JoinSet::new();
+            for part in 0..3 {
+                let (level, chunks) = (level.clone(), chunks.clone());
+                tasks.spawn(async move {
+                    level
+                        .save_terrain(chunks.into_iter().skip(part * 24).take(96).collect())
+                        .await
+                        .unwrap();
+                });
+            }
+            let (map, seed, all) = (level.clone(), level.biome_zoom_seed(), chunks.clone());
+            tasks.spawn_blocking(move || {
+                all.par_iter().for_each(|(_, chunk)| {
+                    let _ = chunk.block_biomes(&map.loaded_chunks, seed);
+                });
+            });
+            let (map, all) = (level.clone(), chunks.clone());
+            tasks.spawn_blocking(move || {
+                for (pos, _) in &all {
+                    // As the plugin `set_biome`: under the guard of the map.
+                    if let Some(chunk) = map.loaded_chunks.get(pos) {
+                        chunk.section.set_relative_biome(1, 1, 1, Biome::OCEAN.id);
+                    }
+                }
+            });
+            let (map, all) = (level.clone(), chunks.clone());
+            tasks.spawn_blocking(move || {
+                for (pos, chunk) in &all {
+                    map.loaded_chunks.remove(pos);
+                    map.loaded_chunks.insert(*pos, chunk.clone());
+                }
+            });
+            while let Some(result) = tasks.join_next().await {
+                result.unwrap();
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(120), run)
+        .await
+        .expect("the saves deadlocked");
+    level.shutdown().await;
+}
+
+/// The plugin setter changes the 64 blocks of a cell and nothing else, whether or not the chunk
+/// holds its block biomes already. A neighbour keeps its blocks too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cell_change_does_not_depend_on_an_earlier_save() {
+    let (_folder, level) = level_with_seed_270();
+    let changed = |saved: bool| {
+        level.loaded_chunks.clear();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let (pos, chunk) = chunk_of_one_biome(x, z, &Biome::PLAINS);
+                level.loaded_chunks.insert(pos, chunk);
+            }
+        }
+        if saved {
+            level.pin_block_biomes(Vector2::new(0, 0), Vector2::new(0, 0));
+        }
+        // The cell at the west border of the chunk, from its last block.
+        level.set_cell_biome(&BlockPos::new(3, 67, 11), Biome::OCEAN.id);
+        let mut blocks = Vec::new();
+        for x in -8..12 {
+            for y in 56..76 {
+                for z in 0..16 {
+                    if level.get_biome_id(&BlockPos::new(x, y, z)) == Some(Biome::OCEAN.id) {
+                        blocks.push((x, y, z));
+                    }
+                }
+            }
+        }
+        blocks
+    };
+    let cell: Vec<_> = (0..4)
+        .flat_map(|x| (64..68).flat_map(move |y| (8..12).map(move |z| (x, y, z))))
+        .collect();
+    assert_eq!(changed(false), cell);
+    assert_eq!(changed(true), cell);
+    level.shutdown().await;
+}

@@ -104,6 +104,11 @@ Merge steps for `git merge upstream/master`:
    means a fork change in a generator was lost in the merge: fix the generator, not the output.
    Commit the result as its own commit after the merge commit.
 
+Targets: Linux x64 and ARM64, Windows x64, macOS. Windows ARM64 and Android are no targets of the
+fork (owner, 2026-12-23): when a merge brings their jobs back into `rust.yml` or `ci_packages.py`,
+remove them again. `nightly.yml` and `release.yml` run only in the upstream repository, and the
+`cfg(target_os = "android")` lines of upstream code stay, so both keep merging without conflicts.
+
 A codegen run on a clean checkout of `master` changes nothing: the generators write NBT through
 `tools/pumpkin-codegen/src/canonical_nbt.rs`, which sorts compound keys. A diff on a clean tree is a bug.
 
@@ -114,6 +119,19 @@ number or letter ("#4", "option A", "phase 2", "reading B"). Name the thing and 
 the reader has no memory of this session: "the content registry task", "the choice between porting
 mods written for NeoForge 21.1 (1.21.1) to 26.3 and pinning IronPumpkin to an old Pumpkin commit".
 Task ids, file paths, commands and commit hashes are fine when they are the subject itself.
+
+## Fail-safe data
+
+Owner rule (2026-12-23), stronger than parity with vanilla and NeoForge: the server keeps saved data
+and protects it, also when a mod, a data pack or a file is missing or broken.
+
+- Data of an unknown type or id stays in the save, inactive, and is written back unchanged. It works
+  again when its mod or pack returns.
+- Data that does not read is never overwritten or generated again before a copy of its original
+  bytes is safe. Without a copy, the server does not write.
+- A read error that can pass (IO, permission) is not corruption.
+- Unreadable data never gives more access than before.
+- Each case is logged once, with its place.
 
 ## Keep the issue list small
 
