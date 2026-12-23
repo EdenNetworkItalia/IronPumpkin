@@ -223,4 +223,5 @@ loot_tests! {
     shipwreck_loot_matches_vanilla: "shipwreck";
     igloo_loot_matches_vanilla: "igloo";
     ruined_portal_loot_matches_vanilla: "ruined_portal";
+    buried_treasure_loot_matches_vanilla: "buried_treasure";
 }
