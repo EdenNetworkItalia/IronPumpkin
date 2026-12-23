@@ -1467,7 +1467,7 @@ impl ServerGameTestWorld {
 }
 
 /// How long a clear of the test area waits for the entities that another loader makes live.
-pub(crate) const ENTITY_LOAD_LIMIT: Duration = Duration::from_secs(5);
+const ENTITY_LOAD_LIMIT: Duration = Duration::from_secs(5);
 
 impl Drop for ServerGameTestWorld {
     fn drop(&mut self) {
@@ -2505,43 +2505,49 @@ mod tests {
         Ok(())
     }
 
-    /// The clear before a test instance block places its structure waits too.
+    /// The clear of a test instance block runs on the tick thread, and the loader can wait for that
+    /// thread: the block names the chunk, removes nothing and does not wait.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_test_instance_block_clear_waits_for_a_running_activation()
+    async fn a_test_instance_block_does_not_clear_a_chunk_that_is_loading()
     -> Result<(), Box<dyn std::error::Error>> {
         let held = HeldLoader::start().await?;
         let world = held.world.clone();
-        let clear = tokio::task::spawn_blocking(move || {
-            clear_non_player_entities_in_bounds(&world, CLEAR_MIN, CLEAR_MAX)
-        });
-        let (cleared, left) = held.release_during(clear).await?;
-        assert!(cleared);
-        assert_eq!(left, 0, "the clear missed an entity that was loading");
+        let clear = |world: Arc<World>| {
+            tokio::task::spawn_blocking(move || {
+                clear_non_player_entities_in_bounds(&world, CLEAR_MIN, CLEAR_MAX)
+            })
+        };
+        let loading = tokio::time::timeout(Duration::from_millis(500), clear(world.clone())).await;
+        held.release.send(())?;
+        let loaded = held.loader.await?;
+        let live = world.entities.load().len();
+        let after = clear(world.clone()).await?;
+        let left = world.entities.load().len();
+        held.server.shutdown().await;
+        assert_eq!(loading??, Err(Vector2::new(0, 0)));
+        assert_eq!((loaded, live), (Some(1), 1));
+        assert_eq!((after, left), (Ok(()), 0));
         Ok(())
     }
 
-    /// A loader that waits for the thread of the test must not hang the server: both clears end
-    /// with an error.
+    /// A loader that waits for the thread of the test must not hang the server.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_clear_fails_when_an_activation_does_not_end()
     -> Result<(), Box<dyn std::error::Error>> {
         let held = HeldLoader::start().await?;
-        let world = held.world.clone();
-        let block = tokio::task::spawn_blocking(move || {
-            clear_non_player_entities_in_bounds(&world, CLEAR_MIN, CLEAR_MAX)
-        });
         let clear = tokio::time::timeout(
             ENTITY_LOAD_LIMIT * 4,
             held.adapter
                 .clear_non_player_entities(&CLEAR_MIN, &CLEAR_MAX),
         )
         .await;
-        let cleared = block.await?;
         held.release.send(())?;
         held.loader.await?;
         held.server.shutdown().await;
-        assert!(matches!(clear?, Err(GameTestError::World(_))));
-        assert!(!cleared);
+        let Err(GameTestError::World(reason)) = clear? else {
+            return Err("the clear did not fail".into());
+        };
+        assert!(reason.contains("did not load in 5 seconds"), "{reason}");
         Ok(())
     }
 }

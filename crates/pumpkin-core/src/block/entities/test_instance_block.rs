@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation::java as translation;
@@ -17,7 +16,6 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::world::BlockFlags;
-use tracing::error;
 
 use crate::block::entities::structure_block::{
     StructurePlacementSettings, load_or_cache_structure_template, parse_structure_identifier,
@@ -25,9 +23,7 @@ use crate::block::entities::structure_block::{
 };
 use crate::entity::player::Player;
 use crate::server::Server;
-use crate::server::server_test_manager::{
-    ENTITY_LOAD_LIMIT, GameTestQueueEntry, enqueue_game_test, stop_game_tests,
-};
+use crate::server::server_test_manager::{GameTestQueueEntry, enqueue_game_test, stop_game_tests};
 use crate::world::World;
 
 use super::BlockEntity;
@@ -609,16 +605,20 @@ impl TestInstanceBlockBlockEntity {
         }
     }
 
-    pub fn place_structure(&self, world: &Arc<World>) -> bool {
+    /// Places the structure of the test. `Err` holds the message for the player.
+    pub fn place_structure(&self, world: &Arc<World>) -> Result<(), TextComponent> {
+        let no_structure = || {
+            self.positional_error_message(translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST_STRUCTURE)
+        };
         let Some(server) = world.server.upgrade() else {
-            return false;
+            return Err(no_structure());
         };
         let data = self.read_data();
         let Some(ref test_id) = data.test else {
-            return false;
+            return Err(no_structure());
         };
         let Some(test_instance) = lookup_test_instance(&server, test_id) else {
-            return false;
+            return Err(no_structure());
         };
 
         let loaded_template = load_or_cache_structure_template(world, &test_instance.structure);
@@ -628,7 +628,7 @@ impl TestInstanceBlockBlockEntity {
             None
         };
         if loaded_template.is_none() && empty_template.is_none() {
-            return false;
+            return Err(no_structure());
         }
 
         let source_size = if let Some(ref tpl) = loaded_template {
@@ -636,7 +636,7 @@ impl TestInstanceBlockBlockEntity {
         } else if let Some(ref empty) = empty_template {
             empty.size()
         } else {
-            return false;
+            return Err(no_structure());
         };
 
         let combined_rotation = test_instance
@@ -662,8 +662,12 @@ impl TestInstanceBlockBlockEntity {
             structure_pos.0.z + transformed_size.z + padding,
         );
 
-        if !clear_non_player_entities_in_bounds(world, test_min, test_max) {
-            return false;
+        if let Err(chunk) = clear_non_player_entities_in_bounds(world, test_min, test_max) {
+            return Err(TextComponent::text(format!(
+                "The entities of chunk {}, {} are still loading. Try again.",
+                chunk.x, chunk.y
+            ))
+            .color_named(NamedColor::Red));
         }
         clear_space_for_test_structure(world, self.position, test_min, test_max);
 
@@ -683,20 +687,22 @@ impl TestInstanceBlockBlockEntity {
             );
         }
 
-        true
+        Ok(())
     }
 
     pub fn reset_test(&self, world: &Arc<World>) -> Option<TextComponent> {
         self.remove_barriers(world);
         self.clear_error_markers();
-        let placed = self.place_structure(world);
-        let feedback = placed.then(|| {
+        if let Err(message) = self.place_structure(world) {
+            return Some(message);
+        }
+        let feedback = Some(
             TextComponent::translate(
                 translation::TEST_INSTANCE_BLOCK_RESET_SUCCESS,
                 vec![self.test_name_component()],
             )
-            .color_named(NamedColor::Green)
-        });
+            .color_named(NamedColor::Green),
+        );
         self.set_cleared();
         feedback
     }
@@ -747,10 +753,8 @@ impl TestInstanceBlockBlockEntity {
         if lookup_test_instance(&server, test_id).is_none() {
             return self.positional_error_message(translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST);
         }
-        if !self.place_structure(world) {
-            return self.positional_error_message(
-                translation::TEST_INSTANCE_BLOCK_ERROR_NO_TEST_STRUCTURE,
-            );
+        if let Err(message) = self.place_structure(world) {
+            return message;
         }
 
         self.clear_error_markers();
@@ -795,30 +799,20 @@ impl TestInstanceBlockBlockEntity {
     }
 }
 
-/// Removes the entities in the box and returns `true`. Returns `false` when the entities of a chunk
-/// did not load in [`ENTITY_LOAD_LIMIT`]: the loader can wait for this thread.
+/// Removes the entities in the box. Removes nothing and returns the chunk when another loader makes
+/// the entities of a chunk live: it can wait for the tick thread, so this must not wait for it.
 pub(crate) fn clear_non_player_entities_in_bounds(
     world: &Arc<World>,
     min: BlockPos,
     max: BlockPos,
-) -> bool {
-    let deadline = Instant::now() + ENTITY_LOAD_LIMIT;
+) -> Result<(), Vector2<i32>> {
     for chunk_x in (min.0.x >> 4)..=((max.0.x - 1) >> 4) {
         for chunk_z in (min.0.z >> 4)..=((max.0.z - 1) >> 4) {
-            let Some(chunk) = world
-                .level
-                .get_entity_chunk_sync(&Vector2::new(chunk_x, chunk_z))
-            else {
-                continue;
-            };
-            while !world.settle_entity_chunk(&chunk, true) {
-                if Instant::now() >= deadline {
-                    error!(
-                        "The entities of chunk {chunk_x}, {chunk_z} did not load for a GameTest"
-                    );
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(1));
+            let pos = Vector2::new(chunk_x, chunk_z);
+            if let Some(chunk) = world.level.get_entity_chunk_sync(&pos)
+                && !world.settle_entity_chunk(&chunk, true)
+            {
+                return Err(pos);
             }
         }
     }
@@ -849,7 +843,7 @@ pub(crate) fn clear_non_player_entities_in_bounds(
     for entity in to_remove {
         world.remove_entity(entity.as_ref());
     }
-    true
+    Ok(())
 }
 
 fn clear_space_for_test_structure(
