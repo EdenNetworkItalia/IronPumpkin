@@ -1,5 +1,6 @@
 mod disk;
 pub mod predicate;
+mod renames;
 pub mod trigger;
 mod visibility_evaluator;
 
@@ -1365,5 +1366,109 @@ mod tests {
             .iter()
             .any(|l| l.advancement == Advancement::STORY_ROOT && l.criterion == "crafting_table");
         assert!(has_crafting_table_again);
+    }
+
+    /// `V1460` types these criteria as `References.BIOME` and `References.ENTITY_NAME`.
+    #[test]
+    fn biome_and_mob_criteria_of_an_older_version_are_renamed() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let date = "2021-12-16 01:05:20 +0000";
+        let mut lost = Vec::new();
+        for (version, id, old, advancement, new) in [
+            (
+                2730,
+                "adventure/adventuring_time",
+                "minecraft:snowy_tundra",
+                Advancement::ADVENTURE_ADVENTURING_TIME,
+                "minecraft:snowy_plains",
+            ),
+            (
+                2730,
+                "adventure/adventuring_time",
+                "minecraft:giant_tree_taiga",
+                Advancement::ADVENTURE_ADVENTURING_TIME,
+                "minecraft:old_growth_pine_taiga",
+            ),
+            (
+                2230,
+                "adventure/kill_all_mobs",
+                "minecraft:zombie_pigman",
+                Advancement::ADVENTURE_KILL_ALL_MOBS,
+                "minecraft:zombified_piglin",
+            ),
+            (
+                2230,
+                "adventure/kill_a_mob",
+                "minecraft:zombie_pigman",
+                Advancement::ADVENTURE_KILL_A_MOB,
+                "minecraft:zombified_piglin",
+            ),
+        ] {
+            let mut pa = PlayerAdvancement::new(manager.clone(), Uuid::new_v4());
+            let file = serde_json::json!({"DataVersion": version,
+                format!("minecraft:{id}"): {"criteria": {old: date}, "done": false}});
+            std::fs::write(&pa.path, file.to_string()).unwrap();
+            pa.load().unwrap();
+            if !pa.progress.map[advancement].is_criterion_done(new) {
+                lost.push((id, old, new));
+            }
+        }
+        assert!(lost.is_empty(), "{lost:#?}");
+    }
+
+    /// `NamespacedSchema.namespacedString`, `EntityTheRenameningFix` and `CavesAndCliffsRenames`.
+    #[test]
+    fn criteria_that_become_one_keep_the_earliest_date() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        let day = |day: u32| format!("2017-12-{day:02} 00:00:00 +0000");
+        let file = serde_json::json!({
+            "minecraft:adventure/adventuring_time": {
+                "criteria": {"desert_hills": day(3), "mutated_desert": day(2), "desert": day(4)},
+                "done": false
+            },
+            "minecraft:husbandry/bred_all_animals": {
+                "criteria": {"bred_cow": day(5)},
+                "done": false
+            },
+            "minecraft:recipes/brewing/speckled_melon": {
+                "criteria": {"has_the_recipe": day(6)},
+                "done": true
+            },
+        });
+        std::fs::write(&pa.path, file.to_string()).unwrap();
+
+        pa.load().unwrap();
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&pa.serialize_for_save().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            saved["minecraft:adventure/adventuring_time"]["criteria"],
+            serde_json::json!({"minecraft:desert": day(2)})
+        );
+        assert_eq!(
+            saved["minecraft:husbandry/bred_all_animals"]["criteria"],
+            serde_json::json!({"minecraft:cow": day(5)})
+        );
+        assert_eq!(
+            saved["minecraft:recipes/brewing/glistering_melon_slice"]["criteria"]["has_the_recipe"],
+            day(6)
+        );
+    }
+
+    /// `PlayerAdvancements` reads a file without `DataVersion` as version 1343.
+    #[test]
+    fn a_vanilla_file_without_a_data_version_loads() {
+        let dir = tempdir().unwrap();
+        let manager = Arc::new(AdvancementManager::new(dir.path(), true, true));
+        let mut pa = PlayerAdvancement::new(manager, Uuid::new_v4());
+        std::fs::write(&pa.path, r#"{"minecraft:story/root": {"criteria": {"crafting_table": "2017-12-16 01:05:20 +0000"}, "done": true}}"#).unwrap();
+        assert!(
+            pa.load().is_ok(),
+            "{:?}",
+            pa.load().map_err(|e| e.to_string())
+        );
     }
 }
