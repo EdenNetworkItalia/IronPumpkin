@@ -320,6 +320,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        // Vanilla `ServerLevel.runBlockEvents` runs the events of block ticking chunks only.
         *world
             .block_ticking_chunks
             .write()
@@ -379,6 +380,7 @@ mod tests {
                 );
             }
         }
+        // Vanilla `ServerLevel.runBlockEvents` runs the events of block ticking chunks only.
         *world
             .block_ticking_chunks
             .write()
