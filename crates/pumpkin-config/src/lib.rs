@@ -12,7 +12,7 @@ use recipe::RecipeConfig;
 use serde::{Deserialize, Serialize};
 use toml_spanner::{Context, Failed, FromToml, Item};
 
-use std::io::{self, Write as _};
+use std::io::{self, Seek as _, Write as _};
 use std::path::PathBuf;
 use std::{fs, num::NonZero, path::Path};
 use tracing::debug;
@@ -478,7 +478,37 @@ fn write_configuration<T: Serialize>(
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
+    match (written, original) {
+        // A mounted file cannot be replaced, and a read-only folder takes no temporary file.
+        (Err(err), Some(original))
+            if matches!(
+                err.kind(),
+                io::ErrorKind::ResourceBusy
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            write_in_place(&target, original, text.as_bytes())
+        }
+        (written, _) => written,
+    }
+}
+
+/// Overwrites the file. A failure puts `original` back, and the copy beside the file has it too.
+fn write_in_place(path: &Path, original: &[u8], bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    let written = overwrite(&mut file, bytes);
+    if written.is_err() {
+        let _ = overwrite(&mut file, original);
+    }
     written
+}
+
+fn overwrite(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.seek(io::SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()
 }
 
 /// Copies the content that a rewrite replaces to `<name>.orig`, then `<name>.orig.1` and so on. An
@@ -1140,5 +1170,27 @@ default_level_name = "my-precious-world"
         .unwrap();
 
         assert!(PumpkinConfig::load(dir.path()).is_err());
+    }
+
+    /// A folder that takes no new file fails the rename as a mounted file does.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_that_cannot_be_replaced_is_written_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        let original = "white_list = true\n";
+        fs::write(&path, original).unwrap();
+        fs::write(dir.path().join("pumpkin.toml.orig"), original).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let loaded = PumpkinConfig::load(dir.path());
+        let written = fs::read_to_string(&path).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+        loaded.unwrap();
+        assert!(written.contains("white_list = true"), "{written}");
+        assert!(written.contains("allow_nether"), "{written}");
     }
 }
