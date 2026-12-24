@@ -632,6 +632,15 @@ impl std::fmt::Debug for ChargedProjectilesImpl {
     }
 }
 impl ChargedProjectilesImpl {
+    /// `ChargedProjectiles.itemCopies`: the stacks that the templates create.
+    #[must_use]
+    pub fn item_copies(&self) -> Vec<crate::item_stack::ItemStack> {
+        self.projectiles
+            .iter()
+            .map(|template| template.clone().create())
+            .collect()
+    }
+
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let projectiles = entries(
             data.extract_list()?,
@@ -882,7 +891,8 @@ impl BundleContentsImpl {
         };
         let removed = self.items.remove(remove_index);
         self.toggle_selected_item(Self::NO_SELECTED_ITEM_INDEX);
-        Some(removed)
+        // `BundleContents.Mutable.removeOne` builds the stack with `ItemStackTemplate.create`.
+        Some(removed.create())
     }
 }
 impl DataComponentImpl for BundleContentsImpl {

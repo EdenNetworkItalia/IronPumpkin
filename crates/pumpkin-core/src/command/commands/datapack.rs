@@ -409,8 +409,7 @@ impl CommandExecutor for DatapackDisableExecutor {
                 .create_without_context(TextComponent::text(name_str.to_string())));
         };
 
-        let enabled = get_enabled_packs(server);
-        if !enabled.contains(&target_pack) {
+        if !crate::data::datapack::DatapackManager::is_selected_pack(server, &target_pack) {
             return Err(ERROR_DISABLE_FAILED
                 .create_without_context(TextComponent::text(name_str.to_string())));
         }

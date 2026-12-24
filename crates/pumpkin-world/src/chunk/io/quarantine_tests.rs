@@ -6,10 +6,7 @@ use std::{
     fs,
     ops::Range,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64},
-    },
+    sync::Arc,
 };
 
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
@@ -18,8 +15,8 @@ use pumpkin_util::math::vector2::Vector2;
 use tempfile::TempDir;
 
 use super::{
-    FileIO, LoadedData, RegionFile, converter::convert_folder, file_manager::ChunkFileManager,
-    region_chunk_index,
+    Dirtiable, FileIO, LoadedData, RegionFile, converter::convert_folder,
+    file_manager::ChunkFileManager, region_chunk_index,
 };
 use crate::{
     chunk::{
@@ -83,15 +80,9 @@ fn entities(random: &mut Random, len: usize) -> Entities {
 }
 
 fn entity_chunk(pos: Vector2<i32>, data: Entities) -> Arc<ChunkEntityData> {
-    Arc::new(ChunkEntityData {
-        x: pos.x,
-        z: pos.y,
-        data: Mutex::new(data),
-        live: AtomicBool::new(false),
-        evicted: AtomicBool::new(false),
-        activation: AtomicU64::new(0),
-        dirty: AtomicBool::new(true),
-    })
+    let chunk = ChunkEntityData::new(pos, data);
+    chunk.mark_dirty(true);
+    Arc::new(chunk)
 }
 
 async fn save<R: RegionFile>(

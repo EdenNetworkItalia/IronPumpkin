@@ -28,6 +28,8 @@ pub mod igloo;
 pub mod jigsaw;
 pub mod jigsaw_placement;
 pub mod jungle_temple;
+#[cfg(test)]
+mod loot_oracle_tests;
 pub mod mansion;
 pub mod mineshaft;
 pub mod nether_fortress;

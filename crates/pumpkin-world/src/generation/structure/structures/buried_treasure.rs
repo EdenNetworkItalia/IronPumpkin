@@ -5,7 +5,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     BlockDirection, HeightMap,
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
-    random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand},
+    random::{RandomGenerator, RandomImpl},
 };
 
 use crate::{
@@ -64,7 +64,7 @@ impl StructurePieceBase for BuriedTreasurePiece {
         &mut self,
         chunk: &mut ProtoChunk,
         _block_registry: &dyn WorldPortalExt,
-        _random: &mut RandomGenerator,
+        random: &mut RandomGenerator,
         _seed: i64,
         chunk_box: &BlockBox,
     ) {
@@ -134,9 +134,6 @@ impl StructurePieceBase for BuriedTreasurePiece {
                     nbt.put_int("y", pos.y);
                     nbt.put_int("z", pos.z);
                     nbt.put_string("LootTable", "minecraft:chests/buried_treasure".to_string());
-
-                    let mut random =
-                        LegacyRand::from_seed(hash_block_pos(pos.x, pos.y, pos.z) as u64);
                     nbt.put_long("LootTableSeed", random.next_i64());
 
                     chunk.add_block_entity(nbt);

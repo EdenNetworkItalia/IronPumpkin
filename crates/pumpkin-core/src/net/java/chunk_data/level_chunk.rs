@@ -1,6 +1,7 @@
 //! `LEVEL_CHUNK_WITH_LIGHT`: heightmaps, block and biome sections, block entities, light.
 
 use super::light;
+use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
@@ -14,11 +15,15 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::attachments::ATTACHMENTS_NBT_KEY;
 use pumpkin_world::chunk::ChunkData;
-use pumpkin_world::chunk::palette::{NetworkPalette, NetworkSerialization, SectionBiomePalette};
+use pumpkin_world::chunk::palette::{
+    BlockPalette, NetworkPalette, NetworkSerialization, SectionBiomePalette,
+};
 use rustc_hash::FxHashSet;
+use std::borrow::Cow;
 use std::io::Write;
 use std::sync::Arc;
 
+use crate::block::entities::trial_spawner::{TrialSpawnerBlockEntity, spawner_state};
 use crate::block::entities::{
     BlockEntity, UpdateTagSource, block_entity_from_nbt, block_entity_type_id, update_tag_source,
 };
@@ -84,10 +89,11 @@ impl<'a> CChunkData<'a> {
         let mut block_entities: Vec<ChunkBlockEntity> = live
             .iter()
             .filter_map(|entity| {
+                let type_id = entity.get_id()?;
                 Some(ChunkBlockEntity {
                     position: entity.get_position(),
-                    type_id: entity.get_id()?,
-                    tag: update_tag(entity, block_state_at(chunk, entity.get_position()))
+                    type_id,
+                    tag: update_tag(entity, tag_state(chunk, type_id, entity.get_position()))
                         .unwrap_or_default(),
                 })
             })
@@ -112,7 +118,7 @@ impl<'a> CChunkData<'a> {
             let tag = saved
                 .and_then(|nbt| {
                     let entity = block_entity_from_nbt(&nbt)?;
-                    let mut tag = entity.update_tag(block_state_at(chunk, position))?;
+                    let mut tag = entity.update_tag(tag_state(chunk, type_id, position))?;
                     if update_tag_source(entity.resource_location()) == UpdateTagSource::SavedData
                         && let Some(attachments) =
                             crate::plugin::attachments::saved_for_client(entity.as_ref(), &nbt)
@@ -135,6 +141,38 @@ impl<'a> CChunkData<'a> {
             block_entities,
         }
     }
+}
+
+fn is_trial_spawner(type_id: u16) -> bool {
+    block_entity_type_id(TrialSpawnerBlockEntity::ID) == Some(type_id)
+}
+
+/// The block state for the update tag of a block entity. The tag of a trial spawner has a timer
+/// only while the block is active, and the block can change before the packet is written. So the
+/// entry always has the timer, and [`CChunkData::write_packet_data`] drops it by the block state
+/// that it writes.
+fn tag_state(chunk: &ChunkData, type_id: u16, position: BlockPos) -> BlockStateId {
+    if is_trial_spawner(type_id) {
+        let mut props = TrialSpawnerLikeProperties::default(&Block::TRIAL_SPAWNER);
+        props.trial_spawner_state = TrialSpawnerState::Active;
+        return props.to_state_id(&Block::TRIAL_SPAWNER);
+    }
+    block_state_at(chunk, position)
+}
+
+fn is_active_spawner(sections: &[BlockPalette], min_y: i32, position: BlockPos) -> bool {
+    let relative = position.chunk_relative_position();
+    let Ok(y) = usize::try_from(relative.y - min_y) else {
+        return false;
+    };
+    sections.get(y / BlockPalette::SIZE).is_some_and(|section| {
+        let state = section.get(
+            relative.x as usize,
+            y % BlockPalette::SIZE,
+            relative.z as usize,
+        );
+        spawner_state(state) == TrialSpawnerState::Active
+    })
 }
 
 fn block_state_at(chunk: &ChunkData, position: BlockPos) -> BlockStateId {
@@ -176,7 +214,7 @@ impl ClientPacket for CChunkData<'_> {
         }
 
         let mut sections_buf = Vec::new();
-        {
+        let idle_spawners: FxHashSet<BlockPos> = {
             let block_sections =
                 chunk.section.block_sections.read().map_err(|_| {
                     WritingError::Message("block_sections read lock poisoned".into())
@@ -194,7 +232,13 @@ impl ClientPacket for CChunkData<'_> {
                 })?;
                 write_palette(&mut sections_buf, biomes.convert_network())?;
             }
-        }
+            self.block_entities
+                .iter()
+                .filter(|entity| is_trial_spawner(entity.type_id))
+                .map(|entity| entity.position)
+                .filter(|pos| !is_active_spawner(&block_sections, chunk.section.min_y, *pos))
+                .collect()
+        };
         write.write_var_int(&sections_buf.len().try_into().map_err(|_| {
             WritingError::Message(format!(
                 "{} is not representable as a VarInt!",
@@ -210,9 +254,13 @@ impl ClientPacket for CChunkData<'_> {
             write.write_u8(local_xz as u8)?;
             write.write_i16_be(pos.0.y as i16)?;
             write.write_var_int(&VarInt(i32::from(block_entity.type_id)))?;
+            let mut tag = Cow::Borrowed(&block_entity.tag);
+            if idle_spawners.contains(&pos) {
+                tag.to_mut().child_tags.remove("next_mob_spawns_at");
+            }
             // Vanilla `OPTIONAL_COMPOUND_TAG`: an empty update tag goes out as no tag.
             write.write_compound_nbt_with_version(
-                (!block_entity.tag.is_empty()).then_some(&block_entity.tag),
+                (!tag.is_empty()).then_some(tag.as_ref()),
                 &version.version(),
             )?;
         }
@@ -498,6 +546,76 @@ mod tests {
             assert!(tag.get("registered_players").is_none());
             assert!(tag.get("cooldown_ends_at").is_none());
             assert!(tag.get("total_mobs_spawned").is_none());
+        }
+    }
+
+    #[test]
+    fn trial_spawner_chunk_only_exposes_display_data_and_active_timer() {
+        use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
+        let pos = BlockPos::new(1, 64, 1);
+        let mut spawn_data = NbtCompound::new();
+        spawn_data.put_compound("entity", NbtCompound::new());
+        let mut nbt = saved("minecraft:trial_spawner", pos);
+        nbt.put_string("normal_config", "test:private".to_owned());
+        nbt.put_compound("spawn_data", spawn_data);
+        nbt.put_long("next_mob_spawns_at", 42);
+        let chunk = chunk_with(vec![nbt]);
+        let block = &pumpkin_data::Block::TRIAL_SPAWNER;
+        let mut props = TrialSpawnerLikeProperties::default(block);
+        for state in [
+            TrialSpawnerState::WaitingForPlayers,
+            TrialSpawnerState::Active,
+        ] {
+            props.trial_spawner_state = state;
+            chunk
+                .section
+                .set_block_absolute_y(1, 64, 1, props.to_state_id(block));
+            let buf = encode(&packet_of(&chunk, &[]));
+            assert!(contains(&buf, b"spawn_data"));
+            assert!(!contains(&buf, b"normal_config"));
+            assert_eq!(
+                contains(&buf, b"next_mob_spawns_at"),
+                state == TrialSpawnerState::Active
+            );
+        }
+    }
+
+    /// The sections go out with the block state of the write, so the timer follows that state.
+    #[test]
+    fn trial_spawner_timer_follows_the_block_state_of_the_packet() {
+        use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
+        let pos = BlockPos::new(1, 64, 1);
+        let mut nbt = saved("minecraft:trial_spawner", pos);
+        nbt.put_long("next_mob_spawns_at", 42);
+        let chunk = chunk_with(vec![nbt.clone()]);
+        let live = block_entity_from_nbt(&nbt).unwrap();
+        let block = &pumpkin_data::Block::TRIAL_SPAWNER;
+        let set = |state| {
+            let mut props = TrialSpawnerLikeProperties::default(block);
+            props.trial_spawner_state = state;
+            chunk
+                .section
+                .set_block_absolute_y(1, 64, 1, props.to_state_id(block));
+        };
+        for live in [&[][..], &[live]] {
+            for (built, written) in [
+                (
+                    TrialSpawnerState::Active,
+                    TrialSpawnerState::WaitingForPlayers,
+                ),
+                (
+                    TrialSpawnerState::WaitingForPlayers,
+                    TrialSpawnerState::Active,
+                ),
+            ] {
+                set(built);
+                let packet = packet_of(&chunk, live);
+                set(written);
+                assert_eq!(
+                    contains(&encode(&packet), b"next_mob_spawns_at"),
+                    written == TrialSpawnerState::Active
+                );
+            }
         }
     }
 

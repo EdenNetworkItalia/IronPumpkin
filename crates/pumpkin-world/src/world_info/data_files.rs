@@ -1,24 +1,32 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
+    io,
     path::{Path, PathBuf},
 };
 
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry, GameRuleValue};
-use pumpkin_nbt::{compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag};
+use pumpkin_nbt::{
+    compound::NbtCompound, nbt_compress::read_gzip_compound_tag, tag::NbtTag, unread::Unread,
+};
 use pumpkin_util::math::vector2::Vector2;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::data::safe_file::{read_gzip_or_old, try_exists_with_old, write_replacing};
+use crate::data::safe_file::{
+    ReadError, keep_unreadable, read_gzip_or_old, try_exists_with_old, write_replacing,
+};
 use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
+    start_checks::has_region_files,
 };
 
 // Vanilla ChunkMap.FORCED_TICKET_LEVEL is the entity-ticking level (31 in 26.4).
 const FORCED_TICKET_LEVEL: i32 = 31;
 const CHUNK_TICKETS_FILE: &str = "chunk_tickets.dat";
 const RAIDS_FILE: &str = "raids.dat";
+/// The names of `RaidStatus`. A raid with another one is kept as it was saved.
+const RAID_STATUSES: [&str; 4] = ["ongoing", "victory", "loss", "stopped"];
 const MAP_INDEX_FILE: &str = "maps/last_id.dat";
 pub const NO_MAP_ID: i32 = -1;
 pub const MAP_COLORS_LEN: usize = 128 * 128;
@@ -171,6 +179,19 @@ fn write_data_file(path: &Path, root: NbtCompound) -> Result<(), WorldInfoError>
     Ok(())
 }
 
+/// Reads a data file of the world. `Ok(None)`: the file is absent, or it is broken and kept as a
+/// copy. `Err`: the read itself failed, so a caller must not put defaults in its place.
+fn read_world_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
+    match read_gzip_or_old(path) {
+        Ok(root) => Ok(root),
+        Err(ReadError::Io(cause)) => Err(WorldInfoError::Unreadable {
+            path: path.to_path_buf(),
+            cause,
+        }),
+        Err(ReadError::Nbt(_)) => Ok(None),
+    }
+}
+
 /// Reads weather from the root data directory, falling back to Paper's overworld directory.
 ///
 /// Returns defaults if neither file exists or the selected file and its `_old` copy cannot be read.
@@ -313,10 +334,8 @@ fn migrate_legacy_forced_chunks(
         })
         .collect::<Result<_, _>>()?;
 
+    // The imported file stays. `chunk_tickets.dat` is read instead of it from now on.
     write_forced_chunks(dimension_folder, chunks.iter().copied())?;
-    if let Err(error) = fs::remove_file(&path) {
-        warn!("Failed to remove migrated {}: {error}", path.display());
-    }
     Ok(chunks)
 }
 
@@ -421,10 +440,9 @@ pub fn nbt_tag_to_json(tag: &NbtTag) -> serde_json::Value {
     }
 }
 
-#[must_use]
-pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> {
+fn world_gen_settings_paths(level_folder: &Path) -> [PathBuf; 2] {
     // Support world generation settings locations used by vanilla and Paper-derived 26.x worlds.
-    let paths = [
+    [
         minecraft_data_dir(level_folder).join("world_gen_settings.dat"),
         level_folder
             .join("dimensions")
@@ -433,89 +451,103 @@ pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> 
             .join("data")
             .join("minecraft")
             .join("world_gen_settings.dat"),
-    ];
-
-    for path in paths
-        .iter()
-        .filter(|path| try_exists_with_old(path).unwrap_or(false))
-    {
-        if let Some(settings) = read_world_gen_settings_file(path) {
-            return Some(settings);
-        }
-    }
-
-    None
+    ]
 }
 
-fn read_world_gen_settings_file(path: &Path) -> Option<WorldGenSettings> {
-    // The read logs a failure and keeps a copy of the unreadable file.
-    match read_gzip_or_old(path) {
-        Ok(Some(compound)) => {
-            let Some(c) = world_gen_settings_payload(&compound) else {
-                warn!("{} has no seed", path.display());
-                return None;
-            };
-            let seed = c.get_long("seed")?;
-            let mut dimensions = std::collections::HashMap::new();
-            if let Some(dims_comp) = c.get_compound("dimensions") {
-                for (dim_name, dim_tag) in &dims_comp.child_tags {
-                    if let NbtTag::Compound(dim_c) = dim_tag {
-                        let dim_type = dim_c.get_string("type").unwrap_or(dim_name).to_string();
-                        if let Some(gen_c) = dim_c.get_compound("generator") {
-                            let generator_type = gen_c
-                                .get_string("type")
-                                .unwrap_or("minecraft:noise")
-                                .to_string();
-                            let settings = gen_c
-                                .get_string("settings")
-                                .map(|s| {
-                                    crate::world_info::GeneratorSettings::Reference(s.to_string())
-                                })
-                                .or_else(|| {
-                                    gen_c.get_compound("settings").map(|settings_c| {
-                                        let json_val =
-                                            nbt_tag_to_json(&NbtTag::Compound(settings_c.clone()));
-                                        crate::world_info::GeneratorSettings::Compound(json_val)
-                                    })
-                                });
-                            let biome_source = gen_c.get_compound("biome_source").map(|bs_c| {
-                                let biome_type = bs_c
-                                    .get_string("type")
-                                    .unwrap_or("minecraft:multi_noise")
-                                    .to_string();
-                                if let Some(preset) = bs_c.get_string("preset") {
-                                    crate::world_info::BiomeSource::WithPreset {
-                                        preset: preset.to_string(),
-                                        biome_type,
-                                    }
-                                } else if let Some(biome) = bs_c.get_string("biome") {
-                                    crate::world_info::BiomeSource::Fixed {
-                                        biome: biome.to_string(),
-                                        biome_type,
-                                    }
-                                } else {
-                                    crate::world_info::BiomeSource::Simple { biome_type }
-                                }
-                            });
-                            dimensions.insert(
-                                dim_name.to_string(),
-                                crate::world_info::Dimension {
-                                    generator: crate::world_info::Generator {
-                                        settings,
-                                        biome_source,
-                                        generator_type,
-                                    },
-                                    dimension_type: dim_type,
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            Some(WorldGenSettings { seed, dimensions })
+/// The generation settings of a world, or `None` when the world has none.
+///
+/// # Errors
+/// The file cannot be read now, or it is broken and the world has region files: another generator
+/// would make other terrain next to them. Without region files a broken file gives `None`.
+pub fn load_world_gen_settings(
+    level_folder: &Path,
+) -> Result<Option<WorldGenSettings>, WorldInfoError> {
+    for path in world_gen_settings_paths(level_folder) {
+        if !try_exists_with_old(&path)? {
+            continue;
         }
-        Ok(None) | Err(_) => None,
+        let root = read_world_file(&path)?;
+        if let Some(settings) = root.as_ref().and_then(parse_world_gen_settings) {
+            return Ok(Some(settings));
+        }
+        if root.is_some() {
+            keep_unreadable(&path, &"it has no seed");
+        }
+        if has_region_files(level_folder)? {
+            return Err(WorldInfoError::BrokenWorldGenSettings { path });
+        }
+        return Ok(None);
     }
+    Ok(None)
+}
+
+#[must_use]
+pub fn read_world_gen_settings(level_folder: &Path) -> Option<WorldGenSettings> {
+    load_world_gen_settings(level_folder).unwrap_or_else(|error| {
+        warn!("{error}");
+        None
+    })
+}
+
+fn parse_dimension(name: &str, dimension: &NbtCompound) -> Option<crate::world_info::Dimension> {
+    let dim_type = dimension.get_string("type").unwrap_or(name).to_string();
+    let gen_c = dimension.get_compound("generator")?;
+    let generator_type = gen_c
+        .get_string("type")
+        .unwrap_or("minecraft:noise")
+        .to_string();
+    let settings = gen_c
+        .get_string("settings")
+        .map(|s| crate::world_info::GeneratorSettings::Reference(s.to_string()))
+        .or_else(|| {
+            gen_c.get_compound("settings").map(|settings_c| {
+                let json_val = nbt_tag_to_json(&NbtTag::Compound(settings_c.clone()));
+                crate::world_info::GeneratorSettings::Compound(json_val)
+            })
+        });
+    let biome_source = gen_c.get_compound("biome_source").map(|bs_c| {
+        let biome_type = bs_c
+            .get_string("type")
+            .unwrap_or("minecraft:multi_noise")
+            .to_string();
+        if let Some(preset) = bs_c.get_string("preset") {
+            crate::world_info::BiomeSource::WithPreset {
+                preset: preset.to_string(),
+                biome_type,
+            }
+        } else if let Some(biome) = bs_c.get_string("biome") {
+            crate::world_info::BiomeSource::Fixed {
+                biome: biome.to_string(),
+                biome_type,
+            }
+        } else {
+            crate::world_info::BiomeSource::Simple { biome_type }
+        }
+    });
+    Some(crate::world_info::Dimension {
+        generator: crate::world_info::Generator {
+            settings,
+            biome_source,
+            generator_type,
+        },
+        dimension_type: dim_type,
+    })
+}
+
+fn parse_world_gen_settings(root: &NbtCompound) -> Option<WorldGenSettings> {
+    let c = world_gen_settings_payload(root)?;
+    let seed = c.get_long("seed")?;
+    let mut dimensions = std::collections::HashMap::new();
+    if let Some(dims_comp) = c.get_compound("dimensions") {
+        for (dim_name, dim_tag) in &dims_comp.child_tags {
+            if let NbtTag::Compound(dim_c) = dim_tag
+                && let Some(dimension) = parse_dimension(dim_name, dim_c)
+            {
+                dimensions.insert(dim_name.to_string(), dimension);
+            }
+        }
+    }
+    Some(WorldGenSettings { seed, dimensions })
 }
 
 fn world_gen_settings_payload(mut compound: &NbtCompound) -> Option<&NbtCompound> {
@@ -530,6 +562,8 @@ fn world_gen_settings_payload(mut compound: &NbtCompound) -> Option<&NbtCompound
     }
 }
 
+/// Writes `world_gen_settings.dat`. The keys of the saved file that this server does not model
+/// stay, and a dimension that did not change stays as it was saved.
 pub fn write_world_gen_settings(
     level_folder: &Path,
     settings: &WorldGenSettings,
@@ -537,28 +571,75 @@ pub fn write_world_gen_settings(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_gen_settings.dat");
+
     let mut inner = NbtCompound::new();
-    inner.put_long("seed", settings.seed);
-    inner.put_bool("generate_structures", true);
-    inner.put_bool("bonus_chest", false);
-
-    let mut dims_comp = NbtCompound::new();
-    for (dim_name, dim) in &settings.dimensions {
-        let mut dim_comp = NbtCompound::new();
-        dim_comp.put_string("type", dim.dimension_type.clone());
-
-        let mut gen_comp = NbtCompound::new();
-        gen_comp.put_string("type", dim.generator.generator_type.clone());
-        if let Some(s) = &dim.generator.settings {
-            match s {
-                crate::world_info::GeneratorSettings::Reference(r) => {
-                    gen_comp.put_string("settings", r.clone());
-                }
-                crate::world_info::GeneratorSettings::Compound(json_val) => {
-                    gen_comp.put("settings", json_to_nbt_tag(json_val));
-                }
+    for saved in world_gen_settings_paths(level_folder) {
+        if try_exists_with_old(&saved)? {
+            if let Some(root) = read_world_file(&saved)?
+                && let Some(payload) = world_gen_settings_payload(&root)
+            {
+                inner = payload.clone();
             }
+            break;
         }
+    }
+    inner.child_tags.remove("DataVersion");
+    inner.put_long("seed", settings.seed);
+    if !inner.has("generate_structures") {
+        inner.put_bool("generate_structures", true);
+    }
+    if !inner.has("bonus_chest") {
+        inner.put_bool("bonus_chest", false);
+    }
+
+    let mut dims_comp = inner
+        .get_compound("dimensions")
+        .cloned()
+        .unwrap_or_default();
+    for (dim_name, dim) in &settings.dimensions {
+        let saved = dims_comp.get_compound(dim_name);
+        let parsed = saved.and_then(|saved| parse_dimension(dim_name, saved));
+        if parsed.as_ref() != Some(dim) {
+            let saved = saved.cloned().unwrap_or_default();
+            dims_comp.put_compound(dim_name, dimension_to_nbt(saved, parsed.as_ref(), dim));
+        }
+    }
+    inner.put_compound("dimensions", dims_comp);
+
+    write_data_file(&path, saved_data(inner, data_version))
+}
+
+/// Changes the modelled keys of a saved dimension in which `saved` differs from `dim`.
+fn dimension_to_nbt(
+    mut dim_comp: NbtCompound,
+    saved: Option<&crate::world_info::Dimension>,
+    dim: &crate::world_info::Dimension,
+) -> NbtCompound {
+    if saved.is_none_or(|saved| saved.dimension_type != dim.dimension_type) {
+        dim_comp.put_string("type", dim.dimension_type.clone());
+    }
+    let saved = saved.map(|saved| &saved.generator);
+    let mut gen_comp = dim_comp
+        .get_compound("generator")
+        .cloned()
+        .unwrap_or_default();
+    if saved.is_none_or(|saved| saved.generator_type != dim.generator.generator_type) {
+        gen_comp.put_string("type", dim.generator.generator_type.clone());
+    }
+    if saved.is_none_or(|saved| saved.settings != dim.generator.settings) {
+        gen_comp.child_tags.remove("settings");
+        match &dim.generator.settings {
+            Some(crate::world_info::GeneratorSettings::Reference(r)) => {
+                gen_comp.put_string("settings", r.clone());
+            }
+            Some(crate::world_info::GeneratorSettings::Compound(json_val)) => {
+                gen_comp.put("settings", json_to_nbt_tag(json_val));
+            }
+            None => {}
+        }
+    }
+    if saved.is_none_or(|saved| saved.biome_source != dim.generator.biome_source) {
+        gen_comp.child_tags.remove("biome_source");
         if let Some(bs) = &dim.generator.biome_source {
             let mut bs_comp = NbtCompound::new();
             match bs {
@@ -576,12 +657,9 @@ pub fn write_world_gen_settings(
             }
             gen_comp.put_compound("biome_source", bs_comp);
         }
-        dim_comp.put_compound("generator", gen_comp);
-        dims_comp.put_compound(dim_name, dim_comp);
     }
-    inner.put_compound("dimensions", dims_comp);
-
-    write_data_file(&path, saved_data(inner, data_version))
+    dim_comp.put_compound("generator", gen_comp);
+    dim_comp
 }
 
 /// Vanilla `SavedDataStorage.encodeUnchecked`: the version is beside the value. Inside `data`, a
@@ -610,24 +688,39 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
     saved_data(inner, data_version)
 }
 
+#[must_use]
 pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
+    parse_game_rules(root).0
+}
+
+/// The registry of a saved file, and whether the file has a value that the registry does not take.
+fn parse_game_rules(root: &NbtCompound) -> (GameRuleRegistry, bool) {
     let mut registry = GameRuleRegistry::default();
+    let mut rejected = false;
 
     let Some(inner) = root.get_compound("data") else {
         warn!("game_rules.dat missing 'data' compound, using defaults");
-        return registry;
+        return (registry, true);
     };
 
     for rule in GameRule::all() {
         let key = format!("minecraft:{rule}");
+        if !inner.has(&key) {
+            continue;
+        }
         match registry.get_mut(rule) {
             GameRuleValue::Bool(b) => {
                 if let Some(v) = inner.get_byte(&key) {
                     *b = v != 0;
+                } else {
+                    warn!("Game rule {key} has no boolean value, using the default");
+                    rejected = true;
                 }
             }
             GameRuleValue::Int(i) => {
                 let Some(v) = inner.get_int(&key) else {
+                    warn!("Game rule {key} has no integer value, using the default");
+                    rejected = true;
                     continue;
                 };
                 // Vanilla `Codec.intRange`: an out of range value keeps the default.
@@ -636,6 +729,7 @@ pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
                     .is_some_and(|(min, max)| !(min..=max).contains(&v))
                 {
                     warn!("Game rule {key} value {v} is out of range, using the default");
+                    rejected = true;
                 } else {
                     *i = i64::from(v);
                 }
@@ -643,14 +737,14 @@ pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
         }
     }
 
-    registry
+    (registry, rejected)
 }
 
 /// Reads gamerules from the root data directory, falling back to Paper's overworld directory.
 ///
-/// Missing or invalid rules retain their defaults. File access or decoding failures of the file
-/// and its `_old` copy also return defaults rather than falling back from an unreadable root file
-/// to a Paper copy.
+/// Missing or invalid rules retain their defaults, and a file with an invalid value is kept as a
+/// copy. File access or decoding failures of the file and its `_old` copy also return defaults
+/// rather than falling back from an unreadable root file to a Paper copy.
 #[must_use]
 pub fn read_game_rules(level_folder: &Path) -> GameRuleRegistry {
     let Some(path) = find_overworld_data_file(level_folder, "game_rules.dat") else {
@@ -658,12 +752,18 @@ pub fn read_game_rules(level_folder: &Path) -> GameRuleRegistry {
     };
 
     // The read logs a failure and keeps a copy of the unreadable file.
-    match read_gzip_or_old(&path) {
-        Ok(Some(compound)) => game_rules_from_nbt(&compound),
-        Ok(None) | Err(_) => GameRuleRegistry::default(),
+    let Ok(Some(compound)) = read_gzip_or_old(&path) else {
+        return GameRuleRegistry::default();
+    };
+    let (registry, rejected) = parse_game_rules(&compound);
+    if rejected {
+        keep_unreadable(&path, &"a game rule does not read");
     }
+    registry
 }
 
+/// Writes `game_rules.dat`. A saved key that this world does not write stays: a rule of an absent
+/// mod, and a rule whose feature is off.
 pub fn write_game_rules(
     level_folder: &Path,
     level: &LevelData,
@@ -672,7 +772,23 @@ pub fn write_game_rules(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("game_rules.dat");
 
-    write_data_file(&path, game_rules_to_nbt(level, data_version))
+    let mut root = game_rules_to_nbt(level, data_version);
+    if let Some(saved_path) = find_overworld_data_file(level_folder, "game_rules.dat")
+        && let Some(saved) = read_world_file(&saved_path)?
+        && let Some(saved) = saved.get_compound("data")
+        && let Some(NbtTag::Compound(data)) = root.child_tags.get_mut("data")
+    {
+        let mut unread = Unread::<NbtCompound>::default();
+        for (key, tag) in &saved.child_tags {
+            // Older builds wrote the version inside `data`.
+            if &**key != "DataVersion" {
+                unread.keep(key, tag.clone());
+            }
+        }
+        unread.write_into(data);
+    }
+
+    write_data_file(&path, root)
 }
 
 #[must_use]
@@ -717,9 +833,14 @@ pub fn write_world_clocks(
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("world_clocks.dat");
 
-    let mut inner = NbtCompound::new();
+    // Vanilla `ClockState` also has `partial_tick`, `rate` and `paused`: they stay as saved.
+    let mut inner = read_world_file(&path)?
+        .and_then(|root| root.get_compound("data").cloned())
+        .unwrap_or_default();
+    // Older builds wrote the version inside `data`.
+    inner.child_tags.remove("DataVersion");
     for (dim_name, clock) in &clocks.clocks {
-        let mut dim_compound = NbtCompound::new();
+        let mut dim_compound = inner.get_compound(dim_name).cloned().unwrap_or_default();
         dim_compound.put_long("total_ticks", clock.total_ticks);
         inner.put_compound(dim_name, dim_compound);
     }
@@ -781,7 +902,7 @@ pub fn write_custom_boss_events_stub(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("custom_boss_events.dat");
-    if path.exists() {
+    if try_exists_with_old(&path).unwrap_or(true) {
         return Ok(());
     }
 
@@ -829,7 +950,7 @@ pub fn write_random_sequences_stub(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("random_sequences.dat");
-    if path.exists() {
+    if try_exists_with_old(&path).unwrap_or(true) {
         return Ok(());
     }
 
@@ -888,25 +1009,25 @@ pub fn read_random_sequences(level_folder: &Path) -> RandomSequencesData {
     };
     if let Some(sequences) = c.get_compound("sequences") {
         for (id, tag) in &sequences.child_tags {
-            let state = tag
-                .extract_compound()
-                .and_then(|entry| entry.get_long_array("source"))
-                .and_then(|source| match source {
-                    [lo, hi] => Some((*lo, *hi)),
-                    _ => None,
-                });
-            if let Some(state) = state {
+            if let Some(state) = sequence_state(tag) {
                 data.sequences.insert(id.to_string(), state);
             } else {
-                warn!("random_sequences.dat: skipped the sequence {id}, it has no source");
+                warn!("random_sequences.dat: the sequence {id} has no source, it is kept");
             }
         }
     }
     data
 }
 
+fn sequence_state(entry: &NbtTag) -> Option<(i64, i64)> {
+    match entry.extract_compound()?.get_long_array("source")? {
+        [lo, hi] => Some((*lo, *hi)),
+        _ => None,
+    }
+}
+
 /// Writes `random_sequences.dat`. The file is complete or unchanged: a crash during the write
-/// leaves the old file.
+/// leaves the old file. A saved sequence that does not read stays.
 pub fn write_random_sequences(
     level_folder: &Path,
     data: &RandomSequencesData,
@@ -917,6 +1038,21 @@ pub fn write_random_sequences(
         let mut entry = NbtCompound::new();
         entry.put("source", NbtTag::LongArray(vec![*lo, *hi]));
         sequences.put_compound(id, entry);
+    }
+    let path = dir.join("random_sequences.dat");
+    if let Some(saved) = read_world_file(&path)?
+        && let Some(saved) = saved
+            .get_compound("data")
+            .unwrap_or(&saved)
+            .get_compound("sequences")
+    {
+        let mut unread = Unread::<NbtCompound>::default();
+        for (id, tag) in &saved.child_tags {
+            if sequence_state(tag).is_none() {
+                unread.keep(id, tag.clone());
+            }
+        }
+        unread.write_into(&mut sequences);
     }
     let mut inner = NbtCompound::new();
     inner.put_int("salt", data.salt);
@@ -932,13 +1068,13 @@ pub fn write_random_sequences(
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", inner);
 
-    write_data_file(&dir.join("random_sequences.dat"), root)
+    write_data_file(&path, root)
 }
 
 pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("scoreboard.dat");
-    if path.exists() {
+    if try_exists_with_old(&path).unwrap_or(true) {
         return Ok(());
     }
 
@@ -957,7 +1093,7 @@ pub fn write_stopwatches_stub(
 ) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("stopwatches.dat");
-    if path.exists() {
+    if try_exists_with_old(&path).unwrap_or(true) {
         return Ok(());
     }
 
@@ -1027,7 +1163,12 @@ fn int_array_to_uuid(arr: &[i32]) -> Option<uuid::Uuid> {
     Some(uuid::Uuid::from_u128(bits))
 }
 
-fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
+fn parse_raid_entry(tag: &NbtTag) -> Option<RaidSaveEntry> {
+    let compound = tag.extract_compound()?;
+    let status = compound.get_string("status")?;
+    if !RAID_STATUSES.contains(&status) {
+        return None;
+    }
     let center = match compound.get_int_array("center") {
         Some([x, y, z]) => [*x, *y, *z],
         _ => return None,
@@ -1055,7 +1196,7 @@ fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
         post_raid_ticks: compound.get_int("post_raid_ticks")?,
         total_health: compound.get_float("total_health")?,
         group_count: compound.get_int("group_count")?,
-        status: compound.get_string("status")?.to_string(),
+        status: status.to_string(),
         center,
         heroes_of_the_village,
     })
@@ -1068,15 +1209,54 @@ pub fn read_saved_data(
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
     let path = minecraft_data_dir(dimension_folder).join(name);
-    let Some(root) = read_gzip_or_old(&path)
-        .map_err(|error| WorldInfoError::DeserializationError(error.to_string()))?
-    else {
-        return Ok(None);
+    let root = match read_gzip_or_old(&path) {
+        Ok(Some(root)) => root,
+        Ok(None) => return Ok(None),
+        Err(ReadError::Io(cause)) => return Err(WorldInfoError::Unreadable { path, cause }),
+        Err(error) => return Err(WorldInfoError::DeserializationError(error.to_string())),
     };
-    let data = root
-        .get_compound("data")
-        .ok_or_else(|| WorldInfoError::DeserializationError("missing 'data' compound".into()))?;
+    let Some(data) = root.get_compound("data") else {
+        keep_unreadable(&path, &"missing 'data' compound");
+        return Err(WorldInfoError::DeserializationError(
+            "missing 'data' compound".into(),
+        ));
+    };
     Ok(Some(data.clone()))
+}
+
+/// The saved `data` compound whose unread entries a write keeps. A broken file has none: its copy
+/// is kept. A file that cannot be read now stops the write.
+fn saved_data_to_keep(
+    dimension_folder: &Path,
+    name: &str,
+) -> Result<Option<NbtCompound>, WorldInfoError> {
+    match read_saved_data(dimension_folder, name) {
+        Ok(data) => Ok(data),
+        Err(error @ WorldInfoError::Unreadable { .. }) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The highest map id with a file in `data/minecraft/maps`, `_old` copies included, or
+/// [`NO_MAP_ID`].
+pub fn highest_map_file(level_folder: &Path) -> io::Result<i32> {
+    let entries = match fs::read_dir(minecraft_data_dir(level_folder).join("maps")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(NO_MAP_ID),
+        Err(error) => return Err(error),
+    };
+    let mut highest = NO_MAP_ID;
+    for entry in entries {
+        let name = entry?.file_name();
+        let id = name.to_str().and_then(|name| {
+            name.strip_suffix(".dat")
+                .or_else(|| name.strip_suffix(".dat_old"))?
+                .parse()
+                .ok()
+        });
+        highest = highest.max(id.unwrap_or(NO_MAP_ID));
+    }
+    Ok(highest)
 }
 
 fn get_lenient_i32(compound: &NbtCompound, key: &str) -> Option<i32> {
@@ -1154,6 +1334,23 @@ fn parse_block_pos_array(compound: &NbtCompound, key: &str) -> Option<[i32; 3]> 
     Some([pos[0], pos[1], pos[2]])
 }
 
+fn parse_banner(tag: &NbtTag) -> Option<MapBannerSaveData> {
+    let compound = tag.extract_compound()?;
+    let pos = parse_block_pos_array(compound, "pos")?;
+    let color = compound.get_string("color").unwrap_or("white").to_string();
+    let name = compound.get("name").cloned();
+    Some(MapBannerSaveData { pos, color, name })
+}
+
+fn parse_frame(tag: &NbtTag) -> Option<MapFrameSaveData> {
+    let compound = tag.extract_compound()?;
+    Some(MapFrameSaveData {
+        pos: parse_block_pos_array(compound, "pos")?,
+        rotation: get_lenient_i32(compound, "rotation")?,
+        entity_id: get_lenient_i32(compound, "entity_id")?,
+    })
+}
+
 /// Reads one saved map from `data/minecraft/maps/<id>.dat` (vanilla `MapItemSavedData.CODEC`).
 pub fn read_map_data(
     level_folder: &Path,
@@ -1177,9 +1374,17 @@ pub fn read_map_data(
         .clamp(0, MAX_MAP_SCALE);
 
     let mut colors = Box::new([0u8; MAP_COLORS_LEN]);
-    if let Some(raw_colors) = data.get_byte_array("colors")
-        && raw_colors.len() == MAP_COLORS_LEN
-    {
+    if data.has("colors") {
+        let Some(raw_colors) = data
+            .get_byte_array("colors")
+            .filter(|raw| raw.len() == MAP_COLORS_LEN)
+        else {
+            // A default would be saved over the pixels of the file.
+            let path = minecraft_data_dir(level_folder).join(&name);
+            let error = format!("'colors' is not a byte array of {MAP_COLORS_LEN}");
+            keep_unreadable(&path, &error);
+            return Err(WorldInfoError::DeserializationError(error));
+        };
         for (dst, src) in colors.iter_mut().zip(raw_colors.iter()) {
             *dst = *src as u8;
         }
@@ -1191,40 +1396,12 @@ pub fn read_map_data(
 
     let banners = data
         .get_list("banners")
-        .map(|list| {
-            list.iter()
-                .filter_map(|tag| match tag {
-                    NbtTag::Compound(compound) => {
-                        let pos = parse_block_pos_array(compound, "pos")?;
-                        let color = compound.get_string("color").unwrap_or("white").to_string();
-                        let name = compound.get("name").cloned();
-                        Some(MapBannerSaveData { pos, color, name })
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
+        .map(|list| list.iter().filter_map(parse_banner).collect())
         .unwrap_or_default();
 
     let frames = data
         .get_list("frames")
-        .map(|list| {
-            list.iter()
-                .filter_map(|tag| match tag {
-                    NbtTag::Compound(compound) => {
-                        let pos = parse_block_pos_array(compound, "pos")?;
-                        let rotation = get_lenient_i32(compound, "rotation")?;
-                        let entity_id = get_lenient_i32(compound, "entity_id")?;
-                        Some(MapFrameSaveData {
-                            pos,
-                            rotation,
-                            entity_id,
-                        })
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
+        .map(|list| list.iter().filter_map(parse_frame).collect())
         .unwrap_or_default();
 
     Ok(Some(MapSavedData {
@@ -1259,7 +1436,18 @@ pub fn write_map_data(
     inner.put_bool("unlimitedTracking", data.unlimited_tracking);
     inner.put_bool("locked", data.locked);
 
-    let banners_list: Vec<NbtTag> = data
+    let name = format!("maps/{map_id}.dat");
+    let saved = saved_data_to_keep(level_folder, &name)?;
+    let unread = |key: &str, parses: fn(&NbtTag) -> bool| {
+        let mut unread = Unread::<Vec<NbtTag>>::default();
+        let list = saved.as_ref().and_then(|saved| saved.get_list(key));
+        for tag in list.into_iter().flatten().filter(|tag| !parses(tag)) {
+            unread.keep(tag.clone());
+        }
+        unread
+    };
+
+    let mut banners_list: Vec<NbtTag> = data
         .banners
         .iter()
         .map(|banner| {
@@ -1272,9 +1460,10 @@ pub fn write_map_data(
             NbtTag::Compound(compound)
         })
         .collect();
+    unread("banners", |tag| parse_banner(tag).is_some()).write_into(&mut banners_list);
     inner.put_list("banners", banners_list);
 
-    let frames_list: Vec<NbtTag> = data
+    let mut frames_list: Vec<NbtTag> = data
         .frames
         .iter()
         .map(|frame| {
@@ -1285,9 +1474,9 @@ pub fn write_map_data(
             NbtTag::Compound(compound)
         })
         .collect();
+    unread("frames", |tag| parse_frame(tag).is_some()).write_into(&mut frames_list);
     inner.put_list("frames", frames_list);
 
-    let name = format!("maps/{map_id}.dat");
     write_saved_data(level_folder, &name, inner)
 }
 
@@ -1305,20 +1494,16 @@ pub fn read_raids(dimension_folder: &Path) -> RaidsData {
             return RaidsData::default();
         }
     };
-    let raids = data
-        .get_list("raids")
-        .map(|list| {
-            list.iter()
-                .filter_map(|tag| match tag {
-                    NbtTag::Compound(compound) => parse_raid_entry(compound),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let list = data.get_list("raids").unwrap_or_default();
+    let raids = list.iter().filter_map(parse_raid_entry).collect();
+    // A new raid must not take the id of one that is kept unread.
+    let next_id = list
+        .iter()
+        .filter_map(|tag| tag.extract_compound()?.get_int("id"))
+        .fold(data.get_int("next_id").unwrap_or(1), i32::max);
     RaidsData {
         raids,
-        next_id: data.get_int("next_id").unwrap_or(1),
+        next_id,
         tick: data.get_int("tick").unwrap_or(0),
     }
 }
@@ -1348,6 +1533,15 @@ pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), Worl
         compound.put_list("heroes_of_the_village", heroes);
         raids_list.push(NbtTag::Compound(compound));
     }
+    let mut unread = Unread::<Vec<NbtTag>>::default();
+    let saved = saved_data_to_keep(dimension_folder, RAIDS_FILE)?;
+    let list = saved.as_ref().and_then(|saved| saved.get_list("raids"));
+    for tag in list.into_iter().flatten() {
+        if parse_raid_entry(tag).is_none() {
+            unread.keep(tag.clone());
+        }
+    }
+    unread.write_into(&mut raids_list);
 
     let mut inner = NbtCompound::new();
     inner.put_list("raids", raids_list);
@@ -1483,16 +1677,12 @@ mod tests {
         let loaded = read_map_data(dir.path(), 7)?.unwrap();
         assert_eq!(loaded, saved);
 
-        // Verify uncompressed NBT fallback, vanilla defaults, scale clamping, and invalid colors reset.
+        // Verify uncompressed NBT fallback, vanilla defaults and scale clamping.
         let mut minimal_inner = NbtCompound::new();
         minimal_inner.put_string("dimension", "minecraft:overworld".to_string());
         minimal_inner.put_int("xCenter", 0);
         minimal_inner.put_int("zCenter", 0);
         minimal_inner.put_byte("scale", 9);
-        minimal_inner.put(
-            "colors",
-            NbtTag::ByteArray(vec![1i8, 2, 3].into_boxed_slice()),
-        );
         let mut minimal_root = NbtCompound::new();
         minimal_root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
         minimal_root.put_compound("data", minimal_inner);

@@ -287,7 +287,7 @@ async fn a_refused_spawn_chunk_does_not_block_the_start() {
     root.put_int("DataVersion", i32::MAX);
     let newer = pumpkin_nbt::Nbt::new(String::new(), root).write();
     let mut file = AnvilRegion::open(&region, Vector2::new(0, 0)).unwrap();
-    let newer = AnvilRegion::encode_chunk(newer, &AnvilChunkConfig::default()).unwrap();
+    let newer = AnvilRegion::encode_chunk(newer.unwrap(), &AnvilChunkConfig::default()).unwrap();
     file.stage_chunk(0, newer);
     file.flush(true).unwrap();
     drop(file);
@@ -316,15 +316,8 @@ fn entity_chunk(pos: Vector2<i32>) -> (Vector2<i32>, SyncEntityChunk) {
     let mut pet = NbtCompound::new();
     pet.put_string("id", "minecraft:cat".to_string());
     pet.put_string("CustomName", "a name of some length".repeat(8));
-    let chunk = ChunkEntityData {
-        x: pos.x,
-        z: pos.y,
-        data: std::sync::Mutex::new(vec![pet]),
-        live: AtomicBool::new(false),
-        evicted: AtomicBool::new(false),
-        activation: std::sync::atomic::AtomicU64::new(0),
-        dirty: AtomicBool::new(true),
-    };
+    let chunk = ChunkEntityData::new(pos, vec![pet]);
+    chunk.mark_dirty(true);
     (pos, Arc::new(chunk))
 }
 

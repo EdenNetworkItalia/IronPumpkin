@@ -24,7 +24,8 @@ use pumpkin_world::{
         WorldInfoError,
         data_files::{
             MAP_COLORS_LEN, MAX_MAP_SCALE, MapBannerSaveData, MapFrameSaveData, MapSavedData,
-            NO_MAP_ID, read_map_data, read_map_index, write_map_data, write_map_index,
+            NO_MAP_ID, highest_map_file, read_map_data, read_map_index, write_map_data,
+            write_map_index,
         },
     },
 };
@@ -53,15 +54,26 @@ pub struct MapManager {
 impl MapManager {
     #[must_use]
     pub fn new(world_path: PathBuf, legacy_next_map_id: i32) -> Self {
-        let (last_map_id, index_dirty) = match read_map_index(&world_path) {
+        let (mut last_map_id, mut index_dirty) = match read_map_index(&world_path) {
             Ok(Some(id)) => (id, false),
             Ok(None) if legacy_next_map_id > 0 => (legacy_next_map_id - 1, true),
             Ok(None) => (NO_MAP_ID, false),
             Err(err) => {
-                warn!("Failed to load maps/last_id.dat, starting from empty map index: {err}");
+                warn!("Failed to load maps/last_id.dat: {err}");
                 (NO_MAP_ID, false)
             }
         };
+        // A new map with the id of a saved one replaces it, also when the index is lost or old.
+        match highest_map_file(&world_path) {
+            Ok(highest) if highest > last_map_id => {
+                warn!(
+                    "maps/last_id.dat is behind the map files, new maps start after map {highest}"
+                );
+                (last_map_id, index_dirty) = (highest, true);
+            }
+            Ok(_) => {}
+            Err(err) => warn!("Failed to list the map files: {err}"),
+        }
         Self {
             world_path,
             maps: DashMap::new(),
@@ -377,11 +389,10 @@ impl MapData {
             synced_players: HashSet::new(),
         };
         for mut saved in saved.banners {
-            saved.name = saved
-                .name
-                .as_ref()
-                .and_then(TextComponent::try_from_nbt)
-                .map(|name| CustomNameImpl { name }.write_data());
+            // A name that does not parse stays as it was saved.
+            if let Some(name) = saved.name.as_ref().and_then(TextComponent::try_from_nbt) {
+                saved.name = Some(CustomNameImpl { name }.write_data());
+            }
             let icon = map.banner_icon(&saved, None);
             map.banners.push(MapBanner { saved, icon });
         }
@@ -463,7 +474,7 @@ impl MapData {
             clamp_map_coordinate(x),
             clamp_map_coordinate(z),
             direction,
-            banner.name.as_ref().map(TextComponent::from_nbt),
+            banner.name.as_ref().and_then(TextComponent::try_from_nbt),
         ))
     }
 
@@ -872,9 +883,7 @@ pub fn resolve_map_post_processing(
             }
         }
     }
-    stack
-        .patch
-        .retain(|(id, _)| *id != DataComponent::MapPostProcessing);
+    stack.remove_data_component(DataComponent::MapPostProcessing);
     stack.set_data_component(MapIdImpl { id: new_id });
     true
 }

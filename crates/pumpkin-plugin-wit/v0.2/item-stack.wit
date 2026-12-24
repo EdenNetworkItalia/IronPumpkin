@@ -148,7 +148,8 @@ interface item-stack {
         get-components: async func() -> list<data-component-value>;
         /// Sets a data component on this item stack.
         set-component: async func(component: data-component, value: list<u8>);
-        /// Removes a data component from this item stack.
+        /// Removes a data component from this item stack, as `ItemStack#remove` in NeoForge. The
+        /// stack then does not have the component, also when its item has it by default.
         remove-component: async func(component: data-component);
 
         /// Serializes this item stack into an NBT compound tree, returning none if the stack is empty.

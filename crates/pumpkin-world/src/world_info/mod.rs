@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::CURRENT_MC_VERSION;
 use pumpkin_data::game_rules::{GameRule, GameRuleRegistry};
@@ -11,6 +11,7 @@ use tracing::warn;
 pub mod anvil;
 pub mod chunk_tickets;
 pub mod data_files;
+pub mod start_checks;
 
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
@@ -686,6 +687,21 @@ pub enum WorldInfoError {
     UnsupportedDataVersion(i32),
     #[error("Unsupported world level version: {0}")]
     UnsupportedLevelVersion(i32),
+    #[error("Cannot read {}: {cause}. Nothing was changed", path.display())]
+    Unreadable {
+        path: PathBuf,
+        cause: std::io::Error,
+    },
+    #[error(
+        "{} does not read and the world has region files: another generator would make other terrain next to them. Restore the file from a backup, or remove it and its _old copy to go on with the seed of level.dat and the default generators",
+        path.display()
+    )]
+    BrokenWorldGenSettings { path: PathBuf },
+    #[error(
+        "No level.dat and no level.dat_old in {}, but it has region files: a new world would generate other terrain next to them. Restore level.dat from a backup, or move the world folder away to start a new world. Without a backup: copy the world folder, move the region folders out, set the old seed in the configuration, start and stop the server once, then move the region folders back",
+        folder.display()
+    )]
+    RegionsWithoutLevelDat { folder: PathBuf },
 }
 
 #[cfg(test)]
