@@ -120,6 +120,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// the damage.
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError>;
 
+    /// Whether the open found no file and nothing is written yet.
+    fn is_absent(&self) -> bool;
+
+    /// Takes the staged chunks of an absent region, to stage them in the file that is there now.
+    fn take_staged(&mut self) -> Vec<(usize, Self::Encoded)>;
+
     /// Every change of the file goes through this guard.
     fn guard(&self) -> &Arc<RegionGuard>;
 
@@ -159,7 +165,8 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     fn has_staged(&self) -> bool;
 
-    /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
+    /// Writes the staged chunks to disk, and syncs the file when `sync` is set. Fails when the
+    /// open found no file and there is one now.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;
 }
 

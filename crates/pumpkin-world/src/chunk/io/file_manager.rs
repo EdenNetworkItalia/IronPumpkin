@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, RwLock, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -61,6 +61,8 @@ struct RegionEntry<R, D> {
     hashes: Box<[AtomicU64]>,
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
+    /// The open found no file, and none was seen since.
+    absent: AtomicBool,
     /// The file is intact, or a copy of it is safe.
     writable: AtomicBool,
     /// The last error of the region, and of each chunk by index, so that each is logged once.
@@ -99,6 +101,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             state: OnceCell::new(),
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
+            absent: AtomicBool::new(false),
             writable: AtomicBool::new(false),
             logged: Mutex::new(LoggedErrors::default()),
         }
@@ -135,7 +138,10 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
         }
     }
 
-    async fn open(&self) -> Result<(), ChunkReadingError> {
+    async fn open(self: &Arc<Self>) -> Result<(), ChunkReadingError>
+    where
+        D: Send + Sync + 'static,
+    {
         self.state
             .get_or_try_init(|| async {
                 let path = self.path.clone();
@@ -143,14 +149,66 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
                 let file = run_io(move || R::open(&path, region)).await.map_err(|_| {
                     ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
                 })??;
-                Ok(RwLock::new(RegionState {
+                self.absent.store(file.is_absent(), Ordering::Release);
+                Ok::<_, ChunkReadingError>(RwLock::new(RegionState {
                     file,
                     staged_since: None,
                     needs_sync: false,
                 }))
             })
+            .await?;
+        if !self.absent.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let entry = self.clone();
+        run_io(move || entry.open_returned())
             .await
-            .map(|_| ())
+            .unwrap_or_else(|err| Err(ChunkReadingError::IoError(std::io::Error::other(err))))
+    }
+
+    /// Whether chunks wait for the next flush. Not while a flush runs: an async worker must not
+    /// wait for its syncs.
+    fn has_staged(&self) -> bool {
+        self.state()
+            .and_then(|state| match state.try_read() {
+                Ok(state) => Some(state),
+                Err(TryLockError::Poisoned(state)) => Some(state.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            })
+            .is_some_and(|state| state.file.has_staged())
+    }
+
+    /// Opens the file again when it was absent and is there now, because its storage came back
+    /// or an administrator restored it. The chunks that generated meanwhile replace the stored
+    /// ones, so the file needs a copy like a damaged one.
+    fn open_returned(&self) -> Result<(), ChunkReadingError> {
+        let Some(state) = self.state() else {
+            return Ok(());
+        };
+        if !self.path.try_exists().map_err(ChunkReadingError::IoError)? {
+            return Ok(());
+        }
+        let mut state = state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.file.is_absent() {
+            // A flush has made the file.
+            self.absent.store(false, Ordering::Release);
+            return Ok(());
+        }
+        let mut file = R::open(&self.path, self.region)?;
+        if file.is_absent() {
+            return Ok(());
+        }
+        file.guard()
+            .report(|| "it was not there when the server opened the region".to_string());
+        for (index, chunk) in state.file.take_staged() {
+            file.stage_chunk(index, chunk);
+        }
+        state.file = file;
+        self.absent.store(false, Ordering::Release);
+        self.writable.store(false, Ordering::Release);
+        Ok(())
     }
 
     /// Copies a damaged region file. No lock of the region is held meanwhile, because a copy of
@@ -488,7 +546,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
     }
 
     async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
-        if !self.has_pending() {
+        if !self.has_pending() && !self.has_staged() {
             return Ok(());
         }
         // Before the save lock, which the reads of the region wait for.

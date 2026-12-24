@@ -493,6 +493,88 @@ async fn a_damaged_linear_file_is_copied_before_the_first_write() {
     .await;
 }
 
+/// The storage is away for a moment (a mount that comes back, a file that an administrator puts
+/// back), so the open finds no file, and chunks generate.
+#[tokio::test]
+async fn a_region_that_comes_back_after_the_open_loses_no_chunk() {
+    async fn comes_back<R: RegionFile<Config: Default>>(records: Records) {
+        let world = world::<R>(records, false).await;
+        let (_dir, folder, path, stored) = stored::<R>(&world, |_| {});
+        let away = path.with_extension("away");
+        fs::rename(&path, &away).unwrap();
+        let manager = Manager::<R>::new(R::Config::default());
+        let (new, replaced) = (Vector2::new(31, 31), Vector2::new(3, 0));
+        for (_, chunk) in read(&manager, &folder, &[new, replaced]).await {
+            assert!(matches!(chunk, Read::Generates));
+        }
+        // The last moment before the first write: another open of the region meets the file.
+        let mut late = R::open(&path, REGION).unwrap();
+        let nbt = R::serialize_chunk(&*entity_chunk(new, Vec::new())).unwrap();
+        late.stage_chunk(0, R::encode_chunk(nbt, &R::Config::default()).unwrap());
+        fs::rename(&away, &path).unwrap();
+        assert!(late.flush(true).is_err());
+        assert!(fs::read(&path).unwrap() == stored);
+
+        let mut random = Random(4);
+        let work = entities(&mut random, 3000);
+        assert!(save(&manager, &folder, new, work.clone()).await);
+        assert!(save(&manager, &folder, replaced, work.clone()).await);
+        manager.flush_all().await;
+        let kept: Vec<_> = kept_regions(&folder.entities_folder)
+            .into_values()
+            .collect();
+        assert!(kept == [stored], "{} copies", kept.len());
+        let mut expected = world.chunks.clone();
+        expected.insert((new.x, new.y), work.clone());
+        expected.insert((replaced.x, replaced.y), work);
+        let positions: Vec<_> = expected.keys().map(|&(x, z)| Vector2::new(x, z)).collect();
+        let manager = Manager::<R>::new(R::Config::default());
+        for (pos, chunk) in read(&manager, &folder, &positions).await {
+            assert!(
+                matches!(chunk, Read::Loaded(data) if data == expected[&(pos.x, pos.y)]),
+                "{pos:?}"
+            );
+        }
+    }
+    comes_back::<AnvilRegion>(anvil_records).await;
+    comes_back::<PumpFile>(pump_records).await;
+    comes_back::<LinearV2File>(linear_records).await;
+}
+
+/// The chunks that were saved while the region was away are not lost, and the stored ones load
+/// again without a save.
+#[tokio::test]
+async fn a_linear_region_that_comes_back_keeps_the_waiting_chunks() {
+    let world = world::<LinearV2File>(linear_records, false).await;
+    let (_dir, folder, path, _) = stored::<LinearV2File>(&world, |_| {});
+    let away = path.with_extension("away");
+    fs::rename(&path, &away).unwrap();
+    let manager = Manager::<LinearV2File>::new(());
+    let new = Vector2::new(31, 31);
+    let work = entities(&mut Random(4), 3000);
+    assert!(save(&manager, &folder, new, work.clone()).await);
+    fs::rename(&away, &path).unwrap();
+    let stored = Vector2::new(3, 0);
+    for (pos, chunk) in read(&manager, &folder, &[new, stored]).await {
+        let expected = if pos == new {
+            &work
+        } else {
+            &world.chunks[&(3, 0)]
+        };
+        assert!(matches!(&chunk, Read::Loaded(data) if data == expected));
+    }
+    manager.flush_all().await;
+    let manager = Manager::<LinearV2File>::new(());
+    for (pos, chunk) in read(&manager, &folder, &[new, stored]).await {
+        let expected = if pos == new {
+            &work
+        } else {
+            &world.chunks[&(3, 0)]
+        };
+        assert!(matches!(&chunk, Read::Loaded(data) if data == expected));
+    }
+}
+
 /// The readable chunks of a file with a broken signature still load.
 #[tokio::test]
 async fn a_broken_signature_does_not_cost_the_chunks() {

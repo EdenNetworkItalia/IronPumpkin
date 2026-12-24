@@ -317,6 +317,8 @@ pub struct LinearV2File {
     staged: bool,
     /// The file was written without a sync since the last sync.
     unsynced: bool,
+    /// The open found no file, and nothing is written yet.
+    absent: bool,
     guard: Arc<RegionGuard>,
 }
 
@@ -332,6 +334,7 @@ impl LinearV2File {
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
             unsynced: false,
+            absent: false,
             guard: Arc::new(RegionGuard::new(path)),
         }
     }
@@ -518,9 +521,25 @@ impl RegionFile for LinearV2File {
         match std::fs::read(path) {
             Ok(bytes) if bytes.is_empty() => Ok(Self::empty(path, region)),
             Ok(bytes) => Self::parse(bytes.into(), path, region),
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::empty(path, region)),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self {
+                absent: true,
+                ..Self::empty(path, region)
+            }),
             Err(err) => Err(ChunkReadingError::IoError(err)),
         }
+    }
+
+    fn is_absent(&self) -> bool {
+        self.absent
+    }
+
+    fn take_staged(&mut self) -> Vec<(usize, Bytes)> {
+        self.staged = false;
+        self.chunks_data
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, chunk)| Some((index, chunk.take()?)))
+            .collect()
     }
 
     fn guard(&self) -> &Arc<RegionGuard> {
@@ -628,7 +647,12 @@ impl RegionFile for LinearV2File {
         }
         out.extend_from_slice(&SIGNATURE);
 
+        // Nothing here has read a file that came after the open, and the rename would replace it.
+        if self.absent && self.path.try_exists()? {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
         write_file_atomically(&self.path, &out, sync)?;
+        self.absent = false;
         self.staged = false;
         self.unsynced = !sync;
         Ok(())

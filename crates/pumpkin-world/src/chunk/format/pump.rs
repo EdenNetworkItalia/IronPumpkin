@@ -241,13 +241,12 @@ impl PumpFile {
             if let Some(parent) = self.path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            // The open found no file, so nothing here has read the one that is there now.
             let file = OpenOptions::new()
                 .read(true)
                 .write(true)
-                .create(true)
-                .truncate(false)
+                .create_new(true)
                 .open(&self.path)?;
-            self.file_len = file.metadata()?.len();
             self.file = Some(file);
         }
         self.file
@@ -351,6 +350,14 @@ impl RegionFile for PumpFile {
         this.file = Some(file);
         this.file_len = file_len;
         Ok(this)
+    }
+
+    fn is_absent(&self) -> bool {
+        self.file.is_none()
+    }
+
+    fn take_staged(&mut self) -> Vec<(usize, Bytes)> {
+        self.staged.drain().collect()
     }
 
     fn guard(&self) -> &Arc<RegionGuard> {
