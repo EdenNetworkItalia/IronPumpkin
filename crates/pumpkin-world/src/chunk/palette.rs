@@ -464,12 +464,18 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
             }));
         }
 
-        let mut decompressed_values = Vec::with_capacity(Self::VOLUME);
+        let mut cube = Box::new([[[V::default(); DIM]; DIM]; DIM]);
+        let mut counts = vec![0; palette.len()];
 
         let mut packed_data_iter = packed_data.iter();
         let mut current_packed_word = *packed_data_iter.next().unwrap_or(&0);
 
-        for i in 0..Self::VOLUME {
+        for (i, value_out) in cube
+            .as_flattened_mut()
+            .as_flattened_mut()
+            .iter_mut()
+            .enumerate()
+        {
             let bit_index_in_word = i % keys_per_i64 as usize;
 
             if bit_index_in_word == 0 && i > 0 {
@@ -480,35 +486,17 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
                 >> (bit_index_in_word as u64 * bits_per_key as u64))
                 & index_mask;
 
-            let value = palette
-                .get(lookup_index as usize)
-                .copied()
-                .unwrap_or_else(|| {
-                    warn!("Lookup index out of bounds! Defaulting...");
-                    V::default()
-                });
-
-            decompressed_values.push(value);
-        }
-
-        // Now, with all decompressed values, build the counts.
-        let mut counts = vec![0; palette.len()];
-
-        for &value in &decompressed_values {
-            // This is the key optimization: find the index in the palette Vec
-            // and increment the corresponding count.
-            if let Some(index) = palette.iter().position(|v| v == &value) {
+            let index = lookup_index as usize;
+            if let Some(&value) = palette.get(index) {
+                *value_out = value;
                 counts[index] += 1;
             } else {
-                // This case should ideally not happen if the palette is complete.
-                warn!("Decompressed value not found in palette!");
+                warn!("Lookup index out of bounds! Defaulting...");
+                if let Some(index) = palette.iter().position(|v| *v == V::default()) {
+                    counts[index] += 1;
+                }
             }
         }
-
-        let mut cube = Box::new([[[V::default(); DIM]; DIM]; DIM]);
-        cube.as_flattened_mut()
-            .as_flattened_mut()
-            .copy_from_slice(&decompressed_values);
 
         Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
             storage: PaletteStorage::Dense(cube),
@@ -523,7 +511,7 @@ impl<V: Hash + Eq + Copy + Default, const DIM: usize> PalettedContainer<V, DIM> 
     fn from_saved_palette(palette: &[V], packed_data: &[i64], minimum_bits_per_entry: u8) -> Self {
         let saved =
             Self::from_palette_and_packed_data(palette, packed_data, minimum_bits_per_entry);
-        if (1..palette.len()).any(|i| palette[..i].contains(&palette[i])) {
+        if has_duplicates(palette) {
             return Self::from_fn(|x, y, z| saved.get(x, y, z));
         }
         saved
@@ -1213,6 +1201,10 @@ impl BlockPalette {
     }
 }
 
+fn has_duplicates<V: PartialEq>(palette: &[V]) -> bool {
+    (1..palette.len()).any(|i| palette[..i].contains(&palette[i]))
+}
+
 impl<V: Hash + Eq + Copy + Default> PalettedContainer<V, 16> {
     pub(crate) fn read_pump_binary_v4(
         buf: &mut &[u8],
@@ -1513,6 +1505,7 @@ impl<V: Hash + Eq + Copy + Default> PalettedContainer<V, 4> {
                     return Ok(Self::Homogeneous(palette[0]));
                 }
                 let mut cube = Box::new([[[V::default(); 4]; 4]; 4]);
+                let mut counts = vec![0u16; palette_len];
                 for (slot, &idx) in cube
                     .as_flattened_mut()
                     .as_flattened_mut()
@@ -1525,8 +1518,17 @@ impl<V: Hash + Eq + Copy + Default> PalettedContainer<V, 4> {
                         )));
                     };
                     *slot = biome_id;
+                    counts[idx as usize] += 1;
                 }
-                Ok(Self::from_cube(cube))
+                // Two unknown names have the same stand-in.
+                if has_duplicates(&palette) {
+                    return Ok(Self::from_cube(cube));
+                }
+                Ok(Self::Heterogeneous(Box::new(HeterogeneousPaletteData {
+                    storage: PaletteStorage::Dense(cube),
+                    palette,
+                    counts,
+                })))
             }
             mode => Err(super::ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unknown biome palette mode {mode}"
