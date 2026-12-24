@@ -57,3 +57,30 @@ fn component_nbt_deeper_than_the_text_limit_fails() {
             .is_err()
     );
 }
+
+/// Vanilla `FriendlyByteBuf.readNbt`: the single byte 0 is no tag, and a compound needs its end tag.
+#[test]
+fn a_network_tag_ends_with_its_end_tag() {
+    use crate::ser::NetworkReadExt;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    let read = |bytes: &[u8]| {
+        let mut slice = bytes;
+        [
+            std::io::Cursor::new(bytes).get_nbt_with_version(&CURRENT_MC_VERSION),
+            NetworkReadSliceExt::get_nbt_borrowed(&mut slice, &CURRENT_MC_VERSION),
+        ]
+    };
+    for tag in read(&[0]) {
+        assert_eq!(tag.unwrap(), None);
+    }
+    for tag in read(&[10, 0]) {
+        assert_eq!(tag.unwrap(), Some(NbtTag::Compound(NbtCompound::new())));
+    }
+    // A compound, one in a list, and an entry without the end tag of its compound.
+    for broken in [&[10][..], &[9, 10, 0, 0, 0, 2, 0], &[10, 1, 0, 1, b'a', 7]] {
+        for tag in read(broken) {
+            assert!(tag.is_err(), "{broken:?}");
+        }
+    }
+}

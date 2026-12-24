@@ -329,8 +329,14 @@ pub trait NbtReadHelper<'a> {
     }
 
     /// Advances by `count` bytes.
+    ///
+    /// A seek does not fail at the end of the data, so the last byte is read.
     fn skip_bytes(&mut self, count: i64) -> Result<()> {
-        self.reader().seek_relative(count)
+        if count > 0 {
+            self.reader().seek_relative(count - 1)?;
+            self.reader().read_u8()?;
+        }
+        Ok(())
     }
     /// Advances past an unsigned byte.
     fn skip_u8(&mut self) -> Result<()> {
@@ -429,7 +435,7 @@ impl<D> NbtReadHelperJava<D> {
 
 /// The most elements that a reader reserves or reads at once. A longer array grows with the data
 /// that is really there, so a broken length costs no memory.
-const READ_STEP: usize = crate::MAX_ARRAY_LENGTH;
+const READ_STEP: usize = 4096;
 
 /// Reads Bedrock network NBT primitives using little-endian and variable-length encoding.
 pub struct NbtReadHelperBedrock<D> {
