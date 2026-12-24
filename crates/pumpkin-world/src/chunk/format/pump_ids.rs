@@ -9,9 +9,10 @@
 //! The fork wrote pump chunks with data version 4903 from 3116c68c1 to 0cc907fad, while its chunk
 //! writer produced the 26.2 NBT shape. They hold the ids of 5023 (26.3).
 
+use std::sync::OnceLock;
+
 use pumpkin_data::{
-    BlockId, BlockStateId,
-    dynamic::unknown_block,
+    Block, BlockId, BlockStateId, dynamic,
     fluid::Fluid,
     legacy_ids::{LEGACY_IDS, LegacyIds},
 };
@@ -45,21 +46,26 @@ impl PumpIds {
     }
 
     pub(super) fn block_state(self, raw: u16) -> Option<BlockStateId> {
-        let id = match self {
-            Self::Current => raw,
-            Self::Legacy(ids) => legacy_id(ids.block_states, raw, BlockStateId::COUNT),
-        };
-        let placeholder = unknown_block().map(|block| block.default_state.id.as_u16());
-        BlockStateId::new(skip_placeholder(id, placeholder))
+        let table = self.legacy().map(|ids| ids.block_states);
+        match StoredId::new(table, raw, BlockStateId::COUNT) {
+            StoredId::Generated(id) => BlockStateId::new(id),
+            StoredId::Custom(index) => custom_ids()?.block_states.get(index).copied(),
+        }
     }
 
     pub(super) fn block(self, raw: u16) -> Option<BlockId> {
-        let id = match self {
-            Self::Current => raw,
-            Self::Legacy(ids) => legacy_id(ids.blocks, raw, BlockId::COUNT),
-        };
-        let placeholder = unknown_block().map(|block| block.id.as_u16());
-        BlockId::new(skip_placeholder(id, placeholder))
+        let table = self.legacy().map(|ids| ids.blocks);
+        match StoredId::new(table, raw, BlockId::COUNT) {
+            StoredId::Generated(id) => BlockId::new(id),
+            StoredId::Custom(index) => custom_ids()?.blocks.get(index).copied(),
+        }
+    }
+
+    const fn legacy(self) -> Option<&'static LegacyIds> {
+        match self {
+            Self::Current => None,
+            Self::Legacy(ids) => Some(ids),
+        }
     }
 
     pub(super) fn fluid(self, raw: u16) -> Option<&'static Fluid> {
@@ -83,47 +89,132 @@ impl PumpIds {
     }
 }
 
-/// A generated id of the older version maps through its table. A custom id followed the
-/// generated ids then and follows them now: the content registry allocates custom ids after the
-/// generated counts, in name order, so the same content keeps its offset.
-fn legacy_id(table: &[u16], raw: u16, generated_count: u16) -> u16 {
-    table.get(usize::from(raw)).copied().unwrap_or_else(|| {
-        let custom = usize::from(raw) - table.len();
-        // `u16::MAX` is no id: the registry allocates up to `u16::MAX - 1`.
-        u16::try_from(custom + usize::from(generated_count)).unwrap_or(u16::MAX)
-    })
+/// What a stored numeric id means.
+#[derive(Debug, PartialEq, Eq)]
+enum StoredId {
+    /// An id of the generated data of this version.
+    Generated(u16),
+    /// The place in [`CustomIds`].
+    Custom(usize),
 }
 
-/// The placeholder for unknown blocks has one state and an id between the mod blocks, by its name.
-/// The numeric formats are older than it, so a stored id never means it.
-const fn skip_placeholder(id: u16, placeholder: Option<u16>) -> u16 {
-    match placeholder {
-        Some(placeholder) if id >= placeholder => id.saturating_add(1),
-        _ => id,
+impl StoredId {
+    /// `table` has the id of this version for each generated id of an older version. The custom ids
+    /// followed the generated ones.
+    fn new(table: Option<&[u16]>, raw: u16, generated_count: u16) -> Self {
+        let raw_index = usize::from(raw);
+        let count = table.map_or(usize::from(generated_count), <[u16]>::len);
+        if raw_index >= count {
+            return Self::Custom(raw_index - count);
+        }
+        Self::Generated(table.map_or(raw, |table| table[raw_index]))
     }
+}
+
+/// The custom blocks and block states of this server in the order that a numeric chunk has them:
+/// by name, with the placeholders of the content manifest between the registered blocks. The ids
+/// of today have another order. The block for unknown blocks is younger than these chunks.
+struct CustomIds {
+    blocks: Vec<BlockId>,
+    block_states: Vec<BlockStateId>,
+}
+
+/// `None` before the content registry freezes.
+fn custom_ids() -> Option<&'static CustomIds> {
+    static IDS: OnceLock<CustomIds> = OnceLock::new();
+    let tables = dynamic::tables()?;
+    Some(IDS.get_or_init(|| {
+        let mut blocks: Vec<&Block> = tables
+            .blocks()
+            .iter()
+            .filter(|block| block.name != dynamic::UNKNOWN_BLOCK)
+            .collect();
+        blocks.sort_unstable_by_key(|block| block.name);
+        CustomIds {
+            blocks: blocks.iter().map(|block| block.id).collect(),
+            block_states: blocks
+                .iter()
+                .flat_map(|block| block.states.iter().map(|state| state.id))
+                .collect(),
+        }
+    }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{legacy_id, skip_placeholder};
-
-    #[test]
-    fn a_stored_custom_id_never_means_the_placeholder() {
-        let with_placeholder_at_12 = |id| skip_placeholder(id, Some(12));
-        assert_eq!(
-            [10, 11, 12, 13].map(with_placeholder_at_12),
-            [10, 11, 13, 14]
-        );
-        assert_eq!(skip_placeholder(12, None), 12);
-        assert_eq!(with_placeholder_at_12(u16::MAX), u16::MAX);
-    }
+    use super::{PumpIds, StoredId};
+    use pumpkin_data::{
+        Block, BlockId, BlockStateId,
+        dynamic::{self, BlockDefinition, BlockPropertyDefinition},
+        legacy_ids::LEGACY_IDS,
+    };
 
     #[test]
     fn a_custom_id_keeps_its_offset_after_the_generated_ids() {
+        use StoredId::{Custom, Generated};
         let table = [4, 7];
-        assert_eq!(legacy_id(&table, 1, 10), 7);
-        assert_eq!(legacy_id(&table, 2, 10), 10);
-        assert_eq!(legacy_id(&table, 5, 10), 13);
-        assert_eq!(legacy_id(&table, u16::MAX, u16::MAX - 1), u16::MAX);
+        assert_eq!(StoredId::new(Some(&table), 1, 10), Generated(7));
+        assert_eq!(StoredId::new(Some(&table), 2, 10), Custom(0));
+        assert_eq!(StoredId::new(Some(&table), 5, 10), Custom(3));
+        assert_eq!(StoredId::new(None, 9, 10), Generated(9));
+        assert_eq!(StoredId::new(None, 12, 10), Custom(2));
+    }
+
+    /// The writer gave the custom ids in name order. Today a placeholder of the content manifest
+    /// has a later id than each registered block, and the reserved one was not there at all.
+    #[test]
+    fn stored_custom_ids_are_in_name_order() {
+        let block = |name: &str, properties| BlockDefinition {
+            name: name.to_string(),
+            display: Block::STONE.default_state.id,
+            properties,
+            tags: Vec::new(),
+        };
+        let lit = || vec![BlockPropertyDefinition::bool("lit", false)];
+        dynamic::register_block(block("test:lamp", lit())).unwrap();
+        dynamic::register_block(block("test:post", Vec::new())).unwrap();
+        dynamic::register_placeholder_block(block("gone:lamp", lit())).unwrap();
+        dynamic::register_placeholder_block(block("test:middle", Vec::new())).unwrap();
+        dynamic::freeze().unwrap();
+        let lamp = Block::from_name("test:lamp").unwrap();
+        let gone = Block::from_name("gone:lamp").unwrap();
+        assert!(lamp.id.as_u16() < gone.id.as_u16(), "the ids of today");
+
+        let expected_blocks = ["gone:lamp", "test:lamp", "test:middle", "test:post"];
+        let expected_states = [
+            ("gone:lamp", 0),
+            ("gone:lamp", 1),
+            ("test:lamp", 0),
+            ("test:lamp", 1),
+            ("test:middle", 0),
+            ("test:post", 0),
+        ];
+        let legacy = LEGACY_IDS.first().unwrap();
+        for (ids, first_block, first_state) in [
+            (PumpIds::Current, BlockId::COUNT, BlockStateId::COUNT),
+            (
+                PumpIds::Legacy(legacy),
+                legacy.blocks.len() as u16,
+                legacy.block_states.len() as u16,
+            ),
+        ] {
+            for (raw, name) in (first_block..).zip(expected_blocks) {
+                let block = ids.block(raw).map(|id| Block::from_id(id).name);
+                assert_eq!(block, Some(name));
+            }
+            for (raw, (name, index)) in (first_state..).zip(expected_states) {
+                let state = &Block::from_name(name).unwrap().states[index];
+                assert_eq!(ids.block_state(raw), Some(state.id), "{name} {index}");
+            }
+            assert_eq!(ids.block(first_block + 4), None);
+            assert_eq!(ids.block_state(first_state + 6), None);
+            assert_eq!(ids.block(u16::MAX), None);
+            assert_eq!(ids.block_state(u16::MAX), None);
+            // The last generated ids stay what they are.
+            let stone = Block::STONE.default_state.id;
+            if matches!(ids, PumpIds::Current) {
+                assert_eq!(ids.block_state(stone.as_u16()), Some(stone));
+            }
+        }
     }
 }
