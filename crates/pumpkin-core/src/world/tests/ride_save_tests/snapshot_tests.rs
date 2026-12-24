@@ -502,6 +502,47 @@ async fn a_save_during_the_load_of_a_ride_has_one_copy() -> TestResult {
     Ok(())
 }
 
+/// The `linear` format holds writes back for up to 30 s. The write of a ride waits for the disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_player_save_writes_the_chunk_of_the_ride_to_the_disk_with_linear() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let start = async |folder: &tempfile::TempDir| {
+        test_support::server_with(folder, |config| {
+            config.world.chunk = pumpkin_config::chunk::ChunkConfig::Linear;
+        })
+        .await
+    };
+    let server = start(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    load_test_chunks(&world, &[HERE]);
+    world.level.wait_for_tasks().await;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = board_boat(&world, &player);
+    let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
+    let mut seen = Vec::new();
+    for riding in [true, false, true] {
+        if !riding {
+            boat.get_entity()
+                .remove_passenger_on_disconnect(player.entity_id());
+        } else if !player.get_entity().has_vehicle() {
+            boat.get_entity()
+                .add_passenger_silently(boat.clone(), player.clone());
+        }
+        save_players(&server).await?;
+        let image = tempfile::tempdir()?;
+        copy_files(folder.path(), image.path())?;
+        let crashed = start(&image).await?;
+        let crashed_world = crashed.get_world_from_dimension(&Dimension::OVERWORLD);
+        let file = crashed.player_data_storage.load_data(&id)?;
+        let in_file = file.as_ref().and_then(saved_ride).is_some();
+        seen.push((in_file, records_on_disk(&crashed_world, HERE, uuid).await));
+        crashed.shutdown().await;
+    }
+    server.shutdown().await;
+    assert_eq!(seen, [(true, 0), (false, 1), (true, 0)], "(file, chunk)");
+    Ok(())
+}
+
 /// Runs `serve` like a ticker does, on its own thread, until the flag is set. Returns the time of
 /// each one.
 pub(super) fn ticker(

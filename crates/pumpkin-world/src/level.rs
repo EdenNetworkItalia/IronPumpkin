@@ -1589,7 +1589,8 @@ impl Level {
             .collect()
     }
 
-    /// Writes the changed entity chunks at `positions` to their region files.
+    /// Writes the changed entity chunks at `positions`. Their region files are on the disk when it
+    /// returns.
     pub async fn save_entity_chunks(
         &self,
         positions: &[Vector2<i32>],
@@ -1600,7 +1601,8 @@ impl Level {
             .collect();
         self.entity_saver
             .save_chunks(&self.level_folder, chunks)
-            .await
+            .await?;
+        self.entity_saver.sync_regions(positions).await
     }
 
     /// Writes the changed entity chunks to their region files. With `sync`, the region files of all
