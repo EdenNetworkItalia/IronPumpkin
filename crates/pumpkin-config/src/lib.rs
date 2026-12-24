@@ -548,8 +548,10 @@ fn fill(mut file: fs::File, bytes: &[u8], like: Option<&fs::Metadata>) -> io::Re
         #[cfg(unix)]
         {
             use std::os::unix::fs::{MetadataExt as _, fchown};
-            // Only the root user may give a file away.
-            let _ = fchown(&file, Some(like.uid()), Some(like.gid()));
+            // Only the root user may give a file away. A member of the group may set the group.
+            if fchown(&file, Some(like.uid()), Some(like.gid())).is_err() {
+                let _ = fchown(&file, None, Some(like.gid()));
+            }
         }
     }
     file.write_all(bytes)?;
