@@ -9,7 +9,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     HeightMap,
     math::{block_box::BlockBox, int_provider::IntProvider, position::BlockPos, vector3::Vector3},
-    random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand},
+    random::{RandomGenerator, RandomImpl},
 };
 
 use crate::{
@@ -522,7 +522,7 @@ impl StructurePieceBase for OceanRuinPiece {
         &mut self,
         chunk: &mut ProtoChunk,
         _block_registry: &dyn WorldPortalExt,
-        _random: &mut RandomGenerator,
+        random: &mut RandomGenerator,
         seed: i64,
         chunk_box: &BlockBox,
     ) {
@@ -568,6 +568,7 @@ impl StructurePieceBase for OceanRuinPiece {
                 world_seed: seed,
                 position: self.template_position,
             },
+            random,
         );
         let placed = placer.placed;
         // Vanilla `TemplateStructurePiece` keeps `knownShape` false.
@@ -613,12 +614,7 @@ impl StructurePieceBase for OceanRuinPiece {
                             "minecraft:chests/underwater_ruin_small"
                         };
                         chest_nbt.put_string("LootTable", loot_table.to_string());
-                        let mut rng = LegacyRand::from_seed(hash_block_pos(
-                            world_pos.x,
-                            world_pos.y,
-                            world_pos.z,
-                        ) as u64);
-                        chest_nbt.put_long("LootTableSeed", rng.next_i64());
+                        chest_nbt.put_long("LootTableSeed", random.next_i64());
                         chunk.add_block_entity(chest_nbt);
                     } else if metadata == "drowned" {
                         let mut entity_nbt = NbtCompound::new();
@@ -655,7 +651,7 @@ mod tests {
         structure::template::place_template,
     };
     use pumpkin_data::dimension::Dimension;
-    use pumpkin_util::world_seed::Seed;
+    use pumpkin_util::{random::legacy_rand::LegacyRand, world_seed::Seed};
 
     /// Records the placed blocks and the brushable block entities in a world of water.
     #[derive(Default)]
@@ -724,6 +720,7 @@ mod tests {
                     world_seed: case["seed"].as_i64().unwrap(),
                     position,
                 },
+                &mut RandomGenerator::Legacy(LegacyRand::from_seed(0)),
             );
             let mut expected: Vec<[i64; 4]> = case["suspicious"]
                 .as_array()

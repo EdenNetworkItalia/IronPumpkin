@@ -2,7 +2,7 @@ mod layout;
 
 use std::sync::{Arc, Mutex};
 
-use pumpkin_data::{BlockDirection, Mirror, Rotation, item::Item, item_stack::ItemStack};
+use pumpkin_data::{Block, BlockDirection, Mirror, Rotation, item::Item, item_stack::ItemStack};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
@@ -18,7 +18,10 @@ use crate::{
             StructureGenerator, StructureGeneratorContext, StructurePiece, StructurePieceBase,
             StructurePiecesCollector, StructurePosition,
         },
-        template::{BlockStateResolver, PaletteEntry, add_template_save_data, get_block_entity_id},
+        template::{
+            BlockStateResolver, PaletteEntry, add_template_save_data, get_block_entity_id,
+            is_randomizable_container,
+        },
     },
     world::WorldPortalExt,
 };
@@ -173,7 +176,9 @@ impl EndCityTemplatePiece {
                 }
             }
         }
-        if nbt.get_string("LootTable").is_some() && nbt.get_long("LootTableSeed").is_none() {
+        if template_nbt.is_some()
+            && Block::from_name(&palette.name).is_some_and(is_randomizable_container)
+        {
             nbt.put_long("LootTableSeed", random.next_i64());
         }
         chunk.add_block_entity(nbt);

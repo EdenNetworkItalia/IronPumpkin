@@ -3,8 +3,6 @@ use crate::entity::player::Player;
 use crate::item::ItemBehaviour;
 use crate::item::ItemMetadata;
 use crate::server::Server;
-use pumpkin_data::data_component::DataComponent;
-use pumpkin_data::data_component_impl::DataComponentImpl;
 use pumpkin_data::data_component_impl::MapIdImpl;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -67,10 +65,7 @@ impl ItemBehaviour for MapItem {
         );
 
         let mut filled_map = ItemStack::new(1, &Item::FILLED_MAP);
-        filled_map.patch.push((
-            DataComponent::MapId,
-            Some(MapIdImpl { id: map_id }.to_dyn()),
-        ));
+        filled_map.set_data_component(MapIdImpl { id: map_id });
 
         let slot_index = match hand {
             Hand::Right => inventory.get_selected_slot() as usize,

@@ -37,8 +37,8 @@ use pumpkin_world::generation::structure::template::BlockPlacer;
 
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
-use pumpkin_util::random::RandomGenerator;
 use pumpkin_util::random::legacy_rand::LegacyRand;
+use pumpkin_util::random::{RandomGenerator, get_seed};
 
 const DESCRIPTION: &str = "Places a structure template in the world.";
 const PERMISSION: &str = "minecraft:command.place";
@@ -165,6 +165,8 @@ impl CommandExecutor for PlaceTemplateExecutor {
                 world_seed: context.world().level.seed.0 as i64,
                 position: block_pos.0,
             },
+            // Vanilla `StructureBlockEntity.createRandom(0)`: the default seed is the clock.
+            &mut RandomGenerator::Legacy(LegacyRand::from_seed(get_seed())),
         );
 
         placer.finalize();

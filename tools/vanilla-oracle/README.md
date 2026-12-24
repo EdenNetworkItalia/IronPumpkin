@@ -95,6 +95,21 @@ rotation is a name of the vanilla `Rotation` enum:
 tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle ocean-ruin minecraft:underwater_ruin/warm_3 warm 0.8 clockwise_180 7 -5,51,9
 ```
 
+## Loot of whole structures
+
+The `structure-loot` mode runs `Structure.generate` in a flat world, then
+`StructureStart.placeInChunk` for each chunk of the start (x, then z) with the random of
+`ChunkGenerator.applyBiomeDecoration`. It prints one JSON line per seed: every block entity and chest
+minecart with a loot table, as `[x, y, z, table, loot seed]`. One missing or extra draw of a piece
+changes every later seed of that chunk. `ocean` and `beach` (stone up to y 60, sand up to y 63) are
+the worlds that `loot_oracle_tests.rs` knows. The generator reports min y -64, as a noise world.
+
+Each line of `structure/structures/testdata/loot_oracle/*.jsonl` holds its own arguments:
+
+```bash
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle structure-loot minecraft:igloo beach 5,5 5 6 7
+```
+
 ## Structure starts
 
 `record-starts.sh` starts the vanilla server with the seed of `structure_saves.rs`, force-loads
