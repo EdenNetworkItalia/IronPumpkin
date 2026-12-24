@@ -9,19 +9,26 @@ use std::{
     sync::Arc,
 };
 
+use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::vector2::Vector2;
 use tempfile::TempDir;
 
 use super::{
-    Dirtiable, FileIO, LoadedData, RegionFile, converter::convert_folder,
-    file_manager::ChunkFileManager, region_chunk_index,
+    Dirtiable, FileIO, LoadedData, RegionFile,
+    converter::convert_folder,
+    file_manager::{ChunkFileManager, PathFromLevelFolder},
+    region_chunk_index,
 };
 use crate::{
     chunk::{
-        ChunkEntityData, ChunkReadingError,
-        format::{anvil::AnvilRegion, linear::LinearV2File, pump::PumpFile},
+        ChunkEntityData, ChunkReadingError, ChunkSerializingError,
+        format::{
+            anvil::{AnvilRegion, SingleChunkDataSerializer},
+            linear::LinearV2File,
+            pump::PumpFile,
+        },
     },
     level::LevelFolder,
 };
@@ -129,7 +136,7 @@ async fn read<R: RegionFile>(
 }
 
 const fn generates(err: &ChunkReadingError) -> bool {
-    !err.is_unsupported_version()
+    err.may_replace()
 }
 
 fn files(folder: &Path) -> Files {
@@ -293,7 +300,7 @@ async fn no_byte_is_lost<R: RegionFile<Config: Default>>(world: &World, header: 
                     "{case}: a chunk generated without a safe copy"
                 );
             }
-            Read::Refused(err) => assert!(err.is_unsupported_version(), "{case}: {err}"),
+            Read::Refused(err) => assert!(!err.can_pass(), "{case}: {err}"),
         }
     }
     drop(second);
@@ -734,6 +741,65 @@ async fn a_broken_record_has_one_copy() {
     assert!(bytes[1..].contains(&external_bytes));
     assert!(kept_regions(&folder.entities_folder).is_empty());
     assert_ne!(fs::read(path).unwrap(), broken);
+}
+
+/// Decodes each chunk but the one at 3, 0.
+struct Panics(Vector2<i32>);
+
+impl Dirtiable for Panics {
+    fn is_dirty(&self) -> bool {
+        false
+    }
+
+    fn mark_dirty(&self, _: bool) {}
+}
+
+impl PathFromLevelFolder for Panics {
+    fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf {
+        folder.entities_folder.join(file_name)
+    }
+}
+
+impl SingleChunkDataSerializer for Panics {
+    fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
+        Ok(Bytes::new())
+    }
+
+    fn from_bytes(_: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
+        assert!(pos != Vector2::new(3, 0), "a decoder panics on this chunk");
+        Ok(Self(pos))
+    }
+
+    fn position(&self) -> (i32, i32) {
+        (self.0.x, self.0.y)
+    }
+}
+
+/// The chunk is refused, and the server and the other chunks of the read live.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_of_a_decoder_refuses_the_chunk() {
+    let world = world::<AnvilRegion>(anvil_records, false).await;
+    let (_dir, folder, path, stored) = stored::<AnvilRegion>(&world, |_| {});
+    let manager = ChunkFileManager::<AnvilRegion, Panics>::new(AnvilChunkConfig::default());
+    let positions = [Vector2::new(2, 0), Vector2::new(3, 0), Vector2::new(4, 0)];
+    for _ in 0..2 {
+        let (send, mut recv) = tokio::sync::mpsc::channel(positions.len());
+        manager.fetch_chunks(&folder, &positions, send).await;
+        let mut answers = 0;
+        while let Some(answer) = recv.recv().await {
+            answers += 1;
+            match answer {
+                LoadedData::Loaded(chunk) => assert_ne!(chunk.0, positions[1]),
+                LoadedData::Missing(pos) => panic!("{pos:?} generates"),
+                LoadedData::Error((pos, err)) => {
+                    assert!(pos == positions[1] && !generates(&err));
+                }
+            }
+        }
+        assert_eq!(answers, positions.len());
+    }
+    assert!(fs::read(path).unwrap() == stored);
+    assert!(kept_records(&folder.entities_folder).is_empty());
 }
 
 /// The chunks of a source that the converter cannot read stay on the disk.

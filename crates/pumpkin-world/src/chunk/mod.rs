@@ -44,6 +44,9 @@ pub enum ChunkReadingError {
     /// A healthy file that this server cannot read; its chunks must stay untouched.
     #[error("Unsupported region file: {0}")]
     UnsupportedRegion(String),
+    /// A fault of this server, not of the stored chunk, which must stay untouched.
+    #[error("The decoder of the chunk panicked")]
+    DecoderPanicked,
     #[error("Compression error {0}")]
     Compression(CompressionError),
     #[error("Tried to read chunk which does not exist")]
@@ -53,6 +56,20 @@ pub enum ChunkReadingError {
 }
 
 impl ChunkReadingError {
+    /// Whether a later read of the same bytes can work: the disk answers again, or a mod or a
+    /// data pack registers its content.
+    #[must_use]
+    pub const fn can_pass(&self) -> bool {
+        matches!(
+            self,
+            Self::IoError(_)
+                | Self::ParsingError(
+                    ChunkParsingError::MissingCustomBiome(_)
+                        | ChunkParsingError::UnregisteredBlock(_)
+                )
+        )
+    }
+
     #[must_use]
     /// The chunk was saved in a version this build can't read, so it must stay untouched.
     pub const fn is_unsupported_version(&self) -> bool {

@@ -136,7 +136,7 @@ fn receive_failure(pos: ChunkPos, err: Option<ChunkReadingError>, level: &Level)
             RecvChunk::MissingCustomBiome(name)
         }
         Some(err) if !err.may_replace() => RecvChunk::Refused {
-            retry: !err.is_unsupported_version(),
+            retry: err.can_pass(),
         },
         _ => {
             let chunk = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());

@@ -1,4 +1,5 @@
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
         Arc, Mutex, OnceLock, RwLock, TryLockError,
@@ -514,6 +515,19 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             .is_empty()
     }
 
+    /// [`Self::decode`] for a Rayon task: Rayon ends the process for a panic that reaches it.
+    fn catch_decode(
+        &self,
+        stored: Stored<R::Raw>,
+    ) -> Result<LoadedData<Arc<D>, ChunkReadingError>, Unread<R::Raw>> {
+        let pos = stored.pos;
+        catch_unwind(AssertUnwindSafe(|| self.decode(stored))).unwrap_or_else(|_| {
+            let err = ChunkReadingError::DecoderPanicked;
+            self.log_refused(pos, &err);
+            Ok(LoadedData::Error((pos, err)))
+        })
+    }
+
     /// Reads a chunk from its stored bytes. `Err` is a chunk that needs a copy of them first.
     fn decode(
         &self,
@@ -883,7 +897,7 @@ where
                 let decode_entry = entry.clone();
                 rayon::spawn(move || {
                     raw_chunks.into_par_iter().for_each(|stored| {
-                        let _ = tx.blocking_send(decode_entry.decode(stored));
+                        let _ = tx.blocking_send(decode_entry.catch_decode(stored));
                     });
                 });
 
