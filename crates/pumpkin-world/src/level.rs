@@ -152,6 +152,8 @@ pub struct Level {
     pub chunk_system_tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
+    /// Ends the wait for refused entity chunks when the level closes.
+    refused_retries: CancellationToken,
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
@@ -462,6 +464,7 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let cancel_token = CancellationToken::new();
         let level_ref = Arc::new(Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
@@ -488,7 +491,8 @@ impl Level {
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
-            cancel_token: CancellationToken::new(),
+            refused_retries: cancel_token.child_token(),
+            cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
@@ -565,8 +569,9 @@ impl Level {
         }
     }
 
-    /// Waits for the tasks of this level, also those that they spawn meanwhile.
+    /// Waits for the tasks of this level before it closes, also those that they spawn meanwhile.
     pub async fn wait_for_tasks(&self) {
+        self.refused_retries.cancel();
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -1276,7 +1281,7 @@ impl Level {
         let level = self.clone();
         self.spawn_task(async move {
             select! {
-                () = level.cancel_token.cancelled() => return,
+                () = level.refused_retries.cancelled() => return,
                 () = sender.closed() => return,
                 () = tokio::time::sleep(REFUSED_RETRY_DELAY) => {}
             }
