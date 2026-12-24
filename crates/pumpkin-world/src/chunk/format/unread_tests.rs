@@ -389,3 +389,36 @@ fn an_unknown_noise_biome_reaches_the_block_biomes() {
     let at_the_edge = count(&chunk);
     assert!((1..4096 / 4).contains(&at_the_edge), "{at_the_edge}");
 }
+
+/// The pump versions 1 to 3 have numeric ids. An id without a block keeps its number, and the id
+/// of the placeholder, which is younger than these files, is no block either.
+#[test]
+fn an_unknown_numeric_id_survives() {
+    let _ = dynamic::freeze();
+    let placeholder = dynamic::unknown_block().unwrap().default_state.id;
+    for raw in [60_000, placeholder.as_u16()] {
+        let mut file = b"PCHK\x01".to_vec();
+        file.extend(WORLD_DATA_VERSION.to_be_bytes());
+        file.extend([0; 8]);
+        file.extend((-64i32).to_be_bytes());
+        // Full, no flags, inhabited time 0, one section with one block.
+        file.extend([9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
+        file.extend(raw.to_be_bytes());
+        // One biome, and no light, tick or block entity.
+        file.extend([0, 41, 0]);
+        file.extend([0; 12]);
+
+        let chunk = ChunkData::internal_from_pump_bytes(&file, ORIGIN).unwrap();
+        let kept = numeric_state_tag(raw, WORLD_DATA_VERSION);
+        for reloads in RELOADS {
+            let mut chunk = reloads[0](&chunk);
+            for reload in &reloads[1..] {
+                chunk = reload(&chunk);
+            }
+            let state = chunk.section.get_block_absolute_y(3, -60, 5);
+            assert_eq!(state, Some(placeholder));
+            let blocks = saved_blocks(&saved(&chunk), -4);
+            assert!(blocks.iter().all(|entry| *entry == kept), "{raw}");
+        }
+    }
+}
