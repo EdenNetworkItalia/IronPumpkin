@@ -80,6 +80,11 @@ impl Default for JavaConfig {
     }
 }
 
+/// The diagnostic that does not stop the start: the file has no `online_mode` key, and a missing key
+/// is no error. The server turns encryption on and leaves the file as it is.
+pub(crate) const ENCRYPTION_FORCED: &str =
+    "encryption must be enabled when online_mode defaults to true";
+
 pub(crate) fn from_toml<'de>(
     ctx: &mut Context<'de>,
     item: &Item<'de>,
@@ -93,10 +98,7 @@ pub(crate) fn from_toml<'de>(
             .is_none_or(|value| value.as_bool().is_none())
         && let Some(encryption) = table.get("encryption")
     {
-        ctx.report_custom_error(
-            "encryption must be enabled when online_mode defaults to true; using default encryption",
-            encryption,
-        );
+        ctx.report_custom_error(ENCRYPTION_FORCED, encryption);
         config.encryption = JavaConfig::default().encryption;
     }
     Ok(config)

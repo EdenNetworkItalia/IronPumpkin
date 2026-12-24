@@ -756,6 +756,7 @@ impl PumpkinServer {
             // Branch for Bedrock NetherNet connections negotiated over HTTP/WebRTC.
             nethernet_result = resolve_some(self.nethernet_listener.as_ref(), NetherNetListener::accept) => {
                 if let Some((session, client_addr)) = nethernet_result {
+                    let client_addr = net::canonical_address(client_addr);
                     let client_id = *master_client_id_counter;
                     *master_client_id_counter += 1;
                     let be_clients = bedrock_clients.clone();

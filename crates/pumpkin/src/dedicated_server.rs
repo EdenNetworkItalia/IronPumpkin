@@ -22,21 +22,32 @@ use crate::banner;
 
 pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[expect(clippy::print_stderr, reason = "the configuration sets up the logger")]
+fn refuse_to_start(error: &str) -> ! {
+    eprintln!("{error}\nThe server does not start.");
+    exit(1);
+}
+
 #[allow(clippy::too_many_lines)]
 pub async fn run(options: DedicatedServerOptions) {
     let time = Instant::now();
 
     let exec_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
 
-    let config = PumpkinConfig::load(&exec_dir);
+    // A ban list that does not read stops the start before the configuration can be rewritten.
+    if let Err(error) = VanillaData::check_ban_lists() {
+        refuse_to_start(&error);
+    }
+    let config = PumpkinConfig::load(&exec_dir).unwrap_or_else(|error| refuse_to_start(&error));
 
     if options.init_settings {
         exit(0);
     }
 
-    let vanilla_data = VanillaData::load();
-
+    // The data files log what does not read, so the logger starts first.
     pumpkin_core::init_logger(&config.advanced);
+
+    let vanilla_data = VanillaData::load().unwrap_or_else(|error| refuse_to_start(&error));
 
     if let Some(target_arg) = options.convert_world {
         let anvil_default = match &config.advanced.world.chunk {

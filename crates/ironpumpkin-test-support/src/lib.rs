@@ -145,7 +145,7 @@ static SERVER: LazyLock<Arc<Server>> = LazyLock::new(|| {
             basic,
             advanced,
             TelemetryConfig::default(),
-            VanillaData::load(),
+            VanillaData::load().unwrap(),
             Vec::new(),
         )
         .await

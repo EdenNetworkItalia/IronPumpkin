@@ -49,7 +49,9 @@ impl PendingConnection {
                 login_start.name.into_string(),
                 &proxy.bungeecord.secret,
             ) {
-                Ok((_ip, profile)) => {
+                Ok((ip, profile)) => {
+                    self.address =
+                        std::net::SocketAddr::new(ip.to_canonical(), self.address.port());
                     self.gameprofile = Some(profile.clone());
                     self.finish_login(server, &profile).await
                 }

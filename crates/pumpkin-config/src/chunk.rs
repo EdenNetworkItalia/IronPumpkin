@@ -34,9 +34,10 @@ impl<'de> toml_spanner::FromToml<'de> for ChunkConfig {
         item: &toml_spanner::Item<'de>,
     ) -> Result<Self, toml_spanner::Failed> {
         let table = item.require_table(ctx)?;
-        let tag = table
-            .get("type")
-            .ok_or_else(|| ctx.report_missing_field("type", item))?;
+        // A missing key is no error. The format is then the default one.
+        let Some(tag) = table.get("type") else {
+            return AnvilChunkConfig::from_toml(ctx, item).map(Self::Anvil);
+        };
         match tag.require_string(ctx)? {
             "anvil" => AnvilChunkConfig::from_toml(ctx, item).map(Self::Anvil),
             "linear" => Ok(Self::Linear),

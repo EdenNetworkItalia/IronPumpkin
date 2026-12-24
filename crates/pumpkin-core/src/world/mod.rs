@@ -1304,12 +1304,7 @@ impl World {
         crate::plugin::attachments::save_level(self);
 
         // Save block POIs to disk.
-        let save_result = self
-            .portal_poi
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .save_all();
-        if let Err(e) = save_result {
+        if let Err(e) = portal::PortalPoiStorage::save_shared(&self.portal_poi) {
             error!("Failed to save POI: {e}");
         }
 
@@ -11120,8 +11115,8 @@ impl World {
 
         self.save_live_block_entities();
 
-        if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
-            let _ = portal_poi.save_all();
+        if let Err(e) = portal::PortalPoiStorage::save_shared(&self.portal_poi) {
+            error!("Failed to save POI: {e}");
         }
         crate::plugin::attachments::save_level(self);
         if let Err(e) = self.save_forced_chunks() {

@@ -24,7 +24,7 @@ impl PendingConnection {
             ) {
                 Ok((profile, new_address)) => {
                     self.gameprofile = Some(profile.clone());
-                    self.address = new_address;
+                    self.address = crate::net::canonical_address(new_address);
                     if !Self::evict_previous_session(server, &profile).await {
                         self.kick(TextComponent::text(
                             "Your previous session is still closing, please try again",
@@ -48,7 +48,7 @@ impl PendingConnection {
             ) {
                 Ok((profile, new_address)) => {
                     self.gameprofile = Some(profile.clone());
-                    self.address = new_address;
+                    self.address = crate::net::canonical_address(new_address);
                     if !Self::evict_previous_session(server, &profile).await {
                         self.kick(TextComponent::text(
                             "Your previous session is still closing, please try again",
