@@ -115,11 +115,7 @@ fn a_broken_poi_region_is_copied() {
             |bytes| bytes[..4].copy_from_slice(&[0, 0xFF, 0xFF, 1]),
             &[SECOND],
         ),
-        (
-            "zeroed location table",
-            |bytes| bytes[..SECTOR_SIZE].fill(0),
-            &[],
-        ),
+        ("zeroed header", |bytes| bytes[..HEADER_SIZE].fill(0), &[]),
         (
             "compressed record",
             |bytes| bytes[3 * SECTOR_SIZE + 5..][..8].fill(0xFF),
@@ -362,4 +358,31 @@ fn an_empty_region_file_does_not_cost_its_good_old_copy() {
 fn a_damaged_chunk_is_read_from_the_old_copy() {
     let (read, old_is_kept) = good_old_after(|bytes| bytes[3 * SECTOR_SIZE + 4] = 9);
     assert_eq!((read, old_is_kept), (vec![FIRST, SECOND, ADDED], true));
+}
+
+/// `RegionFile.padToFullSector` runs at the close only: a killed vanilla server leaves the last
+/// record without its padding, and `getChunkDataInputStream` reads it.
+#[test]
+fn a_last_sector_without_padding_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = written_region(dir.path());
+    let start = 3 * SECTOR_SIZE;
+    let length = u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap()) as usize;
+    bytes.truncate(start + 4 + length);
+    std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+
+    assert_eq!(positions(dir.path()), [FIRST, SECOND]);
+    assert!(kept_copies(dir.path()).is_empty());
+}
+
+/// Vanilla `RegionFile.clear` empties the table entry, keeps the sectors and writes the time.
+#[test]
+fn a_region_that_vanilla_cleared_is_no_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = written_region(dir.path());
+    bytes[..SECTOR_SIZE].fill(0);
+    std::fs::write(dir.path().join("r.0.0.mca"), &bytes).unwrap();
+
+    assert_eq!(positions(dir.path()), []);
+    assert!(kept_copies(dir.path()).is_empty());
 }

@@ -510,10 +510,11 @@ impl PoiRegion {
             return region;
         }
 
-        // A save writes sectors only for the entries of the table.
+        // A save writes sectors only for the chunks in its header. Vanilla `RegionFile.clear`
+        // empties a table entry and keeps the sectors, with the time of the change in the header.
         let table = &file_data[..SECTOR_SIZE];
-        if file_data.len() > HEADER_SIZE && table.iter().all(|byte| *byte == 0) {
-            damage.cause = Some("the location table is empty".to_string());
+        if file_data.len() > HEADER_SIZE && file_data[..HEADER_SIZE].iter().all(|byte| *byte == 0) {
+            damage.cause = Some("the header is empty".to_string());
         }
 
         // Parse location table
@@ -531,10 +532,13 @@ impl PoiRegion {
             let sector_count = (location & 0xFF) as usize;
             let byte_offset = sector_offset * SECTOR_SIZE;
 
-            // Read chunk data
+            // Read chunk data. The last sector of a file can be short.
+            let end = file_data
+                .len()
+                .min(byte_offset + sector_count * SECTOR_SIZE);
             let Some(chunk_bytes) = file_data
-                .get(byte_offset..byte_offset + sector_count * SECTOR_SIZE)
-                .filter(|_| byte_offset >= HEADER_SIZE && sector_count > 0)
+                .get(byte_offset..end)
+                .filter(|bytes| byte_offset >= HEADER_SIZE && bytes.len() >= 5)
             else {
                 broken(&"the sectors are not in the file");
                 continue;
