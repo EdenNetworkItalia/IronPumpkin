@@ -35,7 +35,7 @@ use pumpkin_util::text::color::NamedColor;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::data_files::read_world_gen_settings;
+use pumpkin_world::world_info::data_files::load_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
@@ -50,7 +50,7 @@ use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
 use pumpkin_world::world_info::{
-    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
+    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter, start_checks,
 };
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
@@ -287,6 +287,8 @@ impl Server {
                 level_info
             }
             Err(WorldInfoError::InfoNotFound) => {
+                start_checks::check_new_world(&world_path)
+                    .inspect_err(|error| error!("{error}"))?;
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -313,6 +315,14 @@ impl Server {
                 error!("Failed to load world info!");
                 error!("{error}");
                 error!("Unsupported world version! See the logs for more info.");
+                return Err(error);
+            }
+            // These say what is wrong and what to do.
+            Err(
+                error @ (WorldInfoError::Unreadable { .. }
+                | WorldInfoError::BrokenWorldGenSettings { .. }),
+            ) => {
+                error!("{error}");
                 return Err(error);
             }
             Err(error) => {
@@ -880,7 +890,9 @@ impl Server {
         let info = match AnvilLevelInfo.read_world_info(path) {
             Ok(info) => info,
             Err(WorldInfoError::InfoNotFound) => {
-                let Some(settings) = read_world_gen_settings(path) else {
+                let Some(settings) =
+                    load_world_gen_settings(path).map_err(|error| error.to_string())?
+                else {
                     return Ok(None);
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
