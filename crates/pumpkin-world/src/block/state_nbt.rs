@@ -149,10 +149,12 @@ pub(crate) fn palette_entry_name(tag: &NbtTag) -> Option<&str> {
     }
 }
 
-/// Whether `name` is a block outside the vanilla namespace that the registry does not know.
+/// Whether `name` is a block outside the vanilla namespace that the registry does not know. No mod
+/// registers the placeholder: the file has the entries that it stands for.
 pub(crate) fn is_unregistered_mod_block(name: &str) -> bool {
     name.split_once(':')
         .is_some_and(|(namespace, _)| namespace != "minecraft")
+        && name != pumpkin_data::dynamic::UNKNOWN_BLOCK
         && Block::from_name(name).is_none()
 }
 

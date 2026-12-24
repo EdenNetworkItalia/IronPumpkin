@@ -485,6 +485,53 @@ fn mods_that_go_one_after_the_other_keep_their_blocks() {
     }
 }
 
+/// `--convert-world` runs before the content registry freezes. The file has the name of the
+/// placeholder and the raw entries that it stands for.
+#[test]
+fn a_conversion_before_the_freeze_keeps_the_raw_entries() {
+    let root_of = |palette: &[NbtTag]| {
+        let mut root = test_chunk(vec![blocks_section(-4, palette)]).root_tag;
+        root.put_int("yPos", -4);
+        pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap()
+    };
+    let lamp = || block("gone:lamp", &[("lit", "true")]);
+    let stone = || block("minecraft:stone", &[]);
+    let old = ChunkData::from_bytes(&root_of(&[lamp(), stone()]), ORIGIN).unwrap();
+    let tag = old.pump_unread_palettes(
+        &old.section.block_sections.read().unwrap(),
+        &old.section.biome_sections.read().unwrap(),
+        None,
+    );
+    let chunk = ChunkData::from_bytes(&root_of(&[block(COPPER, &[]), stone()]), ORIGIN).unwrap();
+    let mut preserved = chunk.preserved_tags.lock().unwrap();
+    preserved.put_list(PUMP_UNREAD_PALETTES_TAG, tag);
+    drop(preserved);
+    let bytes = chunk.internal_to_pump_bytes().unwrap();
+    let bytes = renamed(&bytes, COPPER, dynamic::UNKNOWN_BLOCK);
+
+    let converted = ChunkData::pump_to_anvil_bytes(&bytes, ORIGIN).unwrap();
+    assert!(dynamic::unknown_block().is_none(), "needs its own process");
+    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(std::io::Cursor::new(
+        &converted[..],
+    ));
+    let root = pumpkin_nbt::Nbt::read(&mut reader).unwrap().root_tag;
+    assert_eq!(saved_blocks(&root, -4), repeated(&[lamp(), stone()]));
+
+    // A placeholder without a raw entry keeps its name, in both directions. A mod block still waits
+    // for its mod.
+    let bytes = root_of(&[block(dynamic::UNKNOWN_BLOCK, &[])]);
+    let chunk = ChunkData::from_bytes_to_rewrite(&bytes, ORIGIN).unwrap();
+    let bytes = chunk.internal_to_pump_bytes().unwrap();
+    let converted = ChunkData::pump_to_anvil_bytes(&bytes, ORIGIN).unwrap();
+    let chunk = ChunkData::from_bytes(&converted, ORIGIN).unwrap();
+    let blocks = saved_blocks(&saved(&chunk), -4);
+    assert_eq!(blocks[0], block(dynamic::UNKNOWN_BLOCK, &[]));
+    assert!(matches!(
+        ChunkData::from_bytes_to_rewrite(&root_of(&[lamp()]), ORIGIN),
+        Err(ChunkParsingError::UnregisteredBlock(_))
+    ));
+}
+
 /// The tests of the independent review.
 mod review {
     use super::*;
@@ -604,6 +651,41 @@ mod review {
             }
             done.store(true, Ordering::Relaxed);
         });
+    }
+
+    /// `--convert-world anvil` runs before the freeze. The placeholder stands for entries that the
+    /// file keeps, so its own name is no reason to refuse the region.
+    #[test]
+    fn the_placeholder_converts_before_the_freeze() {
+        assert!(dynamic::unknown_block().is_none(), "needs its own process");
+        let mut root = test_chunk(vec![blocks_section(
+            -4,
+            &[block("minecraft:chiseled_copper", &[])],
+        )])
+        .root_tag;
+        root.put_int("yPos", -4);
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
+        let bytes = ChunkData::from_bytes(&bytes, ORIGIN)
+            .unwrap()
+            .internal_to_pump_bytes()
+            .unwrap();
+        assert!(
+            ChunkData::pump_to_anvil_bytes(&bytes, ORIGIN).is_ok(),
+            "control"
+        );
+        let (from, to) = (
+            b"minecraft:chiseled_copper",
+            dynamic::UNKNOWN_BLOCK.as_bytes(),
+        );
+        assert_eq!(from.len(), to.len());
+        let at = bytes
+            .windows(from.len())
+            .position(|part| part == from)
+            .unwrap();
+        let mut bytes = bytes.to_vec();
+        bytes[at..at + to.len()].copy_from_slice(to);
+        let converted = ChunkData::pump_to_anvil_bytes(&bytes, ORIGIN);
+        assert!(converted.is_ok(), "{:?}", converted.err());
     }
 
     /// One wrong bit in the length of a root list of a saved chunk.
