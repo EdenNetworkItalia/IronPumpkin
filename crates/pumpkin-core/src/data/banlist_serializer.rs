@@ -12,11 +12,13 @@ use crate::net::GameProfile;
 pub struct BannedPlayerEntry {
     pub uuid: Uuid,
     pub name: String,
-    #[serde(with = "format::date")]
+    #[serde(with = "format::date", default = "OffsetDateTime::now_utc")]
     pub created: time::OffsetDateTime,
+    #[serde(default = "unknown_source")]
     pub source: String,
-    #[serde(with = "format::option_date")]
+    #[serde(with = "format::option_date", default)]
     pub expires: Option<time::OffsetDateTime>,
+    #[serde(default = "default_reason")]
     pub reason: String,
 }
 
@@ -42,11 +44,13 @@ impl BannedPlayerEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannedIpEntry {
     pub ip: IpAddr,
-    #[serde(with = "format::date")]
+    #[serde(with = "format::date", default = "OffsetDateTime::now_utc")]
     pub created: time::OffsetDateTime,
+    #[serde(default = "unknown_source")]
     pub source: String,
-    #[serde(with = "format::option_date")]
+    #[serde(with = "format::option_date", default)]
     pub expires: Option<time::OffsetDateTime>,
+    #[serde(default = "default_reason")]
     pub reason: String,
 }
 
@@ -112,9 +116,18 @@ impl BanEntry for BannedIpEntry {
 const UNKNOWN_SOURCE: &str = "(Unknown)";
 const DEFAULT_REASON: &str = "Banned by an operator.";
 
+// Vanilla `BanListEntry(user, JsonObject)` reads each of these keys as optional.
+fn unknown_source() -> String {
+    UNKNOWN_SOURCE.to_string()
+}
+
+fn default_reason() -> String {
+    DEFAULT_REASON.to_string()
+}
+
 /// A fixed date, so that two reads of one entry give equal bans.
 fn created_or_epoch(date: Option<&str>) -> OffsetDateTime {
-    date.and_then(format::parse)
+    date.and_then(|date| format::parse(date).ok())
         .unwrap_or(OffsetDateTime::UNIX_EPOCH)
 }
 
@@ -151,6 +164,8 @@ pub(super) fn read_ban_list<E: BanEntry>(path: &Path) -> Result<Option<BanFile<E
         |line: usize, cause: &dyn Display| format!("Invalid ban list {name}, line {line}: {cause}");
     let content = std::str::from_utf8(&bytes)
         .map_err(|err| broken(line_at(&bytes, err.valid_up_to()), &err))?;
+    // Gson skips a byte order mark.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let elements: Vec<&RawValue> =
         serde_json::from_str(content).map_err(|err| broken(err.line(), &err))?;
 
@@ -174,7 +189,7 @@ pub(super) fn read_ban_list<E: BanEntry>(path: &Path) -> Result<Option<BanFile<E
         let expires = value
             .as_ref()
             .and_then(|value| value.get("expires")?.as_str())
-            .and_then(format::parse);
+            .and_then(|date| format::parse(date).ok());
         let expired = expires.is_some_and(|expires| expires < OffsetDateTime::now_utc());
         let ban = value.and_then(|value| E::from_key(&value, expires));
         if ban.is_none() && !expired {
@@ -226,12 +241,18 @@ pub(super) fn serialize_ban_list<E: BanEntry, S: Serializer>(
 
 mod format {
 
+    /// Vanilla `BanListEntry.DATE_FORMAT`, `yyyy-MM-dd HH:mm:ss Z`.
     const DATE_FORMAT: &[time::format_description::FormatItem<'static>] = time::macros::format_description!(
+        "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]"
+    );
+    /// Pumpkin writes this form, without the space and with a colon in the offset.
+    const COLON_DATE_FORMAT: &[time::format_description::FormatItem<'static>] = time::macros::format_description!(
         "[year]-[month]-[day] [hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]"
     );
 
-    pub fn parse(date: &str) -> Option<time::OffsetDateTime> {
-        time::OffsetDateTime::parse(date, DATE_FORMAT).ok()
+    pub fn parse(date: &str) -> Result<time::OffsetDateTime, time::error::Parse> {
+        time::OffsetDateTime::parse(date, DATE_FORMAT)
+            .or_else(|_| time::OffsetDateTime::parse(date, COLON_DATE_FORMAT))
     }
 
     pub mod date {
@@ -254,7 +275,7 @@ mod format {
             deserializer: D,
         ) -> Result<OffsetDateTime, D::Error> {
             let s = String::deserialize(deserializer)?;
-            OffsetDateTime::parse(&s, DATE_FORMAT).map_err(serde::de::Error::custom)
+            super::parse(&s).map_err(serde::de::Error::custom)
         }
     }
 
@@ -286,7 +307,7 @@ mod format {
             if s == "forever" {
                 Ok(None)
             } else {
-                OffsetDateTime::parse(&s, DATE_FORMAT)
+                crate::data::banlist_serializer::format::parse(&s)
                     .map(Some)
                     .map_err(serde::de::Error::custom)
             }
