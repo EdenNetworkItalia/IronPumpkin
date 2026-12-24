@@ -253,6 +253,8 @@ impl CommandExecutor for CloneExecutor {
                     if let Some(be) = from_world.get_block_entity(&src_pos) {
                         let mut nbt = NbtCompound::new();
                         be.write_nbt(&mut nbt);
+                        // Vanilla copies `saveCustomOnly`, which holds the attachments.
+                        crate::plugin::attachments::write_block_entity(&from_world, &be, &mut nbt);
                         block_entities_list.push(CloneBlockInfo {
                             dest_pos,
                             state_id,

@@ -1,5 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::plugin::attachments::{ATTACHMENTS_NBT_KEY, REPLACED_NBT_KEY};
 use pumpkin_nbt::{Nbt, compound::NbtCompound};
 use pumpkin_protocol::java::{
     client::play::CTagQueryResponse,
@@ -28,6 +29,9 @@ impl JavaClient {
         let mut compound = NbtCompound::new();
         if let Some(entity) = player.world().get_entity_by_id(packet.entity_id.0) {
             entity.write_nbt(&mut compound);
+            // The saved form can hold entries that the server keeps: they never reach a client.
+            compound.child_tags.remove(ATTACHMENTS_NBT_KEY);
+            compound.child_tags.remove(REPLACED_NBT_KEY);
         }
 
         self.answer_tag_query(packet.transaction_id, compound);

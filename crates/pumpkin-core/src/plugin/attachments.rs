@@ -190,6 +190,25 @@ impl WorldAttachments {
             })
     }
 
+    /// Gives the slot of `from` to `to`, a block entity at the same position: Pumpkin builds a
+    /// new block entity where `NeoForge` loads into the one that is there.
+    pub fn move_block_entity(&self, from: &Arc<dyn BlockEntity>, to: &Arc<dyn BlockEntity>) {
+        let Some(attachments) = self.block_entity(from) else {
+            return;
+        };
+        let pos = to.get_position();
+        self.block_entities
+            .entry(pos.chunk_position())
+            .or_default()
+            .insert(
+                pos,
+                BlockEntitySlot {
+                    block_entity: Arc::downgrade(to),
+                    attachments,
+                },
+            );
+    }
+
     /// Drops the attachments of the block entity at `pos`.
     pub fn remove_block_entity(&self, pos: &BlockPos) {
         let chunk_pos = pos.chunk_position();

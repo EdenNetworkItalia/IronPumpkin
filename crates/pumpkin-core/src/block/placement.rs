@@ -384,6 +384,8 @@ impl BlockRegistry {
                 if id_matches && may_set_nbt {
                     let mut nbt = NbtCompound::new();
                     existing_be.write_internal(&mut nbt);
+                    // `loadInto` merges over `saveCustomOnly`, which holds the attachments.
+                    crate::plugin::attachments::write_block_entity(&world, &existing_be, &mut nbt);
                     // Vanilla `TypedEntityData.loadInto` merges nested compounds too.
                     let mut data = data.clone();
                     for key in ["x", "y", "z", "id"] {
@@ -391,7 +393,7 @@ impl BlockRegistry {
                     }
                     nbt.merge(&data);
                     if let Some(reloaded) = block_entity_from_nbt(&nbt) {
-                        world.add_block_entity(reloaded.clone());
+                        world.add_block_entity_from_nbt(reloaded.clone(), &nbt);
                         reloaded.on_nbt_loaded(&world, Some(existing_be.as_ref()));
                     }
                 }
