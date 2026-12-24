@@ -19,7 +19,7 @@ pub struct UnreadBlock {
 
 /// Whether a placeholder stands at `pos`. The saved block entity there belongs to the missing
 /// block, so it stays inactive. Not for a caller that holds the block entities of the chunk.
-pub(crate) fn is_placeholder_at(chunk: &ChunkData, pos: &BlockPos) -> bool {
+pub fn is_placeholder_at(chunk: &ChunkData, pos: &BlockPos) -> bool {
     let relative = pos.chunk_relative_position();
     chunk
         .section

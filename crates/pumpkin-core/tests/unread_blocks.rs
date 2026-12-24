@@ -13,7 +13,10 @@ use std::{
 use pumpkin_core::block::entities::structure_block::capture_structure_template_from_world;
 use pumpkin_core::command::CommandSender;
 use pumpkin_core::world::{UnreadBlock, World};
-use pumpkin_data::{Block, dynamic};
+use pumpkin_data::{
+    Block,
+    dynamic::{self, BlockDefinition},
+};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_world::world::BlockFlags;
@@ -79,6 +82,14 @@ fn coordinates(pos: &BlockPos) -> String {
 #[test]
 fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
     let _serial = support::serial();
+    // The block of a mod that is there.
+    dynamic::register_block(BlockDefinition {
+        name: "present:post".to_string(),
+        display: Block::STONE.default_state.id,
+        properties: Vec::new(),
+        tags: Vec::new(),
+    })
+    .unwrap();
     let world = support::world();
     world.set_chunk_forced(CHUNK, true);
     let deadline = Instant::now() + support::SLOW_RUNNER;
@@ -133,17 +144,24 @@ fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
     assert_eq!(world.unread_block(&from), None);
     assert_eq!(saved_block_entity(&world, &from), None);
 
-    // A structure file gets the saved form, not the placeholder.
+    // A structure file gets the saved form, not the placeholder, and a mod block has its own name.
     let south = UnreadBlock {
         entry: lamp("south"),
         block_entity: None,
     };
     place(&world, &copy.up(), &south);
-    let size = Vector3::new(1, 2, 1);
+    let post = Block::from_name("present:post").unwrap().default_state.id;
+    world.set_block_state(&copy.up().up(), post, BlockFlags::FORCE_STATE);
+    let size = Vector3::new(1, 3, 1);
     let template = capture_structure_template_from_world(&world, copy, size, "test", &[]).save();
     let palette = template.get_list("palette").unwrap();
-    assert_eq!(palette.len(), 2);
+    assert_eq!(palette.len(), 3);
     assert!(palette.contains(&lamp("north")) && palette.contains(&lamp("south")));
+    let names = palette.iter().filter_map(|entry| {
+        let entry = entry.extract_compound()?;
+        entry.get_string("id").or_else(|| entry.get_string("Name"))
+    });
+    assert!(names.into_iter().any(|name| name == "present:post"));
     let blocks = template.get_list("blocks").unwrap();
     let nbt = blocks
         .iter()
