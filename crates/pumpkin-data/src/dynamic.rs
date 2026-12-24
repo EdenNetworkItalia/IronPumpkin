@@ -382,8 +382,7 @@ pub struct ContentTables {
     state_blocks: Vec<BlockId>,
     state_displays: Vec<BlockStateId>,
     block_displays: Vec<u16>,
-    /// The state ids a `Real` client gets: the client-side id, which skips the states of
-    /// placeholders, or the display id of a placeholder.
+    /// The state ids a `Real` client gets: the id itself, or the display id of a placeholder.
     real_states: Vec<u16>,
     /// The ids a `Real` client gets: the id itself, or the display id of a placeholder.
     real_blocks: Vec<u16>,
@@ -869,7 +868,9 @@ impl ContentBuilder {
         Ok(())
     }
 
-    /// Allocates ids in name order and builds the tables. The maps iterate in name order.
+    /// Allocates ids and builds the tables: the registered content in name order, then the
+    /// placeholders in name order. No client gets a placeholder, so the last ids are the only place
+    /// without a gap: a `NeoForge` client fails on a gap in a synced registry.
     fn build(self) -> Result<ContentTables, RegistryError> {
         check_range("block", BlockId::COUNT, self.blocks.len())?;
         let state_count = self
@@ -882,21 +883,24 @@ impl ContentBuilder {
         #[cfg(feature = "entity_type")]
         check_range("entity type", EntityType::COUNT, self.entity_types.len())?;
         self.check_tags()?;
-        let block_placeholders = self.placeholder_flags(ContentKind::Block, self.blocks.keys());
+        let (blocks, block_placeholders) =
+            allocation_order(self.blocks, self.placeholders.get(&ContentKind::Block));
         #[cfg(feature = "item")]
-        let item_placeholders = self.placeholder_flags(ContentKind::Item, self.items.keys());
+        let (items, item_placeholders) =
+            allocation_order(self.items, self.placeholders.get(&ContentKind::Item));
         #[cfg(feature = "entity_type")]
-        let entity_type_placeholders =
-            self.placeholder_flags(ContentKind::EntityType, self.entity_types.keys());
+        let (entity_types, entity_type_placeholders) = allocation_order(
+            self.entity_types,
+            self.placeholders.get(&ContentKind::EntityType),
+        );
 
         #[cfg(feature = "item")]
-        let (block_items, item_blocks) = self.link_items()?;
+        let (block_items, item_blocks) = link_items(&blocks, &items)?;
         // Item id 0 is air, which generated blocks without an item use too.
         #[cfg(not(feature = "item"))]
-        let block_items = vec![0; self.blocks.len()];
+        let block_items = vec![0; blocks.len()];
 
-        let blocks: Vec<(&'static str, PendingBlock)> = self
-            .blocks
+        let blocks: Vec<(&'static str, PendingBlock)> = blocks
             .into_iter()
             .map(|(name, block)| (leak(name), block))
             .collect();
@@ -907,12 +911,11 @@ impl ContentBuilder {
             .collect();
 
         #[cfg(feature = "item")]
-        let item_displays: Vec<u16> = self.items.values().map(|(display, _)| display.id).collect();
+        let item_displays: Vec<u16> = items.iter().map(|(_, (display, _))| display.id).collect();
         #[cfg(feature = "item")]
         let real_items = real_ids(Item::COUNT, &item_displays, &item_placeholders);
         #[cfg(feature = "item")]
-        let items: Vec<Item> = self
-            .items
+        let items: Vec<Item> = items
             .into_iter()
             .enumerate()
             .map(|(index, (name, (display, _)))| Item {
@@ -929,10 +932,9 @@ impl ContentBuilder {
         let mut states = Vec::with_capacity(state_count);
         let mut state_blocks = Vec::with_capacity(state_count);
         let mut state_displays = Vec::with_capacity(state_count);
-        let mut real_states = Vec::with_capacity(state_count);
         // A NeoForge client numbers block states itself, appending each synced block's states in
-        // block id order. Placeholders are not synced, so live blocks after one shift down.
-        let mut next_real_state = BlockStateId::STATE_COUNT;
+        // block id order. The placeholders come last, so both sides have the same ids.
+        let mut real_states = Vec::with_capacity(state_count);
         let mut shape_table = dynamic_shapes::ShapeTable::new();
         for (((name, block), &block_id), &placeholder) in
             blocks.iter().zip(&block_ids).zip(&block_placeholders)
@@ -959,9 +961,7 @@ impl ContentBuilder {
                 real_states.push(if placeholder {
                     block.display.as_u16()
                 } else {
-                    let real = next_real_state;
-                    next_real_state += 1;
-                    real
+                    id
                 });
                 // `is_waterlogged` reads a flag: set it from the custom properties of this state.
                 let waterlogged = state_has_value(&block.properties, index, "waterlogged", "true");
@@ -1069,10 +1069,9 @@ impl ContentBuilder {
             .collect();
 
         #[cfg(feature = "entity_type")]
-        let entity_type_displays: Vec<&'static EntityType> = self
-            .entity_types
-            .values()
-            .map(|(display, ..)| *display)
+        let entity_type_displays: Vec<&'static EntityType> = entity_types
+            .iter()
+            .map(|(_, (display, ..))| *display)
             .collect();
         #[cfg(feature = "entity_type")]
         let real_entity_types = real_ids(
@@ -1084,34 +1083,32 @@ impl ContentBuilder {
             &entity_type_placeholders,
         );
         #[cfg(feature = "entity_type")]
-        let entity_types: Vec<EntityType> = self
-            .entity_types
+        let entity_types: Vec<EntityType> = entity_types
             .into_iter()
+            .zip(&entity_type_placeholders)
             .enumerate()
-            .map(|(index, (name, (display, dimensions, eye_height)))| {
-                let [width, height] = dimensions.unwrap_or(display.dimension);
-                let eye_height = eye_height.unwrap_or_else(|| {
-                    if dimensions.is_some() {
-                        height * 0.85
-                    } else {
-                        display.eye_height
+            .map(
+                |(index, ((name, (display, dimensions, eye_height)), placeholder))| {
+                    let [width, height] = dimensions.unwrap_or(display.dimension);
+                    let eye_height = eye_height.unwrap_or_else(|| {
+                        if dimensions.is_some() {
+                            height * 0.85
+                        } else {
+                            display.eye_height
+                        }
+                    });
+                    // A placeholder stands in for content whose mod is missing: it must never spawn.
+                    let summonable = display.summonable && !placeholder;
+                    EntityType {
+                        id: EntityType::COUNT + index as u16,
+                        summonable,
+                        resource_name: leak(name),
+                        dimension: [width, height],
+                        eye_height,
+                        ..display.clone()
                     }
-                });
-                // A placeholder stands in for content whose mod is missing: it must never spawn.
-                let summonable = display.summonable
-                    && !self
-                        .placeholders
-                        .get(&ContentKind::EntityType)
-                        .is_some_and(|names| names.contains(&name));
-                EntityType {
-                    id: EntityType::COUNT + index as u16,
-                    summonable,
-                    resource_name: leak(name),
-                    dimension: [width, height],
-                    eye_height,
-                    ..display.clone()
-                }
-            })
+                },
+            )
             .collect();
 
         #[cfg(feature = "item")]
@@ -1176,56 +1173,61 @@ impl ContentBuilder {
             mod_tags: self.mod_tags,
         })
     }
+}
 
-    /// Whether each name, in allocation order, is a placeholder.
-    fn placeholder_flags<'a>(
-        &self,
-        kind: ContentKind,
-        names: impl Iterator<Item = &'a String>,
-    ) -> Vec<bool> {
-        let placeholders = self.placeholders.get(&kind);
-        names
-            .map(|name| placeholders.is_some_and(|set| set.contains(name)))
-            .collect()
-    }
+/// The entries in id order, and whether each one is a placeholder.
+fn allocation_order<V>(
+    entries: BTreeMap<String, V>,
+    placeholders: Option<&BTreeSet<String>>,
+) -> (Vec<(String, V)>, Vec<bool>) {
+    let is_placeholder = |name: &String| placeholders.is_some_and(|names| names.contains(name));
+    let (last, mut ordered): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|(name, _)| is_placeholder(name));
+    let mut flags = vec![false; ordered.len()];
+    flags.resize(ordered.len() + last.len(), true);
+    ordered.extend(last);
+    (ordered, flags)
+}
 
-    /// Resolves the item -> block links before anything is leaked, so a failed build leaks
-    /// nothing. Returns the item id of each custom block and the block of each custom item. The
-    /// BTreeMaps iterate in name order, which is the allocation order.
-    #[cfg(feature = "item")]
-    fn link_items(&self) -> Result<(Vec<u16>, Vec<Option<BlockId>>), RegistryError> {
-        let block_index: HashMap<&str, usize> = self
-            .blocks
-            .keys()
-            .enumerate()
-            .map(|(index, name)| (name.as_str(), index))
-            .collect();
-        let mut block_items = vec![Item::AIR.id; self.blocks.len()];
-        let mut item_blocks = Vec::with_capacity(self.items.len());
-        for (index, (name, (_, block))) in self.items.iter().enumerate() {
-            let placed = match block {
-                None => None,
-                Some(block) => {
-                    let Some(&block_index) = block_index.get(block.as_str()) else {
-                        return Err(RegistryError::UnknownBlock {
-                            item: name.clone(),
-                            block: block.clone(),
-                        });
-                    };
-                    if block_items[block_index] != Item::AIR.id {
-                        return Err(RegistryError::BlockAlreadyHasItem {
-                            item: name.clone(),
-                            block: block.clone(),
-                        });
-                    }
-                    block_items[block_index] = Item::COUNT + index as u16;
-                    Some(BlockId::new_unchecked(BlockId::COUNT + block_index as u16))
+/// Resolves the item -> block links before anything is leaked, so a failed build leaks nothing.
+/// Returns the item id of each custom block and the block of each custom item. Both lists are in id
+/// order.
+#[cfg(feature = "item")]
+fn link_items(
+    blocks: &[(String, PendingBlock)],
+    items: &[(String, (&'static Item, Option<String>))],
+) -> Result<(Vec<u16>, Vec<Option<BlockId>>), RegistryError> {
+    let block_index: HashMap<&str, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (name.as_str(), index))
+        .collect();
+    let mut block_items = vec![Item::AIR.id; blocks.len()];
+    let mut item_blocks = Vec::with_capacity(items.len());
+    for (index, (name, (_, block))) in items.iter().enumerate() {
+        let placed = match block {
+            None => None,
+            Some(block) => {
+                let Some(&block_index) = block_index.get(block.as_str()) else {
+                    return Err(RegistryError::UnknownBlock {
+                        item: name.clone(),
+                        block: block.clone(),
+                    });
+                };
+                if block_items[block_index] != Item::AIR.id {
+                    return Err(RegistryError::BlockAlreadyHasItem {
+                        item: name.clone(),
+                        block: block.clone(),
+                    });
                 }
-            };
-            item_blocks.push(placed);
-        }
-        Ok((block_items, item_blocks))
+                block_items[block_index] = Item::COUNT + index as u16;
+                Some(BlockId::new_unchecked(BlockId::COUNT + block_index as u16))
+            }
+        };
+        item_blocks.push(placed);
     }
+    Ok((block_items, item_blocks))
 }
 
 /// The id a `Real` client gets for each custom entry: its own id, or the display id of a
@@ -1699,10 +1701,9 @@ impl BlockStateId {
     }
 
     /// The id a client in this mode knows. A generated state keeps its id. A custom state has the
-    /// display state's id in `Display` mode and the client-side id in `Real` mode, except a
-    /// placeholder state, which keeps the display id. The client-side id differs from the server
-    /// id when a placeholder block sorts before the block: the client numbers states itself and
-    /// skips unsynced blocks. Packet code writes block state ids only through this function.
+    /// display state's id in `Display` mode and its own id in `Real` mode, except a placeholder
+    /// state, which keeps the display id. Packet code writes block state ids only through this
+    /// function.
     #[inline]
     #[must_use]
     pub fn to_java_network_id(self, ids: ContentIds) -> u16 {
@@ -3396,21 +3397,18 @@ mod tests {
         let tables = builder.build().unwrap();
         let snapshot = tables.item_snapshot();
 
-        // The placeholder sorts first and keeps its id, which is a gap in the snapshot.
+        // The placeholder has the last id although its name sorts first: no gap in the snapshot.
         let count = usize::from(Item::COUNT);
-        assert_eq!(snapshot.len(), count + 1);
-        assert_eq!(snapshot[count - 1].0, i32::from(Item::COUNT) - 1);
-        assert_eq!(
-            snapshot[count],
-            (
-                i32::from(Item::COUNT) + 1,
-                Identifier::from_static("test", "gem")
-            )
+        assert!(
+            snapshot
+                .iter()
+                .map(|(id, _)| *id)
+                .eq(0..=i32::from(Item::COUNT))
         );
-        assert!(snapshot.iter().all(|(id, _)| *id != i32::from(Item::COUNT)));
+        assert_eq!(snapshot[count].1, Identifier::from_static("test", "gem"));
         assert_eq!(
-            (tables.items()[0].id, tables.items()[0].registry_key),
-            (Item::COUNT, "gone:widget")
+            (tables.items()[1].id, tables.items()[1].registry_key),
+            (Item::COUNT + 1, "gone:widget")
         );
     }
 
@@ -3447,29 +3445,29 @@ mod tests {
         assert!(std::ptr::eq(tables().unwrap(), frozen));
         assert!(std::ptr::eq(tables().unwrap(), frozen));
         let tables = frozen;
-        // The reserved placeholders sort before the entries of this test and take the first ids.
+        // The reserved placeholders take the last ids.
         assert_eq!(tables.blocks().len(), 3);
-        assert_eq!(unknown_block().unwrap().id.as_u16(), BlockId::COUNT);
-        assert_eq!(unknown_item().unwrap().id, Item::COUNT);
+        assert_eq!(unknown_block().unwrap().id.as_u16(), BlockId::COUNT + 2);
+        assert_eq!(unknown_item().unwrap().id, Item::COUNT + 1);
 
         // Blocks and states.
         let alpha = Block::from_registry_key("test:alpha").unwrap();
-        assert_eq!(alpha.id.as_u16(), BlockId::COUNT + 1);
+        assert_eq!(alpha.id.as_u16(), BlockId::COUNT);
         assert_eq!(Block::from_name("test:alpha"), Some(alpha));
         assert_eq!(
             Block::from_name("test:zeta").unwrap().id.as_u16(),
-            BlockId::COUNT + 2
+            BlockId::COUNT + 1
         );
         assert_eq!(Block::from_name("minecraft:stone"), Some(&Block::STONE));
         assert_eq!(Block::from_registry_key("test:missing"), None);
 
-        let block_id = BlockId::new(BlockId::COUNT + 1).unwrap();
+        let block_id = BlockId::new(BlockId::COUNT).unwrap();
         assert_eq!(Block::from_id(block_id), alpha);
         assert_eq!(block_id.to_block(), alpha);
         assert_eq!(BlockId::new(BlockId::COUNT + 3), None);
         assert_eq!(BlockId::new_or_air(BlockId::COUNT + 3), BlockId::AIR);
 
-        let state_id = BlockStateId::new(BlockStateId::COUNT + 1).unwrap();
+        let state_id = BlockStateId::new(BlockStateId::COUNT).unwrap();
         assert_eq!(state_id, alpha.default_state.id);
         assert_eq!(BlockStateId::new(BlockStateId::COUNT + 3), None);
         assert_eq!(
@@ -3493,10 +3491,7 @@ mod tests {
             alpha.to_java_network_id(ContentIds::Display),
             Block::STONE.id.as_u16()
         );
-        assert_eq!(
-            alpha.to_java_network_id(ContentIds::Real),
-            BlockId::COUNT + 1
-        );
+        assert_eq!(alpha.to_java_network_id(ContentIds::Real), BlockId::COUNT);
         assert_eq!(
             Block::from_name("test:zeta")
                 .unwrap()
@@ -3514,8 +3509,8 @@ mod tests {
 
         // Items and the block they place.
         let alpha_item = Item::from_registry_key("test:alpha").unwrap();
-        assert_eq!(alpha_item.id, Item::COUNT + 1);
-        assert_eq!(Item::from_id(Item::COUNT + 1), Some(alpha_item));
+        assert_eq!(alpha_item.id, Item::COUNT);
+        assert_eq!(Item::from_id(Item::COUNT), Some(alpha_item));
         assert_eq!(Item::from_id(Item::COUNT + 2), None);
         assert_eq!(
             Item::from_registry_key("minecraft:stone"),

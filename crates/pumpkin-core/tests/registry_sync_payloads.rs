@@ -147,14 +147,11 @@ fn without_content() {
     // `NeoForge` registers no attachment type of its own.
     assert!(registries[6].snapshot.ids.is_empty());
     for registry in &registries {
-        let ids: Vec<i32> = registry.snapshot.ids.keys().copied().collect();
-        let dense: Vec<i32> = (0..i32::try_from(ids.len()).unwrap()).collect();
-        assert_eq!(ids, dense, "{}", registry.registry_name);
+        assert_ids_without_a_gap(registry);
     }
 }
 
-/// The manifest names a block whose mod is missing. Its placeholder id is a gap between the ids
-/// of two registered blocks.
+/// The manifest names a block whose mod is missing. Its name sorts between two registered blocks.
 fn with_placeholder(world: &Path) {
     for name in ["alpha:block", "zeta:block"] {
         dynamic::register_block(BlockDefinition {
@@ -187,18 +184,26 @@ fn with_placeholder(world: &Path) {
         blocks.get(&count).map(ToString::to_string).as_deref(),
         Some("alpha:block")
     );
-    assert_eq!(blocks.get(&(count + 1)), None);
-    // The reserved placeholder sorts here.
-    assert_eq!(blocks.get(&(count + 2)), None);
     assert_eq!(
-        blocks.get(&(count + 3)).map(ToString::to_string).as_deref(),
+        blocks.get(&(count + 1)).map(ToString::to_string).as_deref(),
         Some("zeta:block")
     );
+    for registry in &registries {
+        assert_ids_without_a_gap(registry);
+    }
     assert_eq!(registries[1].snapshot.ids.len(), usize::from(Item::COUNT));
     assert_eq!(
         registries[2].snapshot.ids.len(),
         usize::from(EntityType::COUNT)
     );
+}
+
+/// A `NeoForge` client fills a gap in the ids with null and then fails when it iterates the
+/// registry (`MappedRegistry.registerIdMapping`, `NeoForgeRegistryCallbacks.BlockCallbacks.onBake`).
+fn assert_ids_without_a_gap(registry: &FrozenRegistryPayload) {
+    let ids: Vec<i32> = registry.snapshot.ids.keys().copied().collect();
+    let dense: Vec<i32> = (0..i32::try_from(ids.len()).unwrap()).collect();
+    assert_eq!(ids, dense, "{}", registry.registry_name);
 }
 
 /// The reserved placeholders exist after every freeze. No client gets them by name or by id: a
@@ -219,6 +224,7 @@ fn reserved_placeholders() {
     assert_eq!(ItemStack::new(1, item).get_max_stack_size(), 1);
 
     for registry in decode(RegistrySyncPayloads::get().unwrap()) {
+        assert_ids_without_a_gap(&registry);
         assert!(
             registry
                 .snapshot
