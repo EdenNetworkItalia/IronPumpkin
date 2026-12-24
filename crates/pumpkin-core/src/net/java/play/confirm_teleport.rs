@@ -452,6 +452,32 @@ mod view_tests {
         Ok(())
     }
 
+    /// The bed can still stand in a chunk that does not load.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_chunk_does_not_cost_the_respawn_point() -> TestResult<()> {
+        let (_dir, _server, world, player, _peer) = java_player_in(&Dimension::OVERWORLD).await?;
+        let bed = BlockPos::new(2000 * 16 + 8, 64, 8);
+        let regions = &world.level.level_folder.region_folder;
+        for extension in ["mca", "linear", "pump"] {
+            // The open of a folder is an IO error, also for root.
+            std::fs::create_dir_all(regions.join(format!("r.62.0.{extension}")))?;
+        }
+        player.set_respawn_point(world.dimension.clone(), bed, 0.0, 0.0, false);
+        let has_point = || player.respawn_point.lock().unwrap().is_some();
+
+        world.respawn_player(&player, false).await;
+        assert!(has_point());
+
+        // The chunk is there, and the bed is not.
+        world
+            .level
+            .loaded_chunks
+            .insert(bed.chunk_position(), ChunkData::empty_sync(2000, 0));
+        world.respawn_player(&player, false).await;
+        assert!(!has_point());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn end_gateway_vehicle_uses_first_player_passenger_cooldown() -> TestResult<()> {
         use pumpkin_data::entity::EntityType;

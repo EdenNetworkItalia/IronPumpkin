@@ -2736,15 +2736,22 @@ impl Player {
 
     /// Resolves the personal spawn, consuming an anchor charge only on death.
     pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
-        type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
-        type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+        self.resolve_respawn_point(consume).await.ok().flatten()
+    }
 
-        let respawn_point = {
-            let respawn_guard = self
-                .respawn_point
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            respawn_guard.clone()?
+    /// [`Self::calculate_respawn_point`], with an error when a chunk around the personal spawn
+    /// does not load: then nothing says that its bed or anchor is gone.
+    pub(crate) async fn resolve_respawn_point(
+        &self,
+        consume: bool,
+    ) -> Result<Option<CalculatedRespawnPoint>, RespawnChunkUnavailable> {
+        let respawn_point = self
+            .respawn_point
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(respawn_point) = respawn_point else {
+            return Ok(None);
         };
         let world = if self.world().dimension == respawn_point.dimension {
             self.world()
@@ -2753,29 +2760,37 @@ impl Player {
         } else {
             self.world()
         };
-        let pos = &respawn_point.position;
+        let pos = respawn_point.position;
 
         // Ensure chunks around the spawn position are fetched
-        let min_chunk_x = (pos.0.x - 2) >> 4;
-        let max_chunk_x = (pos.0.x + 2) >> 4;
-        let min_chunk_z = (pos.0.z - 2) >> 4;
-        let max_chunk_z = (pos.0.z + 2) >> 4;
-        for cx in min_chunk_x..=max_chunk_x {
-            for cz in min_chunk_z..=max_chunk_z {
+        for cx in (pos.0.x - 2) >> 4..=(pos.0.x + 2) >> 4 {
+            for cz in (pos.0.z - 2) >> 4..=(pos.0.z + 2) >> 4 {
                 world
                     .level
-                    .get_or_fetch_chunk(Vector2::new(cx, cz), |_| ())
-                    .await;
+                    .try_get_or_fetch_chunk(Vector2::new(cx, cz), |_| ())
+                    .await
+                    .ok_or(RespawnChunkUnavailable)?;
             }
         }
+        Ok(Self::respawn_at(&world, respawn_point, consume))
+    }
 
+    fn respawn_at(
+        world: &Arc<crate::world::World>,
+        respawn_point: RespawnPoint,
+        consume: bool,
+    ) -> Option<CalculatedRespawnPoint> {
+        type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
+        type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
+
+        let pos = &respawn_point.position;
         let (block, state_id) = world.get_block_and_state_id(pos);
 
         let (position, yaw, pitch) = if block == &Block::RESPAWN_ANCHOR
             && world.dimension.respawn_anchor_works
             && (respawn_point.force || AnchorProperties::from_state_id(state_id).charges > 0)
         {
-            let position = Self::find_anchor_spawn_position(&world, pos)?;
+            let position = Self::find_anchor_spawn_position(world, pos)?;
             if consume && !respawn_point.force {
                 let mut anchor = AnchorProperties::from_state_id(state_id);
                 anchor.charges -= 1;
@@ -2801,7 +2816,7 @@ impl Player {
                 .to_block_direction();
             let position = BedBlock::find_stand_up_position(
                 &EntityType::PLAYER,
-                &world,
+                world,
                 pos,
                 facing,
                 respawn_point.yaw,
@@ -10445,6 +10460,9 @@ pub struct RespawnPoint {
     pub pitch: f32,
     pub force: bool,
 }
+
+/// A chunk around the personal spawn does not load now, and its stored data stays as it is.
+pub(crate) struct RespawnChunkUnavailable;
 
 pub struct CalculatedRespawnPoint {
     /// The exact position to spawn at (centered in block).
