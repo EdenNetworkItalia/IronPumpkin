@@ -1462,12 +1462,16 @@ impl ChunkData {
             );
         }
 
-        let unread_palettes = self.pump_unread_palettes(
-            &block_lock,
-            &biome_lock,
-            block_biomes_lock
-                .as_deref()
-                .filter(|_| self.section.keep_block_biomes.load(Ordering::Relaxed)),
+        // The preserved tags have the raw entries that found no place in this chunk.
+        let mut unread_palettes = take_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG);
+        unread_palettes.extend(
+            self.pump_unread_palettes(
+                &block_lock,
+                &biome_lock,
+                block_biomes_lock
+                    .as_deref()
+                    .filter(|_| self.section.keep_block_biomes.load(Ordering::Relaxed)),
+            ),
         );
         keep_list(
             &mut preserved_tags,
@@ -2180,14 +2184,13 @@ impl ChunkData {
         {
             preserved_tags.child_tags.remove("retrogen");
         }
-        let stored = take_list(&mut preserved_tags, PUMP_BLOCK_BIOMES_TAG);
-        let mut block_biomes =
-            v4_tables
-                .as_ref()
-                .filter(|_| !stored.is_empty())
-                .and_then(|(_, table, _, _)| {
-                    read_pump_block_biomes(&stored, &biome_palettes, &table.values)
-                });
+        let stored = preserved_tags.child_tags.remove(PUMP_BLOCK_BIOMES_TAG);
+        let mut block_biomes = match (stored, &v4_tables) {
+            (Some(pumpkin_nbt::tag::NbtTag::List(stored)), Some((_, table, _, _))) => {
+                read_pump_block_biomes(&stored, &biome_palettes, table, &unread_palettes)
+            }
+            _ => None,
+        };
         let mut other_unread = Vec::new();
         for tag in take_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG) {
             let restored = StoredUnread::read(&tag).is_some_and(|stored| {
@@ -2956,7 +2959,8 @@ mod tests {
         entry2.put_compound("Properties", props);
 
         let list_tag = NbtTag::List(vec![NbtTag::Compound(entry1), NbtTag::Compound(entry2)]);
-        let result = extract_u16_array(&list_tag, WORLD_DATA_VERSION).expect("should extract palette");
+        let result =
+            extract_u16_array(&list_tag, WORLD_DATA_VERSION).expect("should extract palette");
 
         assert_eq!(result.values.len(), 2);
         assert_eq!(result.values[0], Block::STONE.default_state.id);

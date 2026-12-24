@@ -110,6 +110,12 @@ fn saved_blocks(root: &NbtCompound, y: i32) -> Vec<NbtTag> {
     unpack(blocks.unwrap(), BLOCK_DISK_MIN_BITS)
 }
 
+/// The biome that the save has for each block of a section.
+fn saved_block_biomes(root: &NbtCompound, y: i32) -> Vec<NbtTag> {
+    let biomes = saved_section(root, y).get_compound("biomes");
+    unpack(biomes.unwrap(), BIOME_DISK_MIN_BITS)
+}
+
 /// The bytes of a file with another name, as another server wrote it.
 fn renamed(bytes: &[u8], from: &str, to: &str) -> Bytes {
     assert_eq!(from.len(), to.len());
@@ -350,8 +356,100 @@ fn saved_biomes(root: &NbtCompound) -> Vec<NbtTag> {
     biomes.get_list("palette").unwrap().to_vec()
 }
 
+/// One biome in every block of the chunk, and several in each section.
+#[test]
+fn an_unknown_vanilla_biome_survives() {
+    let (desert, plains) = ("minecraft:desert", "minecraft:plains");
+    let (gone, other) = ("minecraft:not_a_biome", "minecraft:not_a_biome_too");
+    for names in [&[gone][..], &[gone, other], &[desert, gone, plains, other]] {
+        let sections = (-4..20).map(|y| biomes_section_at(y, names));
+        let chunk = load(test_chunk(sections.collect()).root_tag);
+        let expected = saved_block_biomes(&saved(&chunk), -4);
+        for (x, name) in expected[..16].iter().enumerate() {
+            let name = name.extract_string();
+            assert_eq!(name, Some(names[x / 4 % names.len()]));
+        }
+        for (order, reloads) in RELOADS.iter().enumerate() {
+            let mut chunk = reloads[0](&chunk);
+            for reload in &reloads[1..] {
+                chunk = reload(&chunk);
+            }
+            for (x, name) in names.iter().enumerate() {
+                let typed = chunk.section.get_block_biome(x * 4, -64, 0);
+                let known = if *name == desert {
+                    Biome::DESERT.id
+                } else {
+                    DEFAULT_BIOME
+                };
+                assert_eq!(typed, Some(known));
+            }
+            let root = saved(&chunk);
+            for y in -4..20 {
+                let same = saved_block_biomes(&root, y) == expected;
+                assert!(same, "{names:?}, order {order}, section {y}");
+            }
+        }
+    }
+}
+
 const PACK_BIOME: u8 = 200;
 const PACK_NAME: &str = "minecraft:pack_biome";
+
+/// A data pack goes away for one load and save, and returns. When a section has the biome in its
+/// noise cells too, the pump file stores no block biomes for it.
+#[test]
+fn the_biomes_of_a_pack_return_in_each_format() {
+    use crate::biome::custom;
+
+    for reload in [anvil as Reload, pump, converted_to_anvil, converted_to_pump] {
+        for (names, in_noise) in [
+            (&[PACK_NAME][..], true),
+            (&[PACK_NAME], false),
+            (&["minecraft:desert", PACK_NAME], true),
+        ] {
+            custom::register(PACK_BIOME, PACK_NAME);
+            let mut section = biomes_section(names);
+            if in_noise {
+                let mut noise = NbtCompound::new();
+                noise.put_list("palette", vec![NbtTag::String(PACK_NAME.into())]);
+                section.put_compound("noise_biomes", noise);
+            }
+            let chunk = load(test_chunk(vec![section]).root_tag);
+            let expected = saved_block_biomes(&saved(&chunk), -4);
+            // The file of the server that has the pack.
+            let to_pump = [pump as Reload, converted_to_anvil]
+                .iter()
+                .any(|pump| std::ptr::fn_addr_eq(*pump, reload));
+            let bytes = if to_pump {
+                chunk.internal_to_pump_bytes().unwrap()
+            } else {
+                chunk.to_bytes().unwrap()
+            };
+            custom::replace(std::iter::empty());
+            let without = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+            assert_eq!(
+                without.section.get_block_biome(5, -64, 0),
+                Some(DEFAULT_BIOME)
+            );
+            let without = reload(&without);
+            let kept = saved_block_biomes(&saved(&without), -4) == expected;
+            assert!(kept, "{names:?}, in noise: {in_noise}");
+            let bytes = without.to_bytes().unwrap();
+            let pump_bytes = without.internal_to_pump_bytes().unwrap();
+            custom::register(PACK_BIOME, PACK_NAME);
+            let [_, from_pump] = [bytes, pump_bytes].map(|bytes| {
+                let back = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+                assert_eq!(back.section.get_block_biome(5, -64, 0), Some(PACK_BIOME));
+                back
+            });
+            // Anvil stores no noise cells for a chunk with block biomes.
+            if in_noise && std::ptr::fn_addr_eq(reload, pump as Reload) {
+                let noise = from_pump.section.get_rough_biome_absolute_y(5, -64, 0);
+                assert_eq!(noise, Some(PACK_BIOME));
+            }
+        }
+    }
+}
 
 /// A full chunk computes its block biomes from the noise biomes, also from those of its
 /// neighbours, and an Anvil save writes the block biomes only.
@@ -579,6 +677,53 @@ mod review {
     }
 
     #[test]
+    fn pump_pack_returns_mixed_section() {
+        let (block, noise) = pack_goes_and_returns(&["minecraft:desert", PACK_NAME], pump);
+        assert_eq!((block, noise), (Some(PACK_BIOME), Some(PACK_BIOME)));
+    }
+
+    /// The whole chunk has one unknown biome, in an Anvil file.
+    #[test]
+    fn single_unknown_biome_through_pump() {
+        let name = "minecraft:not_a_biome";
+        let chunk = load(test_chunk(vec![biomes_section(&[name])]).root_tag);
+        let kept = NbtTag::String(name.into());
+        assert!(
+            saved_biomes(&saved(&anvil(&chunk))).contains(&kept),
+            "control"
+        );
+        let chunk = pump(&chunk);
+        let root = saved(&chunk);
+        let section = root.get_list("sections").unwrap()[0]
+            .extract_compound()
+            .unwrap();
+        let palettes: Vec<_> = ["biomes", "noise_biomes"]
+            .iter()
+            .filter_map(|key| section.get_compound(key))
+            .map(|biomes| biomes.get_list("palette").unwrap().to_vec())
+            .collect();
+        assert!(
+            palettes.iter().flatten().any(|entry| *entry == kept),
+            "palettes {palettes:?}, root tag left: {}",
+            root.has(PUMP_UNREAD_PALETTES_TAG)
+        );
+    }
+
+    #[test]
+    fn single_unknown_biome_returns_in_pump() {
+        let chunk = load(test_chunk(vec![biomes_section(&[PACK_NAME])]).root_tag);
+        let bytes = chunk.internal_to_pump_bytes().unwrap();
+        custom::register(PACK_BIOME, PACK_NAME);
+        let back = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+        let noise = back.section.get_rough_biome_absolute_y(1, -64, 0);
+        assert!(
+            block_biome(&back, 1) == Some(PACK_BIOME) || noise == Some(PACK_BIOME),
+            "block {:?} noise {noise:?}",
+            block_biome(&back, 1)
+        );
+    }
+
+    #[test]
     fn many_unknown_states_in_a_section() {
         let palette: Vec<_> = (0..4096)
             .map(|i| block("gone:many", &[("n", &i.to_string())]))
@@ -686,6 +831,30 @@ mod review {
         bytes[at..at + to.len()].copy_from_slice(to);
         let converted = ChunkData::pump_to_anvil_bytes(&bytes, ORIGIN);
         assert!(converted.is_ok(), "{:?}", converted.err());
+    }
+
+    /// A pump load cannot use the stored biomes of this chunk, and the next save writes the raw
+    /// block over them.
+    #[test]
+    fn a_second_pump_save_keeps_the_unused_entries() {
+        let name = "minecraft:not_a_biome";
+        let holds = |bytes: &[u8]| {
+            bytes
+                .windows(name.len())
+                .any(|part| part == name.as_bytes())
+        };
+        let mut section = biomes_section(&[name]);
+        let lamp = blocks_section(-4, &[block("gone:lamp", &[])]);
+        section.put_compound(
+            "block_states",
+            lamp.get_compound("block_states").unwrap().clone(),
+        );
+        let chunk = load(test_chunk(vec![section]).root_tag);
+        let first = chunk.internal_to_pump_bytes().unwrap();
+        assert!(holds(&first), "control");
+        let chunk = ChunkData::from_bytes(&first, ORIGIN).unwrap();
+        let second = chunk.internal_to_pump_bytes().unwrap();
+        assert!(holds(&second), "the name of the biome left the file");
     }
 
     /// One wrong bit in the length of a root list of a saved chunk.
