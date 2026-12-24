@@ -6,7 +6,7 @@ use crate::chunk::{
     io::{RegionFile, file_manager::COPYING},
 };
 use pumpkin_config::chunk::AnvilChunkConfig;
-use std::{fs, path::Path, time::Instant};
+use std::{fs, path::Path};
 
 const SPAWN: Vector2<i32> = Vector2::new(0, 0);
 /// In another region file than the spawn chunk.
@@ -87,6 +87,7 @@ async fn fetch(level: &Arc<Level>, pos: Vector2<i32>) -> Option<SyncChunk> {
 }
 
 /// A read that began before the end of an error can still answer the first request.
+#[cfg(unix)]
 async fn fetch_after_error(level: &Arc<Level>, pos: Vector2<i32>) -> Option<SyncChunk> {
     match fetch(level, pos).await {
         None => fetch(level, pos).await,
@@ -458,7 +459,7 @@ async fn load_beside_a_view(refused: bool) -> Duration {
     tokio::time::sleep(Duration::from_secs(12)).await;
     let mut worst = Duration::ZERO;
     for i in 0..8 {
-        let start = Instant::now();
+        let start = std::time::Instant::now();
         let pos = Vector2::new(-300 - i * 30, -300);
         fetch(&level, pos).await;
         worst = worst.max(start.elapsed());
