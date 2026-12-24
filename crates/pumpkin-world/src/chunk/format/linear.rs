@@ -8,7 +8,7 @@ use crate::chunk::io::{RegionFile, RegionGuard, sync_file, write_file_atomically
 use crate::chunk::{ChunkReadingError, ChunkWritingError, CompressionError};
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
-use tracing::{error, warn};
+use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
 
 use super::{anvil::CHUNK_COUNT, zstd};
@@ -23,6 +23,11 @@ const VALID_GRID_SIZES: &[u8] = &[1, 2, 4, 8, 16, 32];
 /// Default grid size.  2×2 = 4 buckets gives a reasonable write amplification
 /// tradeoff for most worlds.
 const DEFAULT_GRID_SIZE: u8 = 2;
+
+/// The bytes before and after the compressed stream of the classic layout, see
+/// [`has_classic_length`].
+const CLASSIC_HEADER_BYTES: usize = 32;
+const CLASSIC_LENGTH_AT: usize = 20;
 
 /// Upper bound on all decompressed buckets of one region (512 MiB) to guard
 /// against corrupt or crafted files. An open region keeps all of it in memory.
@@ -49,6 +54,7 @@ struct LinearV2Superblock {
 
 impl LinearV2Superblock {
     const SIZE: usize = 26;
+    const GRID_SIZE_AT: usize = 17;
 
     fn from_bytes(buf: &[u8]) -> Result<Self, ChunkReadingError> {
         if buf.len() < Self::SIZE {
@@ -62,13 +68,14 @@ impl LinearV2Superblock {
         b = &b[8..];
 
         if sig != SIGNATURE {
-            error!("Linear v2: invalid superblock signature");
             return Err(ChunkReadingError::InvalidHeader);
         }
 
         let version = b.get_u8();
         if version != 0x02 {
-            return Err(ChunkReadingError::UnsupportedRegionVersion(version.into()));
+            return Err(ChunkReadingError::UnsupportedRegion(format!(
+                "version {version}"
+            )));
         }
 
         let newest_timestamp = b.get_u64();
@@ -77,7 +84,6 @@ impl LinearV2Superblock {
         let region_z = b.get_i32();
 
         if !VALID_GRID_SIZES.contains(&grid_size) {
-            error!("Linear v2: invalid grid size {grid_size}");
             return Err(ChunkReadingError::InvalidHeader);
         }
 
@@ -291,6 +297,18 @@ impl BucketChunkEntry {
     }
 }
 
+/// Whether a file has the length of the classic layout, which `LinearPaper`, `LinearPurpur`,
+/// `Kaiiju` and `Leaves` write also with version byte 2: signature, version, timestamp (8),
+/// compression level (1), chunk count (2), stream length (4), 8 bytes, one zstd stream, signature.
+fn has_classic_length(file: &[u8]) -> bool {
+    file.get(CLASSIC_LENGTH_AT..CLASSIC_LENGTH_AT + 4)
+        .and_then(|length| length.try_into().ok())
+        .is_some_and(|length| {
+            let stream = u32::from_be_bytes(length) as usize;
+            file.len() == CLASSIC_HEADER_BYTES + stream + SIGNATURE.len()
+        })
+}
+
 // ---------------------------------------------------------------------------
 // Main LinearV2File struct
 // ---------------------------------------------------------------------------
@@ -407,9 +425,11 @@ impl LinearV2File {
         }
         let superblock = match LinearV2Superblock::from_bytes(&superblock) {
             Ok(superblock) => superblock,
-            Err(err @ ChunkReadingError::UnsupportedRegionVersion(_)) => return Err(err),
+            Err(err @ ChunkReadingError::UnsupportedRegion(_)) => return Err(err),
             Err(err) => {
-                this.guard.report(|| err.to_string());
+                let grid_size = superblock[LinearV2Superblock::GRID_SIZE_AT];
+                this.guard
+                    .report(|| format!("{err} (grid size {grid_size})"));
                 return Ok(this);
             }
         };
@@ -520,7 +540,18 @@ impl RegionFile for LinearV2File {
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
         match std::fs::read(path) {
             Ok(bytes) if bytes.is_empty() => Ok(Self::empty(path, region)),
-            Ok(bytes) => Self::parse(bytes.into(), path, region),
+            Ok(bytes) => {
+                let has_classic_length = has_classic_length(&bytes);
+                let file = Self::parse(bytes.into(), path, region)?;
+                // An intact v2 file can have this length too.
+                if has_classic_length && file.guard.is_damaged() {
+                    return Err(ChunkReadingError::UnsupportedRegion(
+                        "the classic Linear layout of LinearPaper, LinearPurpur, Kaiiju and Leaves"
+                            .to_string(),
+                    ));
+                }
+                Ok(file)
+            }
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self {
                 absent: true,
                 ..Self::empty(path, region)

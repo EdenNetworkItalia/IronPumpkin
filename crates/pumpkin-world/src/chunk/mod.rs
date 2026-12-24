@@ -41,9 +41,9 @@ pub enum ChunkReadingError {
     InvalidHeader,
     #[error("The region file lost the place of the chunk")]
     RegionIsInvalid,
-    /// Written by another server version; its chunks must stay untouched.
-    #[error("Unsupported region file version {0}")]
-    UnsupportedRegionVersion(u32),
+    /// A healthy file that this server cannot read; its chunks must stay untouched.
+    #[error("Unsupported region file: {0}")]
+    UnsupportedRegion(String),
     #[error("Compression error {0}")]
     Compression(CompressionError),
     #[error("Tried to read chunk which does not exist")]
@@ -58,7 +58,7 @@ impl ChunkReadingError {
     pub const fn is_unsupported_version(&self) -> bool {
         matches!(
             self,
-            Self::UnsupportedRegionVersion(_)
+            Self::UnsupportedRegion(_)
                 | Self::ParsingError(
                     ChunkParsingError::UnsupportedDataVersion(_)
                         | ChunkParsingError::UnsupportedPumpVersion(_)

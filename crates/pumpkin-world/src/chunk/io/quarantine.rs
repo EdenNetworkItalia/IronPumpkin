@@ -39,7 +39,7 @@ impl ChunkReadingError {
     #[must_use]
     pub const fn may_replace(&self) -> bool {
         match self {
-            Self::IoError(_) | Self::UnsupportedRegionVersion(_) => false,
+            Self::IoError(_) | Self::UnsupportedRegion(_) => false,
             Self::InvalidHeader
             | Self::RegionIsInvalid
             | Self::Compression(_)

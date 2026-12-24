@@ -1,7 +1,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock, TryLockError,
+        Arc, Mutex, OnceLock, RwLock, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -65,6 +65,9 @@ struct RegionEntry<R, D> {
     absent: AtomicBool,
     /// The file is intact, or a copy of it is safe.
     writable: AtomicBool,
+    /// Why this server cannot read the healthy file. Without it, each request reads the file
+    /// again until the region is idle.
+    unsupported: OnceLock<String>,
     /// The last error of the region, and of each chunk by index, so that each is logged once.
     logged: Mutex<LoggedErrors>,
 }
@@ -103,6 +106,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             last_used: AtomicU64::new(now),
             absent: AtomicBool::new(false),
             writable: AtomicBool::new(false),
+            unsupported: OnceLock::new(),
             logged: Mutex::new(LoggedErrors::default()),
         }
     }
@@ -139,6 +143,20 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
     }
 
     async fn open(self: &Arc<Self>) -> Result<(), ChunkReadingError>
+    where
+        D: Send + Sync + 'static,
+    {
+        if let Some(why) = self.unsupported.get() {
+            return Err(ChunkReadingError::UnsupportedRegion(why.clone()));
+        }
+        self.open_file().await.inspect_err(|err| {
+            if let ChunkReadingError::UnsupportedRegion(why) = err {
+                let _ = self.unsupported.set(why.clone());
+            }
+        })
+    }
+
+    async fn open_file(self: &Arc<Self>) -> Result<(), ChunkReadingError>
     where
         D: Send + Sync + 'static,
     {
@@ -815,9 +833,9 @@ where
                 if let Err(err) = entry.open().await {
                     entry.log_region_error(format!("it does not open: {err}"));
                     for pos in disk_chunks {
-                        let err = match err {
-                            ChunkReadingError::UnsupportedRegionVersion(version) => {
-                                ChunkReadingError::UnsupportedRegionVersion(version)
+                        let err = match &err {
+                            ChunkReadingError::UnsupportedRegion(why) => {
+                                ChunkReadingError::UnsupportedRegion(why.clone())
                             }
                             _ => ChunkReadingError::IoError(std::io::Error::other(
                                 "region file could not be opened",

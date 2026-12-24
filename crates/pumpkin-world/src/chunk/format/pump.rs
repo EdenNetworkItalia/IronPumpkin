@@ -306,7 +306,9 @@ impl RegionFile for PumpFile {
         if header[..MAGIC_LEN] != SIGNATURE[..MAGIC_LEN] {
             this.guard.report(|| "its signature is wrong".to_string());
         } else if header[..SIGNATURE.len()] != SIGNATURE && header_len >= SIGNATURE.len() {
-            return Err(ChunkReadingError::UnsupportedRegionVersion(version));
+            return Err(ChunkReadingError::UnsupportedRegion(format!(
+                "version {version}"
+            )));
         }
 
         let mut table = &header[SECTOR_BYTES..];

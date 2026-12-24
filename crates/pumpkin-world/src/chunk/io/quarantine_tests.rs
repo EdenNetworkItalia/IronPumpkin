@@ -597,22 +597,95 @@ async fn a_broken_signature_does_not_cost_the_chunks() {
     all_load::<LinearV2File>(&world::<LinearV2File>(linear_records, false).await).await;
 }
 
-/// The version byte of a region file says that another server wrote it. That is no damage.
+/// The file loads no chunk, takes no save, and does not change.
+async fn is_refused<R: RegionFile<Config: Default>>(folder: &LevelFolder) {
+    let path = folder.entities_folder.join(R::file_name(REGION));
+    let stored = fs::read(&path).unwrap();
+    let manager = Manager::<R>::new(R::Config::default());
+    let pos = Vector2::new(0, 0);
+    for (_, chunk) in read(&manager, folder, &[pos, Vector2::new(31, 31)]).await {
+        assert!(matches!(chunk, Read::Refused(err) if err.is_unsupported_version()));
+    }
+    assert!(!save(&manager, folder, pos, Vec::new()).await);
+    manager.flush_all().await;
+    assert!(fs::read(&path).unwrap() == stored);
+    assert_eq!(files(&folder.entities_folder).len(), 1);
+}
+
+/// The version of a region file says that another server wrote it. That is no damage.
 #[tokio::test]
 async fn a_region_of_another_version_is_refused_and_does_not_change() {
-    async fn refused<R: RegionFile<Config: Default>>(world: &World, version: usize) {
-        let (_dir, folder, path, stored) = stored::<R>(world, |bytes| bytes[version] = 3);
-        let manager = Manager::<R>::new(R::Config::default());
-        let pos = Vector2::new(0, 0);
-        for (_, chunk) in read(&manager, &folder, &[pos, Vector2::new(31, 31)]).await {
-            assert!(matches!(chunk, Read::Refused(err) if err.is_unsupported_version()));
-        }
-        assert!(!save(&manager, &folder, pos, Vec::new()).await);
-        manager.flush_all().await;
-        assert_eq!(fs::read(path).unwrap(), stored);
+    let world_pump = world::<PumpFile>(pump_records, false).await;
+    for (at, version) in [(7, 0), (7, 2), (7, 3), (7, 255), (4, 1)] {
+        let (_dir, folder, ..) = stored::<PumpFile>(&world_pump, |bytes| bytes[at] = version);
+        is_refused::<PumpFile>(&folder).await;
     }
-    refused::<PumpFile>(&world::<PumpFile>(pump_records, false).await, 7).await;
-    refused::<LinearV2File>(&world::<LinearV2File>(linear_records, false).await, 8).await;
+    let world_linear = world::<LinearV2File>(linear_records, false).await;
+    for version in [0, 1, 3, 255] {
+        let (_dir, folder, ..) = stored::<LinearV2File>(&world_linear, |bytes| bytes[8] = version);
+        is_refused::<LinearV2File>(&folder).await;
+    }
+}
+
+/// The layout that `LinearPaper`, `LinearPurpur`, `Kaiiju` and `Leaves` write.
+fn classic_linear(version: u8, level: u8) -> Vec<u8> {
+    let signature = 0xc3ff_1318_3cca_9d9au64.to_be_bytes();
+    let mut random = Random(77);
+    let stream: Vec<u8> = (0..60_000).map(|_| random.next() as u8).collect();
+    let mut file = signature.to_vec();
+    file.push(version);
+    file.extend_from_slice(&1_700_000_000u64.to_be_bytes());
+    file.push(level);
+    file.extend_from_slice(&300u16.to_be_bytes());
+    file.extend_from_slice(&(stream.len() as u32).to_be_bytes());
+    file.extend_from_slice(&[0; 8]);
+    file.extend_from_slice(&stream);
+    file.extend_from_slice(&signature);
+    file
+}
+
+#[tokio::test]
+async fn a_classic_linear_region_is_refused_and_does_not_change() {
+    // The level lies where v2 has the grid size: 1 is also a valid grid size.
+    for (version, level) in [(1, 1), (2, 1), (2, 6)] {
+        let dir = TempDir::new().unwrap();
+        let folder = level_folder(dir.path());
+        let path = folder.entities_folder.join("r.0.0.linear");
+        let file = classic_linear(version, level);
+        fs::write(&path, &file).unwrap();
+        is_refused::<LinearV2File>(&folder).await;
+        // The converter stops before it takes the file for a damaged one.
+        assert!(convert_folder(&folder.entities_folder, &ChunkConfig::Pump, true).is_err());
+        assert!(fs::read(&path).unwrap() == file);
+    }
+}
+
+/// An intact v2 file may have the length that its bytes name in the classic layout.
+#[test]
+fn a_v2_region_with_the_length_of_a_classic_one_opens() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("r.1.0.linear");
+    let mut random = Random(78);
+    // The classic length of a file for region 1, 0.
+    let target = 32 + 65_536 + 8;
+    let mut len = 65_000;
+    let mut opened = false;
+    for _ in 0..40 {
+        let _ = fs::remove_file(&path);
+        let mut region = LinearV2File::open(&path, Vector2::new(1, 0)).unwrap();
+        let nbt: Vec<u8> = (0..len).map(|_| random.next() as u8).collect();
+        region.stage_chunk(0, nbt.into());
+        region.flush(true).unwrap();
+        let written = fs::metadata(&path).unwrap().len() as i64;
+        if written == target {
+            let region = LinearV2File::open(&path, Vector2::new(1, 0)).unwrap();
+            assert!(!region.guard().is_damaged() && region.has_chunk(0));
+            opened = true;
+            break;
+        }
+        len = (len as i64 + target - written) as usize;
+    }
+    assert!(opened, "no file of this length");
 }
 
 /// The chunk at `index` of an Anvil region, with a broken byte in the middle of its data.
