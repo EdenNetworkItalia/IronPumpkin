@@ -36,7 +36,7 @@ use super::{
 };
 use crate::biome::BiomeSupplier;
 use crate::chunk::format::LightContainer;
-use crate::chunk::palette::{BlockPalette, SectionBiomePalette};
+use crate::chunk::palette::{BiomePalette, BlockPalette, SectionBiomePalette};
 use crate::chunk::unread::{PaletteLayer, UnreadPalettes};
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
@@ -231,6 +231,9 @@ pub struct ProtoChunk {
     pub(crate) flat_block_map: Vec<BlockStateId>,
     /// See [`ChunkSections::unread`]. A section is counted from the bottom of this chunk.
     pub(crate) unread: UnreadPalettes,
+    /// The sections of the saved chunk above this dimension, from the lowest one: the dimension was
+    /// taller. Generation does not see them, and the level chunk gets them back.
+    pub(crate) sections_above: Vec<(BlockPalette, BiomePalette)>,
     /// Sections holding a light emitting block. Set as blocks are written and never cleared, so
     /// it can name a section that no longer emits, but never miss one that does.
     pub(crate) emitter_sections: SectionMask,
@@ -513,6 +516,16 @@ impl TerrainCache {
     }
 }
 
+/// Adds `count` sections with `fill` at the bottom, or removes that many for a negative number.
+fn move_sections<T: Clone>(sections: &mut Box<[T]>, count: i32, fill: &T) {
+    if count == 0 || sections.is_empty() {
+        return;
+    }
+    let added = std::iter::repeat_n(fill, count.max(0) as usize);
+    let kept = sections.iter().skip(count.min(0).unsigned_abs() as usize);
+    *sections = added.chain(kept).cloned().collect();
+}
+
 impl ProtoChunk {
     #[must_use]
     pub const fn get_sea_level(&self) -> i32 {
@@ -588,6 +601,7 @@ impl ProtoChunk {
             block_biomes: None,
             flat_block_map: Vec::new(),
             unread: UnreadPalettes::default(),
+            sections_above: Vec::new(),
             emitter_sections: SectionMask::default(),
             feature_writes: None,
             flat_biome_map: vec![
@@ -712,7 +726,6 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        proto_chunk.copy_sections_from(&chunk_data.section);
         proto_chunk.block_biomes.clone_from(
             &chunk_data
                 .section
@@ -720,6 +733,7 @@ impl ProtoChunk {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        proto_chunk.copy_sections_from(&chunk_data.section);
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -798,7 +812,9 @@ impl ProtoChunk {
         })
     }
 
-    /// Copies block states and biomes of every section below `height`.
+    /// Copies block states and biomes of every section below `height`, and moves the light and the
+    /// block biomes of [`Self::from_chunk_data`] to the bottom of this chunk. Keeps the higher
+    /// sections in [`Self::sections_above`].
     fn copy_sections_from(&mut self, section_data: &ChunkSections) {
         let block_sections_guard = section_data
             .block_sections
@@ -810,12 +826,38 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let height = i32::from(self.height());
-        let y_offset = section_data.min_y - i32::from(self.bottom_y());
-        self.unread = section_data.unread.with_blocks_moved(y_offset >> 4);
+        let offset = (section_data.min_y - i32::from(self.bottom_y())) >> 4;
+        self.unread = section_data.unread.moved(offset);
+        move_sections(&mut self.light.sky_light, offset, &LightContainer::Empty(0));
+        move_sections(
+            &mut self.light.block_light,
+            offset,
+            &LightContainer::Empty(0),
+        );
+        if let Some(block_biomes) = &mut self.block_biomes {
+            let plains = SectionBiomePalette::Homogeneous(Biome::PLAINS.id);
+            move_sections(block_biomes, offset, &plains);
+        }
         for (section_idx, block_palette) in block_sections_guard.iter().enumerate() {
-            let section_base_y = section_idx as i32 * 16;
+            let own_section = section_idx as i32 + offset;
+            let section_base_y = own_section * 16;
 
             if section_base_y >= height {
+                let above = (own_section - (height >> 4)) as usize;
+                let empty = (
+                    BlockPalette::Homogeneous(BlockStateId::AIR),
+                    BiomePalette::Homogeneous(Biome::PLAINS.id),
+                );
+                let biomes = biome_sections_guard.get(section_idx);
+                let section = (block_palette.clone(), biomes.unwrap_or(&empty.1).clone());
+                // Vanilla saves the light above the dimension as a section without blocks.
+                let is_empty = matches!(section.0, BlockPalette::Homogeneous(id) if id == BlockStateId::AIR)
+                    && matches!(section.1, BiomePalette::Homogeneous(id) if id == Biome::PLAINS.id)
+                    && !self.unread.has_noise_biome(own_section as usize);
+                if !is_empty {
+                    self.sections_above.resize(above, empty);
+                    self.sections_above.push(section);
+                }
                 continue;
             }
 
@@ -827,7 +869,7 @@ impl ProtoChunk {
                 let emits = block_palette.max_luminance() > 0;
                 for x in 0..16 {
                     for y in 0..16 {
-                        let local_y = section_base_y + y as i32 + y_offset;
+                        let local_y = section_base_y + y as i32;
                         if !(0..height).contains(&local_y) {
                             continue;
                         }
@@ -849,12 +891,14 @@ impl ProtoChunk {
                 }
             }
 
-            if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
+            if own_section >= 0
+                && let Some(biome_palette) = biome_sections_guard.get(section_idx)
+            {
                 for x in 0..4 {
                     for y in 0..4 {
                         for z in 0..4 {
                             let biome_id = biome_palette.get(x, y, z);
-                            let biome_y_idx = (section_idx * 4) + y;
+                            let biome_y_idx = (own_section as usize * 4) + y;
                             let index = self.local_biome_pos_to_biome_index(
                                 x as i32,
                                 biome_y_idx as i32,

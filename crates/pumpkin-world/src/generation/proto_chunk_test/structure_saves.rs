@@ -445,3 +445,113 @@ fn unknown_blocks_survive_a_resume() {
     let kept = section.unread.get(PaletteLayer::NoiseBiomes, 6, cell);
     assert_eq!(kept, Some(biome));
 }
+
+/// A chunk of a dimension that was taller. Generation sees the part in the dimension, and the
+/// level chunk has the sections above it again, as a full chunk has them from its file.
+#[test]
+fn sections_above_the_dimension_survive_a_resume() {
+    use crate::chunk::format::anvil::SingleChunkDataSerializer;
+    use crate::chunk::palette::BiomePalette;
+    use crate::chunk::{ChunkData, ChunkSections};
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, biome::Biome, chunk::ChunkStatus, dynamic};
+    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let _ = dynamic::freeze();
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let placeholder = dynamic::unknown_block().unwrap().default_state.id;
+    let stone = Block::STONE.default_state.id;
+    let lamp = NbtTag::String("gone:lamp".into());
+
+    // The Overworld ends at 320, this chunk at 400. The section at 336 is empty.
+    let mut chunk = ChunkData::empty(0, 0);
+    chunk.section = ChunkSections::new(29, -64);
+    chunk.status = ChunkStatus::Features;
+    let mut biomes = chunk.section.biome_sections.write().unwrap();
+    biomes.fill(BiomePalette::Homogeneous(Biome::PLAINS.id));
+    biomes[26] = BiomePalette::Homogeneous(Biome::DESERT.id);
+    drop(biomes);
+    for (y, state) in [(319, stone), (320, stone), (370, placeholder)] {
+        chunk.set_block_absolute_y(1, y, 2, state);
+    }
+    assert!(chunk.section.put_unread_block(1, 370, 2, lamp.clone()));
+
+    let proto = ProtoChunk::from_chunk_data(&chunk, &world_gen);
+    let mut staged = Chunk::Proto(Box::new(proto));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(resumed) = staged else {
+        unreachable!()
+    };
+    let resumed = ChunkData::from_bytes(&resumed.to_bytes().unwrap(), Vector2::new(0, 0)).unwrap();
+    let section = &resumed.section;
+    // The empty sections at the top need no place.
+    assert_eq!(section.count, 28);
+    let blocks = [319, 320, 370].map(|y| section.get_block_absolute_y(1, y, 2));
+    assert_eq!(blocks, [Some(stone), Some(stone), Some(placeholder)]);
+    assert_eq!(section.unread_block(1, 370, 2), Some(lamp));
+    let biomes = [321, 345, 353, 369].map(|y| section.get_rough_biome_absolute_y(1, y, 2));
+    let (plains, desert) = (Some(Biome::PLAINS.id), Some(Biome::DESERT.id));
+    assert_eq!(biomes, [plains, plains, desert, plains]);
+}
+
+/// The dimension starts lower than the saved chunk, so each part of a section moves up.
+#[test]
+fn a_lower_dimension_bottom_keeps_the_sections_together() {
+    use crate::chunk::format::LightContainer;
+    use crate::chunk::palette::{BiomePalette, SectionBiomePalette};
+    use crate::chunk::unread::PaletteLayer;
+    use crate::chunk::{ChunkData, ChunkSections};
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, biome::Biome, chunk::ChunkStatus};
+    use pumpkin_nbt::tag::NbtTag;
+
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let (stone, desert) = (Block::STONE.default_state.id, Biome::DESERT.id);
+    let mut chunk = ChunkData::empty(0, 0);
+    chunk.section = ChunkSections::new(16, 0);
+    chunk.status = ChunkStatus::Features;
+    chunk.set_block_absolute_y(1, 17, 2, stone);
+    chunk.section.biome_sections.write().unwrap()[1] = BiomePalette::Homogeneous(desert);
+    let mut block_biomes = vec![SectionBiomePalette::Homogeneous(Biome::PLAINS.id); 16];
+    block_biomes[1] = SectionBiomePalette::Homogeneous(desert);
+    *chunk.section.block_biomes.write().unwrap() = Some(block_biomes.into());
+    let kept = NbtTag::String("minecraft:not_a_biome".into());
+    let unread = &chunk.section.unread;
+    unread.put(PaletteLayer::NoiseBiomes, 1, 0, kept.clone());
+    let light: Vec<_> = (0..16).map(LightContainer::Empty).collect();
+    chunk.light_engine.lock().unwrap().sky_light = light.into();
+
+    let proto = ProtoChunk::from_chunk_data(&chunk, &world_gen);
+    let mut staged = Chunk::Proto(Box::new(proto));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(resumed) = staged else {
+        unreachable!()
+    };
+    let section = &resumed.section;
+    assert_eq!((section.min_y, section.count), (-64, 24));
+    assert_eq!(section.get_block_absolute_y(1, 17, 2), Some(stone));
+    assert_eq!(section.get_rough_biome_absolute_y(1, 17, 2), Some(desert));
+    assert_eq!(
+        section.unread.get(PaletteLayer::NoiseBiomes, 5, 0),
+        Some(kept)
+    );
+    let block_biomes = section.block_biomes.read().unwrap();
+    assert_eq!(block_biomes.as_ref().unwrap()[5].get(0, 0, 0), desert);
+    let light = resumed.light_engine.lock().unwrap();
+    assert!(matches!(light.sky_light[5], LightContainer::Empty(1)));
+}

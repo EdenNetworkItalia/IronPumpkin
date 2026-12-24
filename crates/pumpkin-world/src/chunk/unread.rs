@@ -184,16 +184,12 @@ impl UnreadPalettes {
     }
 
     /// A copy for a chunk whose lowest section is `sections` below the lowest one of this chunk.
-    /// The biomes of a proto chunk do not move.
-    pub(crate) fn with_blocks_moved(&self, sections: i32) -> Self {
+    pub(crate) fn moved(&self, sections: i32) -> Self {
         let Some(kept) = self.lock().filter(|kept| !kept.is_empty()) else {
             return Self::default();
         };
         let moved = kept.iter().filter_map(|(&(layer, section), unread)| {
-            let section = match layer {
-                PaletteLayer::Blocks => usize::try_from(section as i32 + sections).ok()?,
-                PaletteLayer::NoiseBiomes | PaletteLayer::BlockBiomes => section,
-            };
+            let section = usize::try_from(section as i32 + sections).ok()?;
             Some(((layer, section), unread.clone()))
         });
         Self::from(moved.collect::<Sections>())
@@ -296,6 +292,12 @@ impl UnreadPalettes {
             unread.entries.iter().map(|entry| (*layer, entry.clone()))
         });
         entries.collect()
+    }
+
+    /// Whether a section has a raw noise biome.
+    pub(crate) fn has_noise_biome(&self, section: usize) -> bool {
+        self.lock()
+            .is_some_and(|sections| sections.contains_key(&(PaletteLayer::NoiseBiomes, section)))
     }
 
     /// Whether a palette of `layer` has a raw entry.
