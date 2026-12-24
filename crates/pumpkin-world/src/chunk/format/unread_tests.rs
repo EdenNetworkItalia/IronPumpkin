@@ -110,6 +110,20 @@ fn saved_blocks(root: &NbtCompound, y: i32) -> Vec<NbtTag> {
     unpack(blocks.unwrap(), BLOCK_DISK_MIN_BITS)
 }
 
+/// The bytes of a file with another name, as another server wrote it.
+fn renamed(bytes: &[u8], from: &str, to: &str) -> Bytes {
+    assert_eq!(from.len(), to.len());
+    let mut bytes = bytes.to_vec();
+    let found: Vec<usize> = (0..=bytes.len() - from.len())
+        .filter(|&at| bytes[at..].starts_with(from.as_bytes()))
+        .collect();
+    assert!(!found.is_empty(), "{from} is not in the file");
+    for at in found {
+        bytes[at..at + to.len()].copy_from_slice(to.as_bytes());
+    }
+    bytes.into()
+}
+
 fn mixed_palette() -> Vec<NbtTag> {
     vec![
         block("minecraft:stone", &[]),
@@ -444,6 +458,30 @@ fn an_unknown_numeric_id_of_an_anvil_palette_survives() {
             let blocks = saved_blocks(&saved(&chunk), -4);
             assert!(blocks.iter().all(|entry| *entry == kept), "{:?}", blocks[0]);
         }
+    }
+}
+
+/// The names of 25 bytes that stand for a mod block in the files of the next tests.
+const COPPER: &str = "minecraft:chiseled_copper";
+const LATER: &str = "later:a_block_of_some_mod";
+
+fn repeated(palette: &[NbtTag]) -> Vec<NbtTag> {
+    palette.iter().cycle().take(4096).cloned().collect()
+}
+
+/// The pump file has the raw entry of the first mod in a tag, and the name of the second one in the
+/// table of its blocks.
+#[test]
+fn mods_that_go_one_after_the_other_keep_their_blocks() {
+    let lamp = || block("gone:lamp", &[("lit", "true")]);
+    let palette = [lamp(), block(COPPER, &[]), block("minecraft:stone", &[])];
+    let chunk = load(test_chunk(vec![blocks_section(-4, &palette)]).root_tag);
+    let bytes = renamed(&chunk.internal_to_pump_bytes().unwrap(), COPPER, LATER);
+    let chunk = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+
+    let expected = repeated(&[lamp(), block(LATER, &[]), block("minecraft:stone", &[])]);
+    for reload in [anvil as Reload, pump] {
+        assert_eq!(saved_blocks(&saved(&reload(&chunk)), -4), expected);
     }
 }
 

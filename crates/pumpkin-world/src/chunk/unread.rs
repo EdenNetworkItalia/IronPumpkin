@@ -239,7 +239,8 @@ impl UnreadPalettes {
     }
 
     /// Keeps the `unread` entries of a saved palette, given with their palette indexes, at the
-    /// positions that use them. `indexes` is the palette index of each position.
+    /// positions that use them. `indexes` is the palette index of each position. The raw entries of
+    /// the other positions stay.
     pub(crate) fn keep_section(
         &self,
         layer: PaletteLayer,
@@ -247,20 +248,35 @@ impl UnreadPalettes {
         unread: &[(usize, NbtTag)],
         indexes: impl Iterator<Item = u16>,
     ) {
-        let mut kept = UnreadSection::new(layer);
-        kept.entries = unread.iter().map(|(_, tag)| tag.clone()).collect();
-        // The number of the entry of each palette index.
         let last = unread.iter().map(|(index, _)| *index).max().unwrap_or(0);
+        let mut entries = vec![None; last + 1];
+        for (index, tag) in unread {
+            entries[*index] = Some(tag);
+        }
+        let mut used = (0..layer.volume())
+            .zip(indexes.map(usize::from))
+            .filter_map(|(position, index)| Some((position, index, (*entries.get(index)?)?)))
+            .peekable();
+        if used.peek().is_none() {
+            return;
+        }
+        let mut sections = self.lock_or_init();
+        let kept = sections
+            .entry((layer, section))
+            .or_insert_with(|| UnreadSection::new(layer));
+        if kept.entries.len() > kept.at.len() {
+            kept.drop_unused_entries();
+        }
+        // The number of each palette index that a position uses, so that a palette with more
+        // entries than a number can name has a place here.
         let mut numbers = vec![0u16; last + 1];
-        for (number, (index, _)) in (1..u16::MAX).zip(unread) {
-            numbers[*index] = number;
-        }
-        for (at, index) in kept.at.iter_mut().zip(indexes) {
-            *at = numbers.get(usize::from(index)).copied().unwrap_or(0);
-            kept.count += usize::from(*at != 0);
-        }
-        if kept.count > 0 {
-            self.lock_or_init().insert((layer, section), kept);
+        for (position, index, tag) in used {
+            if numbers[index] == 0 {
+                kept.entries.push(tag.clone());
+                numbers[index] = kept.entries.len() as u16;
+            }
+            kept.count += usize::from(kept.at[position] == 0);
+            kept.at[position] = numbers[index];
         }
     }
 
@@ -453,7 +469,8 @@ mod tests {
         let layer = PaletteLayer::NoiseBiomes;
         unread.keep_section(layer, 0, &entries, [0, u16::MAX].into_iter());
         assert_eq!(unread.get(layer, 0, 0), Some(NbtTag::Int(0)));
-        assert_eq!(unread.get(layer, 0, 1), None);
+        let last = i32::from(u16::MAX);
+        assert_eq!(unread.get(layer, 0, 1), Some(NbtTag::Int(last)));
 
         let mut tag = NbtCompound::new();
         tag.put_string("Layer", "noise_biomes".to_string());
