@@ -5,10 +5,17 @@
 #
 #   tools/cargo-slot.sh nextest run -p ironpumpkin-mods --lib --test-threads 4
 set -u
+tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
 locks="$(dirname "$common")/target/cargo-slots"
 # Read-only opens: a sandboxed agent in a worktree may not write to the main checkout.
 [ -e "$locks/slot2" ] || { mkdir -p "$locks" && touch "$locks/slot1" "$locks/slot2"; } || exit 1
+# lld links a test binary of pumpkin-core in 3 s, the default linker in 25 s. gcc looks for `ld` in
+# COMPILER_PATH first. A linker flag for cargo would rebuild every crate instead.
+if lld=$(command -v ld.lld); then
+    [ -e "$locks/bin/ld" ] || { mkdir -p "$locks/bin" && ln -s "$lld" "$locks/bin/ld"; } 2>/dev/null
+    [ -e "$locks/bin/ld" ] && export COMPILER_PATH="$locks/bin${COMPILER_PATH:+:$COMPILER_PATH}"
+fi
 [ -n "${CARGO_BUILD_JOBS:-}" ] && CARGO_BUILD_JOBS_SET=1
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-5}" RUST_MIN_STACK="${RUST_MIN_STACK:-268435456}"
 # sccache shares the compiled dependencies between the checkouts and worktrees. It skips the
@@ -16,7 +23,7 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-5}" RUST_MIN_STACK="${RUST_MIN_STAC
 # without it.
 cache="${SCCACHE_DIR:-$(dirname "$common")/target/sccache}"
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null && mkdir -p "$cache" 2>/dev/null && [ -w "$cache" ]; then
-    export RUSTC_WRAPPER=sccache SCCACHE_DIR="$cache" SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-30G}" \
+    export RUSTC_WRAPPER="$tools/rustc-wrapper.sh" SCCACHE_DIR="$cache" SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-30G}" \
         SCCACHE_IGNORE_SERVER_IO_ERROR=1
     # The server keeps the TMPDIR of the command that starts it, and a worktree can be removed.
     mkdir -p "$cache/tmp" && TMPDIR="$cache/tmp" SCCACHE_IDLE_TIMEOUT=0 sccache --start-server >/dev/null 2>&1
