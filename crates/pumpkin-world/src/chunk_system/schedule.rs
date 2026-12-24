@@ -114,7 +114,10 @@ pub struct GenerationSchedule {
     blocked_stages: HashMapType<NodeKey, BlockedStage>,
 
     io_lock: IOLock,
-    running_task_count: u16,
+    /// Includes the chunks of `copying`.
+    running_task_count: usize,
+    /// Chunks whose read waits for a copy of damaged data.
+    copying: HashSetType<ChunkPos>,
     running_gen_count: u16,
     max_in_flight: u16,
     queue_dirty: bool,
@@ -222,6 +225,7 @@ impl GenerationSchedule {
                     blocked_stages: HashMapType::default(),
                     io_lock,
                     running_task_count: 0,
+                    copying: HashSetType::default(),
                     running_gen_count: 0,
                     max_in_flight,
                     queue_dirty: false,
@@ -1357,7 +1361,12 @@ impl GenerationSchedule {
 
     #[expect(clippy::too_many_lines)]
     fn receive_chunk(&mut self, pos: ChunkPos, data: RecvChunk) {
+        self.copying.remove(&pos);
         match data {
+            RecvChunk::WaitsForCopy => {
+                self.copying.insert(pos);
+                return;
+            }
             RecvChunk::IO(chunk) => {
                 let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
                 if holder.chunk.is_some() {
@@ -1639,6 +1648,13 @@ impl GenerationSchedule {
         self.running_task_count -= 1;
     }
 
+    /// Caps the in-flight (CPU + IO) tasks so IO reads remain bounded while not starving the CPU
+    /// generation pool. A copy of a large region takes seconds, and the chunks that wait for it
+    /// must not hold those of the other regions.
+    fn is_full(&self) -> bool {
+        self.running_task_count >= self.copying.len() + usize::from(self.max_in_flight) + 64
+    }
+
     #[expect(clippy::too_many_lines)]
     fn work(mut self, level: &Arc<Level>) {
         debug!(
@@ -1761,9 +1777,7 @@ impl GenerationSchedule {
                     break 'out2;
                 }
 
-                // Cap total in-flight (CPU + IO) tasks so IO reads remain bounded while not
-                // starving the CPU generation pool.
-                if self.running_task_count >= self.max_in_flight + 64 {
+                if self.is_full() {
                     self.queue.push(task);
                     break 'out2;
                 }
@@ -2053,9 +2067,7 @@ impl GenerationSchedule {
                     self.sort_queue();
                     self.queue_dirty = false;
                 }
-            } else if self.running_gen_count >= self.max_in_flight
-                || self.running_task_count >= self.max_in_flight + 64
-            {
+            } else if self.running_gen_count >= self.max_in_flight || self.is_full() {
                 // Queue has tasks, but we are at maximum in-flight capacity.
                 // Wait for an in-flight worker to finish instead of busy-spinning.
                 match self.recv_chunk.recv_timeout(Duration::from_millis(5)) {
@@ -2135,6 +2147,7 @@ impl GenerationSchedule {
             }
 
             self.running_task_count = 0;
+            self.copying.clear();
             self.running_gen_count = 0;
         }
 

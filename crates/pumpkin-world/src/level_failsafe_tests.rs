@@ -163,6 +163,45 @@ async fn a_copy_does_not_hold_the_other_chunks() {
     level.shutdown().await;
 }
 
+/// A region that lost more chunks than the scheduler runs at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_a_region_does_not_hold_the_other_regions() {
+    const LOST: usize = 260;
+
+    let folder = TempDir::new().unwrap();
+    let level = open(folder.path());
+    let saved = (-10..42)
+        .flat_map(|x| (-10..20).map(move |z| saved_chunk(Vector2::new(x, z), None)))
+        .collect();
+    level.write_chunks(saved).await;
+    let region = level.level_folder.region_folder.join("r.0.0.mca");
+    level.shutdown().await;
+    let mut bytes = fs::read(&region).unwrap();
+    // The save times stay, so the open sees the damage.
+    bytes[..LOST * 4].fill(0);
+    fs::write(&region, bytes).unwrap();
+
+    let level = open(folder.path());
+    let copying = COPYING.lock().await;
+    let requests: Vec<_> = (0..LOST as i32)
+        .map(|index| {
+            let level = level.clone();
+            let pos = Vector2::new(index % 32, index / 32);
+            tokio::spawn(async move { fetch(&level, pos).await })
+        })
+        .collect();
+    // The second request starts after the readers have met the lost chunks.
+    for x in [-100, -140] {
+        assert!(fetch(&level, Vector2::new(x, 0)).await.is_some());
+    }
+    assert!(requests.iter().all(|request| !request.is_finished()));
+    drop(copying);
+    for request in requests {
+        assert!(request.await.unwrap().is_some());
+    }
+    level.shutdown().await;
+}
+
 /// Takes the rights of a file or a folder away, and gives them back at the end.
 #[cfg(unix)]
 struct Denied(PathBuf, u32);

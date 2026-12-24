@@ -27,6 +27,8 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
+    /// The answer comes later, after a copy of damaged data.
+    WaitsForCopy,
     /// The stored chunk does not load and must stay as it is.
     Refused {
         /// The cause can pass, so a later read can work.
@@ -261,6 +263,9 @@ pub async fn io_read_work(
             waiting.retain(|waiting| *waiting != pos);
         }
         if !waiting.is_empty() {
+            for pos in &waiting {
+                let _ = send.send((*pos, RecvChunk::WaitsForCopy));
+            }
             level.chunk_system_tasks.spawn(deliver_rest(
                 t_recv,
                 waiting,
