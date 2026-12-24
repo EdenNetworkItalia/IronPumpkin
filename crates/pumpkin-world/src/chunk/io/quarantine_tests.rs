@@ -1086,6 +1086,48 @@ async fn the_conversion_replaces_a_broken_chunk_of_the_target() {
     );
 }
 
+/// The files lie in the world after a copy without times, so the time of a file does not tell
+/// which of two readable chunks is the good one: the other one has a copy.
+#[tokio::test]
+async fn the_conversion_keeps_the_readable_chunk_that_it_replaces() {
+    let world_anvil = world::<AnvilRegion>(anvil_records, false).await;
+    let pos = Vector2::new(3, 0);
+    for source_is_newer in [true, false] {
+        let (_dir, folder, source, stored_source) = stored::<AnvilRegion>(&world_anvil, |_| {});
+        let manager = Manager::<PumpFile>::new(());
+        let work = entities(&mut Random(99), 5000);
+        assert!(save(&manager, &folder, pos, work.clone()).await);
+        manager.flush_all().await;
+        drop(manager);
+        let target = folder.entities_folder.join(PumpFile::file_name(REGION));
+        let stored_target = fs::read(&target).unwrap();
+        let newer = if source_is_newer { &source } else { &target };
+        fs::File::options()
+            .write(true)
+            .open(newer)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+
+        convert_folder(&folder.entities_folder, &ChunkConfig::Pump, true).unwrap();
+        assert!(!source.exists());
+        let manager = Manager::<PumpFile>::new(());
+        let chunk = read(&manager, &folder, &[pos]).await.remove(0).1;
+        let (expected, loser) = if source_is_newer {
+            let record = pump_records(&stored_target).remove(0).1;
+            (&world_anvil.chunks[&(3, 0)], &stored_target[record])
+        } else {
+            let record = world_anvil.records[&region_chunk_index(pos)].clone();
+            (&work, &stored_source[record])
+        };
+        assert!(matches!(&chunk, Read::Loaded(data) if data == expected));
+        let kept: Vec<_> = kept_records(&folder.entities_folder)
+            .into_values()
+            .collect();
+        assert!(kept == [loser], "{} copies", kept.len());
+    }
+}
+
 /// The start upgrades old Pump chunks. A broken chunk stays for the level, and the start goes on.
 #[tokio::test]
 async fn the_start_goes_on_after_a_broken_pump_chunk() {

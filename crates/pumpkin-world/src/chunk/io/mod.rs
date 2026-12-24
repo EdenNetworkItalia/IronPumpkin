@@ -105,7 +105,7 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// A chunk prepared for `stage_chunk`, built in parallel by `encode_chunk`.
     type Encoded: Send + 'static;
     /// A chunk as `read_chunk` found it, turned into NBT in parallel by `decode_chunk`.
-    type Raw: Clone + Send + 'static;
+    type Raw: Clone + Send + Sync + 'static;
 
     /// How long staged chunks may wait before the region is written out. Formats that rewrite
     /// the whole file on every write wait so several saves share one write.
