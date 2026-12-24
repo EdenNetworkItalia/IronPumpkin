@@ -5,7 +5,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
     HeightMap,
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
-    random::{RandomGenerator, RandomImpl, hash_block_pos, legacy_rand::LegacyRand},
+    random::{RandomGenerator, RandomImpl},
 };
 
 use crate::{
@@ -21,6 +21,7 @@ use crate::{
             },
             template::{
                 BlockStateResolver, StructureTemplate, add_template_save_data, get_template,
+                is_randomizable_container,
             },
         },
     },
@@ -212,6 +213,7 @@ impl ShipwreckPiece {
         marker_id: &str,
         position: Vector3<i32>,
         chunk: &mut ProtoChunk,
+        random: &mut RandomGenerator,
         chunk_box: &BlockBox,
     ) {
         let Some((_, loot_table)) = MARKERS_TO_LOOT.iter().find(|(k, _)| *k == marker_id) else {
@@ -223,9 +225,7 @@ impl ShipwreckPiece {
             return;
         }
 
-        let mut rng =
-            LegacyRand::from_seed(hash_block_pos(chest_pos.x, chest_pos.y, chest_pos.z) as u64);
-        chunk.set_structure_chest_loot(chest_pos, loot_table, rng.next_i64());
+        chunk.set_structure_chest_loot(chest_pos, loot_table, random.next_i64());
     }
 }
 
@@ -379,14 +379,8 @@ impl StructurePieceBase for ShipwreckPiece {
                     }
                 }
 
-                if placed_nbt.get_string("LootTable").is_some()
-                    && placed_nbt.get_long("LootTableSeed").is_none()
-                {
-                    let mut rng =
-                        LegacyRand::from_seed(
-                            hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64,
-                        );
-                    placed_nbt.put_long("LootTableSeed", rng.next_i64());
+                if block.nbt.is_some() && is_randomizable_container(final_block) {
+                    placed_nbt.put_long("LootTableSeed", random.next_i64());
                 }
 
                 chunk.add_block_entity(placed_nbt);
@@ -412,7 +406,7 @@ impl StructurePieceBase for ShipwreckPiece {
                         PIVOT,
                     );
                     let world_pos = self.template_position + rel_pos;
-                    Self::handle_data_marker(metadata, world_pos, chunk, chunk_box);
+                    Self::handle_data_marker(metadata, world_pos, chunk, random, chunk_box);
                 }
             }
         }
