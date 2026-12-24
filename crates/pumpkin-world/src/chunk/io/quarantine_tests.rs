@@ -743,6 +743,44 @@ async fn a_broken_record_has_one_copy() {
     assert_ne!(fs::read(path).unwrap(), broken);
 }
 
+/// A mod or another server can read the record. The chunk does not generate, and its record
+/// survives the saves of its neighbours and the repair of a damaged table.
+#[tokio::test]
+async fn a_record_with_an_unknown_compression_stays_in_the_region() {
+    let world = world::<AnvilRegion>(anvil_records, false).await;
+    let pos = Vector2::new(3, 0);
+    let index = region_chunk_index(pos);
+    let record = world.records[&index].clone();
+    for (compression, shared) in [(127, false), (9, false), (0, false), (127, true)] {
+        let (_dir, folder, path, broken) = stored::<AnvilRegion>(&world, |bytes| {
+            bytes[record.start + 4] = compression;
+            if shared {
+                // An earlier entry takes the sectors, so the repair moves the chunk.
+                bytes.copy_within(index * 4..index * 4 + 4, 0);
+            }
+        });
+        let bytes = &broken[record.clone()];
+        let manager = Manager::<AnvilRegion>::new(AnvilChunkConfig::default());
+        for x in 20..25 {
+            let chunk = read(&manager, &folder, &[pos]).await.remove(0).1;
+            assert!(
+                matches!(chunk, Read::Refused(err) if !err.can_pass()),
+                "type {compression}: the chunk generates again"
+            );
+            let data = entities(&mut Random(x), 9000);
+            assert!(save(&manager, &folder, Vector2::new(x as i32, 31), data).await);
+        }
+        manager.flush_all().await;
+        let now = fs::read(&path).unwrap();
+        let (_, place) = anvil_records(&now)
+            .into_iter()
+            .find(|(at, _)| *at == index)
+            .unwrap();
+        assert!(now[place] == *bytes, "type {compression}, shared {shared}");
+        assert!(kept_records(&folder.entities_folder).is_empty());
+    }
+}
+
 /// Decodes each chunk but the one at 3, 0.
 struct Panics(Vector2<i32>);
 

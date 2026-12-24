@@ -47,7 +47,7 @@ pub enum ChunkReadingError {
     /// A fault of this server, not of the stored chunk, which must stay untouched.
     #[error("The decoder of the chunk panicked")]
     DecoderPanicked,
-    #[error("Compression error {0}")]
+    #[error("Compression error: {0}")]
     Compression(CompressionError),
     #[error("Tried to read chunk which does not exist")]
     ChunkNotExist,
@@ -96,8 +96,9 @@ pub enum ChunkWritingError {
 
 #[derive(Error, Debug)]
 pub enum CompressionError {
-    #[error("Compression scheme not recognised")]
-    UnknownCompression,
+    /// Healthy data that a mod or another server can read; it must stay untouched.
+    #[error("unknown compression type {0}")]
+    UnknownCompression(String),
     #[error("Error while working with zlib compression: {0}")]
     ZlibError(std::io::Error),
     #[error("Error while working with Gzip compression: {0}")]

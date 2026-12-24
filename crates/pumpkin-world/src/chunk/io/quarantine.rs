@@ -21,7 +21,7 @@ use tracing::{debug, error};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
-    chunk::{ChunkParsingError, ChunkReadingError},
+    chunk::{ChunkParsingError, ChunkReadingError, CompressionError},
     data::safe_file::copy_unreadable,
 };
 
@@ -40,10 +40,8 @@ impl ChunkReadingError {
     pub const fn may_replace(&self) -> bool {
         match self {
             Self::IoError(_) | Self::UnsupportedRegion(_) | Self::DecoderPanicked => false,
-            Self::InvalidHeader
-            | Self::RegionIsInvalid
-            | Self::Compression(_)
-            | Self::ChunkNotExist => true,
+            Self::InvalidHeader | Self::RegionIsInvalid | Self::ChunkNotExist => true,
+            Self::Compression(err) => !matches!(err, CompressionError::UnknownCompression(_)),
             Self::ParsingError(err) => matches!(
                 err,
                 ChunkParsingError::FailedReadStatus(_)

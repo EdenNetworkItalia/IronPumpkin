@@ -68,7 +68,8 @@ impl<R: Read> Read for CompressionRead<R> {
 
 #[derive(Clone)]
 pub struct AnvilChunkData {
-    compression: Option<Compression>,
+    /// The type byte as stored, because a type that this server does not know is kept too.
+    compression: u8,
     // Length is always the length of this + compression byte (1) so we dont need to save a length
     compressed_data: Bytes,
 }
@@ -99,7 +100,9 @@ impl Compression {
                 initial_capacity,
             )
             .map_err(CompressionError::LZ4Error),
-            Self::Custom => Err(CompressionError::UnknownCompression),
+            Self::Custom => Err(CompressionError::UnknownCompression(custom_type(
+                compressed_data,
+            ))),
         }
     }
 
@@ -147,7 +150,9 @@ impl Compression {
                 drop(encoder);
                 Ok(compressed_data)
             }
-            Self::Custom => Err(CompressionError::UnknownCompression),
+            Self::Custom => Err(CompressionError::UnknownCompression(
+                Self::CUSTOM_ID.to_string(),
+            )),
         }
     }
 
@@ -179,6 +184,17 @@ impl Compression {
             _ => Err(()),
         }
     }
+}
+
+/// The type of a custom record for the log, with the name of its algorithm, which vanilla
+/// `RegionFile.createChunkInputStream` reads as a Java UTF string before the data.
+fn custom_type(data: &[u8]) -> String {
+    let id = Compression::CUSTOM_ID;
+    let name = data
+        .split_first_chunk()
+        .and_then(|(len, rest)| rest.get(..usize::from(u16::from_be_bytes(*len))))
+        .and_then(|name| std::str::from_utf8(name).ok());
+    name.map_or_else(|| id.to_string(), |name| format!("{id} ({name:?})"))
 }
 
 impl From<pumpkin_config::chunk::Compression> for Compression {
@@ -252,9 +268,7 @@ impl AnvilChunkData {
             ));
         }
 
-        let compression_method = bytes.get_u8();
-        let compression = Compression::from_byte(compression_method)
-            .map_err(|()| ChunkReadingError::Compression(CompressionError::UnknownCompression))?;
+        let compression = bytes.get_u8();
 
         Ok(Self {
             compression,
@@ -268,22 +282,22 @@ impl AnvilChunkData {
     fn to_record(&self) -> Vec<u8> {
         let mut record = Vec::with_capacity(self.padded_size());
         record.put_u32((self.compressed_data.len() + 1) as u32);
-        record.put_u8(
-            self.compression
-                .map_or(Compression::NO_COMPRESSION_ID, |c| c as u8),
-        );
+        record.put_u8(self.compression);
         record.extend_from_slice(&self.compressed_data);
         record.resize(self.padded_size(), 0);
         record
     }
 
     fn decompress(self) -> Result<Bytes, ChunkReadingError> {
-        match self.compression {
-            Some(compression) => compression
+        match Compression::from_byte(self.compression) {
+            Ok(Some(compression)) => compression
                 .decompress_data(&self.compressed_data)
                 .map(Bytes::from)
                 .map_err(ChunkReadingError::Compression),
-            None => Ok(self.compressed_data),
+            Ok(None) => Ok(self.compressed_data),
+            Err(()) => Err(ChunkReadingError::Compression(
+                CompressionError::UnknownCompression(self.compression.to_string()),
+            )),
         }
     }
 
@@ -294,7 +308,7 @@ impl AnvilChunkData {
             .map_err(ChunkWritingError::Compression)?;
 
         Ok(Self {
-            compression: Some(compression),
+            compression: compression as u8,
             compressed_data: compressed_data.into(),
         })
     }
@@ -329,7 +343,7 @@ impl AnvilRecord {
         let marker = self.record[4] & !EXTERNAL_STREAM_FLAG;
         // A flush replaces the .mcc before the header that points at the new stub, so after
         // a crash in between the old stub's marker can name the compression used before
-        let compression_id = match Compression::id_from_payload(&compressed_data) {
+        let compression = match Compression::id_from_payload(&compressed_data) {
             Some(detected) if detected != marker => {
                 warn!(
                     "External chunk {} has compression {detected} but its marker says {marker}",
@@ -339,8 +353,6 @@ impl AnvilRecord {
             }
             _ => marker,
         };
-        let compression = Compression::from_byte(compression_id)
-            .map_err(|()| ChunkReadingError::Compression(CompressionError::UnknownCompression))?;
         Ok(AnvilChunkData {
             compression,
             compressed_data,
@@ -544,12 +556,7 @@ impl AnvilRegion {
                 stale_external.retain(|pending| pending != &path);
                 let mut stub = Vec::with_capacity(SECTOR_BYTES);
                 stub.put_u32(1);
-                stub.put_u8(
-                    chunk
-                        .compression
-                        .map_or(Compression::NO_COMPRESSION_ID, |c| c as u8)
-                        | EXTERNAL_STREAM_FLAG,
-                );
+                stub.put_u8(chunk.compression | EXTERNAL_STREAM_FLAG);
                 stub.resize(SECTOR_BYTES, 0);
                 (stub, 1)
             } else {
@@ -1349,22 +1356,25 @@ mod tests {
     fn custom_compression_returns_unknown_compression_error() {
         assert!(matches!(
             Compression::Custom.compress_data(b"chunk data", 6),
-            Err(CompressionError::UnknownCompression)
+            Err(CompressionError::UnknownCompression(_))
         ));
     }
 
     #[test]
     fn custom_decompression_returns_unknown_compression_error() {
-        assert!(matches!(
-            Compression::Custom.decompress_data(b"chunk data"),
-            Err(CompressionError::UnknownCompression)
-        ));
+        for (data, name) in [
+            (&b"\0\x09mod:quick\x01\x02"[..], "127 (\"mod:quick\")"),
+            (b"\0\xFFshort", "127"),
+        ] {
+            let err = Compression::Custom.decompress_data(data).unwrap_err();
+            assert!(matches!(err, CompressionError::UnknownCompression(found) if found == name));
+        }
     }
 
     #[test]
     fn records_have_the_vanilla_layout() {
         let chunk = AnvilChunkData {
-            compression: Some(Compression::ZLib),
+            compression: Compression::ZLib as u8,
             compressed_data: Bytes::from_static(&[1, 2, 3]),
         };
         let record = chunk.to_record();
