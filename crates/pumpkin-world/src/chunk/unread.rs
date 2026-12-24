@@ -249,14 +249,15 @@ impl UnreadPalettes {
     ) {
         let mut kept = UnreadSection::new(layer);
         kept.entries = unread.iter().map(|(_, tag)| tag.clone()).collect();
+        // The number of the entry of each palette index.
+        let last = unread.iter().map(|(index, _)| *index).max().unwrap_or(0);
+        let mut numbers = vec![0u16; last + 1];
+        for (number, (index, _)) in (1..u16::MAX).zip(unread) {
+            numbers[*index] = number;
+        }
         for (at, index) in kept.at.iter_mut().zip(indexes) {
-            let entry = unread
-                .iter()
-                .position(|(palette_index, _)| *palette_index == usize::from(index));
-            if let Some(entry) = entry {
-                *at = entry as u16 + 1;
-                kept.count += 1;
-            }
+            *at = numbers.get(usize::from(index)).copied().unwrap_or(0);
+            kept.count += usize::from(*at != 0);
         }
         if kept.count > 0 {
             self.lock_or_init().insert((layer, section), kept);
@@ -327,7 +328,11 @@ impl StoredUnread {
         let entries = tag.get_list("Entries")?.to_vec();
         let at = tag.get_int_array("At")?;
         let fits = |number: &i32| usize::try_from(*number).is_ok_and(|n| n <= entries.len());
-        if at.len() != layer.volume() || !at.iter().all(fits) {
+        // A position has one entry, so more entries than numbers come from a broken file only.
+        if at.len() != layer.volume()
+            || !at.iter().all(fits)
+            || entries.len() >= usize::from(u16::MAX)
+        {
             return None;
         }
         Some(Self {
@@ -413,7 +418,7 @@ impl ChunkSections {
 mod tests {
     use super::{PaletteLayer, StoredUnread, UnreadPalettes};
     use crate::chunk::palette::BiomePalette;
-    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 
     fn entry(name: &str) -> NbtTag {
         NbtTag::String(name.into())
@@ -438,6 +443,24 @@ mod tests {
         assert!(!unread.has_layer(PaletteLayer::Blocks));
         assert!(unread.forget(PaletteLayer::NoiseBiomes, 0, 5));
         assert!(unread.is_empty());
+    }
+
+    /// A broken file can claim more entries than a number can name.
+    #[test]
+    fn too_many_entries_do_not_wrap() {
+        let unread = UnreadPalettes::default();
+        let entries: Vec<_> = (0..70_000).map(|i| (i, NbtTag::Int(i as i32))).collect();
+        let layer = PaletteLayer::NoiseBiomes;
+        unread.keep_section(layer, 0, &entries, [0, u16::MAX].into_iter());
+        assert_eq!(unread.get(layer, 0, 0), Some(NbtTag::Int(0)));
+        assert_eq!(unread.get(layer, 0, 1), None);
+
+        let mut tag = NbtCompound::new();
+        tag.put_string("Layer", "noise_biomes".to_string());
+        tag.put_int("Section", 0);
+        tag.put_list("Entries", vec![NbtTag::Int(0); 70_000]);
+        tag.put("At", NbtTag::IntArray(vec![70_000; 64]));
+        assert!(StoredUnread::read(&NbtTag::Compound(tag)).is_none());
     }
 
     /// The second guard: a write that misses [`UnreadPalettes::forget`] does not lose its value.
