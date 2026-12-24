@@ -15,10 +15,9 @@ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 
 use crate::chunk::ChunkData;
 
-/// The NBT key of the attachments of a holder.
-///
-/// `NeoForge`: `AttachmentHolder.ATTACHMENTS_NBT_KEY`.
-pub const ATTACHMENTS_NBT_KEY: &str = "neoforge:attachments";
+/// The NBT keys of the attachments of a holder, and of the entries that did not read and that the
+/// game then replaced or removed. `NeoForge`: `AttachmentHolder.ATTACHMENTS_NBT_KEY`.
+pub use pumpkin_data::item_stack::{ATTACHMENTS_NBT_KEY, REPLACED_NBT_KEY};
 
 /// The value of one attachment.
 pub type AttachmentValue = Box<dyn Any + Send + Sync>;
@@ -32,10 +31,6 @@ pub type AttachmentCell = Arc<Mutex<AttachmentValue>>;
 pub fn new_cell(value: AttachmentValue) -> AttachmentCell {
     Arc::new(Mutex::new(value))
 }
-
-/// The root key, beside [`ATTACHMENTS_NBT_KEY`], of the saved entries that did not read and that
-/// the game then replaced or removed. They are never read as attachments again.
-pub const REPLACED_NBT_KEY: &str = "ironpumpkin:replaced_attachments";
 
 /// The key of a saved value without entries, once a type saves a value beside it.
 const UNREAD_VALUE_KEY: &str = "ironpumpkin:unread";

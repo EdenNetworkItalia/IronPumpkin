@@ -10,6 +10,7 @@
 mod support;
 
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     io::Cursor,
     path::{Path, PathBuf},
@@ -42,7 +43,18 @@ use ironpumpkin_mods::{
         server::Server,
         world::World,
     },
-    pumpkin_data::{Block, entity::EntityType, packet::CURRENT_MC_VERSION},
+    pumpkin_data::{
+        Block,
+        data_component_impl::{
+            BeesImpl, BlockEntityDataImpl, BucketEntityDataImpl, ContainerImpl, DataComponentImpl,
+            EntityDataImpl,
+        },
+        dynamic::ContentIds,
+        entity::EntityType,
+        item::Item,
+        item_stack::ItemStack,
+        packet::CURRENT_MC_VERSION,
+    },
     pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     pumpkin_world::{chunk::ChunkData, world::BlockFlags},
     register_mod,
@@ -55,6 +67,8 @@ use pumpkin_nbt::{
     tag::NbtTag,
 };
 use pumpkin_protocol::{
+    EncodingKey,
+    codec::item_stack_seralizer::ItemStackSerializer,
     java::{
         client::play::CCustomPayload,
         neoforge::{NetworkChannel, NetworkPayloadSetup},
@@ -800,4 +814,73 @@ fn raw_entries_never_reach_an_update_tag() {
     let live = world.block_entity_update_tag(&sign, state).unwrap();
     assert_eq!(live.get_compound(ATTACHMENTS_NBT_KEY), Some(&readable));
     assert!(!live.has(REPLACED));
+}
+
+/// A hive item in a shulker box: saved holder data travels inside item components, two levels
+/// deep. A client gets the values of the registered types only. A creative client that sends the
+/// stack back to its slot keeps the whole server stack.
+#[test]
+fn kept_entries_in_an_item_never_reach_a_client() {
+    let _world = started();
+    let mana_entry = compound("mana", NbtTag::Int(7));
+    let mut entries = compound("failsafetest:mana", NbtTag::Compound(mana_entry));
+    entries.put_compound("gonemod:thing", compound("secret", NbtTag::Int(1)));
+    let mut bee = compound("id", NbtTag::String("minecraft:bee".into()));
+    bee.put_compound(ATTACHMENTS_NBT_KEY, entries);
+    bee.put_compound(REPLACED, replaced_mana());
+
+    let mut hive = ItemStack::new(1, &Item::BEEHIVE);
+    hive.set_data_component(BeesImpl {
+        bees: vec![BeesImpl::bee_occupant(bee.clone(), 0)],
+    });
+    let mut egg = ItemStack::new(1, &Item::BEE_SPAWN_EGG);
+    egg.set_data_component(EntityDataImpl {
+        entity_type: Some(&EntityType::BEE),
+        nbt: Some(bee.clone()),
+    });
+    let mut bucket = ItemStack::new(1, &Item::COD_BUCKET);
+    bucket.set_data_component(BucketEntityDataImpl {
+        nbt: Some(bee.clone()),
+    });
+    let mut chest = ItemStack::new(1, &Item::CHEST);
+    chest.set_data_component(BlockEntityDataImpl {
+        nbt: {
+            let mut data = compound("id", NbtTag::String("minecraft:chest".into()));
+            data.put_compound(ATTACHMENTS_NBT_KEY, compound("gonemod:x", NbtTag::Int(2)));
+            data
+        },
+    });
+    let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+    shulker.set_data_component(ContainerImpl {
+        items: vec![(0, hive), (1, egg), (2, bucket), (3, chest)],
+    });
+
+    for ids in [ContentIds::Real, ContentIds::Display] {
+        let mut bytes = Vec::new();
+        ItemStackSerializer(Cow::Borrowed(&shulker))
+            .write_length_prefixed_with_version(
+                &mut bytes,
+                &EncodingKey::new(CURRENT_MC_VERSION, ids),
+            )
+            .unwrap();
+        let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(has("failsafetest:mana"), "the typed value goes out");
+        assert!(!has("gonemod"), "{ids:?}");
+        assert!(!has(REPLACED), "{ids:?}");
+
+        let shown = ItemStackSerializer::read_length_prefixed_optional(&mut &*bytes)
+            .unwrap()
+            .to_stack();
+        assert!(!shown.are_items_and_components_equal(&shulker));
+        // A client that hashes what it got agrees with the server, so no click resends the slot.
+        let hash = |stack: &ItemStack| {
+            stack
+                .get_data_component::<ContainerImpl>()
+                .unwrap()
+                .get_hash()
+        };
+        assert_eq!(hash(&shown), hash(&shulker.client_form()), "{ids:?}");
+        let restored = ItemStackSerializer::restore_from_client(&shulker, &shown, ids).unwrap();
+        assert!(restored.are_items_and_components_equal(&shulker));
+    }
 }

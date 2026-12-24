@@ -12,6 +12,7 @@ use pumpkin_core::{
     },
     world::World,
 };
+use pumpkin_data::item_stack::CLIENT_ATTACHMENT;
 use pumpkin_nbt::{
     compound::NbtCompound, nbt_compress::write_gzip_compound_tag_to_bytes, tag::NbtTag,
 };
@@ -37,6 +38,13 @@ static HOOKS: Hooks = Hooks;
 pub(super) fn install() {
     let _ = ATTACHMENT_HOOKS.set(&HOOKS);
     let _ = CHUNK_ATTACHMENT_CODEC.set(&HOOKS);
+    // An item carries saved holder data to a client: only the entries of a type with a
+    // serializer go with it.
+    let _ = CLIENT_ATTACHMENT.set(|name| {
+        types()
+            .and_then(|types| types.by_name(name))
+            .is_some_and(ErasedType::has_serializer)
+    });
 }
 
 fn types() -> Option<&'static Types> {

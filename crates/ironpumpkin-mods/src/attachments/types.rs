@@ -219,7 +219,7 @@ impl Types {
         self.list.get(index as usize).copied()
     }
 
-    fn by_name(&self, name: &str) -> Option<&'static dyn ErasedType> {
+    pub(super) fn by_name(&self, name: &str) -> Option<&'static dyn ErasedType> {
         self.get(*self.by_name.get(name)?)
     }
 

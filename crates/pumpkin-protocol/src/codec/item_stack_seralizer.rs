@@ -849,21 +849,22 @@ impl ItemStackSerializer<'_> {
                 "Can't write empty item stack template".into(),
             ));
         }
-        let (to_add, to_remove) = item_component_counts(self.0.as_ref(), version.content_ids())?;
+        let stack = &*self.0.client_form();
+        let (to_add, to_remove) = item_component_counts(stack, version.content_ids())?;
         write.put_var_int(&VarInt::from(
-            self.0.item.to_java_network_id(version.content_ids()),
+            stack.item.to_java_network_id(version.content_ids()),
         ))?;
-        write.put_var_int(&VarInt::from(self.0.item_count))?;
+        write.put_var_int(&VarInt::from(stack.item_count))?;
         write.put_var_int(&to_add)?;
         write.put_var_int(&to_remove)?;
 
-        for (id, data) in added_components(&self.0) {
+        for (id, data) in added_components(stack) {
             write.put_var_int(&VarInt(i32::from(id.to_id())))?;
             serialize(id, data, write, version.content_ids())?;
         }
-        write_custom_components(self.0.as_ref(), version.content_ids(), false, write)?;
+        write_custom_components(stack, version.content_ids(), false, write)?;
 
-        for (id, data) in &self.0.patch {
+        for (id, data) in &stack.patch {
             if data.is_none() {
                 write.put_var_int(&VarInt(i32::from(id.to_id())))?;
             }
