@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::chunk::io::{RegionFile, RegionGuard, sync_file, write_file_atomically};
+use crate::chunk::io::{RegionFile, RegionGuard, write_file_atomically};
 use crate::chunk::{ChunkReadingError, ChunkWritingError, CompressionError};
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
@@ -333,8 +333,6 @@ pub struct LinearV2File {
     /// `None` marks a bucket with staged chunks, the only ones a flush compresses again.
     buckets: Vec<Option<CompressedBucket>>,
     staged: bool,
-    /// The file was written without a sync since the last sync.
-    unsynced: bool,
     /// The open found no file, and nothing is written yet.
     absent: bool,
     guard: Arc<RegionGuard>,
@@ -351,7 +349,6 @@ impl LinearV2File {
             chunks_data: vec![None; CHUNK_COUNT].into_boxed_slice(),
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
-            unsynced: false,
             absent: false,
             guard: Arc::new(RegionGuard::new(path)),
         }
@@ -624,12 +621,8 @@ impl RegionFile for LinearV2File {
         self.staged
     }
 
-    fn flush(&mut self, sync: bool) -> std::io::Result<()> {
+    fn flush(&mut self, _sync: bool) -> std::io::Result<()> {
         if !self.staged {
-            if sync && self.unsynced {
-                sync_file(&self.path)?;
-                self.unsynced = false;
-            }
             return Ok(());
         }
         self.guard.keep()?;
@@ -682,10 +675,9 @@ impl RegionFile for LinearV2File {
         if self.absent && self.path.try_exists()? {
             return Err(ErrorKind::AlreadyExists.into());
         }
-        write_file_atomically(&self.path, &out, sync)?;
+        write_file_atomically(&self.path, &out, true)?;
         self.absent = false;
         self.staged = false;
-        self.unsynced = !sync;
         Ok(())
     }
 }
@@ -812,19 +804,6 @@ mod tests {
         for limit in [10_000, 80_000] {
             assert!(parse(limit).is_err_and(|err| err.is_unsupported_version()));
         }
-    }
-
-    #[test]
-    fn sync_flush_syncs_an_unsynced_write() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("r.0.0.linear");
-        let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
-        file.stage_chunk(0, fake_nbt(1));
-        file.flush(false).unwrap();
-
-        // The sync opens the written file, so it fails once the file is gone.
-        std::fs::remove_file(&path).unwrap();
-        assert!(file.flush(true).is_err());
     }
 
     #[test]

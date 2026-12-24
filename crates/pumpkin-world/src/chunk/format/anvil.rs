@@ -21,7 +21,7 @@ use crate::chunk::{
     CompressionError,
     io::{
         Dirtiable, RegionFile, RegionGuard, chunk_of, quarantine::keep_record, read_exact_at,
-        write_all_at, write_file_atomically,
+        sync_folder, write_all_at, write_file_atomically,
     },
 };
 
@@ -491,9 +491,10 @@ fn epoch_seconds() -> u32 {
 
 /// An Anvil (`.mca`) region file.
 ///
-/// Only the header is kept in memory. A flush writes each staged chunk into free sectors, then
-/// the header, and frees the old sectors last, so a crash at any point leaves every chunk
-/// readable in either its old or its new version.
+/// Only the header is kept in memory. A flush writes each staged chunk into free sectors, syncs
+/// them, then writes the header. The old sectors are free once the header is on the disk too. So
+/// a power cut at any point leaves every chunk readable in either its old or its new version.
+/// Vanilla opens the file with `DSYNC` for this.
 pub struct AnvilRegion {
     path: PathBuf,
     region: Vector2<i32>,
@@ -503,7 +504,10 @@ pub struct AnvilRegion {
     timestamps: Box<[u32]>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, AnvilChunkData>,
+    /// The locations and the `.mcc` files that the header on the disk may still name.
+    freed: Vec<u32>,
     pending_external_deletes: Vec<PathBuf>,
+    /// The header on the disk may differ from the one in memory.
     unsynced: bool,
     guard: Arc<RegionGuard>,
     /// The record headers agree with the location table, or the guard holds the damage.
@@ -512,19 +516,14 @@ pub struct AnvilRegion {
 }
 
 impl AnvilRegion {
-    fn flush_with_sync(
+    pub(in crate::chunk) fn flush_with_sync(
         &mut self,
         sync: bool,
         sync_file: impl Fn(&File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         if self.staged.is_empty() {
-            if sync
-                && self.unsynced
-                && let Some(file) = &self.file
-            {
-                sync_file(file)?;
-                self.unsynced = false;
-                self.remove_pending_external_deletes();
+            if sync && self.unsynced {
+                self.write_header(true, &sync_file)?;
             }
             return Ok(());
         }
@@ -598,29 +597,40 @@ impl AnvilRegion {
             write_all_at(file, &run, run_start)?;
         }
 
-        let old_locations = std::mem::replace(&mut self.locations, locations);
-        let old_timestamps = std::mem::replace(&mut self.timestamps, timestamps);
+        sync_file(file)?;
+
+        self.locations = locations;
+        self.timestamps = timestamps;
+        self.used_sectors = used_sectors;
+        self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
+        self.freed.append(&mut freed);
+        self.pending_external_deletes = stale_external;
+        self.write_header(sync, &sync_file)?;
+        self.staged.clear();
+        Ok(())
+    }
+
+    /// Writes the header. After a failure the header on the disk can be the old or the new one,
+    /// so both keep their sectors until a later call works.
+    fn write_header(
+        &mut self,
+        sync: bool,
+        sync_file: &impl Fn(&File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.unsynced = true;
         let header = self.header_bytes();
         let file = self.file()?;
-        if let Err(err) = write_all_at(file, &header, 0) {
-            self.locations = old_locations;
-            self.timestamps = old_timestamps;
-            return Err(err);
-        }
-        for location in freed {
-            used_sectors.set(sector_offset(location), sector_count(location), false);
-        }
-        self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
-        self.used_sectors = used_sectors;
-        self.pending_external_deletes = stale_external;
-        self.unsynced = true;
-        if sync && let Some(file) = &self.file {
+        write_all_at(file, &header, 0)?;
+        if sync {
             sync_file(file)?;
             self.unsynced = false;
+            for location in self.freed.drain(..) {
+                self.used_sectors
+                    .set(sector_offset(location), sector_count(location), false);
+            }
             self.remove_pending_external_deletes();
+            self.truncate_unused_tail();
         }
-        self.truncate_unused_tail();
-        self.staged.clear();
         Ok(())
     }
 
@@ -785,6 +795,7 @@ impl AnvilRegion {
                 .create_new(true)
                 .open(&self.path)?;
             self.file = Some(file);
+            self.path.parent().map_or(Ok(()), sync_folder)?;
         }
         self.file
             .as_ref()
@@ -815,6 +826,7 @@ impl RegionFile for AnvilRegion {
             timestamps: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
+            freed: Vec::new(),
             pending_external_deletes: Vec::new(),
             unsynced: false,
             guard: Arc::new(RegionGuard::new(path)),
@@ -932,41 +944,33 @@ impl RegionFile for AnvilRegion {
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         let was_staged = self.staged.remove(&index).is_some();
-        let location = self.locations[index];
-        if location == 0 {
+        if self.locations[index] == 0 {
             return Ok(was_staged);
         }
 
         self.prepare_write()?;
-        // The repair can move the chunk or drop its record.
         self.staged.remove(&index);
+        // The repair can take chunks out of the table, to write them to other sectors.
+        self.flush(true)?;
         let location = self.locations[index];
-        let is_external = self.is_external_stub(location)?;
-        let old_location = self.locations[index];
-        let old_timestamp = self.timestamps[index];
+        let timestamp = self.timestamps[index];
+        let external = self.is_external_stub(location)?;
         self.locations[index] = 0;
         self.timestamps[index] = 0;
-
-        if self.file.is_some() {
-            let header = self.header_bytes();
-            let file = self.file()?;
-            if let Err(err) = write_all_at(file, &header, 0) {
-                self.locations[index] = old_location;
-                self.timestamps[index] = old_timestamp;
-                return Err(err);
-            }
-            self.used_sectors
-                .set(sector_offset(location), sector_count(location), false);
-            if is_external {
-                remove_external(&self.external_path(index));
-            }
-            self.truncate_unused_tail();
-            self.unsynced = true;
-        } else {
-            self.used_sectors
-                .set(sector_offset(location), sector_count(location), false);
+        self.freed.push(location);
+        if external {
+            self.pending_external_deletes
+                .push(self.external_path(index));
         }
-
+        if let Err(err) = self.write_header(true, &File::sync_data) {
+            self.locations[index] = location;
+            self.timestamps[index] = timestamp;
+            self.freed.pop();
+            if external {
+                self.pending_external_deletes.pop();
+            }
+            return Err(err);
+        }
         Ok(true)
     }
 
@@ -1250,7 +1254,7 @@ mod tests {
                 );
                 expected[index] = Some(nbt);
             }
-            region.flush(false).unwrap();
+            region.flush(true).unwrap();
             assert_no_overlap(&region);
         }
         let file_len = std::fs::metadata(&path).unwrap().len();

@@ -644,10 +644,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                         state.needs_sync = true;
                         state.staged_since.get_or_insert_with(Instant::now);
                         if R::FLUSH_DELAY.is_zero() {
-                            state
-                                .file
-                                .flush(false)
-                                .map_err(ChunkWritingError::IoError)?;
+                            state.file.flush(true).map_err(ChunkWritingError::IoError)?;
                             state.staged_since = None;
                         }
                     }
@@ -1294,7 +1291,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_idle_sync_keeps_region_open_for_retry() {
+    async fn failed_idle_flush_keeps_region_open_for_retry() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
         let mut manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
@@ -1303,19 +1300,25 @@ mod tests {
             .save_chunks(&folder, vec![(pos, Arc::new(entity_chunk(0)))])
             .await
             .unwrap();
-        // Write the staged chunk, as a periodic flush would once it is due.
-        manager.entries()[0].flush(false, false).unwrap();
         manager.created -= REGION_IDLE_TIMEOUT;
+        manager.entries()[0]
+            .state()
+            .unwrap()
+            .write()
+            .unwrap()
+            .staged_since = Instant::now().checked_sub(LinearV2File::FLUSH_DELAY);
 
         let path = folder.entities_folder.join(LinearV2File::file_name(pos));
-        let moved = dir.path().join("moved");
-        std::fs::rename(&path, &moved).unwrap();
+        let blocked = path.with_extension("tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
         manager.flush_due().await;
         assert_eq!(manager.entries().len(), 1);
+        assert!(!path.exists());
 
-        std::fs::rename(moved, path).unwrap();
+        std::fs::remove_dir(blocked).unwrap();
         manager.flush_due().await;
         assert!(manager.entries().is_empty());
+        assert!(LinearV2File::open(&path, pos).unwrap().has_chunk(0));
     }
 
     #[tokio::test]

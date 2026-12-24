@@ -17,7 +17,7 @@ use crate::chunk::{
         anvil::{CHUNK_COUNT, SectorBitmap, SingleChunkDataSerializer},
         zstd,
     },
-    io::{RegionFile, RegionGuard, read_exact_at, write_all_at},
+    io::{RegionFile, RegionGuard, read_exact_at, sync_folder, write_all_at},
 };
 
 /// Magic signature and format version (`"PUMP"` + version 1).
@@ -61,9 +61,9 @@ const fn corrupt(what: String) -> ChunkReadingError {
 /// A `.pump` region file.
 ///
 /// Only the 8 KiB offset/length table and sector bitmap live in memory. Staged chunks are
-/// zstd-compressed in parallel on Rayon and written into free 256-byte sectors before the header
-/// is updated at offset 0, so a crash at any point leaves every chunk readable in either its old
-/// or its new version.
+/// zstd-compressed in parallel on Rayon, written into free 256-byte sectors and synced before the
+/// header is updated at offset 0. The old sectors are free once the header is on the disk too. So
+/// a power cut at any point leaves every chunk readable in either its old or its new version.
 pub struct PumpFile {
     path: PathBuf,
     region: Vector2<i32>,
@@ -73,23 +73,23 @@ pub struct PumpFile {
     lengths: Box<[u32]>,
     used_sectors: SectorBitmap,
     staged: FxHashMap<usize, Bytes>,
+    /// The offsets and sector counts that the header on the disk may still name.
+    freed: Vec<(u32, u32)>,
+    /// The header on the disk may differ from the one in memory.
     unsynced: bool,
     guard: Arc<RegionGuard>,
+    repaired: bool,
 }
 
 impl PumpFile {
-    fn flush_with_sync(
+    pub(in crate::chunk) fn flush_with_sync(
         &mut self,
         sync: bool,
         sync_file: impl Fn(&File) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         if self.staged.is_empty() {
-            if sync
-                && self.unsynced
-                && let Some(file) = &self.file
-            {
-                sync_file(file)?;
-                self.unsynced = false;
+            if sync && self.unsynced {
+                self.write_header(true, &sync_file)?;
             }
             return Ok(());
         }
@@ -153,27 +153,37 @@ impl PumpFile {
             write_all_at(file, &run, run_start)?;
         }
 
-        let old_offsets = std::mem::replace(&mut self.offsets, offsets);
-        let old_lengths = std::mem::replace(&mut self.lengths, lengths);
+        sync_file(file)?;
+
+        self.offsets = offsets;
+        self.lengths = lengths;
+        self.used_sectors = used_sectors;
+        self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
+        self.freed.append(&mut freed);
+        self.write_header(sync, &sync_file)?;
+        self.staged.clear();
+        Ok(())
+    }
+
+    /// Writes the header. After a failure the header on the disk can be the old or the new one,
+    /// so both keep their sectors until a later call works.
+    fn write_header(
+        &mut self,
+        sync: bool,
+        sync_file: &impl Fn(&File) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        self.unsynced = true;
         let header = self.header_bytes();
         let file = self.file()?;
-        if let Err(err) = write_all_at(file, &header, 0) {
-            self.offsets = old_offsets;
-            self.lengths = old_lengths;
-            return Err(err);
-        }
-        for (offset, count) in freed {
-            used_sectors.set(offset, count, false);
-        }
-        self.file_len = self.file_len.max(file_end).max(HEADER_BYTES as u64);
-        self.used_sectors = used_sectors;
-        self.unsynced = true;
-        if sync && let Some(file) = &self.file {
+        write_all_at(file, &header, 0)?;
+        if sync {
             sync_file(file)?;
             self.unsynced = false;
+            for (offset, count) in self.freed.drain(..) {
+                self.used_sectors.set(offset, count, false);
+            }
+            self.truncate_unused_tail();
         }
-        self.truncate_unused_tail();
-        self.staged.clear();
         Ok(())
     }
 
@@ -181,7 +191,7 @@ impl PumpFile {
     /// be right. Without this, the table still looks damaged after the write, and each run of the
     /// server copies the whole file again. Only valid once the file has a copy.
     fn repair(&mut self) -> std::io::Result<()> {
-        if !self.guard.is_damaged() {
+        if self.repaired || !self.guard.is_damaged() {
             return Ok(());
         }
         let mut used_sectors = SectorBitmap::default();
@@ -204,6 +214,7 @@ impl PumpFile {
             self.lengths[index] = 0;
         }
         self.used_sectors = used_sectors;
+        self.repaired = true;
         Ok(())
     }
 
@@ -248,6 +259,7 @@ impl PumpFile {
                 .create_new(true)
                 .open(&self.path)?;
             self.file = Some(file);
+            self.path.parent().map_or(Ok(()), sync_folder)?;
         }
         self.file
             .as_ref()
@@ -278,7 +290,9 @@ impl RegionFile for PumpFile {
             lengths: vec![0; CHUNK_COUNT].into_boxed_slice(),
             used_sectors: SectorBitmap::default(),
             staged: FxHashMap::default(),
+            freed: Vec::new(),
             unsynced: false,
+            repaired: false,
             guard: Arc::new(RegionGuard::new(path)),
         };
         this.used_sectors.set(0, HEADER_SECTORS, true);
@@ -372,36 +386,26 @@ impl RegionFile for PumpFile {
 
     fn delete_chunk(&mut self, index: usize) -> std::io::Result<bool> {
         let was_staged = self.staged.remove(&index).is_some();
-        let offset = self.offsets[index];
-        let len = self.lengths[index];
-        if offset == 0 || len == 0 {
+        if self.offsets[index] == 0 {
             return Ok(was_staged);
         }
 
         self.guard.keep()?;
         self.repair()?;
-        // The repair can move the chunk.
         self.staged.remove(&index);
+        // The repair can take chunks out of the table, to write them to other sectors.
+        self.flush(true)?;
         let offset = self.offsets[index];
         let len = self.lengths[index];
         self.offsets[index] = 0;
         self.lengths[index] = 0;
-
-        if self.file.is_some() {
-            let header = self.header_bytes();
-            let file = self.file()?;
-            if let Err(err) = write_all_at(file, &header, 0) {
-                self.offsets[index] = offset;
-                self.lengths[index] = len;
-                return Err(err);
-            }
-            self.used_sectors.set(offset, sector_count(len), false);
-            self.truncate_unused_tail();
-            self.unsynced = true;
-        } else {
-            self.used_sectors.set(offset, sector_count(len), false);
+        self.freed.push((offset, sector_count(len)));
+        if let Err(err) = self.write_header(true, &File::sync_data) {
+            self.offsets[index] = offset;
+            self.lengths[index] = len;
+            self.freed.pop();
+            return Err(err);
         }
-
         Ok(true)
     }
 
@@ -643,7 +647,7 @@ mod tests {
                 region.stage_chunk(index, PumpFile::encode_chunk(nbt.clone(), &()).unwrap());
                 expected[index] = Some(nbt);
             }
-            region.flush(false).unwrap();
+            region.flush(true).unwrap();
             assert_no_overlap(&region);
         }
         let file_len = std::fs::metadata(&path).unwrap().len();

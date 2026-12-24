@@ -25,6 +25,8 @@ use crate::{
     data::safe_file::copy_unreadable,
 };
 
+use super::sync_folder;
+
 /// The folder beside the region files that holds the copies of single records.
 const RECORD_FOLDER: &str = "corrupted";
 
@@ -193,12 +195,4 @@ pub fn keep_record(
         }
     }
     Ok(first)
-}
-
-/// Makes the new names in a folder survive a power loss. Only Unix can sync a folder.
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        File::open(folder)?.sync_all()?;
-    }
-    Ok(())
 }

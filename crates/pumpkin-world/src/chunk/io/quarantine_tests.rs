@@ -1,6 +1,7 @@
 //! Breaks region files that the server wrote, and checks that no stored byte is lost.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fmt::Write as _,
     fs,
@@ -10,6 +11,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use futures::future::join_all;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::vector2::Vector2;
@@ -98,10 +100,20 @@ async fn save<R: RegionFile>(
     pos: Vector2<i32>,
     data: Entities,
 ) -> bool {
-    manager
-        .save_chunks(folder, vec![(pos, entity_chunk(pos, data))])
-        .await
-        .is_ok()
+    save_all(manager, folder, vec![(pos, data)]).await
+}
+
+/// One save, so one pair of syncs, for all `chunks`.
+async fn save_all<R: RegionFile>(
+    manager: &Manager<R>,
+    folder: &LevelFolder,
+    chunks: Vec<(Vector2<i32>, Entities)>,
+) -> bool {
+    let chunks = chunks
+        .into_iter()
+        .map(|(pos, data)| (pos, entity_chunk(pos, data)))
+        .collect();
+    manager.save_chunks(folder, chunks).await.is_ok()
 }
 
 /// What the level does with a chunk after a read.
@@ -209,6 +221,7 @@ async fn world<R: RegionFile<Config: Default>>(records: Records, external: bool)
     let mut random = Random(0x0279_0279);
     let mut chunks = BTreeMap::new();
     for round in 0..3 {
+        let mut saved = Vec::new();
         for index in 0..60 {
             if round > 0 && random.below(3) != 0 {
                 continue;
@@ -219,8 +232,11 @@ async fn world<R: RegionFile<Config: Default>>(records: Records, external: bool)
                 _ => random.below(14_000),
             };
             let data = entities(&mut random, len);
-            assert!(save(&manager, &folder, pos, data.clone()).await);
-            chunks.insert((pos.x, pos.y), data);
+            chunks.insert((pos.x, pos.y), data.clone());
+            saved.push((pos, data));
+        }
+        for chunks in saved.chunks(10) {
+            assert!(save_all(&manager, &folder, chunks.to_vec()).await);
         }
         manager.flush_all().await;
     }
@@ -291,22 +307,24 @@ async fn no_byte_is_lost<R: RegionFile<Config: Default>>(world: &World, header: 
         read(&manager, &folder, &positions),
         read(&manager, &folder, &positions)
     );
+    let mut generated = Vec::new();
     for (pos, chunk) in first {
         match chunk {
             Read::Loaded(_) => {}
-            Read::Generates => {
-                assert!(
-                    save(&manager, &folder, pos, Vec::new()).await,
-                    "{case}: a chunk generated without a safe copy"
-                );
-            }
+            Read::Generates => generated.push((pos, Vec::new())),
             Read::Refused(err) => assert!(!err.can_pass(), "{case}: {err}"),
         }
     }
     drop(second);
-    for x in 1..12 {
-        let data = entities(&mut random, 500 * x as usize);
-        save(&manager, &folder, filler(x), data).await;
+    assert!(
+        save_all(&manager, &folder, generated).await,
+        "{case}: a chunk generated without a safe copy"
+    );
+    for batch in [1..5, 5..9, 9..12] {
+        let fillers = batch
+            .map(|x| (filler(x), entities(&mut random, 500 * x as usize)))
+            .collect();
+        save_all(&manager, &folder, fillers).await;
     }
     manager.flush_all().await;
     drop(manager);
@@ -352,8 +370,10 @@ async fn break_many<R: RegionFile<Config: Default>>(
     seeds: u64,
 ) {
     let world = world::<R>(records, external).await;
-    for seed in 1..=seeds {
-        no_byte_is_lost::<R>(&world, header, seed).await;
+    // The cases mostly wait for the syncs of the disk, so ten of them run at once.
+    for first in (1..=seeds).step_by(10) {
+        let cases = first..=seeds.min(first + 9);
+        join_all(cases.map(|seed| no_byte_is_lost::<R>(&world, header, seed))).await;
     }
 }
 
@@ -779,6 +799,125 @@ async fn a_record_with_an_unknown_compression_stays_in_the_region() {
         assert!(now[place] == *bytes, "type {compression}, shared {shared}");
         assert!(kept_records(&folder.entities_folder).is_empty());
     }
+}
+
+type SyncFile<'a> = &'a dyn Fn(&fs::File) -> std::io::Result<()>;
+
+/// The changes from `disk` to `now` reach the disk in any order until the next sync. In each
+/// order, the table there must name whole chunks.
+fn assert_safe_cut(disk: &[u8], now: &[u8], header: usize, records: Records) {
+    let mut tables = vec![disk];
+    if disk.get(..header) != now.get(..header) {
+        tables.push(now);
+    }
+    for table in tables {
+        if table.len() < header {
+            continue;
+        }
+        for (index, record) in records(table) {
+            let stored = now.get(record.clone());
+            assert!(
+                stored.is_some() && stored == disk.get(record.clone()),
+                "a cut loses the chunk at index {index}, {record:?}"
+            );
+        }
+    }
+}
+
+fn a_cut_between_two_syncs_loses_no_chunk<R: RegionFile<Config: Default>>(
+    records: Records,
+    header: usize,
+    flush: fn(&mut R, bool, SyncFile<'_>) -> std::io::Result<()>,
+) {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(R::file_name(REGION));
+    let mut region = R::open(&path, REGION).unwrap();
+    let mut random = Random(0x279);
+    let mut expected = BTreeMap::new();
+    let disk = RefCell::new(Vec::new());
+    for round in 0..150 {
+        for _ in 0..random.below(12) {
+            let index = random.below(60);
+            let nbt: Bytes = (0..random.below(14_000))
+                .map(|_| random.next() as u8)
+                .collect();
+            expected.insert(index, nbt.clone());
+            region.stage_chunk(index, R::encode_chunk(nbt, &R::Config::default()).unwrap());
+        }
+        // The first or the second sync of some flushes fails.
+        let fails = if round < 149 { random.below(8) } else { 8 };
+        let syncs = Cell::new(0);
+        let sync_file = |_: &fs::File| {
+            let now = fs::read(&path).unwrap();
+            assert_safe_cut(&disk.borrow(), &now, header, records);
+            if syncs.replace(syncs.get() + 1) == fails {
+                return Err(std::io::Error::other("no sync"));
+            }
+            *disk.borrow_mut() = now;
+            Ok(())
+        };
+        let sync = round == 149 || random.below(3) != 0;
+        let result = flush(&mut region, sync, &sync_file);
+        assert!(result.is_ok() || syncs.get() > fails);
+        if let Ok(now) = fs::read(&path) {
+            assert_safe_cut(&disk.borrow(), &now, header, records);
+        }
+    }
+    assert!(fs::read(&path).unwrap()[..header] == disk.borrow()[..header]);
+    let region = R::open(&path, REGION).unwrap();
+    region.check_before_write().unwrap();
+    assert!(!region.guard().is_damaged());
+    for (index, nbt) in expected {
+        let raw = region.read_chunk(index).unwrap().unwrap();
+        assert!(R::decode_chunk(raw).unwrap() == nbt);
+    }
+}
+
+#[test]
+fn a_cut_during_an_anvil_flush_loses_no_chunk() {
+    a_cut_between_two_syncs_loses_no_chunk::<AnvilRegion>(
+        anvil_records,
+        8192,
+        |region, sync, sync_file| region.flush_with_sync(sync, sync_file),
+    );
+}
+
+#[test]
+fn a_cut_during_a_pump_flush_loses_no_chunk() {
+    a_cut_between_two_syncs_loses_no_chunk::<PumpFile>(
+        pump_records,
+        33 * 256,
+        |region, sync, sync_file| region.flush_with_sync(sync, sync_file),
+    );
+}
+
+/// The repair takes a chunk that shares its sectors out of the table, to write it to others.
+#[tokio::test]
+async fn a_kill_after_a_deletion_keeps_the_moved_chunk() {
+    async fn deletes<R: RegionFile<Config: Default>>(
+        records: Records,
+        entry: fn(usize) -> Range<usize>,
+    ) {
+        let world = world::<R>(records, false).await;
+        let indices: Vec<_> = world.records.keys().copied().collect();
+        let (first, shared, other) = (indices[0], indices[5], indices[7]);
+        for deleted in [other, first, shared] {
+            let (_dir, _folder, path, _) = stored::<R>(&world, |bytes| {
+                bytes.copy_within(entry(shared), entry(first).start);
+            });
+            let mut region = R::open(&path, REGION).unwrap();
+            assert!(region.delete_chunk(deleted).unwrap());
+            drop(region);
+            let region = R::open(&path, REGION).unwrap();
+            region.check_before_write().unwrap();
+            assert!(!region.guard().is_damaged());
+            for index in [first, shared, other] {
+                assert_eq!(region.has_chunk(index), index != deleted, "{index}");
+            }
+        }
+    }
+    deletes::<AnvilRegion>(anvil_records, |index| index * 4..index * 4 + 4).await;
+    deletes::<PumpFile>(pump_records, |index| 256 + index * 8..264 + index * 8).await;
 }
 
 /// Decodes each chunk but the one at 3, 0.
