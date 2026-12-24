@@ -5,7 +5,7 @@
 mod support;
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Once},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -23,7 +23,7 @@ use pumpkin_world::world::BlockFlags;
 
 const CHUNK: Vector2<i32> = Vector2::new(95, 95);
 
-fn at(x: i32, z: i32) -> BlockPos {
+const fn at(x: i32, z: i32) -> BlockPos {
     BlockPos::new(CHUNK.x * 16 + x, 150, CHUNK.y * 16 + z)
 }
 
@@ -79,17 +79,18 @@ fn coordinates(pos: &BlockPos) -> String {
     format!("{} {} {}", pos.0.x, pos.0.y, pos.0.z)
 }
 
-#[test]
-fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
-    let _serial = support::serial();
-    // The block of a mod that is there.
-    dynamic::register_block(BlockDefinition {
-        name: "present:post".to_string(),
-        display: Block::STONE.default_state.id,
-        properties: Vec::new(),
-        tags: Vec::new(),
-    })
-    .unwrap();
+/// The world with [`CHUNK`] loaded, and with the block `present:post` of a mod that is there.
+fn world() -> Arc<World> {
+    static POST: Once = Once::new();
+    POST.call_once(|| {
+        dynamic::register_block(BlockDefinition {
+            name: "present:post".to_string(),
+            display: Block::STONE.default_state.id,
+            properties: Vec::new(),
+            tags: Vec::new(),
+        })
+        .unwrap();
+    });
     let world = support::world();
     world.set_chunk_forced(CHUNK, true);
     let deadline = Instant::now() + support::SLOW_RUNNER;
@@ -97,14 +98,23 @@ fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
         assert!(Instant::now() < deadline, "the forced chunk did not load");
         sleep(Duration::from_millis(10));
     }
-    let block = UnreadBlock {
+    world
+}
+
+/// The lamp of the missing mod with its chest.
+fn lamp_with_chest() -> UnreadBlock {
+    UnreadBlock {
         entry: lamp("north"),
         block_entity: Some(chest()),
-    };
+    }
+}
 
-    // The block entity is not live, and it goes with the block.
+#[test]
+fn the_block_entity_of_a_missing_block_is_inactive() {
+    let _serial = support::serial();
+    let world = world();
     let first = at(1, 1);
-    place(&world, &first, &block);
+    place(&world, &first, &lamp_with_chest());
     assert!(world.get_block(&first).is_placeholder());
     assert!(world.get_block_entity(&first).is_none());
     assert_eq!(saved_block_entity(&world, &first), Some(chest()));
@@ -122,9 +132,15 @@ fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
         None,
         "the old chest came back"
     );
+}
 
-    // `/clone` copies the saved form, and `move` takes it away from the source.
+/// `/clone` copies the saved form, and `move` takes it away from the source.
+#[test]
+fn clone_takes_the_saved_form_along() {
+    let _serial = support::serial();
+    let world = world();
     let (from, copy, moved) = (at(3, 1), at(5, 1), at(7, 1));
+    let block = lamp_with_chest();
     place(&world, &from, &block);
     let from_text = coordinates(&from);
     let clone = |to: &BlockPos, mode: &str| {
@@ -143,17 +159,24 @@ fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
     assert_eq!(world.get_block(&from), &Block::AIR);
     assert_eq!(world.unread_block(&from), None);
     assert_eq!(saved_block_entity(&world, &from), None);
+}
 
-    // A structure file gets the saved form, not the placeholder, and a mod block has its own name.
+/// A structure file gets the saved form, not the placeholder, and a mod block has its own name.
+#[test]
+fn a_structure_file_gets_the_saved_form() {
+    let _serial = support::serial();
+    let world = world();
+    let lowest = at(11, 1);
+    place(&world, &lowest, &lamp_with_chest());
     let south = UnreadBlock {
         entry: lamp("south"),
         block_entity: None,
     };
-    place(&world, &copy.up(), &south);
+    place(&world, &lowest.up(), &south);
     let post = Block::from_name("present:post").unwrap().default_state.id;
-    world.set_block_state(&copy.up().up(), post, BlockFlags::FORCE_STATE);
+    world.set_block_state(&lowest.up().up(), post, BlockFlags::FORCE_STATE);
     let size = Vector3::new(1, 3, 1);
-    let template = capture_structure_template_from_world(&world, copy, size, "test", &[]).save();
+    let template = capture_structure_template_from_world(&world, lowest, size, "test", &[]).save();
     let palette = template.get_list("palette").unwrap();
     assert_eq!(palette.len(), 3);
     assert!(palette.contains(&lamp("north")) && palette.contains(&lamp("south")));
@@ -167,8 +190,13 @@ fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
         .iter()
         .find_map(|block| block.extract_compound()?.get_compound("nbt"));
     assert_eq!(nbt, Some(&chest()));
+}
 
-    // A chunk saved while a piston moved the lamp: the move ends with the lamp.
+/// A chunk saved while a piston moved the lamp: the move ends with the lamp.
+#[test]
+fn a_saved_piston_move_ends_with_the_saved_form() {
+    let _serial = support::serial();
+    let world = world();
     let moving = at(9, 1);
     let mut piston = NbtCompound::new();
     piston.put_string("id", "minecraft:piston".to_string());
@@ -196,5 +224,4 @@ fn a_block_of_a_missing_mod_moves_with_its_saved_form() {
     live.tick(&world);
     assert!(world.get_block(&moving).is_placeholder());
     assert_eq!(world.unread_block(&moving).unwrap().entry, lamp("north"));
-    world.set_chunk_forced(CHUNK, false);
 }
