@@ -105,7 +105,7 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// A chunk prepared for `stage_chunk`, built in parallel by `encode_chunk`.
     type Encoded: Send + 'static;
     /// A chunk as `read_chunk` found it, turned into NBT in parallel by `decode_chunk`.
-    type Raw: Clone + Send + 'static;
+    type Raw: Clone + Send + Sync + 'static;
 
     /// How long staged chunks may wait before the region is written out. Formats that rewrite
     /// the whole file on every write wait so several saves share one write.
@@ -119,6 +119,12 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
     /// first flush. A damaged file opens with the chunks that it still has, and its guard holds
     /// the damage.
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError>;
+
+    /// Whether the open found no file and nothing is written yet.
+    fn is_absent(&self) -> bool;
+
+    /// Takes the staged chunks of an absent region, to stage them in the file that is there now.
+    fn take_staged(&mut self) -> Vec<(usize, Self::Encoded)>;
 
     /// Every change of the file goes through this guard.
     fn guard(&self) -> &Arc<RegionGuard>;
@@ -159,7 +165,10 @@ pub trait RegionFile: Send + Sync + Sized + 'static {
 
     fn has_staged(&self) -> bool;
 
-    /// Writes the staged chunks to disk, and syncs the file when `sync` is set.
+    /// Writes the staged chunks. The table of the file names a chunk only when its bytes are on
+    /// the disk, so a power cut leaves each chunk in its old or its new version. With `sync`,
+    /// the new version is on the disk too when this returns. Fails when the open found no file
+    /// and there is one now.
     fn flush(&mut self, sync: bool) -> std::io::Result<()>;
 }
 
@@ -229,7 +238,8 @@ pub(crate) fn write_all_at(file: &File, buf: &[u8], offset: u64) -> std::io::Res
 }
 
 /// Writes `bytes` next to `path` and renames it over `path`, so a crash leaves either the old or
-/// the new file.
+/// the new file. After a power cut, that is so only with `sync`: a rename can reach the disk
+/// before the bytes of the file.
 pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -241,11 +251,18 @@ pub(crate) fn write_file_atomically(path: &Path, bytes: &[u8], sync: bool) -> st
         file.sync_data()?;
     }
     drop(file);
-    std::fs::rename(temp_path, path)
+    std::fs::rename(temp_path, path)?;
+    if sync && let Some(parent) = path.parent() {
+        sync_folder(parent)?;
+    }
+    Ok(())
 }
 
-/// Syncs a file that an earlier `write_file_atomically` wrote without syncing.
-pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
-    // Windows needs write access to flush a file's buffers.
-    File::options().write(true).open(path)?.sync_data()
+/// Makes the new and the removed names of a folder survive a power cut. Only Unix can sync a
+/// folder.
+pub(crate) fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    if cfg!(unix) {
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }

@@ -6,7 +6,7 @@ use crate::chunk::{
     io::{RegionFile, file_manager::COPYING},
 };
 use pumpkin_config::chunk::AnvilChunkConfig;
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Instant};
 
 const SPAWN: Vector2<i32> = Vector2::new(0, 0);
 /// In another region file than the spawn chunk.
@@ -160,6 +160,45 @@ async fn a_copy_does_not_hold_the_other_chunks() {
         assert!(!is_saved(&request.await.unwrap().unwrap()));
     }
     assert_eq!(kept_records(&region).len(), positions.len());
+    level.shutdown().await;
+}
+
+/// A region that lost more chunks than the scheduler runs at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_a_region_does_not_hold_the_other_regions() {
+    const LOST: usize = 260;
+
+    let folder = TempDir::new().unwrap();
+    let level = open(folder.path());
+    let saved = (-10..42)
+        .flat_map(|x| (-10..20).map(move |z| saved_chunk(Vector2::new(x, z), None)))
+        .collect();
+    level.write_chunks(saved).await;
+    let region = level.level_folder.region_folder.join("r.0.0.mca");
+    level.shutdown().await;
+    let mut bytes = fs::read(&region).unwrap();
+    // The save times stay, so the open sees the damage.
+    bytes[..LOST * 4].fill(0);
+    fs::write(&region, bytes).unwrap();
+
+    let level = open(folder.path());
+    let copying = COPYING.lock().await;
+    let requests: Vec<_> = (0..LOST as i32)
+        .map(|index| {
+            let level = level.clone();
+            let pos = Vector2::new(index % 32, index / 32);
+            tokio::spawn(async move { fetch(&level, pos).await })
+        })
+        .collect();
+    // The second request starts after the readers have met the lost chunks.
+    for x in [-100, -140] {
+        assert!(fetch(&level, Vector2::new(x, 0)).await.is_some());
+    }
+    assert!(requests.iter().all(|request| !request.is_finished()));
+    drop(copying);
+    for request in requests {
+        assert!(request.await.unwrap().is_some());
+    }
     level.shutdown().await;
 }
 
@@ -380,4 +419,124 @@ async fn an_io_error_gives_no_empty_entity_chunk() {
     drop(denied);
     assert_eq!(entity_counts(&level, bulk, single).await, [Some(1); 2]);
     level.shutdown().await;
+}
+
+/// One ticket for the whole view: in a debug build, each ticket checks the levels of all others.
+#[cfg(unix)]
+fn hold_view(level: &Level, view_distance: u8) {
+    let mut loading = level.chunk_loading.lock().unwrap();
+    loading.add_ticket(
+        SPAWN,
+        ChunkLoading::get_level_from_view_distance(view_distance),
+    );
+    loading.send_change();
+}
+
+/// The longest of 8 healthy loads beside the 4225 chunks of a player with view distance 32, which
+/// are healthy too or refused with an IO error.
+#[cfg(unix)]
+async fn load_beside_a_view(refused: bool) -> Duration {
+    const VIEW: i32 = 32;
+
+    let folder = TempDir::new().unwrap();
+    let level = open(folder.path());
+    let radius = VIEW + 12;
+    let saved = (-radius..=radius)
+        .flat_map(|x| (-radius..=radius).map(move |z| saved_chunk(Vector2::new(x, z), None)))
+        .collect();
+    level.write_chunks(saved).await;
+    let regions = level.level_folder.region_folder.clone();
+    level.shutdown().await;
+    let mut denied = Vec::new();
+    if refused {
+        for region in fs::read_dir(&regions).unwrap() {
+            denied.push(Denied::new(&region.unwrap().path(), 0o000).unwrap());
+        }
+    }
+    let level = open(folder.path());
+    hold_view(&level, VIEW as u8);
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let mut worst = Duration::ZERO;
+    for i in 0..8 {
+        let start = Instant::now();
+        let pos = Vector2::new(-300 - i * 30, -300);
+        fetch(&level, pos).await;
+        worst = worst.max(start.elapsed());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    drop(denied);
+    level.shutdown().await;
+    worst
+}
+
+/// A copy fails, the administrator makes room, and stops the server at once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_save_tries_a_failed_copy_again() {
+    let (folder, entities) = saved_entities(Vector2::new(0, 0), Vector2::new(32, 0)).await;
+    let region = entities.join("r.0.0.mca");
+    let mut bytes = fs::read(&region).unwrap();
+    bytes[100..103].copy_from_slice(&[0, 0, 1]);
+    fs::write(&region, bytes).unwrap();
+    let level = open(folder.path());
+    let Some(denied) = Denied::new(&entities, 0o555) else {
+        return;
+    };
+    let work = Vector2::new(3, 0);
+    level.write_entity_chunks(vec![entity_chunk(work)]).await;
+    drop(denied);
+    level.shutdown().await;
+
+    let level = open(folder.path());
+    let chunk = level.load_entity_chunk(work).await.unwrap();
+    assert_eq!(chunk.data.lock().unwrap().len(), 1, "the work is lost");
+    level.shutdown().await;
+}
+
+/// Only the first fetch asks for the entities, as for a chunk that stays loaded.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_entities_come_back_after_the_error() {
+    let (pos, unwatched) = (Vector2::new(0, 0), Vector2::new(32, 0));
+    let (folder, entities) = saved_entities(pos, unwatched).await;
+    let level = open(folder.path());
+    let regions = ["r.0.0.mca", "r.1.0.mca"].map(|name| entities.join(name));
+    let denied = regions.each_ref().map(|region| Denied::new(region, 0o000));
+    if denied[0].is_none() {
+        return;
+    }
+    level.mark_chunks_as_newly_watched(&[pos]);
+    let mut receiver = level.receive_entity_chunks(vec![pos, unwatched]);
+    // Waits for the read of the first fetch.
+    let mut second = level.receive_entity_chunks(vec![pos]);
+    assert!(
+        timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .is_err()
+    );
+    drop(denied);
+
+    for receiver in [&mut receiver, &mut second] {
+        let chunk = timeout(Duration::from_secs(25), receiver.recv()).await;
+        let chunk = chunk.unwrap().unwrap().upgrade().unwrap();
+        assert_eq!(chunk.data.lock().unwrap().len(), 1);
+        assert_eq!((chunk.x, chunk.z), (pos.x, pos.y));
+        // The channel ends, because nothing watches the other chunk.
+        let end = timeout(Duration::from_secs(25), receiver.recv()).await;
+        assert!(end.unwrap().is_none());
+    }
+    level.shutdown().await;
+}
+
+/// The storage of a whole world is away while players are online.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement of a minute"]
+async fn many_refused_chunks_do_not_slow_the_loads() {
+    let healthy = load_beside_a_view(false).await;
+    let refused = load_beside_a_view(true).await;
+    assert!(
+        refused < healthy * 3 + Duration::from_millis(300),
+        "healthy {healthy:?}, refused {refused:?}"
+    );
 }

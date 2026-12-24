@@ -5905,9 +5905,9 @@ impl World {
         };
 
         // Get respawn position and dimension
-        let (position, yaw, pitch, respawn_dimension) = if let Some(respawn) =
-            player.calculate_respawn_point(true).await
-        {
+        let personal_spawn = player.resolve_respawn_point(true).await;
+        let spawn_block_is_gone = personal_spawn.is_ok();
+        let (position, yaw, pitch, respawn_dimension) = if let Ok(Some(respawn)) = personal_spawn {
             (
                 respawn.position,
                 respawn.yaw,
@@ -5931,6 +5931,7 @@ impl World {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(point) = guard.as_ref()
                     && !point.force
+                    && spawn_block_is_gone
                 {
                     *guard = None;
                 }

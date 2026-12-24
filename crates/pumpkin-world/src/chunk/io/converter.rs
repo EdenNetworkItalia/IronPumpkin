@@ -4,7 +4,7 @@ use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use thiserror::Error;
 use tracing::{error, warn};
 
@@ -17,7 +17,7 @@ use crate::{
             linear::LinearV2File,
             pump::{PUMP_CHUNK_MAGIC, PumpFile},
         },
-        io::{RegionFile, chunk_of, quarantine::keep_record},
+        io::{RegionFile, chunk_of, quarantine::keep_record, sync_folder},
     },
     data::safe_file::move_unreadable,
 };
@@ -155,6 +155,26 @@ struct Transcoded {
     source_damaged: bool,
 }
 
+/// Copies the stored chunk that loses against the one of the other file.
+fn keep_loser<R: RegionFile>(
+    raw: &R::Raw,
+    loser: &Path,
+    winner: &Path,
+    chunk: Vector2<i32>,
+) -> std::io::Result<()> {
+    if let Some(kept) = keep_record(loser, chunk, &R::stored_parts(raw))? {
+        warn!(
+            "Chunk ({}, {}) of {} takes the place of the one of {}, which is kept as {}",
+            chunk.x,
+            chunk.y,
+            winner.display(),
+            loser.display(),
+            kept.display()
+        );
+    }
+    Ok(())
+}
+
 fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     (src, src_path): (&Src, &Path),
     (dst, dst_path): (&mut Dst, &Path),
@@ -164,35 +184,24 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     src_overwrites_dst: bool,
 ) -> Result<Transcoded, ChunkConversionError> {
     let source = stored_chunks(src)?;
-    let mut readable = FxHashSet::default();
-    let mut broken = FxHashMap::default();
-    for (index, raw) in stored_chunks(dst)? {
-        if Dst::decode_chunk(raw.clone()).is_ok() {
-            readable.insert(index);
-        } else {
-            broken.insert(index, raw);
-        }
-    }
+    let target: FxHashMap<_, _> = stored_chunks(dst)?.into_iter().collect();
 
     let transcoded = source
         .into_par_iter()
         .map(|(index, raw)| {
-            let kept = !src_overwrites_dst && readable.contains(&index);
             let chunk_pos = chunk_of(region, index);
-            let payload = Src::decode_chunk(raw)
+            let stored = target.get(&index);
+            let stored_payload = stored.map(|raw| Dst::decode_chunk(raw.clone()));
+            let source_wins = src_overwrites_dst
+                || match &stored_payload {
+                    None => true,
+                    Some(Ok(_)) => false,
+                    Some(Err(err)) => err.may_replace(),
+                };
+            let payload = Src::decode_chunk(raw.clone())
                 .map_err(ChunkConversionError::from)
-                .and_then(|decoded| {
-                    if kept {
-                        return Ok(None);
-                    }
-                    transcode_payload(decoded, chunk_pos, dst_format).map(Some)
-                });
+                .and_then(|decoded| transcode_payload(decoded, chunk_pos, dst_format));
             match payload {
-                Ok(None) => Ok((None, false)),
-                Ok(Some(payload)) => {
-                    let encoded = Dst::encode_chunk(payload, dst_config)?;
-                    Ok((Some((index, encoded)), false))
-                }
                 Err(ChunkConversionError::Read(err)) if err.may_replace() => {
                     error!(
                         "Chunk ({}, {}) of {} does not read, so {} does not get it: {err}",
@@ -203,6 +212,20 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
                     );
                     Ok((None, true))
                 }
+                Ok(payload) if matches!(&stored_payload, Some(Ok(same)) if *same == payload) => {
+                    Ok((None, false))
+                }
+                _ if !source_wins => {
+                    keep_loser::<Src>(&raw, src_path, dst_path, chunk_pos)?;
+                    Ok((None, false))
+                }
+                Ok(payload) => {
+                    if let Some(stored) = stored {
+                        keep_loser::<Dst>(stored, dst_path, src_path, chunk_pos)?;
+                    }
+                    let encoded = Dst::encode_chunk(payload, dst_config)?;
+                    Ok((Some((index, encoded)), false))
+                }
                 Err(err) => Err(err),
             }
         })
@@ -212,15 +235,10 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     let mut count = 0;
     for (chunk, damaged) in transcoded {
         source_damaged |= damaged;
-        let Some((index, chunk)) = chunk else {
-            continue;
-        };
-        if let Some(raw) = broken.get(&index) {
-            let chunk_pos = chunk_of(region, index);
-            keep_record(dst_path, chunk_pos, &Dst::stored_parts(raw))?;
+        if let Some((index, chunk)) = chunk {
+            dst.stage_chunk(index, chunk);
+            count += 1;
         }
-        dst.stage_chunk(index, chunk);
-        count += 1;
     }
     if dst.has_staged() {
         dst.flush(true).map_err(ChunkWritingError::IoError)?;
@@ -297,6 +315,7 @@ fn convert_into_dst<Dst: RegionFile>(
     if remove_source && transcoded.source_damaged {
         // Its `.mcc` files stay too, because the damage can hide which of them it needs.
         let kept = move_unreadable(src_path)?;
+        src_path.parent().map_or(Ok(()), sync_folder)?;
         error!(
             "Region file {} is damaged. {} has the chunks that read, and the file is kept as {}",
             src_path.display(),
@@ -305,6 +324,8 @@ fn convert_into_dst<Dst: RegionFile>(
         );
     } else if remove_source {
         std::fs::remove_file(src_path)?;
+        // After a power cut, the source must not come back without its `.mcc` files.
+        src_path.parent().map_or(Ok(()), sync_folder)?;
         for external in external_files {
             if let Err(err) = std::fs::remove_file(&external)
                 && err.kind() != std::io::ErrorKind::NotFound

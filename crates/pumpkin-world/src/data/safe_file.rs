@@ -219,23 +219,32 @@ fn earlier_backup(path: &Path, stem: &str) -> Option<PathBuf> {
         .find(|earlier| fs::read(earlier).is_ok_and(|earlier| earlier == bytes))
 }
 
-/// Copies an unreadable file to a new name. The copy is on the disk when this returns.
+/// Copies an unreadable file to a new name. The copy is on the disk when this returns, and gets
+/// its name only then: a kill leaves a `.tmp` file, not a copy that looks whole.
 fn copy_corrupted(path: &Path, stem: &str, extension: &str) -> io::Result<PathBuf> {
     let mut source = File::open(path)?;
-    let (kept, mut copy) = corrupted_paths(path, stem, extension)
-        .find_map(|kept| match File::create_new(&kept) {
-            Err(taken) if taken.kind() == ErrorKind::AlreadyExists => None,
-            created => Some(created.map(|copy| (kept, copy))),
+    let (kept, temporary, mut copy) = corrupted_paths(path, stem, extension)
+        .filter(|kept| fs::symlink_metadata(kept).is_err())
+        .find_map(|kept| {
+            let mut temporary = kept.clone().into_os_string();
+            temporary.push(".tmp");
+            let temporary = PathBuf::from(temporary);
+            match File::create_new(&temporary) {
+                Err(taken) if taken.kind() == ErrorKind::AlreadyExists => None,
+                created => Some(created.map(|copy| (kept, temporary, copy))),
+            }
         })
         .unwrap_or_else(|| Err(ErrorKind::AlreadyExists.into()))?;
     let copied = (|| {
         io::copy(&mut source, &mut copy)?;
         copy.set_permissions(source.metadata()?.permissions())?;
-        copy.sync_all()
+        copy.sync_all()?;
+        // Windows does not rename an open file.
+        drop(copy);
+        rename(&temporary, &kept)
     })();
-    drop(copy);
     if let Err(copy_error) = copied {
-        let _ = fs::remove_file(&kept);
+        let _ = fs::remove_file(&temporary);
         return Err(copy_error);
     }
     Ok(kept)
@@ -618,6 +627,34 @@ mod tests {
         read_gzip_or_old(path)
             .expect("readable")
             .and_then(|compound| compound.get_int(key))
+    }
+
+    /// The source is a pipe, so the copy stops where a kill can meet it.
+    #[cfg(unix)]
+    #[test]
+    fn an_unfinished_copy_does_not_have_the_name_of_a_copy() {
+        let dir = scratch();
+        let source = dir.path().join("r.0.0.mca");
+        let made = std::process::Command::new("mkfifo").arg(&source).status();
+        assert!(made.expect("mkfifo runs").success());
+        let copying = {
+            let source = source.clone();
+            thread::spawn(move || copy_corrupted(&source, "r.0.0", ".mca"))
+        };
+        let mut writer = File::options().write(true).open(&source).expect("reader");
+        io::Write::write_all(&mut writer, b"half").expect("write");
+        let copies = || corrupted_copies(dir.path(), "r.0.0_corrupted_");
+        while copies().is_empty() {
+            thread::yield_now();
+        }
+        let unfinished = copies();
+        assert_eq!(unfinished.len(), 1);
+        assert!(unfinished[0].extension().is_some_and(|end| end == "tmp"));
+        drop(writer);
+        let kept = copying.join().expect("no panic").expect("copied");
+        assert_eq!(copies(), std::slice::from_ref(&kept));
+        assert_eq!(fs::read(&kept).expect("copy"), b"half");
+        assert!(kept.extension().is_some_and(|end| end == "mca"));
     }
 
     fn corrupted_copies(dir: &Path, prefix: &str) -> Vec<PathBuf> {

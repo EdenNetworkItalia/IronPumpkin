@@ -21,9 +21,11 @@ use tracing::{debug, error};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
-    chunk::{ChunkParsingError, ChunkReadingError},
+    chunk::{ChunkParsingError, ChunkReadingError, CompressionError},
     data::safe_file::copy_unreadable,
 };
+
+use super::sync_folder;
 
 /// The folder beside the region files that holds the copies of single records.
 const RECORD_FOLDER: &str = "corrupted";
@@ -39,11 +41,9 @@ impl ChunkReadingError {
     #[must_use]
     pub const fn may_replace(&self) -> bool {
         match self {
-            Self::IoError(_) | Self::UnsupportedRegionVersion(_) => false,
-            Self::InvalidHeader
-            | Self::RegionIsInvalid
-            | Self::Compression(_)
-            | Self::ChunkNotExist => true,
+            Self::IoError(_) | Self::UnsupportedRegion(_) | Self::DecoderPanicked => false,
+            Self::InvalidHeader | Self::RegionIsInvalid | Self::ChunkNotExist => true,
+            Self::Compression(err) => !matches!(err, CompressionError::UnknownCompression(_)),
             Self::ParsingError(err) => matches!(
                 err,
                 ChunkParsingError::FailedReadStatus(_)
@@ -102,6 +102,16 @@ impl RegionGuard {
     /// Whether the file is damaged and has no copy yet.
     pub(crate) fn needs_copy(&self) -> bool {
         self.state.load(Ordering::Acquire) == DAMAGED
+    }
+
+    /// Lets the next copy start at once after a failed one, for a save that has no later one.
+    pub(crate) fn retry_now(&self) {
+        if self.needs_copy() {
+            self.damage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .failed = None;
+        }
     }
 
     /// Copies a damaged file once. An error means that the file must not change.
@@ -195,12 +205,4 @@ pub fn keep_record(
         }
     }
     Ok(first)
-}
-
-/// Makes the new names in a folder survive a power loss. Only Unix can sync a folder.
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        File::open(folder)?.sync_all()?;
-    }
-    Ok(())
 }

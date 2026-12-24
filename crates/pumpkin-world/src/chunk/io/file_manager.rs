@@ -1,7 +1,8 @@
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -61,8 +62,13 @@ struct RegionEntry<R, D> {
     hashes: Box<[AtomicU64]>,
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
+    /// The open found no file, and none was seen since.
+    absent: AtomicBool,
     /// The file is intact, or a copy of it is safe.
     writable: AtomicBool,
+    /// Why this server cannot read the healthy file. Without it, each request reads the file
+    /// again until the region is idle.
+    unsupported: OnceLock<String>,
     /// The last error of the region, and of each chunk by index, so that each is logged once.
     logged: Mutex<LoggedErrors>,
 }
@@ -99,7 +105,9 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             state: OnceCell::new(),
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
+            absent: AtomicBool::new(false),
             writable: AtomicBool::new(false),
+            unsupported: OnceLock::new(),
             logged: Mutex::new(LoggedErrors::default()),
         }
     }
@@ -135,7 +143,24 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
         }
     }
 
-    async fn open(&self) -> Result<(), ChunkReadingError> {
+    async fn open(self: &Arc<Self>) -> Result<(), ChunkReadingError>
+    where
+        D: Send + Sync + 'static,
+    {
+        if let Some(why) = self.unsupported.get() {
+            return Err(ChunkReadingError::UnsupportedRegion(why.clone()));
+        }
+        self.open_file().await.inspect_err(|err| {
+            if let ChunkReadingError::UnsupportedRegion(why) = err {
+                let _ = self.unsupported.set(why.clone());
+            }
+        })
+    }
+
+    async fn open_file(self: &Arc<Self>) -> Result<(), ChunkReadingError>
+    where
+        D: Send + Sync + 'static,
+    {
         self.state
             .get_or_try_init(|| async {
                 let path = self.path.clone();
@@ -143,14 +168,66 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
                 let file = run_io(move || R::open(&path, region)).await.map_err(|_| {
                     ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
                 })??;
-                Ok(RwLock::new(RegionState {
+                self.absent.store(file.is_absent(), Ordering::Release);
+                Ok::<_, ChunkReadingError>(RwLock::new(RegionState {
                     file,
                     staged_since: None,
                     needs_sync: false,
                 }))
             })
+            .await?;
+        if !self.absent.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let entry = self.clone();
+        run_io(move || entry.open_returned())
             .await
-            .map(|_| ())
+            .unwrap_or_else(|err| Err(ChunkReadingError::IoError(std::io::Error::other(err))))
+    }
+
+    /// Whether chunks wait for the next flush. Not while a flush runs: an async worker must not
+    /// wait for its syncs.
+    fn has_staged(&self) -> bool {
+        self.state()
+            .and_then(|state| match state.try_read() {
+                Ok(state) => Some(state),
+                Err(TryLockError::Poisoned(state)) => Some(state.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            })
+            .is_some_and(|state| state.file.has_staged())
+    }
+
+    /// Opens the file again when it was absent and is there now, because its storage came back
+    /// or an administrator restored it. The chunks that generated meanwhile replace the stored
+    /// ones, so the file needs a copy like a damaged one.
+    fn open_returned(&self) -> Result<(), ChunkReadingError> {
+        let Some(state) = self.state() else {
+            return Ok(());
+        };
+        if !self.path.try_exists().map_err(ChunkReadingError::IoError)? {
+            return Ok(());
+        }
+        let mut state = state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.file.is_absent() {
+            // A flush has made the file.
+            self.absent.store(false, Ordering::Release);
+            return Ok(());
+        }
+        let mut file = R::open(&self.path, self.region)?;
+        if file.is_absent() {
+            return Ok(());
+        }
+        file.guard()
+            .report(|| "it was not there when the server opened the region".to_string());
+        for (index, chunk) in state.file.take_staged() {
+            file.stage_chunk(index, chunk);
+        }
+        state.file = file;
+        self.absent.store(false, Ordering::Release);
+        self.writable.store(false, Ordering::Release);
+        Ok(())
     }
 
     /// Copies a damaged region file. No lock of the region is held meanwhile, because a copy of
@@ -438,6 +515,19 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             .is_empty()
     }
 
+    /// [`Self::decode`] for a Rayon task: Rayon ends the process for a panic that reaches it.
+    fn catch_decode(
+        &self,
+        stored: Stored<R::Raw>,
+    ) -> Result<LoadedData<Arc<D>, ChunkReadingError>, Unread<R::Raw>> {
+        let pos = stored.pos;
+        catch_unwind(AssertUnwindSafe(|| self.decode(stored))).unwrap_or_else(|_| {
+            let err = ChunkReadingError::DecoderPanicked;
+            self.log_refused(pos, &err);
+            Ok(LoadedData::Error((pos, err)))
+        })
+    }
+
     /// Reads a chunk from its stored bytes. `Err` is a chunk that needs a copy of them first.
     fn decode(
         &self,
@@ -488,7 +578,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
     }
 
     async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
-        if !self.has_pending() {
+        if !self.has_pending() && !self.has_staged() {
             return Ok(());
         }
         // Before the save lock, which the reads of the region wait for.
@@ -537,13 +627,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                         .write()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let mut error = None;
-                    let mut staged = false;
                     for chunk in encoded {
                         match chunk {
                             Ok(Some((index, hash, chunk))) => {
                                 state.file.stage_chunk(index, chunk);
                                 entry.hashes[index].store(hash, Ordering::Relaxed);
-                                staged = true;
                             }
                             Ok(None) => {}
                             Err(err) => {
@@ -551,14 +639,12 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                             }
                         }
                     }
-                    if staged {
+                    // A failed flush leaves staged chunks even if every retry hash matched.
+                    if state.file.has_staged() {
                         state.needs_sync = true;
                         state.staged_since.get_or_insert_with(Instant::now);
                         if R::FLUSH_DELAY.is_zero() {
-                            state
-                                .file
-                                .flush(false)
-                                .map_err(ChunkWritingError::IoError)?;
+                            state.file.flush(true).map_err(ChunkWritingError::IoError)?;
                             state.staged_since = None;
                         }
                     }
@@ -758,9 +844,9 @@ where
                 if let Err(err) = entry.open().await {
                     entry.log_region_error(format!("it does not open: {err}"));
                     for pos in disk_chunks {
-                        let err = match err {
-                            ChunkReadingError::UnsupportedRegionVersion(version) => {
-                                ChunkReadingError::UnsupportedRegionVersion(version)
+                        let err = match &err {
+                            ChunkReadingError::UnsupportedRegion(why) => {
+                                ChunkReadingError::UnsupportedRegion(why.clone())
                             }
                             _ => ChunkReadingError::IoError(std::io::Error::other(
                                 "region file could not be opened",
@@ -808,7 +894,7 @@ where
                 let decode_entry = entry.clone();
                 rayon::spawn(move || {
                     raw_chunks.into_par_iter().for_each(|stored| {
-                        let _ = tx.blocking_send(decode_entry.decode(stored));
+                        let _ = tx.blocking_send(decode_entry.catch_decode(stored));
                     });
                 });
 
@@ -872,7 +958,16 @@ where
     }
 
     async fn flush_all(&self) {
-        let flushed = self.flush_entries(self.entries(), true).await;
+        let entries = self.entries();
+        for state in entries.iter().filter_map(|entry| entry.state()) {
+            state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .file
+                .guard()
+                .retry_now();
+        }
+        let flushed = self.flush_entries(entries, true).await;
         self.close_flushed(flushed);
     }
 
@@ -1112,7 +1207,21 @@ mod tests {
 
     struct FallibleChunk {
         chunk: ChunkEntityData,
+        /// Saved instead of the chunk.
+        bytes: Option<Bytes>,
         fail: AtomicBool,
+    }
+
+    impl FallibleChunk {
+        fn new(x: i32, fail: bool) -> Self {
+            let chunk = entity_chunk(x);
+            Self {
+                // Reuse identical bytes across retries regardless of NBT compound key order.
+                bytes: Some(chunk.to_bytes().unwrap()),
+                chunk,
+                fail: AtomicBool::new(fail),
+            }
+        }
     }
 
     impl Dirtiable for FallibleChunk {
@@ -1138,12 +1247,13 @@ mod tests {
                     pumpkin_nbt::Error::SerdeError("serialization failed".into()),
                 ));
             }
-            self.chunk.to_bytes()
+            self.bytes.clone().map_or_else(|| self.chunk.to_bytes(), Ok)
         }
 
         fn from_bytes(bytes: &Bytes, pos: Vector2<i32>) -> Result<Self, ChunkReadingError> {
             Ok(Self {
                 chunk: ChunkEntityData::from_bytes(bytes, pos)?,
+                bytes: Some(bytes.clone()),
                 fail: AtomicBool::new(false),
             })
         }
@@ -1190,7 +1300,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_idle_sync_keeps_region_open_for_retry() {
+    async fn failed_idle_flush_keeps_region_open_for_retry() {
         let dir = tempfile::TempDir::new().unwrap();
         let folder = folder(dir.path());
         let mut manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
@@ -1199,19 +1309,50 @@ mod tests {
             .save_chunks(&folder, vec![(pos, Arc::new(entity_chunk(0)))])
             .await
             .unwrap();
-        // Write the staged chunk, as a periodic flush would once it is due.
-        manager.entries()[0].flush(false, false).unwrap();
         manager.created -= REGION_IDLE_TIMEOUT;
+        manager.entries()[0]
+            .state()
+            .unwrap()
+            .write()
+            .unwrap()
+            .staged_since = Instant::now().checked_sub(LinearV2File::FLUSH_DELAY);
 
         let path = folder.entities_folder.join(LinearV2File::file_name(pos));
-        let moved = dir.path().join("moved");
-        std::fs::rename(&path, &moved).unwrap();
+        let blocked = path.with_extension("tmp");
+        std::fs::create_dir_all(&blocked).unwrap();
         manager.flush_due().await;
         assert_eq!(manager.entries().len(), 1);
+        assert!(!path.exists());
 
-        std::fs::rename(moved, path).unwrap();
+        std::fs::remove_dir(blocked).unwrap();
         manager.flush_due().await;
         assert!(manager.entries().is_empty());
+        assert!(LinearV2File::open(&path, pos).unwrap().has_chunk(0));
+    }
+
+    #[tokio::test]
+    async fn retry_flushes_unchanged_staged_chunks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
+        let pos = Vector2::new(0, 0);
+        let path = folder.entities_folder.join(AnvilRegion::file_name(pos));
+        // Block file creation after open so only the flush fails.
+        manager.entry(pos, path.clone()).open().await.unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        let chunk = Arc::new(FallibleChunk::new(0, false));
+        let save = || manager.save_chunks(&folder, vec![(pos, chunk.clone())]);
+        assert!(save().await.is_err());
+        assert!(chunk.is_dirty());
+        assert!(save().await.is_err());
+
+        std::fs::remove_dir(&path).unwrap();
+        save().await.unwrap();
+        assert!(!chunk.is_dirty());
+        let reopened = AnvilRegion::open(&path, pos).unwrap();
+        let nbt = AnvilRegion::decode_chunk(reopened.read_chunk(0).unwrap().unwrap()).unwrap();
+        assert_eq!(Some(nbt), chunk.bytes);
     }
 
     #[tokio::test]
@@ -1263,12 +1404,7 @@ mod tests {
         let folder = folder(dir.path());
         let manager =
             ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
-        let chunks = [false, true].map(|fail| {
-            Arc::new(FallibleChunk {
-                chunk: entity_chunk(i32::from(fail)),
-                fail: AtomicBool::new(fail),
-            })
-        });
+        let chunks = [false, true].map(|fail| Arc::new(FallibleChunk::new(i32::from(fail), fail)));
         assert!(
             manager
                 .save_chunks(
@@ -1314,6 +1450,7 @@ mod tests {
         );
         let chunk = Arc::new(FallibleChunk {
             chunk: entity_chunk(0),
+            bytes: None,
             fail: AtomicBool::new(false),
         });
         let mut seen = Vec::new();
