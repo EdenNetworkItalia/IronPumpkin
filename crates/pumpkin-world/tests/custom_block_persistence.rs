@@ -350,8 +350,9 @@ fn start_and_reload(world: &Path, registration: Registration) {
     let chunks = load(world);
     let loaded = placed_blocks(&chunks);
     match registration {
-        Registration::Same | Registration::Placeholder => assert_eq!(loaded, placed),
-        Registration::Shifted => {
+        Registration::Same => assert_eq!(loaded, placed),
+        // The placeholders have the last ids, in name order with the reserved one.
+        Registration::Shifted | Registration::Placeholder => {
             assert_ne!(loaded, placed, "the lamp's ids did not move");
             assert_eq!(without_ids(&loaded), without_ids(&placed));
         }
