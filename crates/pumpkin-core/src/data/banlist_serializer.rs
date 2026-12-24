@@ -145,6 +145,12 @@ fn line_at(content: &[u8], offset: usize) -> usize {
     content[..offset].split(|byte| *byte == b'\n').count()
 }
 
+/// A link to nothing, such as to a volume that is not mounted, hides a list.
+fn behind_dangling_link(path: &Path) -> bool {
+    path.ancestors()
+        .any(|part| part.is_symlink() && !part.exists())
+}
+
 /// Reads a ban list and writes nothing. `Ok(None)`: there is no file.
 ///
 /// An element of the array that is no ban entry is a bad entry, if its key reads or it has expired:
@@ -157,7 +163,9 @@ pub(super) fn read_ban_list<E: BanEntry>(path: &Path) -> Result<Option<BanFile<E
     let name = path.display();
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == ErrorKind::NotFound && !path.is_symlink() => return Ok(None),
+        Err(err) if err.kind() == ErrorKind::NotFound && !behind_dangling_link(path) => {
+            return Ok(None);
+        }
         Err(err) => return Err(format!("Couldn't read the ban list {name}: {err}")),
     };
     let broken =

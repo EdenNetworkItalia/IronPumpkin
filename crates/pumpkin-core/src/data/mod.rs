@@ -548,4 +548,14 @@ mod tests {
             panic!("{error}");
         }
     }
+
+    /// `data` is a link to a volume that is not mounted.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_data_folder_fails_closed() {
+        let dir = tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::os::unix::fs::symlink(dir.path().join("volume"), &data).unwrap();
+        assert!(BannedPlayerList::read(&data.join("banned-players.json")).is_err());
+    }
 }
