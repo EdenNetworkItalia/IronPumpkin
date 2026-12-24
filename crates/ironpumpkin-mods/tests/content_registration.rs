@@ -106,8 +106,9 @@ fn boot() -> &'static ContentTables {
 #[test]
 fn a_mod_registers_a_block_and_an_item_that_the_registry_holds() {
     let tables = boot();
-    assert_eq!(tables.blocks().len(), 1);
-    assert_eq!(tables.items().len(), 2);
+    // With the two reserved placeholders.
+    assert_eq!(tables.blocks().len(), 2);
+    assert_eq!(tables.items().len(), 3);
 
     let lamp = Block::from_name("sample-mod:copper_lamp").unwrap();
     assert!(lamp.id.as_u16() >= Block::FIRST_CUSTOM_ID);

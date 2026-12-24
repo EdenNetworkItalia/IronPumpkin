@@ -315,21 +315,21 @@ fn a_chunk_without_saved_attachments_writes_the_same_nbt() {
     load(&world, pos);
     let chunk = world.level.read_chunk_sync(&pos, Arc::clone).unwrap();
     // The live chunk ticks while the test runs: compare detached copies of one snapshot.
-    let snapshot = chunk.internal_to_bytes();
+    let snapshot = chunk.internal_to_bytes().unwrap();
     let plain = ChunkData::internal_from_bytes(&snapshot, pos).unwrap();
-    let before = root(&plain.internal_to_bytes());
+    let before = root(&plain.internal_to_bytes().unwrap());
     attachments::chunk(&world, pos)
         .unwrap()
         .set_data(combo(), 3);
     let with_combo = ChunkData::internal_from_bytes(&snapshot, pos).unwrap();
     with_combo.attachments.replace(chunk.attachments.take());
     assert!(with_combo.attachments.has_attachments());
-    assert_eq!(root(&with_combo.internal_to_bytes()), before);
+    assert_eq!(root(&with_combo.internal_to_bytes().unwrap()), before);
 
     attachments::chunk(&world, pos).unwrap().set_data(mana(), 4);
     let with_mana = ChunkData::internal_from_bytes(&snapshot, pos).unwrap();
     with_mana.attachments.replace(chunk.attachments.take());
-    let with = with_mana.internal_to_bytes();
+    let with = with_mana.internal_to_bytes().unwrap();
     let mut with_root = root(&with);
     let saved = with_root.child_tags.remove(ATTACHMENTS_NBT_KEY).unwrap();
     assert_eq!(with_root, before, "only the top-level key is added");

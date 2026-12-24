@@ -11,14 +11,16 @@ use pumpkin_core::{
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::branding::{
-    DISCORD_URL, ISSUES_URL, NAME as BRAND_NAME, UPSTREAM_URL, WEBSITE_URL,
+    DEVELOPMENT_NOTICE, DISCORD_URL, ISSUES_URL, NAME as BRAND_NAME, UPSTREAM_URL, WEBSITE_URL,
 };
 use pumpkin_util::text::{TextComponent, color::NamedColor};
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION};
 use tracing::{debug, info, warn};
 
-const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+use crate::banner;
+
+pub const CARGO_PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[expect(clippy::print_stderr, reason = "the configuration sets up the logger")]
 fn refuse_to_start(error: &str) -> ! {
@@ -86,6 +88,8 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     }
 
+    let banner_shown = banner::try_print(&config.advanced.logging);
+
     info!(
         "{}",
         TextComponent::text(format!(
@@ -125,7 +129,9 @@ pub async fn run(options: DedicatedServerOptions) {
             "{BRAND_NAME} is running an unoptimized debug build. Do not use this build for performance testing; run `cargo run --release` or use a release binary."
         );
     }
-    print_support_links_and_warning();
+    if !banner_shown {
+        print_support_links_and_warning();
+    }
 
     let world_dir = exec_dir.join(config.basic.get_world_path());
     if options.force_upgrade {
@@ -265,11 +271,9 @@ pub async fn run(options: DedicatedServerOptions) {
 fn print_support_links_and_warning() {
     warn!(
         "{}",
-        TextComponent::text(format!(
-            "{BRAND_NAME} is currently under heavy development!"
-        ))
-        .color_named(NamedColor::DarkRed)
-        .to_pretty_console(),
+        TextComponent::text(DEVELOPMENT_NOTICE)
+            .color_named(NamedColor::DarkRed)
+            .to_pretty_console(),
     );
     info!(
         "Report issues on {}",

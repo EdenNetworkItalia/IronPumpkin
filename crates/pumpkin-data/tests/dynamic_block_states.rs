@@ -47,8 +47,8 @@ fn custom_state_ids_resolve_to_their_block_and_values() {
         dynamic::RegistryError::RegistryFrozen
     );
 
-    // Name order: crop, lamp, plain.
-    let base = BlockStateId::COUNT;
+    // Name order: the reserved placeholder with one state, crop, lamp, plain.
+    let base = BlockStateId::COUNT + 1;
     let crop = Block::from_name("test:crop").unwrap();
     let lamp = Block::from_name("test:lamp").unwrap();
     let plain = Block::from_name("test:plain").unwrap();

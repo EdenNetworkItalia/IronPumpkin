@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::ErrorKind,
+    io::{Cursor, ErrorKind},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,13 +19,13 @@ use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, WorldVersion,
     data_files::{
-        find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
-        read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
+        find_overworld_data_file, load_world_gen_settings, minecraft_data_dir, read_game_rules,
+        read_wandering_trader, read_weather, read_world_clocks, write_custom_boss_events_stub,
         write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
         write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
         write_world_clocks, write_world_gen_settings,
     },
-    default_data_packs, is_readable_data_version,
+    default_data_packs, is_readable_data_version, start_checks,
 };
 
 use super::{LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter};
@@ -133,20 +133,11 @@ fn data_packs_from_nbt(packs: &NbtCompound) -> DataPacks {
     data_packs
 }
 
-fn data_packs_to_nbt(packs: &DataPacks) -> NbtCompound {
-    let mut compound = NbtCompound::new();
+/// Puts the pack lists into `compound` and leaves its other keys.
+fn data_packs_to_nbt(packs: &DataPacks, mut compound: NbtCompound) -> NbtCompound {
     compound.put_list("Disabled", strings_to_nbt(&packs.disabled));
     compound.put_list("Enabled", strings_to_nbt(&packs.enabled));
     compound
-}
-
-fn stored_world_seed(level_folder: &Path, data: &NbtCompound) -> Option<i64> {
-    read_world_gen_settings(level_folder)
-        .map(|settings| settings.seed)
-        .or_else(|| {
-            data.get_compound(WORLD_GEN_SETTINGS_TAG)
-                .and_then(|settings| settings.get_long("seed"))
-        })
 }
 
 fn put_world_gen_settings_seed(data: &mut NbtCompound, seed: i64) {
@@ -318,12 +309,16 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_long("BorderSizeLerpTime", info.border_size_lerp_time);
     data.put_double("BorderWarningBlocks", info.border_warning_blocks);
     data.put_double("BorderWarningTime", info.border_warning_time);
-    data.put_compound("DataPacks", data_packs_to_nbt(&info.data_packs));
+    let packs = data.get_compound("DataPacks").cloned().unwrap_or_default();
+    data.put_compound("DataPacks", data_packs_to_nbt(&info.data_packs, packs));
     data.put_list("enabled_features", strings_to_nbt(&info.enabled_features));
     data.put_int("DataVersion", info.data_version);
 
     // 26.2 difficulty_settings
-    let mut diff_comp = NbtCompound::new();
+    let mut diff_comp = data
+        .get_compound("difficulty_settings")
+        .cloned()
+        .unwrap_or_default();
     let diff_name = match info.difficulty {
         Difficulty::Peaceful => "peaceful",
         Difficulty::Easy => "easy",
@@ -331,7 +326,10 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
         Difficulty::Hard => "hard",
     };
     diff_comp.put_string("difficulty", diff_name.to_string());
-    diff_comp.put_bool("hardcore", false);
+    // The server does not model the hardcore flag: a saved one stays.
+    if !diff_comp.has("hardcore") {
+        diff_comp.put_bool("hardcore", false);
+    }
     diff_comp.put_bool("locked", info.difficulty_locked);
     data.put_compound("difficulty_settings", diff_comp);
 
@@ -372,8 +370,9 @@ fn stamp_current_version(level_data: &mut LevelData) {
 }
 
 fn existing_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
-    match File::open(path) {
-        Ok(file) => read_gzip_compound_tag(file)
+    // Read whole, so that an IO error is not taken for a broken file.
+    match fs::read(path) {
+        Ok(bytes) => read_gzip_compound_tag(Cursor::new(bytes))
             .map_err(|e| WorldInfoError::DeserializationError(e.to_string())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(NbtCompound::new()),
         Err(e) => Err(e.into()),
@@ -400,9 +399,12 @@ impl WorldInfoReader for AnvilLevelInfo {
     ///
     /// # Errors
     /// Returns an error for unreadable or malformed level metadata without a readable
-    /// `level.dat_old`, unsupported versions, or a missing world seed. `InfoNotFound` means that
-    /// neither file exists. Optional settings readers retain their defaulting behavior.
+    /// `level.dat_old`, unsupported versions, a missing world seed, a data file of the world that
+    /// gives an IO error, or broken generation settings next to region files. `InfoNotFound` means
+    /// that neither file exists; see [`start_checks::check_new_world`]. Optional settings readers
+    /// retain their defaulting behavior for broken files.
     fn read_world_info(&self, level_folder: &Path) -> Result<LevelData, WorldInfoError> {
+        start_checks::check_data_files(level_folder)?;
         let path = level_folder.join(LEVEL_DAT_FILE_NAME);
         let old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
 
@@ -415,6 +417,8 @@ impl WorldInfoReader for AnvilLevelInfo {
         let level_data = match old_data {
             Ok(level_data) => level_data,
             Err(WorldInfoError::InfoNotFound) => return Err(failure),
+            // Not a fault of `level.dat_old`.
+            Err(error @ WorldInfoError::BrokenWorldGenSettings { .. }) => return Err(error),
             Err(old_error) => {
                 error!(
                     "Failed to load world data from {}: {old_error}",
@@ -468,14 +472,19 @@ impl AnvilLevelInfo {
             );
         }
 
-        let Some(seed) = stored_world_seed(level_folder, &data) else {
+        let settings = load_world_gen_settings(level_folder)?;
+        let seed = settings.as_ref().map(|settings| settings.seed).or_else(|| {
+            data.get_compound(WORLD_GEN_SETTINGS_TAG)
+                .and_then(|settings| settings.get_long("seed"))
+        });
+        let Some(seed) = seed else {
             return Err(WorldInfoError::MissingWorldSeed);
         };
 
         let mut level_data = level_data_from_nbt(&data, seed);
 
-        if let Some(wgs) = read_world_gen_settings(level_folder) {
-            level_data.world_gen_settings = wgs;
+        if let Some(settings) = settings {
+            level_data.world_gen_settings = settings;
         }
 
         // game_rules.dat – prefer the new file; fall back to level.dat values
@@ -1428,7 +1437,7 @@ mod test {
         let mut root = pumpkin_nbt::compound::NbtCompound::new();
         root.put_compound("Data", data_comp);
 
-        let bytes = pumpkin_nbt::Nbt::from(root).write();
+        let bytes = pumpkin_nbt::Nbt::from(root).write().unwrap();
         assert!(!bytes.is_empty());
     }
 

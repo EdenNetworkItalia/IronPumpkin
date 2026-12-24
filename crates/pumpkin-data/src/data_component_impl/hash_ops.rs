@@ -7,6 +7,7 @@ use crate::data_component_impl::{IDSet, IDSetContent, IdOr};
 use crate::dynamic::namespaced_name;
 use crate::item_stack::ItemStack;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -277,75 +278,6 @@ pub fn text(component: &TextComponent) -> u32 {
 /// The text encoding that the component codecs send and hash. A component codec does not know
 /// the version of the client, so both use the current protocol.
 pub const TEXT_VERSION: JavaMinecraftVersion = crate::packet::CURRENT_MC_VERSION;
-
-/// The hash of `ItemPredicate.CODEC` or `BlockPredicate.CODEC` in its saved form. The expected
-/// components hash with the codec of each component, and `items` and `blocks` as holder sets.
-/// The other fields hash as saved codec values: they hold numbers, strings and the boolean flags
-/// of partial predicates.
-#[must_use]
-pub fn predicate(compound: &NbtCompound) -> u32 {
-    map(compound
-        .child_tags
-        .iter()
-        .map(|(key, value)| {
-            let value = match (&**key, value) {
-                ("components", NbtTag::Compound(exact)) => exact_components(exact),
-                ("items" | "blocks", value) => saved_holder_set(value),
-                (_, value) => codec_nbt(value),
-            };
-            (string(key), value)
-        })
-        .collect())
-}
-
-/// The hash of `AdventureModePredicate.CODEC`: one block predicate, or a list of them.
-#[must_use]
-pub fn adventure_predicate(tag: &NbtTag) -> u32 {
-    let entry = |tag: &NbtTag| match tag {
-        NbtTag::Compound(compound) => predicate(compound),
-        tag => codec_nbt(tag),
-    };
-    match tag {
-        NbtTag::List(predicates) => match &predicates[..] {
-            [predicate] => entry(predicate),
-            predicates => list(predicates.iter().map(entry)),
-        },
-        tag => entry(tag),
-    }
-}
-
-/// The hash of a saved `RegistryCodecs.homogeneousList` value: a `#tag`, one id, or a list of
-/// ids, where a list of one id hashes as the id.
-fn saved_holder_set(value: &NbtTag) -> u32 {
-    let entry = |value: &NbtTag| match value {
-        NbtTag::String(name) => name.strip_prefix('#').map_or_else(
-            || id(name),
-            |tag| string(&format!("#{}", namespaced_name(tag))),
-        ),
-        value => codec_nbt(value),
-    };
-    match value {
-        NbtTag::List(ids) => match &ids[..] {
-            [single] => entry(single),
-            ids => list(ids.iter().map(entry)),
-        },
-        value => entry(value),
-    }
-}
-
-/// `DataComponentExactPredicate.CODEC`: a map from the component id to its value.
-fn exact_components(exact: &NbtCompound) -> u32 {
-    map(exact
-        .child_tags
-        .iter()
-        .map(|(name, value)| {
-            let hash = crate::data_component::DataComponent::try_from_name(name)
-                .and_then(|id| crate::data_component_impl::read_data(id, value))
-                .map_or_else(|| codec_nbt(value), |component| component.get_hash() as u32);
-            (string(name), hash)
-        })
-        .collect())
-}
 
 /// The hash of a registry id string, such as a `Holder` reference or a `ResourceKey`.
 #[must_use]
@@ -622,9 +554,8 @@ mod tests {
         arrow.put_string("id", "minecraft:arrow".to_owned());
         let mut unknown = NbtCompound::new();
         unknown.put_string("id", "minecraft:no_such_item".to_owned());
-        let charged = ChargedProjectilesImpl {
-            projectiles: vec![unknown, arrow],
-        };
+        let saved = NbtTag::List(vec![NbtTag::Compound(unknown), NbtTag::Compound(arrow)]);
+        let charged = ChargedProjectilesImpl::read_data(&saved).unwrap();
         assert_eq!(
             charged.get_hash() as u32,
             vanilla::list(&[template("minecraft:arrow")])
@@ -684,17 +615,16 @@ mod tests {
 
     #[test]
     fn template_hash_has_count_and_patch_with_removed_keys() {
-        let stack = ItemStack::new_with_component(
-            2,
-            &Item::IRON_SWORD,
-            vec![
-                (
-                    DataComponent::Damage,
-                    Some(DamageImpl { damage: 5 }.to_dyn()),
-                ),
-                (DataComponent::Unbreakable, None),
-            ],
-        );
+        // A template keeps the patch as decoded, so the sword keeps a removal of `unbreakable`
+        // that it lacks, which `ItemStack::new_with_component` would drop.
+        let mut stack = ItemStack::new(2, &Item::IRON_SWORD);
+        stack.patch = vec![
+            (
+                DataComponent::Damage,
+                Some(DamageImpl { damage: 5 }.to_dyn()),
+            ),
+            (DataComponent::Unbreakable, None),
+        ];
         let bundle = BundleContentsImpl {
             items: vec![stack],
             selected_item: -1,
@@ -1572,9 +1502,7 @@ mod tests {
                 "minecraft:fireworks",
                 vanilla::map(&[("flight_duration", vanilla::byte(2))]),
             )]);
-            let lock = LockImpl {
-                predicate: predicate.clone(),
-            };
+            let lock = LockImpl::new(predicate.clone());
             assert_eq!(
                 hash(&lock),
                 vanilla::map(&[
@@ -1590,16 +1518,13 @@ mod tests {
                 ("blocks", vanilla::string("#minecraft:logs")),
                 ("components", exact),
             ]);
-            let one = CanPlaceOnImpl {
-                predicate: NbtTag::Compound(block.clone()),
-            };
+            let one = CanPlaceOnImpl::read_data(&NbtTag::Compound(block.clone())).unwrap();
             assert_eq!(hash(&one), block_hash);
-            let two = CanPlaceOnImpl {
-                predicate: NbtTag::List(vec![
-                    NbtTag::Compound(block.clone()),
-                    NbtTag::Compound(block),
-                ]),
-            };
+            let two = CanPlaceOnImpl::read_data(&NbtTag::List(vec![
+                NbtTag::Compound(block.clone()),
+                NbtTag::Compound(block),
+            ]))
+            .unwrap();
             assert_eq!(hash(&two), vanilla::list(&[block_hash, block_hash]));
         }
 
@@ -1614,16 +1539,13 @@ mod tests {
             let id = |name: &str| NbtTag::String(name.into());
             let mut block = NbtCompound::new();
             block.put_list("blocks", vec![id("stone")]);
-            let one = CanPlaceOnImpl {
-                predicate: NbtTag::List(vec![NbtTag::Compound(block)]),
-            };
+            let one =
+                CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)])).unwrap();
             let stone = vanilla::string("minecraft:stone");
             assert_eq!(hash(&one), vanilla::map(&[("blocks", stone)]));
             let mut blocks = NbtCompound::new();
             blocks.put_list("blocks", vec![id("stone"), id("minecraft:dirt")]);
-            let two = CanPlaceOnImpl {
-                predicate: NbtTag::Compound(blocks),
-            };
+            let two = CanPlaceOnImpl::read_data(&NbtTag::Compound(blocks)).unwrap();
             let dirt = vanilla::string("minecraft:dirt");
             assert_eq!(
                 hash(&two),
@@ -1631,10 +1553,42 @@ mod tests {
             );
             let mut item = NbtCompound::new();
             item.put_list("items", vec![id("minecraft:stick")]);
-            let lock = LockImpl { predicate: item };
+            let lock = LockImpl::new(item);
             assert_eq!(
                 hash(&lock),
                 vanilla::map(&[("items", vanilla::string("minecraft:stick"))])
+            );
+        }
+
+        /// The hashes are those of the vanilla 26.4.1 server code (`HashOps.CRC32C_INSTANCE` over
+        /// `AdventureModePredicate.CODEC`) for `{nbt:"{}"}`, `{state:{}}` and `{}`.
+        /// `NbtPredicate.CODEC` saves the compound as its SNBT string, and
+        /// `DataComponentMatchers.CODEC` omits empty `components` and `predicates`.
+        #[test]
+        fn block_predicates_hash_their_nbt_state_and_empty_matchers_like_vanilla() {
+            use crate::data_component_impl::CanPlaceOnImpl;
+            use pumpkin_nbt::compound::NbtCompound;
+            use pumpkin_nbt::tag::NbtTag;
+            let hash_of = |entries: Vec<(&str, NbtTag)>| {
+                let mut block = NbtCompound::new();
+                for (name, tag) in entries {
+                    block.put(name, tag);
+                }
+                CanPlaceOnImpl::read_data(&NbtTag::List(vec![NbtTag::Compound(block)]))
+                    .unwrap()
+                    .get_hash()
+            };
+            let empty = || NbtTag::Compound(NbtCompound::new());
+            let text = |value: &str| NbtTag::String(value.into());
+            assert_eq!(hash_of(vec![("nbt", text("{}"))]), 1_136_666_145);
+            // The same compound in its old form and as a string that is not in the printed form.
+            assert_eq!(hash_of(vec![("nbt", empty())]), 1_136_666_145);
+            assert_eq!(hash_of(vec![("nbt", text("{ }"))]), 1_136_666_145);
+            assert_eq!(hash_of(vec![("state", empty())]), 281_125_914);
+            assert_eq!(hash_of(vec![]), -982_207_288);
+            assert_eq!(
+                hash_of(vec![("components", empty()), ("predicates", empty())]),
+                -982_207_288
             );
         }
 

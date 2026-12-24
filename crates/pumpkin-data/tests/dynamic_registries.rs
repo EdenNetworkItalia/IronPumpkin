@@ -201,7 +201,9 @@ fn invalid_and_late_registrations_fail() {
 /// Writes the stack, encodes the compound to NBT bytes and decodes it again.
 fn nbt_round_trip(stack: &ItemStack) -> NbtCompound {
     let compound = stack.to_nbt().expect("item stack saves");
-    let bytes = Nbt::new(String::new(), compound).write();
+    let bytes = Nbt::new(String::new(), compound)
+        .write()
+        .expect("NBT encodes");
     Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes.as_ref())))
         .expect("written item stack re-reads")
         .root_tag
@@ -238,4 +240,50 @@ fn persistent_mod_components_survive_a_save_and_load() {
     let mut other = loaded.clone();
     other.set_custom_component(charge, NbtTag::Int(6));
     assert!(!loaded.are_equal(&other));
+}
+
+/// A mod component type has no default on the item, so the patch cleanup of the vanilla
+/// components leaves its value alone.
+#[test]
+fn the_patch_cleanup_keeps_mod_component_values() {
+    frozen();
+    let charge = dynamic_registries::data_component_type_by_name("test:charge")
+        .expect("type binds")
+        .id;
+    let mut components = NbtCompound::new();
+    components.put_int("minecraft:max_stack_size", 1);
+    components.put_int("test:charge", 5);
+    let mut compound = NbtCompound::new();
+    compound.put_string("id", "minecraft:diamond_sword".to_string());
+    compound.put_int("count", 1);
+    compound.put_compound("components", components);
+
+    let loaded = ItemStack::read_item_stack(&compound).expect("stack loads");
+    assert!(
+        loaded.patch.is_empty(),
+        "the default max_stack_size is dropped"
+    );
+    assert_eq!(loaded.get_custom_component(charge), Some(&NbtTag::Int(5)));
+}
+
+/// `ItemStack#remove`: the value of a mod type goes without a trace, because no item has one by
+/// default, and a default component gets a removal in the patch.
+#[test]
+fn a_removal_drops_a_mod_component_and_records_a_default_one() {
+    frozen();
+    let charge = dynamic_registries::data_component_type_by_name("test:charge")
+        .expect("type binds")
+        .id;
+    let mut stack = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    stack.set_custom_component(charge, NbtTag::Int(5));
+    assert_eq!(stack.remove_custom_component(charge), Some(NbtTag::Int(5)));
+    assert_eq!(stack.remove_custom_component(charge), None);
+    assert!(stack.are_equal(&ItemStack::new(1, &Item::DIAMOND_SWORD)));
+
+    stack.remove_data_component(DataComponent::Tool);
+    assert!(!stack.has_data_component(DataComponent::Tool));
+    let saved = stack.to_nbt().expect("stack saves");
+    let components = saved.get_compound("components").expect("a removal");
+    assert_eq!(components.child_tags.len(), 1);
+    assert!(components.get("!minecraft:tool").is_some());
 }

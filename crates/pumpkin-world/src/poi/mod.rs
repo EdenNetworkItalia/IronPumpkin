@@ -234,7 +234,9 @@ impl PoiRegion {
         }
         root.put_compound("Sections", sections_comp);
 
-        let uncompressed = pumpkin_nbt::Nbt::from(root).write();
+        let uncompressed = pumpkin_nbt::Nbt::from(root)
+            .write()
+            .map_err(std::io::Error::other)?;
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&uncompressed)?;
         encoder.finish()

@@ -1,80 +1,17 @@
-use crate::errors::error_types::{CommandErrorType, LITERAL_INCORRECT};
-use crate::parser::Parser;
-use crate::snbt::markers::{
+use super::markers::{
     ArrayPrefix, Base, IntegerLiteral, IntegerSuffix, Sign, Signed, SignedPrefix, TypeSuffix,
 };
-use crate::snbt::operations::SnbtOperations;
-use crate::snbt::{NUMBER_PARSE_FAILURE, SnbtParser};
+use super::operations::SnbtOperations;
+use super::parser::{
+    EMPTY_KEY, EXPECTED_FLOAT_TYPE, EXPECTED_UNQUOTED_STRING, INFINITY_NOT_ALLOWED,
+    INVALID_CHARACTER_NAME, INVALID_CODEPOINT, INVALID_STRING_CONTENTS, INVALID_UNQUOTED_START,
+    LEADING_ZERO_NOT_ALLOWED, LITERAL_INCORRECT, NO_SUCH_OPERATION, NUMBER_PARSE_FAILURE,
+    SnbtParser,
+};
+use crate::compound::NbtCompound;
+use crate::nbt_ops::NbtOps;
+use crate::tag::NbtTag;
 use pumpkin_codecs::{DynamicOps, Number};
-use pumpkin_data::translation;
-use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::nbt_ops::NbtOps;
-use pumpkin_nbt::tag::NbtTag;
-
-pub const INVALID_CODEPOINT: CommandErrorType<1> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_CODEPOINT,
-    translation::java::SNBT_PARSER_INVALID_CODEPOINT,
-);
-
-pub const NO_SUCH_OPERATION: CommandErrorType<1> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_NO_SUCH_OPERATION,
-    translation::java::SNBT_PARSER_NO_SUCH_OPERATION,
-);
-
-pub const EXPECTED_FLOAT_TYPE: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE,
-    translation::java::SNBT_PARSER_EXPECTED_FLOAT_TYPE,
-);
-
-pub const INVALID_CHARACTER_NAME: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME,
-    translation::java::SNBT_PARSER_INVALID_CHARACTER_NAME,
-);
-
-pub const INVALID_UNQUOTED_START: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_UNQUOTED_START,
-    translation::java::SNBT_PARSER_INVALID_UNQUOTED_START,
-);
-
-pub const EXPECTED_UNQUOTED_STRING: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING,
-    translation::java::SNBT_PARSER_EXPECTED_UNQUOTED_STRING,
-);
-
-pub const INVALID_STRING_CONTENTS: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS,
-    translation::java::SNBT_PARSER_INVALID_STRING_CONTENTS,
-);
-
-pub const EXPECTED_BINARY_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL,
-    translation::java::SNBT_PARSER_EXPECTED_BINARY_NUMERAL,
-);
-
-pub const EXPECTED_DECIMAL_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL,
-    translation::java::SNBT_PARSER_EXPECTED_DECIMAL_NUMERAL,
-);
-
-pub const EXPECTED_HEX_NUMERAL: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL,
-    translation::java::SNBT_PARSER_EXPECTED_HEX_NUMERAL,
-);
-
-pub const EMPTY_KEY: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_EMPTY_KEY,
-    translation::java::SNBT_PARSER_EMPTY_KEY,
-);
-
-pub const LEADING_ZERO_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED,
-    translation::java::SNBT_PARSER_LEADING_ZERO_NOT_ALLOWED,
-);
-
-pub const INFINITY_NOT_ALLOWED: CommandErrorType<0> = CommandErrorType::new(
-    translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED,
-    translation::java::SNBT_PARSER_INFINITY_NOT_ALLOWED,
-);
 
 /// Parses a string literal.
 macro_rules! parse_string_literal {
@@ -125,7 +62,7 @@ macro_rules! parse_string_literal {
                 None => {
                     // reached EOL
                     $parser.store_simple_error_and_suggest(
-                        &INVALID_STRING_CONTENTS,
+                        INVALID_STRING_CONTENTS,
                         &["'", "\"", "\\"],
                     );
                     break None;
@@ -135,7 +72,7 @@ macro_rules! parse_string_literal {
     }};
 }
 
-impl SnbtParser<'_, '_> {
+impl SnbtParser<'_> {
     fn sign(&mut self) -> Option<Sign> {
         self.parse_or_revert(|parser| {
             parser.reader.skip_whitespace();
@@ -149,7 +86,7 @@ impl SnbtParser<'_, '_> {
                     Some(Sign::Minus)
                 }
                 _ => {
-                    parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "+", &["+", "-"]);
+                    parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "+", &["+", "-"]);
                     None
                 }
             }
@@ -186,7 +123,7 @@ impl SnbtParser<'_, '_> {
                 )),
                 _ => {
                     parser.store_dynamic_error_and_suggest(
-                        &LITERAL_INCORRECT,
+                        LITERAL_INCORRECT,
                         "u|U",
                         &["u", "U", "s", "S", "b", "B", "s", "S", "i", "I", "l", "L"],
                     );
@@ -251,7 +188,7 @@ impl SnbtParser<'_, '_> {
                                 digits: "0".to_string(),
                             })
                         } else {
-                            parser.store_simple_error(&LEADING_ZERO_NOT_ALLOWED);
+                            parser.store_simple_error(LEADING_ZERO_NOT_ALLOWED);
                             None
                         };
                     }
@@ -265,7 +202,7 @@ impl SnbtParser<'_, '_> {
                     digits: number,
                 });
             }
-            parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "0", &["0"]);
+            parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "0", &["0"]);
             None
         })?;
 
@@ -290,7 +227,7 @@ impl SnbtParser<'_, '_> {
                 }
                 _ => {
                     parser.store_dynamic_error_and_suggest(
-                        &LITERAL_INCORRECT,
+                        LITERAL_INCORRECT,
                         "f|F",
                         &["f", "F", "d", "D"],
                     );
@@ -310,7 +247,7 @@ impl SnbtParser<'_, '_> {
 
                 Some(Signed { sign, value })
             } else {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "e|E", &["e", "E"]);
+                parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "e|E", &["e", "E"]);
                 None
             }
         })
@@ -369,7 +306,7 @@ impl SnbtParser<'_, '_> {
                 } else {
                     // This error won't actually matter if the following part
                     // parses successfully.
-                    parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ".", &["."]);
+                    parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, ".", &["."]);
 
                     // Must be pathway C or D.
                     let exponent_part = parser.float_exponent_part();
@@ -402,7 +339,7 @@ impl SnbtParser<'_, '_> {
                     })
                 } else {
                     // We cannot choose a pathway.
-                    parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ".", &["."]);
+                    parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, ".", &["."]);
                     None
                 }
             }
@@ -436,22 +373,24 @@ impl SnbtParser<'_, '_> {
 
         match intermediate.type_suffix {
             None | Some(TypeSuffix::Double) => match buffer.parse::<f64>() {
-                Err(_) => self.store_dynamic_error(&NUMBER_PARSE_FAILURE, "Invalid float literal"),
+                Err(_) => self.store_dynamic_error(NUMBER_PARSE_FAILURE, "Invalid float literal"),
                 Ok(value) if value.is_finite() => {
-                    return Some(NbtTag::Double(value));
+                    // `NbtOps.createDouble` makes a `DoubleTag.valueOf`, which is `0.0` for `-0.0`.
+                    return Some(NbtTag::Double(if value == 0.0 { 0.0 } else { value }));
                 }
-                Ok(_) => self.store_simple_error(&INFINITY_NOT_ALLOWED),
+                Ok(_) => self.store_simple_error(INFINITY_NOT_ALLOWED),
             },
             Some(TypeSuffix::Float) => match buffer.parse::<f32>() {
                 Err(_) => {
-                    self.store_dynamic_error(&NUMBER_PARSE_FAILURE, "Invalid float literal");
+                    self.store_dynamic_error(NUMBER_PARSE_FAILURE, "Invalid float literal");
                 }
                 Ok(value) if value.is_finite() => {
-                    return Some(NbtTag::Float(value));
+                    // `NbtOps.createFloat` makes a `FloatTag.valueOf`, which is `0.0` for `-0.0`.
+                    return Some(NbtTag::Float(if value == 0.0 { 0.0 } else { value }));
                 }
-                Ok(_) => self.store_simple_error(&INFINITY_NOT_ALLOWED),
+                Ok(_) => self.store_simple_error(INFINITY_NOT_ALLOWED),
             },
-            _ => self.store_simple_error(&EXPECTED_FLOAT_TYPE),
+            _ => self.store_simple_error(EXPECTED_FLOAT_TYPE),
         }
 
         None
@@ -489,7 +428,7 @@ impl SnbtParser<'_, '_> {
             }
 
             if start == end {
-                parser.store_simple_error(&INVALID_CHARACTER_NAME);
+                parser.store_simple_error(INVALID_CHARACTER_NAME);
                 None
             } else {
                 parser.reader.set_cursor(end);
@@ -530,13 +469,13 @@ impl SnbtParser<'_, '_> {
             )),
             Some('N') => {
                 if self.reader.peek() != Some('{') {
-                    self.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "{", &["}"]);
+                    self.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "{", &["}"]);
                     return None;
                 }
                 self.reader.skip();
                 let string_unicode_name = self.string_unicode_name()?;
                 if self.reader.peek() != Some('}') {
-                    self.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "}", &["}"]);
+                    self.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "}", &["}"]);
                     return None;
                 }
                 self.reader.skip();
@@ -545,7 +484,7 @@ impl SnbtParser<'_, '_> {
             _ => {
                 self.reader.set_cursor(cursor_at_escaping_char);
                 self.store_dynamic_error_and_suggest(
-                    &LITERAL_INCORRECT,
+                    LITERAL_INCORRECT,
                     "b",
                     &[
                         "b", "s", "t", "n", "f", "r", "\\", "'", "\"", "x", "u", "U", "N",
@@ -563,7 +502,7 @@ impl SnbtParser<'_, '_> {
                 if value <= 0x10FFFF {
                     Some(value)
                 } else {
-                    self.store_dynamic_error(&INVALID_CODEPOINT, format!("U+{value:08X}"));
+                    self.store_dynamic_error(INVALID_CODEPOINT, format!("U+{value:08X}"));
                     None
                 }
             }
@@ -584,7 +523,7 @@ impl SnbtParser<'_, '_> {
                     parse_string_literal!(parser, '"')
                 }
                 _ => {
-                    parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "\"", &["'", "\""]);
+                    parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "\"", &["'", "\""]);
                     None
                 }
             }
@@ -596,7 +535,7 @@ impl SnbtParser<'_, '_> {
             parser.reader.skip_whitespace();
             let value = parser.reader.read_unquoted_string();
             if value.is_empty() {
-                parser.store_simple_error(&EXPECTED_UNQUOTED_STRING);
+                parser.store_simple_error(EXPECTED_UNQUOTED_STRING);
                 None
             } else {
                 Some(value)
@@ -617,7 +556,7 @@ impl SnbtParser<'_, '_> {
         let _ = self.parse_or_revert(|parser| {
             parser.reader.skip_whitespace();
             if parser.reader.peek() != Some('(') {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "(", &["("]);
+                parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "(", &["("]);
                 return None;
             }
             arguments = Some(parser.nested(|parser| {
@@ -629,7 +568,7 @@ impl SnbtParser<'_, '_> {
                 parser.reader.skip();
                 Some(())
             } else {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ")", &[")"]);
+                parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, ")", &[")"]);
                 None
             }
         });
@@ -637,7 +576,7 @@ impl SnbtParser<'_, '_> {
         // This should be fine as the characters in the predicate are all ASCII.
         if literal.is_empty() || matches!(literal.as_bytes()[0], b'0'..=b'9' | b'+' | b'-' | b'.') {
             self.store_simple_error_and_suggest(
-                &INVALID_UNQUOTED_START,
+                INVALID_UNQUOTED_START,
                 SnbtOperations::BUILTIN_IDS,
             );
             return None;
@@ -648,7 +587,7 @@ impl SnbtParser<'_, '_> {
             if let Some(operation) = SnbtOperations::search(&literal, count) {
                 operation(self, &arguments[..])
             } else {
-                self.store_dynamic_error(&NO_SUCH_OPERATION, format!("{literal}/{count}"));
+                self.store_dynamic_error(NO_SUCH_OPERATION, format!("{literal}/{count}"));
                 None
             }
         } else if literal.eq_ignore_ascii_case("true") {
@@ -671,14 +610,14 @@ impl SnbtParser<'_, '_> {
         let key = self.map_key()?;
         self.reader.skip_whitespace();
         if self.reader.peek() != Some(':') {
-            self.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ":", &[":"]);
+            self.store_dynamic_error_and_suggest(LITERAL_INCORRECT, ":", &[":"]);
             return None;
         }
         self.reader.skip();
         let value = self.literal()?;
 
         if key.is_empty() {
-            self.store_simple_error(&EMPTY_KEY);
+            self.store_simple_error(EMPTY_KEY);
             None
         } else {
             Some((key, value))
@@ -695,14 +634,14 @@ impl SnbtParser<'_, '_> {
         let entries = self.parse_or_revert(|parser| {
             parser.reader.skip_whitespace();
             if parser.reader.peek() != Some('{') {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "{", &["}"]);
+                parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "{", &["}"]);
                 return None;
             }
             parser.reader.skip();
             let entries = parser.map_entries();
             parser.reader.skip_whitespace();
             if parser.reader.peek() != Some('}') {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "}", &["}"]);
+                parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "}", &["}"]);
                 return None;
             }
             parser.reader.skip();
@@ -734,7 +673,7 @@ impl SnbtParser<'_, '_> {
                 }
                 _ => {
                     parser.store_dynamic_error_and_suggest(
-                        &LITERAL_INCORRECT,
+                        LITERAL_INCORRECT,
                         "B",
                         &["B", "I", "L"],
                     );
@@ -752,7 +691,7 @@ impl SnbtParser<'_, '_> {
         self.parse_or_revert(|parser| {
             parser.reader.skip_whitespace();
             if parser.reader.peek() != Some('[') {
-                parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "[", &["["]);
+                parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "[", &["["]);
                 return None;
             }
             parser.reader.skip();
@@ -765,14 +704,14 @@ impl SnbtParser<'_, '_> {
                     let entries = parser.int_array_entries();
                     parser.reader.skip_whitespace();
                     if parser.reader.peek() != Some(']') {
-                        parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "]", &["]"]);
+                        parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "]", &["]"]);
                         return None;
                     }
                     parser.reader.skip();
 
                     Some((prefix, entries))
                 } else {
-                    parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, ";", &[";"]);
+                    parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, ";", &[";"]);
                     None
                 }
             }) {
@@ -782,7 +721,7 @@ impl SnbtParser<'_, '_> {
 
                 parser.reader.skip_whitespace();
                 if parser.reader.peek() != Some(']') {
-                    parser.store_dynamic_error_and_suggest(&LITERAL_INCORRECT, "]", &["]"]);
+                    parser.store_dynamic_error_and_suggest(LITERAL_INCORRECT, "]", &["]"]);
                     return None;
                 }
                 parser.reader.skip();
@@ -839,13 +778,15 @@ impl SnbtParser<'_, '_> {
             Number::Int(int) => Some(NbtTag::Int(int)),
             Number::Long(long) => Some(NbtTag::Long(long)),
             _ => {
-                self.store_dynamic_error(&INVALID_CODEPOINT, "Expected integer".to_string());
+                self.store_dynamic_error(INVALID_CODEPOINT, "Expected integer".to_string());
                 None
             }
         }
     }
 
-    pub(super) fn parse(&mut self) -> Option<NbtTag> {
+    /// Reads one tag from the cursor, as `SnbtGrammar` does, and leaves the cursor after it.
+    /// On `None`, [`SnbtParser::into_errors`] has the reason.
+    pub fn parse(&mut self) -> Option<NbtTag> {
         let tag = self.literal();
         // A built-in call that fails parses as a plain string, so a depth error inside its
         // arguments would otherwise leave a partial result.

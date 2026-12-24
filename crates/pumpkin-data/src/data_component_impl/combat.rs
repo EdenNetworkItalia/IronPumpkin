@@ -2,15 +2,19 @@ use crate::Block;
 use crate::Enchantment;
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
+use crate::data_component_impl::adventure_predicate::AdventureModePredicate;
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{
-    DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, get_f32_hash, get_i32_hash,
-    get_idor, get_optional_idor, get_str_hash, hash_ops, put_idor,
+    DataComponentImpl, EquipmentSlot, IDSet, IDSetContent, IdOr, float_range, get_f32_hash,
+    get_i32_hash, get_idor, get_optional_idor, get_str_hash, hash_ops, int_range,
+    non_negative_float, non_negative_int, positive_float, positive_int, put_idor, read_bool,
+    read_identifier,
 };
 use crate::dynamic::DynamicTaggable;
 use crate::entity_type::EntityType;
 use crate::item::Item;
 use crate::item_stack::ItemStack;
+use crate::item_stack::partial::{entries, field, left_out, text};
 use crate::sound::Sound;
 use crate::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -178,46 +182,33 @@ impl AttributeModifiersImpl {
             NbtTag::Compound(c) => c.get_list("modifiers")?,
             _ => return None,
         };
-        let mut modifiers = Vec::with_capacity(list.len());
-        for entry in list {
-            let comp = entry.extract_compound()?;
-            let type_name = comp.get_string("type")?;
-            let r#type = attribute_from_name(type_name)?;
-            let id = Cow::Owned(comp.get_string("id")?.to_string());
-            let amount = comp
-                .get_numeric_double("amount")
-                .or_else(|| comp.get_numeric_float("amount").map(f64::from))?;
-            let operation = Operation::from_name(comp.get_string("operation")?)?;
-            let slot = comp
-                .get_string("slot")
-                .and_then(slot_from_name)
-                .unwrap_or(crate::AttributeModifierSlot::Any);
-            let display = if let Some(disp_comp) = comp.get_compound("display") {
-                match disp_comp.get_string("type") {
-                    Some("hidden") => ModifierDisplay::Hidden,
-                    Some("override") => {
-                        disp_comp
-                            .get("value")
-                            .map_or(ModifierDisplay::Default, |v| {
-                                ModifierDisplay::Override(
-                                    pumpkin_util::text::TextComponent::from_nbt(v),
-                                )
-                            })
-                    }
-                    _ => ModifierDisplay::Default,
+        let display = |tag: &NbtTag| {
+            let display = tag.extract_compound()?;
+            match display.get_string("type")? {
+                "hidden" | "minecraft:hidden" => Some(ModifierDisplay::Hidden),
+                "override" | "minecraft:override" => {
+                    Some(ModifierDisplay::Override(text(display.get("value")?)?))
                 }
-            } else {
-                ModifierDisplay::Default
-            };
-            modifiers.push(Modifier {
-                r#type,
-                id,
-                amount,
-                operation,
-                slot,
-                display,
-            });
-        }
+                "default" | "minecraft:default" => Some(ModifierDisplay::Default),
+                _ => None,
+            }
+        };
+        let modifiers = entries(list, "attribute modifier", |entry| {
+            let modifier = entry.extract_compound()?;
+            Some(Modifier {
+                r#type: attribute_from_name(modifier.get_string("type")?)?,
+                id: Cow::Owned(read_identifier(modifier.get("id")?)?),
+                amount: modifier
+                    .get_numeric_double("amount")
+                    .or_else(|| modifier.get_numeric_float("amount").map(f64::from))?,
+                operation: Operation::from_name(modifier.get_string("operation")?)?,
+                slot: field(modifier, "slot", |slot| {
+                    slot_from_name(slot.extract_string()?)
+                })
+                .unwrap_or(crate::AttributeModifierSlot::Any),
+                display: field(modifier, "display", display).unwrap_or(ModifierDisplay::Default),
+            })
+        });
         Some(Self {
             attribute_modifiers: Cow::Owned(modifiers),
         })
@@ -297,20 +288,20 @@ pub const MAX_ENCHANTMENT_LEVEL: i32 = 255;
 /// `stored_enchantments`, rejecting levels the client refuses to decode.
 fn read_enchantment_levels(data: &NbtTag) -> Option<Vec<(&'static Enchantment, i32)>> {
     let compound = data.extract_compound()?;
-    let levels = if let Some(NbtTag::Compound(levels)) = compound.child_tags.get("levels") {
-        &levels.child_tags
-    } else {
-        &compound.child_tags
-    };
-    let mut enchantments = Vec::with_capacity(levels.len());
-    for (name, level) in levels {
-        let enchantment = Enchantment::from_name(name.as_ref())
+    let levels = compound.get_compound("levels").unwrap_or(compound);
+    let entry = |name: &str, level: &NbtTag| {
+        let enchantment = Enchantment::from_name(name)
             .or_else(|| Enchantment::from_name(&format!("minecraft:{name}")))?;
-        let level = level.as_numeric_int()?;
-        if !(1..=MAX_ENCHANTMENT_LEVEL).contains(&level) {
-            return None;
+        let level = int_range(level.as_numeric_int()?, 1, MAX_ENCHANTMENT_LEVEL)?;
+        Some((enchantment, level))
+    };
+    let mut enchantments = Vec::with_capacity(levels.child_tags.len());
+    for (name, level) in &levels.child_tags {
+        if let Some(entry) = entry(name, level) {
+            enchantments.push(entry);
+        } else {
+            left_out(|| format!("leaving out the enchantment {name}"));
         }
-        enchantments.push((enchantment, level));
     }
     Some(enchantments)
 }
@@ -346,91 +337,18 @@ impl DataComponentImpl for EnchantmentsImpl {
     default_impl!(Enchantments);
 }
 
-/// Pumpkin bounds for adventure predicates. Vanilla has none: its stream codecs use an
-/// unbounded `ByteBufCodecs.list()`, capped only by the packet size, and `/give` takes any size.
-/// Items over these bounds are rejected here so they can always be sent.
-pub const MAX_ADVENTURE_PREDICATES: usize = 256;
-pub const MAX_STATE_PROPERTIES: usize = 64;
-
-/// The predicate compounds of a `can_break` / `can_place_on` tag.
-#[must_use]
-pub fn adventure_predicates(tag: &NbtTag) -> Vec<&NbtCompound> {
-    match tag {
-        NbtTag::Compound(c) => c.get_list("predicates").map_or_else(
-            || vec![c],
-            |preds| preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        ),
-        NbtTag::List(preds) => preds.iter().filter_map(NbtTag::extract_compound).collect(),
-        _ => Vec::new(),
-    }
+/// Reads the saved form of an adventure mode predicate. A value that the codec of vanilla
+/// rejects is not read, and the reason is logged.
+fn read_adventure_predicate(data: &NbtTag) -> Option<AdventureModePredicate> {
+    AdventureModePredicate::read(data)
+        .inspect_err(|reason| left_out(|| reason.clone()))
+        .ok()
 }
 
-/// Rejects predicates the writer can't send: over the bounds or with non-string matchers.
-// TODO: stored items over the bounds are dropped on load, like any invalid component;
-// migrate or quarantine them instead.
-fn read_adventure_predicate(data: &NbtTag) -> Option<NbtTag> {
-    let preds = adventure_predicates(data);
-    let fits = preds.len() <= MAX_ADVENTURE_PREDICATES
-        && preds.iter().all(|p| {
-            p.get("state").is_none_or(|s| {
-                s.extract_compound().is_some_and(|s| {
-                    s.child_tags.len() <= MAX_STATE_PROPERTIES
-                        && s.child_tags.values().all(state_matcher_is_valid)
-                })
-            })
-        });
-    fits.then(|| data.clone())
-}
-
-/// Vanilla `ValueMatcher`: an exact string or a `{min, max}` range of strings.
-fn state_matcher_is_valid(matcher: &NbtTag) -> bool {
-    match matcher {
-        NbtTag::String(_) => true,
-        NbtTag::Compound(range) => ["min", "max"].iter().all(|key| {
-            range
-                .get(key)
-                .is_none_or(|v| matches!(v, NbtTag::String(_)))
-        }),
-        _ => false,
-    }
-}
-
-fn block_predicate_matches(predicate: &NbtTag, block: &Block) -> bool {
-    match predicate {
-        NbtTag::Compound(c) => {
-            if let Some(list) = c.get_list("predicates") {
-                return list.iter().any(|p| block_predicate_matches(p, block));
-            }
-            // TODO: evaluate property and NBT constraints; until then a predicate that has
-            // any matches nothing instead of matching every state of the block.
-            // An empty state predicate matches every state, like vanilla.
-            let has_state = c.get("state").is_some_and(|s| {
-                s.extract_compound()
-                    .is_none_or(|s| !s.child_tags.is_empty())
-            });
-            if has_state || c.get("nbt").is_some() {
-                return false;
-            }
-            if let Some(blocks_tag) = c.get("blocks") {
-                IDSet::<Block>::read(blocks_tag).is_some_and(|idset| match &idset {
-                    IDSet::Tag(tag) => block.is_tagged_with(tag).unwrap_or(false),
-                    IDSet::IDs(blocks) => blocks.iter().any(|b| b.id == block.id),
-                })
-            } else {
-                true
-            }
-        }
-        NbtTag::List(list) => list.iter().any(|p| block_predicate_matches(p, block)),
-        _ => false,
-    }
-}
-
-/// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
-/// since Pumpkin does not yet model block predicates.
-// TODO: replace `predicate` with a typed block predicate once block predicates are modelled.
+/// `can_place_on`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanPlaceOnImpl {
-    pub predicate: NbtTag,
+    pub predicate: AdventureModePredicate,
 }
 impl CanPlaceOnImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
@@ -441,25 +359,23 @@ impl CanPlaceOnImpl {
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        self.predicate.matches_block(block)
     }
 }
 impl DataComponentImpl for CanPlaceOnImpl {
     fn write_data(&self) -> NbtTag {
-        self.predicate.clone()
+        self.predicate.write()
     }
     fn get_hash(&self) -> i32 {
-        hash_ops::adventure_predicate(&self.predicate) as i32
+        self.predicate.hash() as i32
     }
     default_impl!(CanPlaceOn);
 }
 
-/// An adventure-mode block predicate, kept as its raw NBT (a compound or list)
-/// since Pumpkin does not yet model block predicates.
-// TODO: replace `predicate` with a typed block predicate once block predicates are modelled.
+/// `can_break`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanBreakImpl {
-    pub predicate: NbtTag,
+    pub predicate: AdventureModePredicate,
 }
 impl CanBreakImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
@@ -470,15 +386,15 @@ impl CanBreakImpl {
 
     #[must_use]
     pub fn matches_block(&self, block: &Block) -> bool {
-        block_predicate_matches(&self.predicate, block)
+        self.predicate.matches_block(block)
     }
 }
 impl DataComponentImpl for CanBreakImpl {
     fn write_data(&self) -> NbtTag {
-        self.predicate.clone()
+        self.predicate.write()
     }
     fn get_hash(&self) -> i32 {
-        hash_ops::adventure_predicate(&self.predicate) as i32
+        self.predicate.hash() as i32
     }
     default_impl!(CanBreak);
 }
@@ -492,7 +408,7 @@ impl RepairCostImpl {
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            cost: data.as_numeric_int()?,
+            cost: non_negative_int(data.as_numeric_int()?)?,
         })
     }
 }
@@ -583,36 +499,28 @@ pub struct ToolImpl {
 impl ToolImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let mut rules = Vec::new();
-        if let Some(list) = compound.get_list("rules") {
-            for rule_tag in list {
-                if let Some(rule_compound) = rule_tag.extract_compound()
-                    && let Some(blocks_tag) = rule_compound.get("blocks")
-                    && let Some(blocks) = IDSet::<Block>::read(blocks_tag)
-                {
-                    rules.push(ToolRule {
-                        blocks,
-                        speed: rule_compound.get_numeric_float("speed"),
-                        correct_for_drops: rule_compound.get_bool("correct_for_drops"),
-                    });
-                }
-            }
-        }
-        let default_mining_speed = compound
-            .get_numeric_float("default_mining_speed")
-            .unwrap_or(1.0);
-        let damage_per_block = compound
-            .get_numeric_int("damage_per_block")
-            .unwrap_or(1)
-            .max(0) as u32;
-        let can_destroy_blocks_in_creative = compound
-            .get_bool("can_destroy_blocks_in_creative")
-            .unwrap_or(true);
+        let rules = entries(compound.get_list("rules")?, "tool rule", |rule| {
+            let rule = rule.extract_compound()?;
+            Some(ToolRule {
+                blocks: IDSet::<Block>::read(rule.get("blocks")?)?,
+                speed: field(rule, "speed", |tag| positive_float(tag.as_numeric_float()?)),
+                correct_for_drops: field(rule, "correct_for_drops", read_bool),
+            })
+        });
+        let damage_per_block = field(compound, "damage_per_block", |tag| {
+            non_negative_int(tag.as_numeric_int()?)
+        });
         Some(Self {
             rules: Cow::Owned(rules),
-            default_mining_speed,
-            damage_per_block,
-            can_destroy_blocks_in_creative,
+            default_mining_speed: field(compound, "default_mining_speed", NbtTag::as_numeric_float)
+                .unwrap_or(1.0),
+            damage_per_block: damage_per_block.unwrap_or(1) as u32,
+            can_destroy_blocks_in_creative: field(
+                compound,
+                "can_destroy_blocks_in_creative",
+                read_bool,
+            )
+            .unwrap_or(true),
         })
     }
 }
@@ -632,12 +540,15 @@ impl DataComponentImpl for ToolImpl {
             rules_list.push(NbtTag::Compound(rule_compound));
         }
         compound.put_list("rules", rules_list);
-        compound.put_float("default_mining_speed", self.default_mining_speed);
-        compound.put_int("damage_per_block", self.damage_per_block as i32);
-        compound.put_bool(
-            "can_destroy_blocks_in_creative",
-            self.can_destroy_blocks_in_creative,
-        );
+        if self.default_mining_speed != 1.0 {
+            compound.put_float("default_mining_speed", self.default_mining_speed);
+        }
+        if self.damage_per_block != 1 {
+            compound.put_int("damage_per_block", self.damage_per_block as i32);
+        }
+        if !self.can_destroy_blocks_in_creative {
+            compound.put_bool("can_destroy_blocks_in_creative", false);
+        }
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
@@ -696,16 +607,15 @@ impl Hash for WeaponImpl {
 impl WeaponImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let item_damage_per_attack = compound
-            .get_numeric_int("item_damage_per_attack")
-            .unwrap_or(1)
-            .max(0) as u32;
-        let disable_blocking_for_seconds = compound
-            .get_numeric_float("disable_blocking_for_seconds")
-            .unwrap_or(0.0);
+        let item_damage_per_attack = field(compound, "item_damage_per_attack", |tag| {
+            non_negative_int(tag.as_numeric_int()?)
+        });
+        let disable_blocking_for_seconds = field(compound, "disable_blocking_for_seconds", |tag| {
+            non_negative_float(tag.as_numeric_float()?)
+        });
         Some(Self {
-            item_damage_per_attack,
-            disable_blocking_for_seconds,
+            item_damage_per_attack: item_damage_per_attack.unwrap_or(1) as u32,
+            disable_blocking_for_seconds: disable_blocking_for_seconds.unwrap_or(0.0),
         })
     }
 }
@@ -750,17 +660,17 @@ pub struct AttackRangeImpl {
 impl AttackRangeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
+        let field = |name: &str, default: f32, max: f32| {
+            let read = |tag: &NbtTag| float_range(tag.as_numeric_float()?, 0.0, max);
+            field(compound, name, read).unwrap_or(default)
+        };
         Some(Self {
-            min_reach: compound.get_numeric_float("min_reach").unwrap_or(0.0),
-            max_reach: compound.get_numeric_float("max_reach").unwrap_or(3.0),
-            min_creative_reach: compound
-                .get_numeric_float("min_creative_reach")
-                .unwrap_or(0.0),
-            max_creative_reach: compound
-                .get_numeric_float("max_creative_reach")
-                .unwrap_or(5.0),
-            hitbox_margin: compound.get_numeric_float("hitbox_margin").unwrap_or(0.3),
-            mob_factor: compound.get_numeric_float("mob_factor").unwrap_or(1.0),
+            min_reach: field("min_reach", 0.0, 64.0),
+            max_reach: field("max_reach", 3.0, 64.0),
+            min_creative_reach: field("min_creative_reach", 0.0, 64.0),
+            max_creative_reach: field("max_creative_reach", 5.0, 64.0),
+            hitbox_margin: field("hitbox_margin", 0.3, 1.0),
+            mob_factor: field("mob_factor", 1.0, 2.0),
         })
     }
     fn values(&self) -> [f32; 6] {
@@ -818,7 +728,7 @@ pub struct EnchantableImpl {
 impl EnchantableImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let value = compound.get_numeric_int("value")?;
+        let value = positive_int(compound.get_numeric_int("value")?)?;
         Some(Self { value })
     }
 }
@@ -854,17 +764,15 @@ impl EquippableImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         let slot = EquipmentSlot::get_from_name(compound.get_string("slot")?)?;
-        let asset_id = compound
-            .get_string("asset_id")
-            .map(|str| Cow::Owned(str.to_owned()));
-        let camera_overlay = compound
-            .get_string("camera_overlay")
-            .map(|str| Cow::Owned(str.to_owned()));
-        let dispensable = compound.get_bool("dispensable").unwrap_or(true);
-        let swappable = compound.get_bool("swappable").unwrap_or(true);
-        let damage_on_hurt = compound.get_bool("damage_on_hurt").unwrap_or(true);
-        let equip_on_interact = compound.get_bool("equip_on_interact").unwrap_or(false);
-        let can_be_sheared = compound.get_bool("can_be_sheared").unwrap_or(false);
+        let name = |tag: &NbtTag| read_identifier(tag).map(Cow::Owned);
+        let flag = |name: &str, default: bool| field(compound, name, read_bool).unwrap_or(default);
+        let asset_id = field(compound, "asset_id", name);
+        let camera_overlay = field(compound, "camera_overlay", name);
+        let dispensable = flag("dispensable", true);
+        let swappable = flag("swappable", true);
+        let damage_on_hurt = flag("damage_on_hurt", true);
+        let equip_on_interact = flag("equip_on_interact", false);
+        let can_be_sheared = flag("can_be_sheared", false);
         let equip_sound = compound
             .get("equip_sound")
             .is_some()
@@ -873,11 +781,7 @@ impl EquippableImpl {
             .get("shearing_sound")
             .is_some()
             .then(|| get_idor(compound, "shearing_sound", Sound::ItemShearsSnip));
-        let allowed_entities = if let Some(nbt) = compound.get("allowed_entities") {
-            IDSet::<EntityType>::read(nbt)
-        } else {
-            None
-        };
+        let allowed_entities = field(compound, "allowed_entities", IDSet::<EntityType>::read);
         Some(Self {
             slot,
             equip_sound,
@@ -970,10 +874,7 @@ impl RepairableImpl {
         if repair_item.is_empty() {
             return false;
         }
-        match &self.items {
-            IDSet::Tag(tag) => repair_item.item.has_tag_dynamic(tag),
-            IDSet::IDs(items) => items.iter().any(|item| item.id == repair_item.item.id),
-        }
+        self.items.contains(repair_item.item)
     }
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
@@ -1033,18 +934,13 @@ impl DeathProtectionImpl {
     };
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::EMPTY);
-        };
-        let death_effects = compound
-            .get_list("death_effects")
-            .map(|list| {
-                list.iter()
-                    .filter_map(crate::data_component_impl::food::ConsumeEffect::read_data)
-                    .collect::<Vec<_>>()
-            })
-            .map_or(Cow::Borrowed(&[][..]), Cow::Owned);
-        Some(Self { death_effects })
+        let compound = data.extract_compound()?;
+        Some(Self {
+            death_effects: Cow::Owned(crate::data_component_impl::food::read_consume_effects(
+                compound,
+                "death_effects",
+            )),
+        })
     }
 }
 impl DataComponentImpl for DeathProtectionImpl {
@@ -1217,46 +1113,44 @@ impl BlocksAttacksImpl {
     }
 
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let Some(compound) = data.extract_compound() else {
-            return Some(Self::DEFAULT);
+        let compound = data.extract_compound()?;
+        let seconds = |name: &str, default: f32| {
+            field(compound, name, |tag| {
+                non_negative_float(tag.as_numeric_float()?)
+            })
+            .unwrap_or(default)
         };
-        let block_delay_seconds = compound
-            .get_numeric_float("block_delay_seconds")
-            .unwrap_or(0.0)
-            .max(0.0);
-        let disable_cooldown_scale = compound
-            .get_numeric_float("disable_cooldown_scale")
-            .unwrap_or(1.0)
-            .max(0.0);
-        let damage_reductions = if let Some(list) = compound.get_list("damage_reductions") {
-            let mut reductions = Vec::with_capacity(list.len());
-            for item in list {
-                let c = item.extract_compound()?;
-                reductions.push(DamageReduction {
-                    horizontal_blocking_angle: c
-                        .get_numeric_float("horizontal_blocking_angle")
-                        .unwrap_or(90.0),
-                    damage_type: c.get("type").and_then(IDSet::<DamageType>::read),
-                    base: c.get_numeric_float("base")?,
-                    factor: c.get_numeric_float("factor")?,
-                });
-            }
-            Cow::Owned(reductions)
-        } else {
-            Cow::Borrowed(&Self::DEFAULT_DAMAGE_REDUCTIONS[..])
+        let block_delay_seconds = seconds("block_delay_seconds", 0.0);
+        let disable_cooldown_scale = seconds("disable_cooldown_scale", 1.0);
+        let reduction = |tag: &NbtTag| {
+            let reduction = tag.extract_compound()?;
+            Some(DamageReduction {
+                horizontal_blocking_angle: field(reduction, "horizontal_blocking_angle", |tag| {
+                    positive_float(tag.as_numeric_float()?)
+                })
+                .unwrap_or(90.0),
+                damage_type: field(reduction, "type", IDSet::<DamageType>::read),
+                base: reduction.get_numeric_float("base")?,
+                factor: reduction.get_numeric_float("factor")?,
+            })
         };
-        let item_damage = if let Some(c) = compound.get_compound("item_damage") {
-            ItemDamageFunction {
-                threshold: c.get_numeric_float("threshold")?.max(0.0),
-                base: c.get_numeric_float("base")?,
-                factor: c.get_numeric_float("factor")?,
-            }
-        } else {
-            ItemDamageFunction::DEFAULT
-        };
-        let bypassed_by = compound
-            .get("bypassed_by")
-            .and_then(IDSet::<DamageType>::read);
+        let damage_reductions = field(compound, "damage_reductions", |tag| {
+            Some(entries(tag.extract_list()?, "damage reduction", reduction))
+        })
+        .map_or(
+            Cow::Borrowed(&Self::DEFAULT_DAMAGE_REDUCTIONS[..]),
+            Cow::Owned,
+        );
+        let item_damage = field(compound, "item_damage", |tag| {
+            let function = tag.extract_compound()?;
+            Some(ItemDamageFunction {
+                threshold: non_negative_float(function.get_numeric_float("threshold")?)?,
+                base: function.get_numeric_float("base")?,
+                factor: function.get_numeric_float("factor")?,
+            })
+        })
+        .unwrap_or(ItemDamageFunction::DEFAULT);
+        let bypassed_by = field(compound, "bypassed_by", IDSet::<DamageType>::read);
         let block_sound = get_optional_idor(compound, "block_sound");
         let disabled_sound = get_optional_idor(compound, "disabled_sound");
         Some(Self {
@@ -1392,8 +1286,8 @@ impl PiercingWeaponImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
         Some(Self {
-            deals_knockback: compound.get_bool("deals_knockback").unwrap_or(true),
-            dismounts: compound.get_bool("dismounts").unwrap_or(false),
+            deals_knockback: field(compound, "deals_knockback", read_bool).unwrap_or(true),
+            dismounts: field(compound, "dismounts", read_bool).unwrap_or(false),
             sound: get_optional_idor(compound, "sound"),
             hit_sound: get_optional_idor(compound, "hit_sound"),
         })
@@ -1446,13 +1340,12 @@ impl KineticConditionImpl {
             && attacker_speed >= f64::from(self.min_speed) * entity_factor
             && relative_speed >= f64::from(self.min_relative_speed) * entity_factor
     }
-    fn read(compound: &NbtCompound, key: &str) -> Option<Self> {
-        let condition = compound.get_compound(key)?;
+    fn read(condition: &NbtTag) -> Option<Self> {
+        let condition = condition.extract_compound()?;
         Some(Self {
-            max_duration_ticks: condition.get_numeric_int("max_duration_ticks")?,
-            min_speed: condition.get_numeric_float("min_speed").unwrap_or(0.0),
-            min_relative_speed: condition
-                .get_numeric_float("min_relative_speed")
+            max_duration_ticks: non_negative_int(condition.get_numeric_int("max_duration_ticks")?)?,
+            min_speed: field(condition, "min_speed", NbtTag::as_numeric_float).unwrap_or(0.0),
+            min_relative_speed: field(condition, "min_relative_speed", NbtTag::as_numeric_float)
                 .unwrap_or(0.0),
         })
     }
@@ -1487,19 +1380,24 @@ pub struct KineticWeaponImpl {
 impl KineticWeaponImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
+        let ticks = |name: &str| {
+            field(compound, name, |tag| {
+                non_negative_int(tag.as_numeric_int()?)
+            })
+        };
         Some(Self {
-            contact_cooldown_ticks: compound
-                .get_numeric_int("contact_cooldown_ticks")
-                .unwrap_or(10),
-            delay_ticks: compound.get_numeric_int("delay_ticks").unwrap_or(0),
-            dismount_conditions: KineticConditionImpl::read(compound, "dismount_conditions"),
-            knockback_conditions: KineticConditionImpl::read(compound, "knockback_conditions"),
-            damage_conditions: KineticConditionImpl::read(compound, "damage_conditions"),
-            forward_movement: compound
-                .get_numeric_float("forward_movement")
+            contact_cooldown_ticks: ticks("contact_cooldown_ticks").unwrap_or(10),
+            delay_ticks: ticks("delay_ticks").unwrap_or(0),
+            dismount_conditions: field(compound, "dismount_conditions", KineticConditionImpl::read),
+            knockback_conditions: field(
+                compound,
+                "knockback_conditions",
+                KineticConditionImpl::read,
+            ),
+            damage_conditions: field(compound, "damage_conditions", KineticConditionImpl::read),
+            forward_movement: field(compound, "forward_movement", NbtTag::as_numeric_float)
                 .unwrap_or(0.0),
-            damage_multiplier: compound
-                .get_numeric_float("damage_multiplier")
+            damage_multiplier: field(compound, "damage_multiplier", NbtTag::as_numeric_float)
                 .unwrap_or(1.0),
             sound: get_optional_idor(compound, "sound"),
             hit_sound: get_optional_idor(compound, "hit_sound"),
@@ -1598,19 +1496,19 @@ impl Hash for KineticWeaponImpl {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum SwingAnimationType {
+    None = 0,
     #[default]
-    Whack = 0,
-    Stab = 1,
-    None = 2,
+    Whack = 1,
+    Stab = 2,
 }
 
 impl SwingAnimationType {
     #[must_use]
     pub fn from_id(id: i32) -> Option<Self> {
         match id {
-            0 => Some(Self::Whack),
-            1 => Some(Self::Stab),
-            2 => Some(Self::None),
+            0 => Some(Self::None),
+            1 => Some(Self::Whack),
+            2 => Some(Self::Stab),
             _ => None,
         }
     }
@@ -1671,29 +1569,19 @@ impl SwingAnimationImpl {
         duration: 6,
     };
 
+    /// Reads `SwingAnimation.CODEC`.
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        match data {
-            NbtTag::Compound(compound) => {
-                let animation_type = compound
-                    .get("type")
-                    .and_then(|tag| match tag {
-                        NbtTag::String(name) => SwingAnimationType::from_name(name),
-                        NbtTag::Int(id) => SwingAnimationType::from_id(*id),
-                        NbtTag::Byte(id) => SwingAnimationType::from_id(*id as i32),
-                        _ => None,
-                    })
-                    .unwrap_or(Self::DEFAULT.animation_type);
-                let duration = compound
-                    .get("duration")
-                    .and_then(|tag| tag.as_numeric_int())
-                    .unwrap_or(Self::DEFAULT.duration);
-                Some(Self {
-                    animation_type,
-                    duration,
-                })
-            }
-            _ => Some(Self::DEFAULT),
-        }
+        let compound = data.extract_compound()?;
+        Some(Self {
+            animation_type: field(compound, "type", |tag| {
+                SwingAnimationType::from_name(tag.extract_string()?)
+            })
+            .unwrap_or(Self::DEFAULT.animation_type),
+            duration: field(compound, "duration", |tag| {
+                non_negative_int(tag.as_numeric_int()?)
+            })
+            .unwrap_or(Self::DEFAULT.duration),
+        })
     }
 }
 
@@ -1761,7 +1649,7 @@ pub struct AdditionalTradeCostImpl {
 impl AdditionalTradeCostImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
-            cost: data.as_numeric_int().unwrap_or(0),
+            cost: data.as_numeric_int()?,
         })
     }
 }
@@ -1864,7 +1752,8 @@ pub struct OminousBottleAmplifierImpl {
 }
 impl OminousBottleAmplifierImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_int().map(|amplifier| Self { amplifier })
+        let amplifier = int_range(data.as_numeric_int()?, 0, 4)?;
+        Some(Self { amplifier })
     }
 }
 impl DataComponentImpl for OminousBottleAmplifierImpl {
@@ -1888,10 +1777,14 @@ pub struct TrimImpl {
 impl TrimImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        Some(Self {
+        let trim = Self {
             material: compound.get("material")?.clone(),
             pattern: compound.get("pattern")?.clone(),
-        })
+        };
+        if trim.material_enum().is_none() || trim.pattern_enum().is_none() {
+            left_out(|| "the trim has an unknown material or pattern".to_owned());
+        }
+        Some(trim)
     }
 
     #[must_use]
@@ -1946,7 +1839,8 @@ pub struct MinimumAttackChargeImpl {
 }
 impl MinimumAttackChargeImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.as_numeric_float().map(|charge| Self { charge })
+        let charge = float_range(data.as_numeric_float()?, 0.0, 1.0)?;
+        Some(Self { charge })
     }
 }
 impl DataComponentImpl for MinimumAttackChargeImpl {

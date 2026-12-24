@@ -434,12 +434,12 @@ impl BlockEntity for BeaconBlockEntity {
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {
         self.metadata.collect_item_components(stack);
-        if let Some(data) =
-            stack.get_data_component_mut::<pumpkin_data::data_component_impl::BlockEntityDataImpl>()
-        {
-            data.nbt.child_tags.remove("CustomName");
-            data.nbt.child_tags.remove("lock");
-        }
+        stack.edit_data_component(
+            |data: &mut pumpkin_data::data_component_impl::BlockEntityDataImpl| {
+                data.nbt.child_tags.remove("CustomName");
+                data.nbt.child_tags.remove("lock");
+            },
+        );
     }
 
     fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
@@ -561,7 +561,6 @@ mod tests {
 
     #[test]
     fn beacon_nested_lock_matches_both_custom_data_encodings() {
-        use crate::block::entities::can_unlock;
         use pumpkin_command::{snbt::SnbtParser, string_reader::StringReader};
         use pumpkin_data::{data_component_impl::BundleContentsImpl, item::Item};
 
@@ -571,7 +570,7 @@ mod tests {
             let saved = parse(predicate);
             let beacon =
                 BeaconBlockEntity::from_nbt(saved.extract_compound().unwrap(), BlockPos::ZERO);
-            can_unlock(&beacon.get_lock().unwrap(), key)
+            beacon.get_lock().unwrap().unlocks_with(&key)
         };
         let key = |text: &str| {
             ItemStack::read_item_stack(parse(text).extract_compound().unwrap()).unwrap()

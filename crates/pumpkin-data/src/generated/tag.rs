@@ -2903,6 +2903,2834 @@ pub static ITEM_TAG_DEFINITIONS: &[(&str, &[u16], &[&str])] = &[
         &["c:tools/bow"] as &[&str],
     ),
 ];
+#[doc = r" The generated block tags, as `ITEM_TAG_DEFINITIONS`."]
+pub static BLOCK_TAG_DEFINITIONS: &[(&str, &[u16], &[&str])] = &[
+    ("c:barrels", &[] as &[u16], &["c:barrels/wooden"] as &[&str]),
+    ("c:barrels/wooden", &[939u16] as &[u16], &[] as &[&str]),
+    (
+        "c:bars",
+        &[] as &[u16],
+        &["c:bars/iron", "c:bars/copper"] as &[&str],
+    ),
+    (
+        "c:bars/copper",
+        &[
+            396u16, 397u16, 398u16, 399u16, 400u16, 401u16, 402u16, 403u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:bars/iron", &[395u16] as &[u16], &[] as &[&str]),
+    ("c:bookshelves", &[221u16] as &[u16], &[] as &[&str]),
+    ("c:budding_blocks", &[1080u16] as &[u16], &[] as &[&str]),
+    (
+        "c:buds",
+        &[1084u16, 1083u16, 1082u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:chains",
+        &[
+            404u16, 405u16, 406u16, 407u16, 408u16, 409u16, 410u16, 411u16, 412u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:chests",
+        &[] as &[u16],
+        &[
+            "c:chests/wooden",
+            "c:chests/trapped",
+            "c:chests/ender",
+            "minecraft:copper_chests",
+        ] as &[&str],
+    ),
+    ("c:chests/ender", &[455u16] as &[u16], &[] as &[&str]),
+    ("c:chests/trapped", &[527u16] as &[u16], &[] as &[&str]),
+    (
+        "c:chests/wooden",
+        &[245u16, 527u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:clusters", &[1081u16] as &[u16], &[] as &[&str]),
+    (
+        "c:cobblestones",
+        &[] as &[u16],
+        &[
+            "c:cobblestones/normal",
+            "c:cobblestones/mossy",
+            "c:cobblestones/infested",
+            "c:cobblestones/deepslate",
+        ] as &[&str],
+    ),
+    (
+        "c:cobblestones/deepslate",
+        &[1267u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:cobblestones/infested",
+        &[387u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:cobblestones/mossy", &[236u16] as &[u16], &[] as &[&str]),
+    ("c:cobblestones/normal", &[12u16] as &[u16], &[] as &[&str]),
+    (
+        "c:concretes",
+        &[
+            778u16, 779u16, 780u16, 781u16, 782u16, 783u16, 784u16, 785u16, 786u16, 787u16, 788u16,
+            789u16, 790u16, 791u16, 792u16, 793u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyeable",
+        &[] as &[u16],
+        &["c:dyeable/simple", "c:dyeable/dynamic"] as &[&str],
+    ),
+    ("c:dyeable/dynamic", &[] as &[u16], &[] as &[&str]),
+    (
+        "c:dyeable/simple",
+        &[] as &[u16],
+        &["c:dyeable/simple/undyed", "c:dyeable/simple/redyeable"] as &[&str],
+    ),
+    (
+        "c:dyeable/simple/redyeable",
+        &[
+            746u16, 747u16, 748u16, 749u16, 750u16, 751u16, 752u16, 753u16, 754u16, 755u16, 756u16,
+            757u16, 758u16, 759u16, 760u16, 761u16,
+        ] as &[u16],
+        &[
+            "minecraft:beds",
+            "minecraft:wool",
+            "minecraft:wool_carpets",
+            "minecraft:wool_slabs",
+            "minecraft:wool_stairs",
+        ] as &[&str],
+    ),
+    (
+        "c:dyeable/simple/undyed",
+        &[1044u16, 110u16, 413u16, 745u16, 612u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed",
+        &[] as &[u16],
+        &[
+            "c:dyed/white",
+            "c:dyed/orange",
+            "c:dyed/magenta",
+            "c:dyed/light_blue",
+            "c:dyed/yellow",
+            "c:dyed/lime",
+            "c:dyed/pink",
+            "c:dyed/gray",
+            "c:dyed/light_gray",
+            "c:dyed/cyan",
+            "c:dyed/purple",
+            "c:dyed/blue",
+            "c:dyed/brown",
+            "c:dyed/green",
+            "c:dyed/red",
+            "c:dyed/black",
+        ] as &[&str],
+    ),
+    (
+        "c:dyed/black",
+        &[
+            641u16, 134u16, 1060u16, 611u16, 793u16, 825u16, 809u16, 841u16, 777u16, 761u16,
+            368u16, 572u16, 556u16, 166u16, 198u16, 182u16, 657u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/blue",
+        &[
+            637u16, 130u16, 1056u16, 607u16, 789u16, 821u16, 805u16, 837u16, 773u16, 757u16,
+            364u16, 568u16, 552u16, 162u16, 194u16, 178u16, 653u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/brown",
+        &[
+            638u16, 131u16, 1057u16, 608u16, 790u16, 822u16, 806u16, 838u16, 774u16, 758u16,
+            365u16, 569u16, 553u16, 163u16, 195u16, 179u16, 654u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/cyan",
+        &[
+            635u16, 128u16, 1054u16, 605u16, 787u16, 819u16, 803u16, 835u16, 771u16, 755u16,
+            362u16, 566u16, 550u16, 160u16, 192u16, 176u16, 651u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/gray",
+        &[
+            633u16, 126u16, 1052u16, 603u16, 785u16, 817u16, 801u16, 833u16, 769u16, 753u16,
+            360u16, 564u16, 548u16, 158u16, 190u16, 174u16, 649u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/green",
+        &[
+            639u16, 132u16, 1058u16, 609u16, 791u16, 823u16, 807u16, 839u16, 775u16, 759u16,
+            366u16, 570u16, 554u16, 164u16, 196u16, 180u16, 655u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/light_blue",
+        &[
+            629u16, 122u16, 1048u16, 599u16, 781u16, 813u16, 797u16, 829u16, 765u16, 749u16,
+            356u16, 560u16, 544u16, 154u16, 186u16, 170u16, 645u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/light_gray",
+        &[
+            634u16, 127u16, 1053u16, 604u16, 786u16, 818u16, 802u16, 834u16, 770u16, 754u16,
+            361u16, 565u16, 549u16, 159u16, 191u16, 175u16, 650u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/lime",
+        &[
+            631u16, 124u16, 1050u16, 601u16, 783u16, 815u16, 799u16, 831u16, 767u16, 751u16,
+            358u16, 562u16, 546u16, 156u16, 188u16, 172u16, 647u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/magenta",
+        &[
+            628u16, 121u16, 1047u16, 598u16, 780u16, 812u16, 796u16, 828u16, 764u16, 748u16,
+            355u16, 559u16, 543u16, 153u16, 185u16, 169u16, 644u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/orange",
+        &[
+            627u16, 120u16, 1046u16, 597u16, 779u16, 811u16, 795u16, 827u16, 763u16, 747u16,
+            354u16, 558u16, 542u16, 152u16, 184u16, 168u16, 643u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/pink",
+        &[
+            632u16, 125u16, 1051u16, 602u16, 784u16, 816u16, 800u16, 832u16, 768u16, 752u16,
+            359u16, 563u16, 547u16, 157u16, 189u16, 173u16, 648u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/purple",
+        &[
+            636u16, 129u16, 1055u16, 606u16, 788u16, 820u16, 804u16, 836u16, 772u16, 756u16,
+            363u16, 567u16, 551u16, 161u16, 193u16, 177u16, 652u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/red",
+        &[
+            640u16, 133u16, 1059u16, 610u16, 792u16, 824u16, 808u16, 840u16, 776u16, 760u16,
+            367u16, 571u16, 555u16, 165u16, 197u16, 181u16, 656u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/white",
+        &[
+            626u16, 119u16, 1045u16, 596u16, 778u16, 810u16, 794u16, 826u16, 762u16, 746u16,
+            353u16, 557u16, 541u16, 151u16, 183u16, 167u16, 642u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:dyed/yellow",
+        &[
+            630u16, 123u16, 1049u16, 600u16, 782u16, 814u16, 798u16, 830u16, 766u16, 750u16,
+            357u16, 561u16, 545u16, 155u16, 187u16, 171u16, 646u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:end_stones", &[447u16] as &[u16], &[] as &[&str]),
+    (
+        "c:fence_gates",
+        &[] as &[u16],
+        &["c:fence_gates/wooden"] as &[&str],
+    ),
+    (
+        "c:fence_gates/wooden",
+        &[
+            423u16, 691u16, 692u16, 693u16, 694u16, 696u16, 993u16, 994u16, 698u16, 700u16, 695u16,
+            697u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:fences",
+        &[] as &[u16],
+        &["c:fences/wooden", "c:fences/nether_brick"] as &[&str],
+    ),
+    ("c:fences/nether_brick", &[436u16] as &[u16], &[] as &[&str]),
+    (
+        "c:fences/wooden",
+        &[
+            337u16, 701u16, 702u16, 703u16, 704u16, 706u16, 989u16, 990u16, 708u16, 710u16, 705u16,
+            707u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:flowers",
+        &[
+            99u16, 107u16, 1254u16, 34u16, 1256u16, 1257u16, 723u16, 1252u16, 333u16,
+        ] as &[u16],
+        &["c:flowers/small", "c:flowers/tall"] as &[&str],
+    ),
+    (
+        "c:flowers/small",
+        &[
+            200u16, 203u16, 204u16, 205u16, 206u16, 207u16, 208u16, 209u16, 210u16, 211u16, 212u16,
+            214u16, 213u16, 202u16, 1306u16, 1307u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:flowers/tall",
+        &[620u16, 621u16, 623u16, 622u16, 731u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:froglights",
+        &[1293u16, 1295u16, 1294u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:glass_blocks",
+        &[] as &[u16],
+        &[
+            "c:glass_blocks/colorless",
+            "c:glass_blocks/cheap",
+            "c:glass_blocks/tinted",
+        ] as &[&str],
+    ),
+    (
+        "c:glass_blocks/cheap",
+        &[
+            110u16, 353u16, 354u16, 355u16, 356u16, 357u16, 358u16, 359u16, 360u16, 361u16, 362u16,
+            363u16, 364u16, 365u16, 366u16, 367u16, 368u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:glass_blocks/colorless",
+        &[110u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:glass_blocks/tinted",
+        &[1139u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:glass_panes",
+        &[
+            557u16, 558u16, 559u16, 560u16, 561u16, 562u16, 563u16, 564u16, 565u16, 566u16, 567u16,
+            568u16, 569u16, 570u16, 571u16, 572u16,
+        ] as &[u16],
+        &["c:glass_panes/colorless"] as &[&str],
+    ),
+    (
+        "c:glass_panes/colorless",
+        &[413u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:glazed_terracottas",
+        &[
+            762u16, 763u16, 764u16, 765u16, 766u16, 767u16, 768u16, 769u16, 770u16, 771u16, 772u16,
+            773u16, 774u16, 775u16, 776u16, 777u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:gravels", &[42u16] as &[u16], &[] as &[&str]),
+    (
+        "c:hidden_from_recipe_viewers",
+        &[] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:natural_logs",
+        &[] as &[u16],
+        &["c:natural_logs/overworld", "c:natural_logs/nether"] as &[&str],
+    ),
+    (
+        "c:natural_logs/nether",
+        &[971u16, 962u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:natural_logs/overworld",
+        &[
+            55u16, 63u16, 53u16, 56u16, 57u16, 54u16, 59u16, 51u16, 58u16, 52u16, 60u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:natural_woods",
+        &[
+            79u16, 77u16, 80u16, 81u16, 78u16, 82u16, 75u16, 20u16, 76u16, 83u16, 973u16, 964u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:netherracks", &[338u16] as &[u16], &[] as &[&str]),
+    (
+        "c:obsidians",
+        &[] as &[u16],
+        &["c:obsidians/normal", "c:obsidians/crying"] as &[&str],
+    ),
+    ("c:obsidians/crying", &[1017u16] as &[u16], &[] as &[&str]),
+    ("c:obsidians/normal", &[237u16] as &[u16], &[] as &[&str]),
+    (
+        "c:ore_bearing_ground/deepslate",
+        &[1266u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:ore_bearing_ground/netherrack",
+        &[338u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:ore_bearing_ground/stone",
+        &[1u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:ore_rates/dense",
+        &[1156u16, 1157u16, 112u16, 321u16, 111u16, 320u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:ore_rates/singular",
+        &[
+            1016u16, 48u16, 49u16, 248u16, 454u16, 45u16, 47u16, 247u16, 453u16, 44u16, 46u16,
+            533u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:ore_rates/sparse", &[50u16] as &[u16], &[] as &[&str]),
+    (
+        "c:ores",
+        &[] as &[u16],
+        &[
+            "c:ores/coal",
+            "c:ores/copper",
+            "c:ores/diamond",
+            "c:ores/emerald",
+            "c:ores/gold",
+            "c:ores/iron",
+            "c:ores/lapis",
+            "c:ores/netherite_scrap",
+            "c:ores/redstone",
+            "c:ores/quartz",
+            "minecraft:ores",
+        ] as &[&str],
+    ),
+    (
+        "c:ores/coal",
+        &[] as &[u16],
+        &["minecraft:coal_ores"] as &[&str],
+    ),
+    (
+        "c:ores/copper",
+        &[] as &[u16],
+        &["minecraft:copper_ores"] as &[&str],
+    ),
+    (
+        "c:ores/diamond",
+        &[] as &[u16],
+        &["minecraft:diamond_ores"] as &[&str],
+    ),
+    (
+        "c:ores/emerald",
+        &[] as &[u16],
+        &["minecraft:emerald_ores"] as &[&str],
+    ),
+    (
+        "c:ores/gold",
+        &[] as &[u16],
+        &["minecraft:gold_ores"] as &[&str],
+    ),
+    (
+        "c:ores/iron",
+        &[] as &[u16],
+        &["minecraft:iron_ores"] as &[&str],
+    ),
+    (
+        "c:ores/lapis",
+        &[] as &[u16],
+        &["minecraft:lapis_ores"] as &[&str],
+    ),
+    (
+        "c:ores/netherite_scrap",
+        &[1016u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:ores/quartz", &[533u16] as &[u16], &[] as &[&str]),
+    (
+        "c:ores/redstone",
+        &[] as &[u16],
+        &["minecraft:redstone_ores"] as &[&str],
+    ),
+    (
+        "c:ores_in_ground/deepslate",
+        &[49u16, 1157u16, 248u16, 454u16, 45u16, 47u16, 112u16, 321u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:ores_in_ground/netherrack",
+        &[50u16, 533u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:ores_in_ground/stone",
+        &[48u16, 1156u16, 247u16, 453u16, 44u16, 46u16, 111u16, 320u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:player_workstations/crafting_tables",
+        &[250u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:player_workstations/furnaces",
+        &[253u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:pumpkins",
+        &[] as &[u16],
+        &[
+            "c:pumpkins/normal",
+            "c:pumpkins/carved",
+            "c:pumpkins/jack_o_lanterns",
+        ] as &[&str],
+    ),
+    ("c:pumpkins/carved", &[349u16] as &[u16], &[] as &[&str]),
+    (
+        "c:pumpkins/jack_o_lanterns",
+        &[350u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:pumpkins/normal", &[414u16] as &[u16], &[] as &[&str]),
+    ("c:relocation_not_supported", &[] as &[u16], &[] as &[&str]),
+    ("c:ropes", &[] as &[u16], &[] as &[&str]),
+    (
+        "c:sands",
+        &[] as &[u16],
+        &["c:sands/colorless", "c:sands/red"] as &[&str],
+    ),
+    ("c:sands/colorless", &[39u16] as &[u16], &[] as &[&str]),
+    ("c:sands/red", &[41u16] as &[u16], &[] as &[&str]),
+    (
+        "c:sandstone/blocks",
+        &[] as &[u16],
+        &["c:sandstone/uncolored_blocks", "c:sandstone/red_blocks"] as &[&str],
+    ),
+    (
+        "c:sandstone/red_blocks",
+        &[658u16, 660u16, 690u16, 659u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:sandstone/red_slabs",
+        &[684u16, 685u16, 912u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:sandstone/red_stairs",
+        &[661u16, 898u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:sandstone/slabs",
+        &[] as &[u16],
+        &["c:sandstone/uncolored_slabs", "c:sandstone/red_slabs"] as &[&str],
+    ),
+    (
+        "c:sandstone/stairs",
+        &[] as &[u16],
+        &["c:sandstone/uncolored_stairs", "c:sandstone/red_stairs"] as &[&str],
+    ),
+    (
+        "c:sandstone/uncolored_blocks",
+        &[115u16, 117u16, 688u16, 116u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:sandstone/uncolored_slabs",
+        &[675u16, 676u16, 917u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:sandstone/uncolored_stairs",
+        &[452u16, 904u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:skulls",
+        &[
+            510u16, 511u16, 512u16, 513u16, 516u16, 517u16, 514u16, 515u16, 518u16, 519u16, 522u16,
+            523u16, 520u16, 521u16,
+        ] as &[u16],
+        &["minecraft:skulls"] as &[&str],
+    ),
+    (
+        "c:stones",
+        &[1u16, 6u16, 4u16, 2u16, 1085u16, 1266u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks",
+        &[] as &[u16],
+        &[
+            "c:storage_blocks/bone_meal",
+            "c:storage_blocks/coal",
+            "c:storage_blocks/copper",
+            "c:storage_blocks/diamond",
+            "c:storage_blocks/dried_kelp",
+            "c:storage_blocks/emerald",
+            "c:storage_blocks/gold",
+            "c:storage_blocks/iron",
+            "c:storage_blocks/lapis",
+            "c:storage_blocks/netherite",
+            "c:storage_blocks/raw_copper",
+            "c:storage_blocks/raw_gold",
+            "c:storage_blocks/raw_iron",
+            "c:storage_blocks/redstone",
+            "c:storage_blocks/resin",
+            "c:storage_blocks/slime",
+            "c:storage_blocks/wheat",
+        ] as &[&str],
+    ),
+    (
+        "c:storage_blocks/bone_meal",
+        &[742u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:storage_blocks/coal", &[613u16] as &[u16], &[] as &[&str]),
+    (
+        "c:storage_blocks/copper",
+        &[1148u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/diamond",
+        &[249u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/dried_kelp",
+        &[844u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/emerald",
+        &[458u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("c:storage_blocks/gold", &[217u16] as &[u16], &[] as &[&str]),
+    ("c:storage_blocks/iron", &[218u16] as &[u16], &[] as &[&str]),
+    (
+        "c:storage_blocks/lapis",
+        &[113u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/netherite",
+        &[1015u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/raw_copper",
+        &[1289u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/raw_gold",
+        &[1290u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/raw_iron",
+        &[1288u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/redstone",
+        &[532u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/resin",
+        &[429u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/slime",
+        &[581u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:storage_blocks/wheat",
+        &[595u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:stripped_logs",
+        &[
+            67u16, 74u16, 65u16, 68u16, 69u16, 66u16, 72u16, 71u16, 70u16, 64u16, 73u16, 972u16,
+            963u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:stripped_woods",
+        &[
+            88u16, 86u16, 89u16, 90u16, 87u16, 92u16, 84u16, 91u16, 85u16, 93u16, 974u16, 965u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "c:villager_job_sites",
+        &[
+            939u16, 941u16, 440u16, 942u16, 441u16, 1009u16, 943u16, 944u16, 945u16, 938u16,
+            946u16, 940u16, 947u16, 443u16, 442u16, 444u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:acacia_logs",
+        &[55u16, 79u16, 67u16, 88u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:air",
+        &[0u16, 894u16, 895u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:all_hanging_signs",
+        &[] as &[u16],
+        &[
+            "minecraft:ceiling_hanging_signs",
+            "minecraft:wall_hanging_signs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:all_signs",
+        &[] as &[u16],
+        &["minecraft:signs", "minecraft:all_hanging_signs"] as &[&str],
+    ),
+    (
+        "minecraft:ancient_city_replaceable",
+        &[
+            1266u16, 1279u16, 1275u16, 1281u16, 1277u16, 1280u16, 1278u16, 1282u16, 1267u16,
+            1284u16, 1285u16, 158u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:animals_spawnable_on",
+        &[8u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:anvil",
+        &[524u16, 525u16, 526u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:armadillo_spawnable_on",
+        &[41u16, 10u16] as &[u16],
+        &[
+            "minecraft:animals_spawnable_on",
+            "minecraft:badlands_terracotta",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:axolotls_spawnable_on",
+        &[334u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:azalea_grows_on",
+        &[327u16, 1140u16] as &[u16],
+        &[
+            "minecraft:substrate_overworld",
+            "minecraft:sand",
+            "minecraft:terracotta",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:azalea_root_replaceable",
+        &[41u16, 334u16, 42u16, 39u16, 327u16, 1140u16] as &[u16],
+        &[
+            "minecraft:base_stone_overworld",
+            "minecraft:substrate_overworld",
+            "minecraft:terracotta",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:badlands_terracotta",
+        &[612u16, 541u16, 545u16, 542u16, 555u16, 553u16, 549u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:bamboo_blocks",
+        &[63u16, 74u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:banners",
+        &[
+            626u16, 627u16, 628u16, 629u16, 630u16, 631u16, 632u16, 633u16, 634u16, 635u16, 636u16,
+            637u16, 638u16, 639u16, 640u16, 641u16, 642u16, 643u16, 644u16, 645u16, 646u16, 647u16,
+            648u16, 649u16, 650u16, 651u16, 652u16, 653u16, 654u16, 655u16, 656u16, 657u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:bars",
+        &[
+            395u16, 396u16, 397u16, 398u16, 399u16, 400u16, 401u16, 402u16, 403u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:base_stone_nether",
+        &[338u16, 341u16, 1024u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:base_stone_overworld",
+        &[1u16, 2u16, 4u16, 6u16, 1085u16, 1266u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:bats_spawnable_on",
+        &[] as &[u16],
+        &["minecraft:base_stone_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:beacon_base_blocks",
+        &[1015u16, 458u16, 249u16, 217u16, 218u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:beds",
+        &[
+            119u16, 120u16, 121u16, 122u16, 123u16, 124u16, 125u16, 126u16, 127u16, 128u16, 129u16,
+            130u16, 131u16, 132u16, 133u16, 134u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:bee_attractive",
+        &[
+            200u16, 1306u16, 203u16, 204u16, 205u16, 206u16, 207u16, 208u16, 209u16, 210u16,
+            211u16, 212u16, 214u16, 213u16, 202u16, 620u16, 621u16, 623u16, 622u16, 731u16, 107u16,
+            1254u16, 34u16, 99u16, 1256u16, 1257u16, 723u16, 1252u16, 333u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:bee_growables",
+        &[961u16, 1250u16, 1251u16] as &[u16],
+        &["minecraft:crops"] as &[&str],
+    ),
+    (
+        "minecraft:beehives",
+        &[1011u16, 1012u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:beneath_bamboo_podzol_replaceable",
+        &[] as &[u16],
+        &["minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:beneath_tree_podzol_replaceable",
+        &[] as &[u16],
+        &["minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:birch_logs",
+        &[53u16, 77u16, 65u16, 86u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:blocks_dolphin_jump",
+        &[] as &[u16],
+        &["minecraft:blocks_motion"] as &[&str],
+    ),
+    (
+        "minecraft:blocks_fluid_flow",
+        &[] as &[u16],
+        &["minecraft:blocks_motion", "minecraft:all_signs"] as &[&str],
+    ),
+    (
+        "minecraft:blocks_lava_fire_spread",
+        &[] as &[u16],
+        &["minecraft:blocks_motion"] as &[&str],
+    ),
+    (
+        "minecraft:blocks_motion",
+        &[] as &[u16],
+        &["minecraft:blocks_motion_no_leaves", "minecraft:leaves"] as &[&str],
+    ),
+    (
+        "minecraft:blocks_motion_in_heightmap",
+        &[] as &[u16],
+        &["minecraft:blocks_motion"] as &[&str],
+    ),
+    (
+        "minecraft:blocks_motion_in_heightmap_no_leaves",
+        &[] as &[u16],
+        &["minecraft:blocks_motion_no_leaves"] as &[&str],
+    ),
+    (
+        "minecraft:blocks_motion_no_leaves",
+        &[
+            353u16, 354u16, 355u16, 356u16, 357u16, 358u16, 359u16, 360u16, 361u16, 362u16, 363u16,
+            364u16, 365u16, 366u16, 367u16, 368u16, 557u16, 558u16, 559u16, 560u16, 561u16, 562u16,
+            563u16, 564u16, 565u16, 566u16, 567u16, 568u16, 569u16, 570u16, 571u16, 572u16,
+            1158u16, 1159u16, 1160u16, 1161u16, 1162u16, 1163u16, 1164u16, 1165u16, 1166u16,
+            1167u16, 1168u16, 1169u16, 1170u16, 1171u16, 1172u16, 1173u16, 1206u16, 1207u16,
+            1208u16, 1209u16, 1210u16, 1211u16, 1212u16, 1213u16, 1214u16, 1215u16, 1216u16,
+            1217u16, 1218u16, 1219u16, 1220u16, 1221u16, 878u16, 879u16, 880u16, 881u16, 882u16,
+            199u16, 150u16, 351u16, 845u16, 847u16, 848u16, 849u16, 850u16, 851u16, 852u16, 858u16,
+            859u16, 860u16, 861u16, 862u16, 868u16, 869u16, 870u16, 871u16, 872u16, 890u16, 892u16,
+            948u16, 1081u16, 1082u16, 1083u16, 1084u16, 1144u16, 1u16, 2u16, 3u16, 4u16, 5u16,
+            6u16, 7u16, 12u16, 25u16, 36u16, 42u16, 43u16, 61u16, 62u16, 108u16, 109u16, 110u16,
+            113u16, 114u16, 115u16, 116u16, 117u16, 118u16, 138u16, 149u16, 217u16, 218u16, 219u16,
+            220u16, 221u16, 222u16, 236u16, 237u16, 242u16, 243u16, 245u16, 249u16, 250u16, 252u16,
+            253u16, 327u16, 328u16, 332u16, 334u16, 336u16, 338u16, 339u16, 340u16, 341u16, 342u16,
+            347u16, 349u16, 350u16, 384u16, 385u16, 386u16, 387u16, 388u16, 389u16, 390u16, 391u16,
+            392u16, 393u16, 394u16, 413u16, 414u16, 415u16, 429u16, 430u16, 434u16, 435u16, 439u16,
+            440u16, 446u16, 447u16, 448u16, 449u16, 455u16, 458u16, 462u16, 463u16, 527u16, 531u16,
+            532u16, 534u16, 535u16, 536u16, 537u16, 540u16, 581u16, 582u16, 585u16, 586u16, 587u16,
+            594u16, 595u16, 613u16, 658u16, 659u16, 660u16, 686u16, 688u16, 689u16, 690u16, 724u16,
+            726u16, 728u16, 733u16, 735u16, 736u16, 739u16, 740u16, 741u16, 742u16, 744u16, 844u16,
+            846u16, 938u16, 939u16, 940u16, 941u16, 942u16, 943u16, 944u16, 945u16, 946u16, 947u16,
+            959u16, 960u16, 966u16, 968u16, 975u16, 977u16, 1005u16, 1006u16, 1007u16, 1008u16,
+            1009u16, 1010u16, 1011u16, 1012u16, 1013u16, 1014u16, 1015u16, 1016u16, 1017u16,
+            1018u16, 1023u16, 1024u16, 1028u16, 1029u16, 1030u16, 1031u16, 1035u16, 1041u16,
+            1042u16, 1043u16, 1078u16, 1080u16, 1085u16, 1089u16, 1093u16, 1094u16, 1098u16,
+            1099u16, 1100u16, 1104u16, 1108u16, 1112u16, 1113u16, 1117u16, 1121u16, 1125u16,
+            1126u16, 1127u16, 1131u16, 1135u16, 1139u16, 1141u16, 1142u16, 1143u16, 1145u16,
+            1146u16, 1246u16, 1259u16, 1265u16, 1266u16, 1267u16, 1271u16, 1275u16, 1279u16,
+            1283u16, 1284u16, 1285u16, 1286u16, 1287u16, 1288u16, 1289u16, 1290u16, 1293u16,
+            1294u16, 1295u16, 1297u16, 1298u16, 1299u16, 1300u16, 1147u16, 1301u16, 1303u16,
+            135u16,
+        ] as &[u16],
+        &[
+            "minecraft:all_hanging_signs",
+            "minecraft:chains",
+            "minecraft:banners",
+            "minecraft:shulker_boxes",
+            "minecraft:lanterns",
+            "minecraft:candle_cakes",
+            "minecraft:lightning_rods",
+            "minecraft:beds",
+            "minecraft:wool",
+            "minecraft:bars",
+            "minecraft:cauldrons",
+            "minecraft:terracotta",
+            "minecraft:glazed_terracotta",
+            "minecraft:concrete",
+            "minecraft:concrete_powders",
+            "minecraft:copper",
+            "minecraft:copper_chests",
+            "minecraft:pressure_plates",
+            "minecraft:fences",
+            "minecraft:fence_gates",
+            "minecraft:walls",
+            "minecraft:coral_blocks",
+            "minecraft:planks",
+            "minecraft:logs",
+            "minecraft:bamboo_blocks",
+            "minecraft:wooden_shelves",
+            "minecraft:stairs",
+            "minecraft:slabs",
+            "minecraft:doors",
+            "minecraft:trapdoors",
+            "minecraft:ores",
+            "minecraft:speleothems",
+            "minecraft:grass_blocks",
+            "minecraft:dirt",
+            "minecraft:sand",
+            "minecraft:ice",
+            "minecraft:stone_bricks",
+            "minecraft:anvil",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:blocks_wind_charge_explosions",
+        &[582u16, 36u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:buttons",
+        &[] as &[u16],
+        &["minecraft:wooden_buttons", "minecraft:stone_buttons"] as &[&str],
+    ),
+    (
+        "minecraft:camel_sand_step_sound_blocks",
+        &[] as &[u16],
+        &["minecraft:sand", "minecraft:concrete_powders"] as &[&str],
+    ),
+    (
+        "minecraft:camels_spawnable_on",
+        &[] as &[u16],
+        &["minecraft:sand"] as &[&str],
+    ),
+    (
+        "minecraft:campfires",
+        &[959u16, 960u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:can_glide_through",
+        &[420u16, 980u16, 981u16, 978u16, 979u16] as &[u16],
+        &["minecraft:cave_vines"] as &[&str],
+    ),
+    (
+        "minecraft:candle_cakes",
+        &[
+            1061u16, 1062u16, 1063u16, 1064u16, 1065u16, 1066u16, 1067u16, 1068u16, 1069u16,
+            1070u16, 1071u16, 1072u16, 1073u16, 1074u16, 1075u16, 1076u16, 1077u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:candles",
+        &[
+            1044u16, 1045u16, 1046u16, 1047u16, 1048u16, 1049u16, 1050u16, 1051u16, 1052u16,
+            1053u16, 1054u16, 1055u16, 1056u16, 1057u16, 1058u16, 1059u16, 1060u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cannot_place_basalt_pillar_on",
+        &[
+            38u16, 36u16, 739u16, 339u16, 435u16, 436u16, 437u16, 438u16, 245u16, 242u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cannot_replace_below_tree_trunk",
+        &[11u16] as &[u16],
+        &["minecraft:dirt", "minecraft:mud", "minecraft:moss_blocks"] as &[&str],
+    ),
+    (
+        "minecraft:cannot_support_kelp",
+        &[739u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cannot_support_seagrass",
+        &[739u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cannot_support_snow_layer",
+        &[326u16, 582u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cat_does_not_teleport_to",
+        &[] as &[u16],
+        &["minecraft:dangerous_for_teleportation"] as &[&str],
+    ),
+    (
+        "minecraft:cats_can_lie_on",
+        &[] as &[u16],
+        &["minecraft:beds"] as &[&str],
+    ),
+    (
+        "minecraft:cats_can_sit_on",
+        &[253u16, 245u16] as &[u16],
+        &["minecraft:beds"] as &[&str],
+    ),
+    (
+        "minecraft:cauldrons",
+        &[441u16, 442u16, 443u16, 444u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:causes_continuous_geyser_eruptions",
+        &[38u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:causes_periodic_geyser_eruptions",
+        &[739u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:causes_suffocation",
+        &[] as &[u16],
+        &["minecraft:blocks_motion"] as &[&str],
+    ),
+    (
+        "minecraft:cave_vines",
+        &[1251u16, 1250u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:ceiling_hanging_signs",
+        &[
+            280u16, 281u16, 282u16, 283u16, 284u16, 285u16, 286u16, 287u16, 288u16, 289u16, 290u16,
+            291u16, 292u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:chains",
+        &[
+            404u16, 405u16, 406u16, 407u16, 408u16, 409u16, 410u16, 411u16, 412u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cherry_logs",
+        &[56u16, 80u16, 68u16, 89u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:climbable",
+        &[
+            266u16, 420u16, 937u16, 978u16, 979u16, 980u16, 981u16, 1250u16, 1251u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:coal_ores",
+        &[48u16, 49u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:combination_step_sound_blocks",
+        &[1255u16, 1304u16, 325u16, 970u16, 969u16, 982u16, 422u16] as &[u16],
+        &["minecraft:wool_carpets"] as &[&str],
+    ),
+    (
+        "minecraft:completes_find_tree_tutorial",
+        &[] as &[u16],
+        &[
+            "minecraft:logs",
+            "minecraft:leaves",
+            "minecraft:wart_blocks",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:concrete",
+        &[
+            778u16, 779u16, 780u16, 781u16, 782u16, 783u16, 784u16, 785u16, 786u16, 787u16, 788u16,
+            789u16, 790u16, 791u16, 792u16, 793u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:concrete_powders",
+        &[
+            826u16, 827u16, 828u16, 829u16, 830u16, 831u16, 832u16, 833u16, 834u16, 835u16, 836u16,
+            837u16, 838u16, 839u16, 840u16, 841u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:concrete_slabs",
+        &[
+            810u16, 811u16, 812u16, 813u16, 814u16, 815u16, 816u16, 817u16, 818u16, 819u16, 820u16,
+            821u16, 822u16, 823u16, 824u16, 825u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:concrete_stairs",
+        &[
+            794u16, 795u16, 796u16, 797u16, 798u16, 799u16, 800u16, 801u16, 802u16, 803u16, 804u16,
+            805u16, 806u16, 807u16, 808u16, 809u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:conduit_effect_block",
+        &[585u16, 586u16, 594u16, 587u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:convertible_to_mud",
+        &[9u16, 10u16, 1264u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:copper",
+        &[
+            1148u16, 1149u16, 1150u16, 1151u16, 1152u16, 1153u16, 1154u16, 1155u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:copper_chests",
+        &[
+            1222u16, 1223u16, 1224u16, 1225u16, 1226u16, 1227u16, 1228u16, 1229u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:copper_golem_statues",
+        &[
+            1230u16, 1231u16, 1232u16, 1233u16, 1234u16, 1235u16, 1236u16, 1237u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:copper_ores",
+        &[1156u16, 1157u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:coral_blocks",
+        &[853u16, 854u16, 855u16, 856u16, 857u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:coral_plants",
+        &[863u16, 864u16, 865u16, 866u16, 867u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:corals",
+        &[873u16, 874u16, 875u16, 876u16, 877u16] as &[u16],
+        &["minecraft:coral_plants"] as &[&str],
+    ),
+    (
+        "minecraft:crimson_stems",
+        &[971u16, 972u16, 973u16, 974u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:crops",
+        &[
+            732u16, 497u16, 498u16, 251u16, 419u16, 418u16, 729u16, 730u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:crystal_sound_blocks",
+        &[1078u16, 1080u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:cushion_uses_collision_shape",
+        &[534u16, 1009u16] as &[u16],
+        &["minecraft:cauldrons"] as &[&str],
+    ),
+    (
+        "minecraft:dampens_vibrations",
+        &[] as &[u16],
+        &[
+            "minecraft:wool",
+            "minecraft:wool_carpets",
+            "minecraft:wool_slabs",
+            "minecraft:wool_stairs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:dangerous_for_teleportation",
+        &[
+            240u16, 241u16, 443u16, 959u16, 960u16, 332u16, 739u16, 961u16, 213u16, 1248u16,
+            1140u16, 1249u16, 1247u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:dark_oak_logs",
+        &[57u16, 81u16, 69u16, 90u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:deepslate_ore_replaceables",
+        &[1266u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("minecraft:default_immune_to", &[] as &[u16], &[] as &[&str]),
+    (
+        "minecraft:diamond_ores",
+        &[247u16, 248u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:dirt",
+        &[9u16, 10u16, 1264u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:does_not_block_hoppers",
+        &[] as &[u16],
+        &["minecraft:beehives"] as &[&str],
+    ),
+    (
+        "minecraft:doors",
+        &[
+            1190u16, 1191u16, 1192u16, 1193u16, 1194u16, 1195u16, 1196u16, 1197u16, 308u16,
+        ] as &[u16],
+        &["minecraft:wooden_doors"] as &[&str],
+    ),
+    (
+        "minecraft:dragon_immune",
+        &[
+            582u16, 36u16, 445u16, 446u16, 734u16, 462u16, 735u16, 736u16, 1005u16, 1006u16,
+            199u16, 237u16, 1017u16, 447u16, 395u16, 1018u16, 1297u16, 1007u16, 1008u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:dragon_transparent",
+        &[583u16] as &[u16],
+        &["minecraft:fire"] as &[&str],
+    ),
+    (
+        "minecraft:dripstone_replaceable_blocks",
+        &[] as &[u16],
+        &["minecraft:base_stone_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:edible_for_sheep",
+        &[140u16, 145u16, 146u16, 141u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:emerald_ores",
+        &[453u16, 454u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:enables_bubble_column_drag_down",
+        &[739u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:enables_bubble_column_push_up",
+        &[339u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:enchantment_power_provider",
+        &[221u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:enchantment_power_transmitter",
+        &[] as &[u16],
+        &["minecraft:replaceable"] as &[&str],
+    ),
+    (
+        "minecraft:enderman_does_not_teleport_to",
+        &[36u16] as &[u16],
+        &["minecraft:dangerous_for_teleportation"] as &[&str],
+    ),
+    (
+        "minecraft:enderman_holdable",
+        &[
+            39u16, 41u16, 42u16, 215u16, 216u16, 220u16, 332u16, 334u16, 414u16, 349u16, 415u16,
+            976u16, 975u16, 982u16, 967u16, 966u16, 969u16, 333u16,
+        ] as &[u16],
+        &[
+            "minecraft:small_flowers",
+            "minecraft:dirt",
+            "minecraft:mud",
+            "minecraft:moss_blocks",
+            "minecraft:grass_blocks",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:entities_can_teleport_to",
+        &[] as &[u16],
+        &["minecraft:blocks_motion"] as &[&str],
+    ),
+    (
+        "minecraft:face_occluding_ice_blocks",
+        &[326u16, 738u16, 737u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:fall_damage_resetting",
+        &[961u16, 139u16] as &[u16],
+        &["minecraft:climbable"] as &[&str],
+    ),
+    (
+        "minecraft:features_cannot_replace",
+        &[36u16, 242u16, 245u16, 446u16, 1297u16, 1300u16, 1301u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:fence_gates",
+        &[
+            694u16, 692u16, 696u16, 697u16, 693u16, 423u16, 691u16, 993u16, 994u16, 698u16, 700u16,
+            695u16, 699u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:fences",
+        &[436u16] as &[u16],
+        &["minecraft:wooden_fences"] as &[&str],
+    ),
+    (
+        "minecraft:fire",
+        &[240u16, 241u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:flower_pots",
+        &[
+            466u16, 1308u16, 1309u16, 481u16, 482u16, 483u16, 484u16, 485u16, 486u16, 487u16,
+            488u16, 489u16, 479u16, 468u16, 469u16, 470u16, 471u16, 472u16, 474u16, 475u16, 493u16,
+            494u16, 495u16, 478u16, 496u16, 490u16, 491u16, 492u16, 893u16, 1019u16, 1020u16,
+            1021u16, 1022u16, 1291u16, 1292u16, 477u16, 473u16, 467u16, 480u16, 476u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:flowers",
+        &[
+            620u16, 621u16, 623u16, 622u16, 731u16, 107u16, 1254u16, 34u16, 99u16, 1256u16,
+            1257u16, 723u16, 1252u16, 333u16,
+        ] as &[u16],
+        &["minecraft:small_flowers"] as &[&str],
+    ),
+    (
+        "minecraft:forest_rock_can_place_on",
+        &[] as &[u16],
+        &[
+            "minecraft:substrate_overworld",
+            "minecraft:base_stone_overworld",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:fox_immune_to",
+        &[961u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:foxes_spawnable_on",
+        &[8u16, 325u16, 327u16, 11u16, 10u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:frog_prefer_jump_to",
+        &[428u16, 1260u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:frogs_spawnable_on",
+        &[8u16, 1265u16, 61u16, 62u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:geode_invalid_blocks",
+        &[36u16, 37u16, 38u16, 326u16, 614u16, 889u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:glazed_terracotta",
+        &[
+            762u16, 763u16, 764u16, 765u16, 766u16, 767u16, 768u16, 769u16, 770u16, 771u16, 772u16,
+            773u16, 774u16, 775u16, 776u16, 777u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:goats_spawnable_on",
+        &[1u16, 325u16, 327u16, 614u16, 42u16] as &[u16],
+        &["minecraft:animals_spawnable_on"] as &[&str],
+    ),
+    (
+        "minecraft:gold_ores",
+        &[44u16, 50u16, 45u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:grass_blocks",
+        &[8u16, 11u16, 427u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("minecraft:grows_crops", &[252u16] as &[u16], &[] as &[&str]),
+    (
+        "minecraft:guarded_by_piglins",
+        &[217u16, 939u16, 245u16, 455u16, 1035u16, 527u16, 1290u16] as &[u16],
+        &[
+            "minecraft:copper_chests",
+            "minecraft:shulker_boxes",
+            "minecraft:gold_ores",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:happy_ghast_avoids",
+        &[961u16, 332u16, 213u16, 739u16, 240u16] as &[u16],
+        &["minecraft:speleothems"] as &[&str],
+    ),
+    (
+        "minecraft:height_specific_ore_replaceables",
+        &[1085u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:hoglin_repellents",
+        &[967u16, 1020u16, 348u16, 1018u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:huge_brown_mushroom_can_place_on",
+        &[427u16, 11u16, 975u16, 966u16] as &[u16],
+        &["minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:huge_red_mushroom_can_place_on",
+        &[427u16, 11u16, 975u16, 966u16] as &[u16],
+        &["minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:ice",
+        &[326u16, 614u16, 615u16, 619u16, 889u16, 738u16, 737u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:ice_cave_ore_replaceables",
+        &[1126u16, 614u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:ice_crevasse_replaceables",
+        &[] as &[u16],
+        &[
+            "minecraft:stone_ore_replaceables",
+            "minecraft:deepslate_ore_replaceables",
+            "minecraft:height_specific_ore_replaceables",
+            "minecraft:ice_cave_ore_replaceables",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:ice_melts_when_destroyed_above",
+        &[] as &[u16],
+        &["minecraft:blocks_motion"] as &[&str],
+    ),
+    (
+        "minecraft:ice_spike_replaceable",
+        &[327u16, 326u16] as &[u16],
+        &["minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:impermeable",
+        &[
+            353u16, 354u16, 355u16, 356u16, 357u16, 358u16, 359u16, 360u16, 361u16, 362u16, 363u16,
+            364u16, 365u16, 366u16, 367u16, 368u16, 110u16, 1139u16, 582u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_copper_tool",
+        &[] as &[u16],
+        &["minecraft:needs_diamond_tool", "minecraft:needs_iron_tool"] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_diamond_tool",
+        &[] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_gold_tool",
+        &[] as &[u16],
+        &[
+            "minecraft:needs_diamond_tool",
+            "minecraft:needs_iron_tool",
+            "minecraft:needs_stone_tool",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_iron_tool",
+        &[] as &[u16],
+        &["minecraft:needs_diamond_tool"] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_netherite_tool",
+        &[] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_stone_tool",
+        &[] as &[u16],
+        &["minecraft:needs_diamond_tool", "minecraft:needs_iron_tool"] as &[&str],
+    ),
+    (
+        "minecraft:incorrect_for_wooden_tool",
+        &[] as &[u16],
+        &[
+            "minecraft:needs_diamond_tool",
+            "minecraft:needs_iron_tool",
+            "minecraft:needs_stone_tool",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:infiniburn_end",
+        &[36u16] as &[u16],
+        &["minecraft:infiniburn_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:infiniburn_nether",
+        &[] as &[u16],
+        &["minecraft:infiniburn_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:infiniburn_overworld",
+        &[338u16, 739u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:inside_step_sound_blocks",
+        &[
+            1140u16, 1144u16, 421u16, 428u16, 1084u16, 1256u16, 1257u16, 1258u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:invalid_spawn_inside",
+        &[445u16, 734u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:iron_ores",
+        &[46u16, 47u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:jukebox_containers",
+        &[
+            245u16, 527u16, 1222u16, 1223u16, 1224u16, 1225u16, 1226u16, 1227u16, 1228u16, 1229u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:jungle_logs",
+        &[54u16, 78u16, 66u16, 87u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:lanterns",
+        &[
+            949u16, 950u16, 951u16, 952u16, 953u16, 954u16, 955u16, 956u16, 957u16, 958u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:lapis_ores",
+        &[111u16, 112u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:large_icicle_replaceable",
+        &[1126u16, 1u16, 1266u16, 614u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:lava_pool_stone_cannot_replace",
+        &[] as &[u16],
+        &[
+            "minecraft:features_cannot_replace",
+            "minecraft:leaves",
+            "minecraft:logs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:leaves",
+        &[
+            97u16, 94u16, 95u16, 101u16, 100u16, 98u16, 96u16, 106u16, 107u16, 102u16, 99u16,
+            103u16, 104u16, 105u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:lightning_rods",
+        &[
+            1238u16, 1239u16, 1240u16, 1241u16, 1242u16, 1243u16, 1244u16, 1245u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:logs",
+        &[] as &[u16],
+        &[
+            "minecraft:logs_that_burn",
+            "minecraft:crimson_stems",
+            "minecraft:warped_stems",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:logs_that_burn",
+        &[] as &[u16],
+        &[
+            "minecraft:dark_oak_logs",
+            "minecraft:pale_oak_logs",
+            "minecraft:oak_logs",
+            "minecraft:acacia_logs",
+            "minecraft:birch_logs",
+            "minecraft:jungle_logs",
+            "minecraft:spruce_logs",
+            "minecraft:mangrove_logs",
+            "minecraft:cherry_logs",
+            "minecraft:poplar_logs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:lush_ground_replaceable",
+        &[334u16, 42u16, 39u16] as &[u16],
+        &["minecraft:moss_replaceable"] as &[&str],
+    ),
+    (
+        "minecraft:maintains_farmland",
+        &[
+            418u16, 416u16, 419u16, 417u16, 732u16, 497u16, 498u16, 729u16, 202u16, 730u16, 251u16,
+            199u16,
+        ] as &[u16],
+        &["minecraft:fence_gates"] as &[&str],
+    ),
+    (
+        "minecraft:mangrove_logs",
+        &[59u16, 82u16, 72u16, 92u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:mangrove_logs_can_grow_through",
+        &[1265u16, 62u16, 61u16, 102u16, 59u16, 34u16, 1255u16, 420u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:mangrove_roots_can_grow_through",
+        &[1265u16, 62u16, 61u16, 1255u16, 420u16, 34u16, 325u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:melts_icicle_above",
+        &[739u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:mineable/axe",
+        &[
+            118u16, 892u16, 939u16, 1011u16, 1012u16, 1261u16, 1260u16, 221u16, 392u16, 959u16,
+            942u16, 349u16, 245u16, 723u16, 722u16, 450u16, 1009u16, 250u16, 531u16, 943u16,
+            421u16, 350u16, 336u16, 266u16, 945u16, 938u16, 415u16, 394u16, 414u16, 393u16, 946u16,
+            960u16, 527u16, 420u16, 61u16, 25u16, 673u16, 580u16, 222u16, 243u16,
+        ] as &[u16],
+        &[
+            "minecraft:banners",
+            "minecraft:fence_gates",
+            "minecraft:logs",
+            "minecraft:planks",
+            "minecraft:signs",
+            "minecraft:wooden_buttons",
+            "minecraft:wooden_doors",
+            "minecraft:wooden_fences",
+            "minecraft:wooden_pressure_plates",
+            "minecraft:wooden_slabs",
+            "minecraft:wooden_stairs",
+            "minecraft:wooden_trapdoors",
+            "minecraft:all_hanging_signs",
+            "minecraft:bamboo_blocks",
+            "minecraft:wooden_shelves",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:mineable/hoe",
+        &[
+            740u16, 968u16, 595u16, 844u16, 1010u16, 977u16, 108u16, 109u16, 1141u16, 1142u16,
+            1259u16, 1255u16, 1303u16, 1304u16, 1143u16, 1145u16, 1144u16, 1146u16, 135u16,
+        ] as &[u16],
+        &["minecraft:leaves"] as &[&str],
+    ),
+    (
+        "minecraft:mineable/pickaxe",
+        &[
+            1u16, 2u16, 3u16, 4u16, 5u16, 6u16, 7u16, 12u16, 44u16, 45u16, 46u16, 47u16, 48u16,
+            49u16, 50u16, 111u16, 112u16, 113u16, 114u16, 115u16, 116u16, 117u16, 217u16, 218u16,
+            219u16, 236u16, 237u16, 242u16, 247u16, 248u16, 249u16, 253u16, 268u16, 307u16, 308u16,
+            320u16, 321u16, 338u16, 341u16, 342u16, 380u16, 381u16, 382u16, 383u16, 424u16, 425u16,
+            435u16, 436u16, 437u16, 439u16, 440u16, 447u16, 452u16, 453u16, 454u16, 455u16, 458u16,
+            528u16, 529u16, 532u16, 533u16, 534u16, 535u16, 536u16, 537u16, 538u16, 540u16, 584u16,
+            585u16, 586u16, 587u16, 588u16, 589u16, 590u16, 591u16, 592u16, 593u16, 612u16, 613u16,
+            658u16, 659u16, 660u16, 661u16, 674u16, 687u16, 675u16, 676u16, 677u16, 678u16, 679u16,
+            680u16, 682u16, 683u16, 684u16, 685u16, 725u16, 686u16, 688u16, 689u16, 690u16, 724u16,
+            726u16, 727u16, 728u16, 739u16, 741u16, 742u16, 744u16, 848u16, 849u16, 850u16, 851u16,
+            852u16, 853u16, 854u16, 855u16, 856u16, 857u16, 858u16, 859u16, 860u16, 861u16, 862u16,
+            868u16, 869u16, 870u16, 871u16, 872u16, 878u16, 879u16, 880u16, 881u16, 882u16, 897u16,
+            898u16, 899u16, 900u16, 901u16, 902u16, 903u16, 904u16, 905u16, 906u16, 907u16, 908u16,
+            909u16, 910u16, 911u16, 912u16, 913u16, 914u16, 915u16, 916u16, 917u16, 918u16, 919u16,
+            920u16, 921u16, 922u16, 923u16, 940u16, 941u16, 944u16, 947u16, 948u16, 966u16, 975u16,
+            1015u16, 1016u16, 1017u16, 1018u16, 1023u16, 1024u16, 1025u16, 1027u16, 1028u16,
+            1029u16, 1030u16, 1031u16, 1032u16, 1033u16, 1035u16, 1036u16, 1037u16, 1038u16,
+            1041u16, 1042u16, 1043u16, 1085u16, 1126u16, 1156u16, 1157u16, 1246u16, 1266u16,
+            1267u16, 1268u16, 1269u16, 1271u16, 1272u16, 1273u16, 1275u16, 1276u16, 1277u16,
+            1279u16, 1280u16, 1281u16, 1283u16, 1284u16, 1285u16, 1287u16, 1288u16, 1289u16,
+            1290u16, 326u16, 614u16, 615u16, 616u16, 617u16, 619u16, 889u16, 149u16, 138u16,
+            150u16, 1081u16, 1084u16, 1083u16, 1082u16, 1078u16, 1080u16, 387u16, 391u16, 390u16,
+            1286u16, 386u16, 389u16, 388u16, 464u16, 465u16, 924u16, 925u16, 926u16, 927u16,
+            928u16, 929u16, 931u16, 932u16, 933u16, 934u16, 935u16, 936u16, 1026u16, 1034u16,
+            1040u16, 1270u16, 1274u16, 1278u16, 1282u16, 930u16, 1088u16, 1092u16, 1097u16, 433u16,
+            1116u16, 1120u16, 1124u16, 1103u16, 1107u16, 1111u16, 618u16, 890u16, 385u16, 426u16,
+            681u16, 384u16, 1299u16, 1086u16, 1087u16, 1093u16, 1089u16, 1090u16, 1091u16, 1094u16,
+            1095u16, 1096u16, 1098u16, 1302u16, 430u16, 432u16, 431u16, 434u16, 1113u16, 1114u16,
+            1115u16, 1117u16, 1118u16, 1119u16, 1121u16, 1122u16, 1123u16, 1125u16, 1099u16,
+            1100u16, 1101u16, 1102u16, 1104u16, 1105u16, 1106u16, 1108u16, 1109u16, 1110u16,
+            1112u16, 1148u16, 1149u16, 1150u16, 1151u16, 1152u16, 1153u16, 1154u16, 1155u16,
+            1214u16, 1215u16, 1216u16, 1217u16, 1218u16, 1219u16, 1220u16, 1221u16, 1158u16,
+            1159u16, 1160u16, 1161u16, 1162u16, 1163u16, 1164u16, 1165u16, 1166u16, 1167u16,
+            1168u16, 1169u16, 1170u16, 1171u16, 1172u16, 1173u16, 1174u16, 1175u16, 1176u16,
+            1177u16, 1178u16, 1179u16, 1180u16, 1181u16, 1182u16, 1183u16, 1184u16, 1185u16,
+            1186u16, 1187u16, 1188u16, 1189u16, 1190u16, 1191u16, 1192u16, 1193u16, 1194u16,
+            1195u16, 1196u16, 1197u16, 1198u16, 1199u16, 1200u16, 1201u16, 1202u16, 1203u16,
+            1204u16, 1205u16, 1206u16, 1207u16, 1208u16, 1209u16, 1210u16, 1211u16, 1212u16,
+            1213u16, 762u16, 763u16, 764u16, 765u16, 766u16, 767u16, 768u16, 769u16, 770u16,
+            771u16, 772u16, 773u16, 774u16, 775u16, 776u16, 777u16, 541u16, 542u16, 543u16, 544u16,
+            545u16, 546u16, 547u16, 548u16, 549u16, 550u16, 551u16, 552u16, 553u16, 554u16, 555u16,
+            556u16, 778u16, 779u16, 780u16, 781u16, 782u16, 783u16, 784u16, 785u16, 786u16, 787u16,
+            788u16, 789u16, 790u16, 791u16, 792u16, 793u16, 794u16, 795u16, 796u16, 797u16, 798u16,
+            799u16, 800u16, 801u16, 802u16, 803u16, 804u16, 805u16, 806u16, 807u16, 808u16, 809u16,
+            810u16, 811u16, 812u16, 813u16, 814u16, 815u16, 816u16, 817u16, 818u16, 819u16, 820u16,
+            821u16, 822u16, 823u16, 824u16, 825u16, 1079u16, 738u16, 1127u16, 1128u16, 1129u16,
+            1130u16, 1131u16, 1132u16, 1133u16, 1134u16, 1135u16, 1136u16, 1137u16, 1138u16,
+            1147u16,
+        ] as &[u16],
+        &[
+            "minecraft:stone_buttons",
+            "minecraft:shulker_boxes",
+            "minecraft:anvil",
+            "minecraft:cauldrons",
+            "minecraft:rails",
+            "minecraft:copper_chests",
+            "minecraft:copper_golem_statues",
+            "minecraft:lightning_rods",
+            "minecraft:lanterns",
+            "minecraft:chains",
+            "minecraft:bars",
+            "minecraft:speleothems",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:mineable/shovel",
+        &[
+            334u16, 9u16, 10u16, 11u16, 252u16, 8u16, 42u16, 427u16, 39u16, 41u16, 327u16, 325u16,
+            328u16, 329u16, 331u16, 330u16, 339u16, 733u16, 340u16, 1264u16, 62u16, 1265u16, 40u16,
+            43u16,
+        ] as &[u16],
+        &["minecraft:concrete_powders"] as &[&str],
+    ),
+    (
+        "minecraft:mob_interactable_doors",
+        &[
+            1190u16, 1191u16, 1192u16, 1193u16, 1194u16, 1195u16, 1196u16, 1197u16,
+        ] as &[u16],
+        &["minecraft:wooden_doors"] as &[&str],
+    ),
+    (
+        "minecraft:mooshrooms_spawnable_on",
+        &[427u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:moss_blocks",
+        &[1259u16, 1303u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:moss_replaceable",
+        &[] as &[u16],
+        &[
+            "minecraft:base_stone_overworld",
+            "minecraft:cave_vines",
+            "minecraft:dirt",
+            "minecraft:mud",
+            "minecraft:moss_blocks",
+            "minecraft:grass_blocks",
+        ] as &[&str],
+    ),
+    ("minecraft:mud", &[1265u16, 62u16] as &[u16], &[] as &[&str]),
+    (
+        "minecraft:needs_diamond_tool",
+        &[237u16, 1017u16, 1015u16, 1018u16, 1016u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:needs_iron_tool",
+        &[
+            249u16, 247u16, 248u16, 453u16, 454u16, 458u16, 217u16, 1290u16, 44u16, 45u16, 320u16,
+            321u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:needs_stone_tool",
+        &[
+            218u16, 1288u16, 46u16, 47u16, 113u16, 111u16, 112u16, 1289u16, 1156u16, 1157u16,
+            1299u16, 1148u16, 1149u16, 1150u16, 1151u16, 1152u16, 1153u16, 1154u16, 1155u16,
+            1214u16, 1215u16, 1216u16, 1217u16, 1218u16, 1219u16, 1220u16, 1221u16, 1158u16,
+            1159u16, 1160u16, 1161u16, 1162u16, 1163u16, 1164u16, 1165u16, 1166u16, 1167u16,
+            1168u16, 1169u16, 1170u16, 1171u16, 1172u16, 1173u16, 1174u16, 1175u16, 1176u16,
+            1177u16, 1178u16, 1179u16, 1180u16, 1181u16, 1182u16, 1183u16, 1184u16, 1185u16,
+            1186u16, 1187u16, 1188u16, 1189u16, 1198u16, 1199u16, 1200u16, 1201u16, 1202u16,
+            1203u16, 1204u16, 1205u16, 1206u16, 1207u16, 1208u16, 1209u16, 1210u16, 1211u16,
+            1212u16, 1213u16,
+        ] as &[u16],
+        &["minecraft:copper_chests", "minecraft:lightning_rods"] as &[&str],
+    ),
+    (
+        "minecraft:nether_portal_frame",
+        &[237u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:nylium",
+        &[975u16, 966u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:oak_logs",
+        &[51u16, 75u16, 71u16, 84u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:occludes_vibration_signals",
+        &[] as &[u16],
+        &["minecraft:wool"] as &[&str],
+    ),
+    (
+        "minecraft:ores",
+        &[533u16] as &[u16],
+        &[
+            "minecraft:copper_ores",
+            "minecraft:gold_ores",
+            "minecraft:iron_ores",
+            "minecraft:coal_ores",
+            "minecraft:diamond_ores",
+            "minecraft:emerald_ores",
+            "minecraft:lapis_ores",
+            "minecraft:redstone_ores",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:overrides_mushroom_light_requirement",
+        &[427u16, 11u16, 975u16, 966u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:overworld_natural_logs",
+        &[
+            55u16, 53u16, 51u16, 54u16, 52u16, 57u16, 58u16, 59u16, 56u16, 60u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:pale_oak_logs",
+        &[58u16, 20u16, 70u16, 91u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:parrots_spawnable_on",
+        &[8u16, 0u16] as &[u16],
+        &["minecraft:leaves", "minecraft:logs"] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/avoid_in_air",
+        &[450u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/damage_cautious",
+        &[213u16] as &[u16],
+        &["minecraft:speleothems"] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/damaging",
+        &[332u16, 961u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/drop_down",
+        &[428u16, 1260u16] as &[u16],
+        &["minecraft:trapdoors"] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/leaves",
+        &[] as &[u16],
+        &["minecraft:leaves"] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/open",
+        &[] as &[u16],
+        &["minecraft:air"] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/powder_snow",
+        &[1140u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/rails",
+        &[] as &[u16],
+        &["minecraft:rails"] as &[&str],
+    ),
+    (
+        "minecraft:pathfinding/sticky",
+        &[1013u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:piglin_repellents",
+        &[241u16, 343u16, 950u16, 344u16, 960u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:planks",
+        &[
+            13u16, 14u16, 15u16, 16u16, 17u16, 19u16, 21u16, 983u16, 984u16, 22u16, 24u16, 18u16,
+            23u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:polar_bear_immune_to",
+        &[1140u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:polar_bears_spawnable_on_alternate",
+        &[326u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:poplar_logs",
+        &[60u16, 83u16, 73u16, 93u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:portals",
+        &[348u16, 445u16, 734u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:pressure_plates",
+        &[528u16, 529u16] as &[u16],
+        &[
+            "minecraft:wooden_pressure_plates",
+            "minecraft:stone_pressure_plates",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:prevent_mob_spawning_inside",
+        &[] as &[u16],
+        &["minecraft:rails"] as &[&str],
+    ),
+    (
+        "minecraft:prevents_nearby_leaf_decay",
+        &[] as &[u16],
+        &["minecraft:logs"] as &[&str],
+    ),
+    (
+        "minecraft:rabbits_spawnable_on",
+        &[8u16, 325u16, 327u16, 39u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:rails",
+        &[267u16, 136u16, 137u16, 539u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:redstone_ores",
+        &[320u16, 321u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:replaceable",
+        &[
+            0u16, 37u16, 38u16, 140u16, 141u16, 142u16, 143u16, 144u16, 145u16, 146u16, 147u16,
+            148u16, 240u16, 241u16, 325u16, 420u16, 421u16, 422u16, 583u16, 624u16, 625u16, 743u16,
+            894u16, 895u16, 896u16, 969u16, 970u16, 982u16, 1258u16, 1263u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:replaceable_by_mushrooms",
+        &[
+            1304u16, 140u16, 141u16, 142u16, 420u16, 421u16, 620u16, 621u16, 622u16, 623u16,
+            624u16, 625u16, 1263u16, 731u16, 37u16, 147u16, 148u16, 215u16, 216u16, 392u16, 393u16,
+            969u16, 970u16, 982u16, 1258u16, 145u16, 146u16, 143u16, 144u16, 1310u16,
+        ] as &[u16],
+        &["minecraft:leaves", "minecraft:small_flowers"] as &[&str],
+    ),
+    (
+        "minecraft:replaceable_by_trees",
+        &[
+            1304u16, 140u16, 141u16, 142u16, 420u16, 421u16, 620u16, 621u16, 622u16, 623u16,
+            624u16, 625u16, 1263u16, 731u16, 37u16, 147u16, 148u16, 143u16, 1310u16, 969u16,
+            970u16, 982u16, 1258u16, 145u16, 146u16, 451u16,
+        ] as &[u16],
+        &["minecraft:leaves", "minecraft:small_flowers"] as &[&str],
+    ),
+    (
+        "minecraft:required_for_poplar_leaf_ambience",
+        &[] as &[u16],
+        &["minecraft:overworld_natural_logs"] as &[&str],
+    ),
+    (
+        "minecraft:sand",
+        &[39u16, 41u16, 40u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:saplings",
+        &[
+            26u16, 27u16, 28u16, 29u16, 30u16, 32u16, 33u16, 1253u16, 1254u16, 34u16, 31u16, 35u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:sculk_growth_inhibitors",
+        &[1141u16, 1146u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:sculk_replaceable",
+        &[
+            39u16, 41u16, 42u16, 339u16, 340u16, 1126u16, 1287u16, 334u16, 1246u16, 447u16, 658u16,
+            115u16, 1099u16, 1113u16,
+        ] as &[u16],
+        &[
+            "minecraft:base_stone_overworld",
+            "minecraft:substrate_overworld",
+            "minecraft:terracotta",
+            "minecraft:nylium",
+            "minecraft:base_stone_nether",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:sculk_replaceable_world_gen",
+        &[1279u16, 1275u16, 1267u16, 1284u16, 1285u16, 1271u16] as &[u16],
+        &["minecraft:sculk_replaceable"] as &[&str],
+    ),
+    (
+        "minecraft:shears_extreme_breaking_speed",
+        &[] as &[u16],
+        &["minecraft:leaves"] as &[&str],
+    ),
+    (
+        "minecraft:shears_major_breaking_speed",
+        &[] as &[u16],
+        &[
+            "minecraft:wool",
+            "minecraft:wool_slabs",
+            "minecraft:wool_stairs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:shears_minor_breaking_speed",
+        &[421u16, 420u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:shulker_boxes",
+        &[
+            745u16, 746u16, 747u16, 748u16, 749u16, 750u16, 751u16, 752u16, 753u16, 754u16, 755u16,
+            756u16, 757u16, 758u16, 759u16, 760u16, 761u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:shulker_does_not_teleport_to",
+        &[36u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:signs",
+        &[] as &[u16],
+        &["minecraft:standing_signs", "minecraft:wall_signs"] as &[&str],
+    ),
+    (
+        "minecraft:skulls",
+        &[516u16, 518u16, 514u16, 510u16, 512u16, 520u16, 522u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:slabs",
+        &[
+            674u16, 687u16, 680u16, 675u16, 678u16, 679u16, 682u16, 683u16, 684u16, 591u16, 592u16,
+            593u16, 725u16, 916u16, 677u16, 676u16, 917u16, 685u16, 912u16, 918u16, 915u16, 913u16,
+            919u16, 911u16, 923u16, 914u16, 920u16, 922u16, 921u16, 1027u16, 1037u16, 1032u16,
+            1128u16, 1132u16, 1136u16, 1182u16, 1183u16, 1184u16, 1185u16, 1186u16, 1187u16,
+            1188u16, 1189u16, 1269u16, 1273u16, 1281u16, 1277u16, 681u16, 673u16, 1086u16, 1090u16,
+            1095u16, 432u16, 1114u16, 1118u16, 1122u16, 1101u16, 1105u16, 1109u16, 616u16, 329u16,
+        ] as &[u16],
+        &[
+            "minecraft:wooden_slabs",
+            "minecraft:wool_slabs",
+            "minecraft:concrete_slabs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:small_flowers",
+        &[
+            200u16, 1306u16, 203u16, 204u16, 205u16, 206u16, 207u16, 208u16, 209u16, 210u16,
+            211u16, 212u16, 214u16, 213u16, 202u16, 1307u16, 201u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:smelts_to_glass",
+        &[39u16, 41u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:snaps_goat_horn",
+        &[1u16, 614u16, 46u16, 48u16, 1156u16, 453u16] as &[u16],
+        &["minecraft:overworld_natural_logs"] as &[&str],
+    ),
+    (
+        "minecraft:sniffer_diggable_block",
+        &[8u16, 11u16] as &[u16],
+        &["minecraft:dirt", "minecraft:mud", "minecraft:moss_blocks"] as &[&str],
+    ),
+    (
+        "minecraft:sniffer_egg_hatch_boost",
+        &[1259u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:snow",
+        &[325u16, 327u16, 1140u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:snow_golem_immune_to",
+        &[1140u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:soul_fire_base_blocks",
+        &[339u16, 340u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:soul_speed_blocks",
+        &[339u16, 340u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:speeds_up_zombie_villager_curing",
+        &[395u16] as &[u16],
+        &["minecraft:beds"] as &[&str],
+    ),
+    (
+        "minecraft:speleothems",
+        &[1247u16, 1248u16, 1249u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:spruce_logs",
+        &[52u16, 76u16, 64u16, 85u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:stairs",
+        &[
+            268u16, 452u16, 424u16, 425u16, 437u16, 538u16, 661u16, 588u16, 589u16, 590u16, 727u16,
+            902u16, 903u16, 904u16, 898u16, 905u16, 901u16, 899u16, 906u16, 897u16, 910u16, 900u16,
+            907u16, 909u16, 908u16, 1025u16, 1036u16, 1033u16, 1174u16, 1175u16, 1176u16, 1177u16,
+            1178u16, 1179u16, 1180u16, 1181u16, 1268u16, 1272u16, 1280u16, 1276u16, 426u16, 580u16,
+            1087u16, 1091u16, 1096u16, 431u16, 1115u16, 1119u16, 1123u16, 1102u16, 1106u16,
+            1110u16, 617u16, 330u16, 1129u16, 1133u16, 1137u16,
+        ] as &[u16],
+        &[
+            "minecraft:wooden_stairs",
+            "minecraft:wool_stairs",
+            "minecraft:concrete_stairs",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:standing_signs",
+        &[
+            254u16, 255u16, 256u16, 257u16, 259u16, 260u16, 261u16, 1001u16, 1002u16, 262u16,
+            263u16, 264u16, 258u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:stone_bricks",
+        &[380u16, 381u16, 382u16, 383u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:stone_buttons",
+        &[324u16, 1039u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:stone_ore_replaceables",
+        &[1u16, 2u16, 4u16, 6u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:stone_pressure_plates",
+        &[307u16, 1038u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:stray_immune_to",
+        &[1140u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:strider_warm_blocks",
+        &[38u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:substrate_overworld",
+        &[] as &[u16],
+        &[
+            "minecraft:dirt",
+            "minecraft:mud",
+            "minecraft:moss_blocks",
+            "minecraft:grass_blocks",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:sulfur_spike_replaceable_blocks",
+        &[1099u16, 1113u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:support_override_cactus_flower",
+        &[332u16, 252u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:support_override_snow_layer",
+        &[1013u16, 339u16, 1265u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_azalea",
+        &[334u16] as &[u16],
+        &["minecraft:supports_vegetation"] as &[&str],
+    ),
+    (
+        "minecraft:supports_bamboo",
+        &[892u16, 891u16, 42u16, 43u16] as &[u16],
+        &["minecraft:sand", "minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:supports_big_dripleaf",
+        &[
+            9u16, 8u16, 11u16, 10u16, 427u16, 1264u16, 1259u16, 1265u16, 62u16, 252u16,
+        ] as &[u16],
+        &["minecraft:supports_small_dripleaf"] as &[&str],
+    ),
+    (
+        "minecraft:supports_cactus",
+        &[] as &[u16],
+        &["minecraft:sand"] as &[&str],
+    ),
+    (
+        "minecraft:supports_chorus_flower",
+        &[447u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_chorus_plant",
+        &[447u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_cocoa",
+        &[] as &[u16],
+        &["minecraft:jungle_logs"] as &[&str],
+    ),
+    (
+        "minecraft:supports_crimson_fungus",
+        &[] as &[u16],
+        &["minecraft:supports_warped_fungus"] as &[&str],
+    ),
+    (
+        "minecraft:supports_crimson_roots",
+        &[] as &[u16],
+        &["minecraft:supports_warped_roots"] as &[&str],
+    ),
+    (
+        "minecraft:supports_crops",
+        &[252u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_dry_vegetation",
+        &[] as &[u16],
+        &[
+            "minecraft:sand",
+            "minecraft:terracotta",
+            "minecraft:supports_vegetation",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:supports_frogspawn",
+        &[] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_hanging_mangrove_propagule",
+        &[102u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_lily_pad",
+        &[326u16, 738u16, 737u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_mangrove_propagule",
+        &[334u16] as &[u16],
+        &["minecraft:supports_vegetation"] as &[&str],
+    ),
+    (
+        "minecraft:supports_melon_stem",
+        &[] as &[u16],
+        &["minecraft:supports_stem_crops"] as &[&str],
+    ),
+    (
+        "minecraft:supports_melon_stem_fruit",
+        &[] as &[u16],
+        &["minecraft:supports_stem_fruit"] as &[&str],
+    ),
+    (
+        "minecraft:supports_nether_sprouts",
+        &[340u16] as &[u16],
+        &["minecraft:supports_vegetation", "minecraft:nylium"] as &[&str],
+    ),
+    (
+        "minecraft:supports_nether_wart",
+        &[339u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_pumpkin_stem",
+        &[] as &[u16],
+        &["minecraft:supports_stem_crops"] as &[&str],
+    ),
+    (
+        "minecraft:supports_pumpkin_stem_fruit",
+        &[] as &[u16],
+        &["minecraft:supports_stem_fruit"] as &[&str],
+    ),
+    (
+        "minecraft:supports_small_dripleaf",
+        &[334u16, 1259u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_stem_crops",
+        &[] as &[u16],
+        &["minecraft:supports_crops"] as &[&str],
+    ),
+    (
+        "minecraft:supports_stem_fruit",
+        &[] as &[u16],
+        &["minecraft:supports_vegetation"] as &[&str],
+    ),
+    (
+        "minecraft:supports_sugar_cane",
+        &[] as &[u16],
+        &["minecraft:substrate_overworld", "minecraft:sand"] as &[&str],
+    ),
+    (
+        "minecraft:supports_sugar_cane_adjacently",
+        &[737u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:supports_vegetation",
+        &[252u16] as &[u16],
+        &["minecraft:substrate_overworld"] as &[&str],
+    ),
+    (
+        "minecraft:supports_warped_fungus",
+        &[427u16, 340u16] as &[u16],
+        &["minecraft:supports_vegetation", "minecraft:nylium"] as &[&str],
+    ),
+    (
+        "minecraft:supports_warped_roots",
+        &[340u16] as &[u16],
+        &["minecraft:supports_vegetation", "minecraft:nylium"] as &[&str],
+    ),
+    (
+        "minecraft:supports_wither_rose",
+        &[338u16, 339u16, 340u16] as &[u16],
+        &["minecraft:supports_vegetation"] as &[&str],
+    ),
+    (
+        "minecraft:suppresses_bounce",
+        &[1013u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:sword_efficient",
+        &[
+            420u16, 421u16, 414u16, 349u16, 350u16, 415u16, 450u16, 1260u16, 1261u16, 722u16,
+            723u16,
+        ] as &[u16],
+        &["minecraft:leaves"] as &[&str],
+    ),
+    (
+        "minecraft:sword_instantly_mines",
+        &[892u16, 891u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:terracotta",
+        &[
+            612u16, 541u16, 542u16, 543u16, 544u16, 545u16, 546u16, 547u16, 548u16, 549u16, 550u16,
+            551u16, 552u16, 553u16, 554u16, 555u16, 556u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:trail_ruins_replaceable",
+        &[42u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:trapdoors",
+        &[
+            584u16, 1198u16, 1199u16, 1200u16, 1201u16, 1202u16, 1203u16, 1204u16, 1205u16,
+        ] as &[u16],
+        &["minecraft:wooden_trapdoors"] as &[&str],
+    ),
+    (
+        "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds",
+        &[39u16, 41u16] as &[u16],
+        &["minecraft:terracotta"] as &[&str],
+    ),
+    (
+        "minecraft:triggers_ambient_desert_sand_block_sounds",
+        &[39u16, 41u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:triggers_ambient_dried_ghast_block_sounds",
+        &[339u16, 340u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:triggers_ambient_ice_block_sounds",
+        &[326u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:triggers_ambient_ice_crystal_sounds",
+        &[614u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:turns_into_dirt_path",
+        &[8u16, 9u16, 11u16, 10u16, 427u16, 1264u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:turns_into_farmland",
+        &[8u16, 733u16, 9u16] as &[u16],
+        &[] as &[&str],
+    ),
+    ("minecraft:uncarvable", &[36u16] as &[u16], &[] as &[&str]),
+    (
+        "minecraft:underwater_bonemeals",
+        &[147u16] as &[u16],
+        &["minecraft:corals", "minecraft:wall_corals"] as &[&str],
+    ),
+    (
+        "minecraft:unstable_bottom_center",
+        &[] as &[u16],
+        &["minecraft:fence_gates"] as &[&str],
+    ),
+    (
+        "minecraft:valid_spawn",
+        &[8u16, 11u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:vibration_resonators",
+        &[1078u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:villager_babies_can_jump_on_bed",
+        &[] as &[u16],
+        &["minecraft:beds"] as &[&str],
+    ),
+    (
+        "minecraft:villagers_can_sleep_on_bed",
+        &[] as &[u16],
+        &["minecraft:beds"] as &[&str],
+    ),
+    (
+        "minecraft:wall_corals",
+        &[883u16, 884u16, 885u16, 886u16, 887u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wall_hanging_signs",
+        &[
+            293u16, 294u16, 295u16, 296u16, 297u16, 298u16, 299u16, 300u16, 303u16, 304u16, 301u16,
+            305u16, 302u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wall_post_override",
+        &[
+            238u16, 343u16, 322u16, 345u16, 457u16, 333u16, 215u16, 216u16,
+        ] as &[u16],
+        &[
+            "minecraft:signs",
+            "minecraft:banners",
+            "minecraft:pressure_plates",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:wall_side_shape_override",
+        &[1013u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wall_signs",
+        &[
+            269u16, 270u16, 271u16, 272u16, 274u16, 275u16, 276u16, 1003u16, 1004u16, 277u16,
+            279u16, 273u16, 278u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:walls",
+        &[
+            464u16, 465u16, 924u16, 925u16, 926u16, 927u16, 928u16, 929u16, 931u16, 932u16, 933u16,
+            934u16, 935u16, 936u16, 1026u16, 1034u16, 1040u16, 1270u16, 1274u16, 1278u16, 1282u16,
+            930u16, 1088u16, 1092u16, 1097u16, 433u16, 1116u16, 1120u16, 1124u16, 1103u16, 1107u16,
+            1111u16, 618u16, 331u16, 1130u16, 1134u16, 1138u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:warped_stems",
+        &[962u16, 963u16, 964u16, 965u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wart_blocks",
+        &[740u16, 968u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:washed_away_by_fluids",
+        &[
+            1230u16, 1231u16, 1232u16, 1233u16, 1234u16, 1235u16, 1236u16, 1237u16, 37u16, 38u16,
+            148u16, 239u16, 323u16, 344u16, 346u16, 416u16, 417u16, 843u16, 979u16, 981u16,
+            1251u16, 1261u16, 511u16, 513u16, 515u16, 517u16, 519u16, 521u16, 523u16, 891u16,
+            139u16, 325u16, 721u16, 722u16, 723u16, 1260u16, 937u16, 1140u16, 140u16, 141u16,
+            142u16, 143u16, 145u16, 146u16, 147u16, 200u16, 201u16, 202u16, 203u16, 204u16, 205u16,
+            206u16, 207u16, 208u16, 209u16, 210u16, 211u16, 212u16, 213u16, 214u16, 215u16, 216u16,
+            238u16, 246u16, 251u16, 306u16, 322u16, 333u16, 343u16, 345u16, 418u16, 419u16, 420u16,
+            421u16, 422u16, 438u16, 456u16, 457u16, 497u16, 498u16, 583u16, 620u16, 621u16, 622u16,
+            623u16, 624u16, 625u16, 729u16, 730u16, 731u16, 732u16, 842u16, 961u16, 967u16, 969u16,
+            970u16, 976u16, 978u16, 980u16, 982u16, 1250u16, 1252u16, 1256u16, 1257u16, 1258u16,
+            1262u16, 1263u16, 1296u16, 1305u16, 1306u16, 1307u16, 1310u16, 352u16, 428u16, 450u16,
+            530u16, 888u16, 1255u16, 1302u16, 1304u16, 144u16, 451u16, 135u16,
+        ] as &[u16],
+        &[
+            "minecraft:fire",
+            "minecraft:saplings",
+            "minecraft:corals",
+            "minecraft:wall_corals",
+            "minecraft:air",
+            "minecraft:flower_pots",
+            "minecraft:buttons",
+            "minecraft:wool_carpets",
+            "minecraft:candles",
+            "minecraft:rails",
+            "minecraft:skulls",
+        ] as &[&str],
+    ),
+    (
+        "minecraft:wither_immune",
+        &[
+            582u16, 36u16, 445u16, 446u16, 734u16, 462u16, 735u16, 736u16, 1005u16, 1006u16,
+            199u16, 583u16, 1297u16, 1007u16, 1008u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wither_immune_to",
+        &[213u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wither_skeleton_immune_to",
+        &[213u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wither_summon_base_blocks",
+        &[339u16, 340u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wolves_spawnable_on",
+        &[8u16, 325u16, 327u16, 10u16, 11u16] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_buttons",
+        &[
+            499u16, 500u16, 501u16, 502u16, 503u16, 505u16, 506u16, 997u16, 998u16, 507u16, 509u16,
+            504u16, 508u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_doors",
+        &[
+            265u16, 711u16, 712u16, 713u16, 714u16, 716u16, 717u16, 999u16, 1000u16, 718u16,
+            720u16, 715u16, 719u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_fences",
+        &[
+            337u16, 704u16, 706u16, 707u16, 701u16, 702u16, 703u16, 989u16, 990u16, 708u16, 710u16,
+            705u16, 709u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_pressure_plates",
+        &[
+            309u16, 310u16, 311u16, 312u16, 313u16, 315u16, 316u16, 987u16, 988u16, 317u16, 319u16,
+            314u16, 318u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_shelves",
+        &[
+            223u16, 224u16, 225u16, 226u16, 227u16, 228u16, 229u16, 230u16, 231u16, 232u16, 234u16,
+            235u16, 233u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_slabs",
+        &[
+            662u16, 663u16, 664u16, 665u16, 666u16, 668u16, 669u16, 985u16, 986u16, 670u16, 672u16,
+            667u16, 671u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_stairs",
+        &[
+            244u16, 459u16, 460u16, 461u16, 573u16, 575u16, 576u16, 995u16, 996u16, 577u16, 579u16,
+            574u16, 578u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wooden_trapdoors",
+        &[
+            373u16, 371u16, 375u16, 376u16, 372u16, 369u16, 370u16, 991u16, 992u16, 377u16, 379u16,
+            374u16, 378u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wool",
+        &[
+            151u16, 152u16, 153u16, 154u16, 155u16, 156u16, 157u16, 158u16, 159u16, 160u16, 161u16,
+            162u16, 163u16, 164u16, 165u16, 166u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wool_carpets",
+        &[
+            596u16, 597u16, 598u16, 599u16, 600u16, 601u16, 602u16, 603u16, 604u16, 605u16, 606u16,
+            607u16, 608u16, 609u16, 610u16, 611u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wool_slabs",
+        &[
+            183u16, 184u16, 185u16, 186u16, 187u16, 188u16, 189u16, 190u16, 191u16, 192u16, 193u16,
+            194u16, 195u16, 196u16, 197u16, 198u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "minecraft:wool_stairs",
+        &[
+            167u16, 168u16, 169u16, 170u16, 171u16, 172u16, 173u16, 174u16, 175u16, 176u16, 177u16,
+            178u16, 179u16, 180u16, 181u16, 182u16,
+        ] as &[u16],
+        &[] as &[&str],
+    ),
+    (
+        "neoforge:enderman_place_on_blacklist",
+        &[] as &[u16],
+        &[] as &[&str],
+    ),
+    ("neoforge:needs_gold_tool", &[] as &[u16], &[] as &[&str]),
+    (
+        "neoforge:needs_netherite_tool",
+        &[] as &[u16],
+        &[] as &[&str],
+    ),
+    ("neoforge:needs_wood_tool", &[] as &[u16], &[] as &[&str]),
+    (
+        "neoforge:villager_farmlands",
+        &[252u16] as &[u16],
+        &[] as &[&str],
+    ),
+];
 #[allow(non_snake_case)]
 pub mod BannerPattern {
     use super::Tag;

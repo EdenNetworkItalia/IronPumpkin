@@ -40,9 +40,6 @@ pub mod dispatcher {
 pub mod errors {
     pub use pumpkin_command::errors::*;
 }
-pub mod parser {
-    pub use pumpkin_command::parser::*;
-}
 pub mod snbt {
     pub use pumpkin_command::snbt::*;
 }

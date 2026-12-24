@@ -281,7 +281,7 @@ fn blocks_lost_by_a_26_3_resume(stage: StagedChunkEnum) -> Vec<(i32, i32, usize)
             .unwrap()
             .child_tags
             .remove("PumpkinTerrainStage");
-        let bytes = saved.internal_to_bytes();
+        let bytes = saved.internal_to_bytes().unwrap();
         let loaded = ChunkData::internal_from_bytes(&bytes, Vector2::new(x, z)).unwrap();
         let mut resumed = ProtoChunk::from_chunk_data(&loaded, &world_gen);
         finish(&mut resumed, StagedChunkEnum::Carvers, x, z);

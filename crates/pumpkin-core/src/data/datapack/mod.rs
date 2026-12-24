@@ -7,11 +7,11 @@ pub mod dynamic_registry_loader;
 pub mod dynamic_registry_manager;
 pub mod function_loader;
 pub mod item_modifier_loader;
-mod item_tags;
 mod load_error;
 pub mod loot_modifier_loader;
 pub mod loot_table_loader;
 pub mod mod_packs;
+mod pack_tags;
 pub mod predicate_loader;
 pub mod recipe_loader;
 pub mod slot_source_loader;
@@ -419,7 +419,14 @@ impl DatapackManager {
         let damage_type_registry = build_damage_type_registry(all_damage_type_defs);
 
         // Vanilla loads the tags before the recipes, so a recipe can use a tag of the pack.
-        pumpkin_data::dynamic::set_data_pack_item_tags(item_tags::data_pack_item_tags(&all_tags));
+        pumpkin_data::dynamic::set_data_pack_tags(
+            pumpkin_data::tag::RegistryKey::Item,
+            pack_tags::data_pack_item_tags(&all_tags),
+        );
+        pumpkin_data::dynamic::set_data_pack_tags(
+            pumpkin_data::tag::RegistryKey::Block,
+            pack_tags::data_pack_block_tags(&all_tags),
+        );
         recipe_manager.set_recipes(all_recipes);
         *self
             .loaded_packs
@@ -1263,17 +1270,7 @@ impl DatapackManager {
         if legacy {
             enable_legacy_pack_features(level, &available);
         }
-        let saved: Vec<&'static str> = level
-            .enabled_features
-            .iter()
-            .filter_map(|feature| {
-                let flag = feature_flags::ALL.iter().find(|flag| **flag == feature);
-                if flag.is_none() {
-                    warn!("Unknown feature flag: {feature}");
-                }
-                flag.copied()
-            })
-            .collect();
+        let saved = known_features(&level.enabled_features);
         let allowed: Vec<&'static str> = if new_world {
             feature_flags::ALL.to_vec()
         } else {
@@ -1304,7 +1301,13 @@ impl DatapackManager {
                 warn!("Can't load data pack {id}, Pumpkin only loads folder packs");
                 selected.push(id.clone());
             } else if !Self::is_embedded_pack(id) {
-                warn!("Missing data pack {id}");
+                if new_world {
+                    warn!("Missing data pack {id}");
+                } else {
+                    // The saved list keeps its place. `get_enabled_packs` leaves it out.
+                    warn!("Missing data pack {id}, it keeps its place and is not loaded");
+                    selected.push(id.clone());
+                }
             }
         }
         for pack in &available {
@@ -1333,9 +1336,12 @@ impl DatapackManager {
                 selected.retain(|pack| pack != id);
             }
         }
-        if selected.is_empty() {
+        if selected
+            .iter()
+            .all(|id| features_of(id).is_none() && !is_world_archive_pack(world_path, id))
+        {
             info!("No datapacks selected, forcing vanilla");
-            selected.push(DEFAULT_ENABLED_DATA_PACK.to_owned());
+            selected.insert(0, DEFAULT_ENABLED_DATA_PACK.to_owned());
         }
 
         enable_forced_feature_packs(&mut selected, &forced, &available);
@@ -1351,12 +1357,8 @@ impl DatapackManager {
                 features.push(feature);
             }
         }
-        level.data_packs.disabled = disabled_packs(
-            world_path,
-            &available,
-            &selected,
-            &level.data_packs.disabled,
-        );
+        level.data_packs.disabled =
+            disabled_packs(&available, &selected, &level.data_packs.disabled);
         level.data_packs.enabled = selected;
         level.enabled_features = features.into_iter().map(str::to_owned).collect();
     }
@@ -1609,12 +1611,10 @@ impl DatapackManager {
                 .map(|name| (*name).to_owned())
                 .collect();
 
-        // Zip packs stay in `level.dat` for vanilla, but Pumpkin can't load them.
-        let world_path = server.basic_config.get_world_path();
+        // `level.dat` also keeps the absent packs and the zip packs, which Pumpkin can't load.
+        let available = available_packs(&server.basic_config.get_world_path(), false);
         for pack in &server.level_info.load().data_packs.enabled {
-            if !is_world_archive_pack(&world_path, pack)
-                && !packs.iter().any(|existing| existing == pack)
-            {
+            if available.iter().any(|loadable| loadable.id == *pack) && !packs.contains(pack) {
                 packs.push(pack.clone());
             }
         }
@@ -1644,8 +1644,18 @@ impl DatapackManager {
     /// The pack `/datapack disable` targets. Vanilla drops a pack that became unreadable from the
     /// selection on reload, but Pumpkin keeps it in `DataPacks.Enabled`, so it stays removable.
     pub fn find_pack_to_disable(server: &Server, input: &str) -> Option<String> {
-        Self::find_pack_name(server, input)
-            .or_else(|| Self::resolve_pack_name(&Self::get_enabled_packs(server), input))
+        Self::find_pack_name(server, input).or_else(|| {
+            Self::resolve_pack_name(&server.level_info.load().data_packs.enabled, input)
+        })
+    }
+
+    /// Whether `/datapack disable` can take `pack` out: it is enabled, or the saved list keeps it.
+    #[must_use]
+    pub fn is_selected_pack(server: &Server, pack: &str) -> bool {
+        Self::get_enabled_packs(server)
+            .iter()
+            .chain(&server.level_info.load().data_packs.enabled)
+            .any(|selected| selected == pack)
     }
 
     /// Resolves `input` to one of `known`, also matching a world pack's name without `file/`.
@@ -1872,8 +1882,7 @@ impl DatapackManager {
             return Err(format!("Unknown datapack '{name}'"));
         };
 
-        let enabled = Self::get_enabled_packs(server);
-        if !enabled.contains(&target_pack) {
+        if !Self::is_selected_pack(server, &target_pack) {
             return Err(format!("Datapack '{target_pack}' is not enabled"));
         }
 
@@ -2568,10 +2577,24 @@ fn is_world_archive_pack(world_path: &Path, id: &str) -> bool {
             .is_some_and(|name| world_path.join("datapacks").join(name).is_file())
 }
 
+/// The saved feature flags that this server has.
+fn known_features(saved: &[String]) -> Vec<&'static str> {
+    saved
+        .iter()
+        .filter_map(|feature| {
+            let flag = feature_flags::ALL.iter().find(|flag| **flag == feature);
+            if flag.is_none() {
+                warn!("Unknown feature flag: {feature}");
+            }
+            flag.copied()
+        })
+        .collect()
+}
+
 /// Vanilla `MinecraftServer.getSelectedPacks` with `disableInactive`: every available pack that
-/// isn't selected, plus the zip packs `previous` disabled.
+/// isn't selected. A pack `previous` disabled stays when it isn't available, such as a zip pack or
+/// an absent one, so that it isn't enabled on its own once it can load.
 fn disabled_packs(
-    world_path: &Path,
     available: &[AvailablePack],
     selected: &[String],
     previous: &[String],
@@ -2583,7 +2606,9 @@ fn disabled_packs(
         .cloned()
         .collect();
     for id in previous {
-        if !disabled.contains(id) && !selected.contains(id) && is_world_archive_pack(world_path, id)
+        if !disabled.contains(id)
+            && !selected.contains(id)
+            && !available.iter().any(|pack| pack.id == *id)
         {
             disabled.push(id.clone());
         }

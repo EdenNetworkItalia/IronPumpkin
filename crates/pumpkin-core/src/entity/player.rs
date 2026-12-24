@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
+use crate::entity::r#type::self_and_passengers;
+use crate::world::has_exactly_one_player_passenger;
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
@@ -404,23 +406,14 @@ const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
 /// Upper bound of Bedrock's `minecraft:player.level` attribute.
 const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
-fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
-    let value = uuid.as_u128();
+fn attach_only_root_vehicle(uuid: Uuid) -> NbtCompound {
     let mut root_vehicle = NbtCompound::new();
-    root_vehicle.put(
-        "Attach",
-        NbtTag::IntArray(vec![
-            (value >> 96) as i32,
-            (value >> 64) as i32,
-            (value >> 32) as i32,
-            value as i32,
-        ]),
-    );
-    nbt.put("RootVehicle", NbtTag::Compound(root_vehicle));
+    root_vehicle.put_uuid("Attach", uuid);
+    root_vehicle
 }
 
-fn read_root_vehicle(nbt: &NbtCompound) -> Option<Uuid> {
-    let root_vehicle = nbt.get_compound("RootVehicle")?;
+/// The UUID of the direct vehicle of the player, from the `RootVehicle` compound.
+fn read_attach(root_vehicle: &NbtCompound) -> Option<Uuid> {
     let uuid = if let Some([most, more, less, least]) = root_vehicle.get_int_array("Attach") {
         [*most, *more, *less, *least]
     } else {
@@ -828,6 +821,13 @@ pub struct Player {
     pub held_chunk_ticket: Mutex<Option<HeldChunkTicket>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
+    /// The `RootVehicle` data of a ride that is not in the world: it waits for the join, or it left
+    /// the world with the player.
+    root_vehicle: Mutex<Option<NbtCompound>>,
+    /// Set under the lock of `root_vehicle` when the player starts to leave: from then on no join
+    /// takes the ride out of `root_vehicle`.
+    leaving: AtomicBool,
+    /// The vehicle to mount when its chunk loads, from data with an `Attach` and no `Entity`.
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
@@ -1194,6 +1194,8 @@ impl Player {
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
+            root_vehicle: Mutex::new(None),
+            leaving: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
@@ -1693,6 +1695,10 @@ impl Player {
             .await
             .map_err(|e| format!("Player disconnect task failed: {e}"))?
             .map_err(|e| format!("Failed to save player data: {e}"));
+        server
+            .player_data_storage
+            .save_moved_entities(server, &self.gameprofile.id)
+            .await;
         let advancements = server
             .advancement_manager
             .save_player(self)
@@ -1717,14 +1723,13 @@ impl Player {
             self.on_handled_screen_closed();
         }
 
-        let vehicle = self.living_entity.entity.get_vehicle();
-        if let Some(vehicle) = vehicle {
-            self.root_vehicle_uuid
-                .store(Some(vehicle.get_entity().entity_uuid));
-            vehicle
-                .get_entity()
-                .remove_passenger_on_disconnect(self.entity_id());
-        }
+        let root_vehicle = self
+            .root_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.leaving.store(true, Ordering::Release);
+        drop(root_vehicle);
+        self.leave_vehicle_on_disconnect().await;
 
         self.stats
             .lock()
@@ -1743,6 +1748,21 @@ impl Player {
             .is_ok()
         {
             entity.removed.store(true, Ordering::Release);
+        }
+        // Vanilla `Entity.setRemoved`: the entity leaves its vehicle, and its passengers leave it.
+        // Something can have seated the player since it left its ride.
+        if let Some(vehicle) = entity.get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_on_disconnect(self.entity_id());
+        }
+        let passengers = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            entity.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
         }
 
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -1795,6 +1815,120 @@ impl Player {
         );
 
         //self.world().level.list_cached();
+    }
+
+    /// Vanilla `PlayerList.remove`: a ride without another player leaves the world with its player.
+    /// The player file holds the ride first, because the unload of its chunk can write the chunk
+    /// before the save of the player that leaves. A ride that the file cannot hold stays in the
+    /// world.
+    async fn leave_vehicle_on_disconnect(self: &Arc<Self>) {
+        let entity = &self.living_entity.entity;
+        if let Some(root) = entity.get_root_vehicle()
+            && has_exactly_one_player_passenger(&root)
+            && let Some(server) = self.world().server.upgrade()
+        {
+            let (storage, player) = (server.clone(), self.clone());
+            let uuid = root.get_entity().entity_uuid;
+            let saved = server
+                .runtime
+                .spawn_blocking(move || storage.player_data_storage.save_ride(&player, uuid, false))
+                .await
+                .unwrap_or(false);
+            // The world ticked during the write, so the ride can have changed or ended.
+            if saved
+                && entity.root_vehicle_id() == root.get_entity().entity_id
+                && let Some(root_vehicle) = self.root_vehicle_nbt()
+            {
+                let store = |data| {
+                    *self
+                        .root_vehicle
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = data;
+                };
+                store(Some(root_vehicle));
+                if !root.get_entity().world.load().remove_ride(&root, self) {
+                    store(None);
+                }
+            }
+        }
+        if let Some(vehicle) = entity.get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_on_disconnect(self.entity_id());
+        }
+    }
+
+    /// The `RootVehicle` data of the live ride (vanilla `ServerPlayer.saveParentVehicle`): the
+    /// root vehicle with its passengers, if this is the only player on it.
+    fn root_vehicle_nbt(&self) -> Option<NbtCompound> {
+        let entity = &self.living_entity.entity;
+        let vehicle = entity.get_vehicle()?;
+        let root = entity.get_root_vehicle()?;
+        if root.get_entity().is_removed() || !has_exactly_one_player_passenger(&root) {
+            return None;
+        }
+        let mut ride = NbtCompound::new();
+        root.write_nbt(&mut ride);
+        let mut root_vehicle = NbtCompound::new();
+        root_vehicle.put_uuid("Attach", vehicle.get_entity().entity_uuid);
+        root_vehicle.put_compound("Entity", ride);
+        Some(root_vehicle)
+    }
+
+    /// Vanilla `ServerPlayer.loadAndSpawnParentVehicle`.
+    pub(crate) fn load_and_spawn_parent_vehicle(self: &Arc<Self>) {
+        let entity = &self.living_entity.entity;
+        let stored = || {
+            self.root_vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        // A player that leaves during the join keeps the data for its save.
+        if self.leaving.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(root_vehicle) = stored().clone() else {
+            return;
+        };
+        let world = self.world();
+        let ride = root_vehicle
+            .get_compound("Entity")
+            .and_then(|ride| world.load_ride(ride));
+        if let Some(root) = &ride {
+            let attach = read_attach(&root_vehicle);
+            if let Some(vehicle) = self_and_passengers(root)
+                .into_iter()
+                .find(|vehicle| Some(vehicle.get_entity().entity_uuid) == attach)
+            {
+                vehicle.get_entity().add_passenger_with_force(
+                    vehicle.clone(),
+                    self.clone(),
+                    true,
+                    false,
+                );
+            }
+            if !entity.has_vehicle() {
+                warn!(
+                    "Could not seat {} on the saved vehicle",
+                    self.gameprofile.name
+                );
+                for entity in self_and_passengers(root).iter().rev() {
+                    world.remove_entity(entity.as_ref());
+                }
+            }
+        }
+        {
+            // Only now: a save during the load must hold the ride in the player data.
+            let mut stored = stored();
+            if !self.leaving.load(Ordering::Acquire) {
+                *stored = None;
+                return;
+            }
+        }
+        // The player left meanwhile, and its data holds the ride.
+        if let Some(root) = &ride {
+            world.remove_ride(root, self);
+        }
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
@@ -8384,7 +8518,7 @@ impl Player {
             && let Some(be) = self.world().get_block_entity(&pos)
             && let Some(lock) = be.get_lock()
             && self.gamemode.load() != GameMode::Spectator
-            && !crate::block::entities::can_unlock(&lock, self.inventory.held_item())
+            && !lock.unlocks_with(&self.inventory.held_item())
         {
             self.send_system_message_raw(
                 &TextComponent::translate("container.isLocked", [display_name]),
@@ -9959,14 +10093,17 @@ impl EntityBase for Player {
             write_last_death_location(nbt, dimension, pos);
         }
 
-        let vehicle_uuid = self
-            .living_entity
-            .entity
-            .get_vehicle()
-            .map(|vehicle| vehicle.get_entity().entity_uuid)
-            .or_else(|| self.root_vehicle_uuid.load());
-        if let Some(vehicle_uuid) = vehicle_uuid {
-            write_root_vehicle(nbt, vehicle_uuid);
+        let root_vehicle = if self.living_entity.entity.get_vehicle().is_some() {
+            self.root_vehicle_nbt()
+        } else {
+            self.root_vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .or_else(|| self.root_vehicle_uuid.load().map(attach_only_root_vehicle))
+        };
+        if let Some(root_vehicle) = root_vehicle {
+            nbt.put_compound("RootVehicle", root_vehicle);
         }
         self.stats
             .lock()
@@ -10163,7 +10300,16 @@ impl EntityBase for Player {
             .last_death_location
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = read_last_death_location(nbt);
-        self.root_vehicle_uuid.store(read_root_vehicle(nbt));
+        let root_vehicle = nbt.get_compound("RootVehicle");
+        let ride = root_vehicle.filter(|root_vehicle| root_vehicle.has("Entity"));
+        self.root_vehicle_uuid.store(match ride {
+            Some(_) => None,
+            None => root_vehicle.and_then(read_attach),
+        });
+        *self
+            .root_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ride.cloned();
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -11215,8 +11361,8 @@ impl InventoryPlayer for Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
-        read_root_vehicle, write_last_death_location, write_root_vehicle,
+        Player, attach_only_root_vehicle, bedrock_container_slot, bedrock_container_type,
+        read_attach, read_last_death_location, write_last_death_location,
     };
     use crate::{
         data::VanillaData,
@@ -11447,16 +11593,11 @@ mod tests {
     #[test]
     fn root_vehicle_uuid_round_trips_with_vanilla_shape() {
         let expected = Uuid::from_u128(0xFEDC_BA98_7654_3210_89AB_CDEF_0123_4567);
-        let mut nbt = NbtCompound::new();
 
-        write_root_vehicle(&mut nbt, expected);
+        let root_vehicle = attach_only_root_vehicle(expected);
 
-        assert_eq!(read_root_vehicle(&nbt), Some(expected));
-        assert!(
-            nbt.get_compound("RootVehicle")
-                .and_then(|root| root.get_int_array("Attach"))
-                .is_some()
-        );
+        assert_eq!(read_attach(&root_vehicle), Some(expected));
+        assert!(root_vehicle.get_int_array("Attach").is_some());
     }
 
     #[test]
@@ -11473,10 +11614,8 @@ mod tests {
                 NbtTag::Int(value as i32),
             ]),
         );
-        let mut nbt = NbtCompound::new();
-        nbt.put("RootVehicle", NbtTag::Compound(root_vehicle));
 
-        assert_eq!(read_root_vehicle(&nbt), Some(expected));
+        assert_eq!(read_attach(&root_vehicle), Some(expected));
     }
 
     struct TransferHandler;

@@ -58,6 +58,12 @@ pub fn take_dropped_levels() -> bool {
     DROPPED.replace(false)
 }
 
+/// Whether the current level is the last one and a level inside it failed to enter. The
+/// outermost level logs that loss once for the whole value.
+pub(super) fn lost_the_next_level() -> bool {
+    DEPTH.get() >= MAX_ITEM_NESTING && DROPPED.get()
+}
+
 impl Drop for NestingGuard {
     fn drop(&mut self) {
         DEPTH.with(|depth| depth.set(depth.get() - 1));

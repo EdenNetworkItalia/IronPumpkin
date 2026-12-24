@@ -1,7 +1,10 @@
 use crate::data_component_impl::combat::SwingAnimationImpl;
 use crate::data_component_impl::{
-    DataComponentImpl, get_f32_hash, get_i32_hash, get_str_hash, hash_ops,
+    DataComponentImpl, get_f32_hash, get_i32_hash, get_str_hash, hash_ops, read_bool,
+    read_identifier,
 };
+use crate::item_stack::partial::{at_most, entries, field};
+use crate::map_decoration::MapDecorationType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
@@ -491,21 +494,66 @@ impl DataComponentImpl for MapIdImpl {
     default_impl!(MapId);
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct MapDecorationsImpl;
+/// `MapDecorations.Entry`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapDecoration {
+    pub kind: &'static MapDecorationType,
+    pub x: f64,
+    pub z: f64,
+    pub rotation: f32,
+}
+
+/// `MapDecorations`: the marks of a map by name, such as the target of a treasure map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapDecorationsImpl {
+    pub decorations: Vec<(String, MapDecoration)>,
+}
+#[allow(non_upper_case_globals)]
+pub const MapDecorationsImpl: MapDecorationsImpl = MapDecorationsImpl {
+    decorations: Vec::new(),
+};
 impl MapDecorationsImpl {
-    pub const fn read_data(_data: &NbtTag) -> Option<Self> {
-        Some(Self)
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let saved = data.extract_compound()?;
+        let decoration = |name: &str| {
+            let decoration = field(saved, name, |tag| {
+                let decoration = tag.extract_compound()?;
+                let kind = decoration.get_string("type")?;
+                Some(MapDecoration {
+                    kind: MapDecorationType::from_name(
+                        kind.strip_prefix("minecraft:").unwrap_or(kind),
+                    )?,
+                    x: decoration.get("x")?.as_numeric_double()?,
+                    z: decoration.get("z")?.as_numeric_double()?,
+                    rotation: decoration.get("rotation")?.as_numeric_float()?,
+                })
+            })?;
+            Some((name.to_owned(), decoration))
+        };
+        Some(Self {
+            decorations: saved
+                .child_tags
+                .keys()
+                .filter_map(|name| decoration(name))
+                .collect(),
+        })
     }
 }
 impl DataComponentImpl for MapDecorationsImpl {
-    // TAG_End would close the surrounding components compound and corrupt the chunk.
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(NbtCompound::new())
+        let mut saved = NbtCompound::new();
+        for (name, decoration) in &self.decorations {
+            let mut entry = NbtCompound::new();
+            entry.put_string("type", format!("minecraft:{}", decoration.kind.name));
+            entry.put("x", NbtTag::Double(decoration.x));
+            entry.put("z", NbtTag::Double(decoration.z));
+            entry.put("rotation", NbtTag::Float(decoration.rotation));
+            saved.put_compound(name, entry);
+        }
+        NbtTag::Compound(saved)
     }
-    /// Pumpkin keeps no decorations, so the value is an empty map.
     fn get_hash(&self) -> i32 {
-        hash_ops::map(Vec::new()) as i32
+        hash_ops::codec_nbt(&self.write_data()) as i32
     }
     default_impl!(MapDecorations);
 }
@@ -562,51 +610,64 @@ impl DataComponentImpl for MapPostProcessingImpl {
     default_impl!(MapPostProcessing);
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct ChargedProjectilesImpl {
-    pub projectiles: Vec<NbtCompound>,
+    pub projectiles: Vec<crate::item_stack::ItemStack>,
+}
+impl PartialEq for ChargedProjectilesImpl {
+    fn eq(&self, other: &Self) -> bool {
+        self.projectiles.len() == other.projectiles.len()
+            && self
+                .projectiles
+                .iter()
+                .zip(&other.projectiles)
+                .all(|(a, b)| a.are_equal(b))
+    }
+}
+impl std::fmt::Debug for ChargedProjectilesImpl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChargedProjectilesImpl")
+            .field("projectiles_len", &self.projectiles.len())
+            .finish()
+    }
 }
 impl ChargedProjectilesImpl {
-    pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let list = data.extract_list()?;
-        let mut projectiles = Vec::new();
-        for item in list {
-            projectiles.push(item.extract_compound()?.clone());
-        }
-        Some(Self { projectiles })
+    /// `ChargedProjectiles.itemCopies`: the stacks that the templates create.
+    #[must_use]
+    pub fn item_copies(&self) -> Vec<crate::item_stack::ItemStack> {
+        self.projectiles
+            .iter()
+            .map(|template| template.clone().create())
+            .collect()
     }
 
-    /// Runs `f` on the projectiles that load as non-empty stacks. The client gets and hashes
-    /// only these.
-    ///
-    /// The stacks keep their own projectiles in the saved form, so `f` recurses into them one
-    /// level at a time. Each level holds one level of the item stack nesting limit while `f`
-    /// runs, and loads no projectile past the limit.
-    pub fn with_stacks<R>(&self, f: impl FnOnce(&[crate::item_stack::ItemStack]) -> R) -> R {
-        let Some(_level) = crate::item_stack::nesting::NestingGuard::enter() else {
-            return f(&[]);
-        };
-        let stacks: Vec<_> = self
-            .projectiles
-            .iter()
-            .filter_map(crate::item_stack::ItemStack::read_item_stack)
-            .filter(|stack| !stack.is_empty())
-            .collect();
-        f(&stacks)
+    pub fn read_data(data: &NbtTag) -> Option<Self> {
+        let projectiles = entries(
+            data.extract_list()?,
+            "projectile",
+            crate::item_stack::ItemStack::read_item_stack_template,
+        );
+        Some(Self { projectiles })
     }
 }
 impl DataComponentImpl for ChargedProjectilesImpl {
     fn write_data(&self) -> NbtTag {
-        let mut list = Vec::new();
-        for item in &self.projectiles {
-            list.push(NbtTag::Compound(item.clone()));
-        }
-        NbtTag::List(list)
+        NbtTag::List(
+            self.projectiles
+                .iter()
+                .filter(|stack| !stack.is_empty())
+                .map(crate::item_stack::ItemStack::write_item_stack_template)
+                .collect(),
+        )
     }
     /// A list of `ItemStackTemplate.CODEC` values.
     fn get_hash(&self) -> i32 {
-        self.with_stacks(|stacks| hash_ops::list(stacks.iter().map(hash_ops::item_stack_template)))
-            as i32
+        hash_ops::list(
+            self.projectiles
+                .iter()
+                .filter(|stack| !stack.is_empty())
+                .map(hash_ops::item_stack_template),
+        ) as i32
     }
     default_impl!(ChargedProjectiles);
 }
@@ -701,17 +762,11 @@ impl BundleContentsImpl {
     }
 
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let mut items = Vec::new();
-        if let NbtTag::List(l) = tag {
-            for item_tag in l {
-                if let NbtTag::Compound(c) = item_tag
-                    && let Some(stack) = crate::item_stack::ItemStack::read_item_stack(c)
-                {
-                    items.push(stack);
-                }
-            }
-        }
-        Some(Self::new(items))
+        Some(Self::new(entries(
+            tag.extract_list()?,
+            "item",
+            crate::item_stack::ItemStack::read_item_stack_template,
+        )))
     }
 
     #[must_use]
@@ -836,7 +891,8 @@ impl BundleContentsImpl {
         };
         let removed = self.items.remove(remove_index);
         self.toggle_selected_item(Self::NO_SELECTED_ITEM_INDEX);
-        Some(removed)
+        // `BundleContents.Mutable.removeOne` builds the stack with `ItemStackTemplate.create`.
+        Some(removed.create())
     }
 }
 impl DataComponentImpl for BundleContentsImpl {
@@ -844,8 +900,8 @@ impl DataComponentImpl for BundleContentsImpl {
         NbtTag::List(
             self.items
                 .iter()
-                .filter_map(crate::item_stack::ItemStack::to_nbt)
-                .map(NbtTag::Compound)
+                .filter(|stack| !stack.is_empty())
+                .map(crate::item_stack::ItemStack::write_item_stack_template)
                 .collect(),
         )
     }
@@ -872,9 +928,10 @@ pub struct LodestoneTrackerImpl {
 impl LodestoneTrackerImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let tracked = compound.get_bool("tracked").unwrap_or(true);
-        let target = compound.get_compound("target").and_then(|target| {
-            let dimension = target.get_string("dimension")?.to_string();
+        let tracked = field(compound, "tracked", read_bool).unwrap_or(true);
+        let target = field(compound, "target", |target| {
+            let target = target.extract_compound()?;
+            let dimension = read_identifier(target.get("dimension")?)?;
             let pos = target.get_int_array("pos")?;
             if pos.len() != 3 {
                 return None;
@@ -1013,22 +1070,28 @@ impl FireworkExplosionImpl {
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
         let shape = FireworkExplosionShape::from_name(compound.get_string("shape")?)?;
-        let colors = compound
-            .get_int_array("colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        let fade_colors = compound
-            .get_int_array("fade_colors")
-            .map(|v| v.to_vec())
-            .unwrap_or_default();
-        let has_trail = compound.get_bool("has_trail").unwrap_or(false);
-        let has_twinkle = compound.get_bool("has_twinkle").unwrap_or(false);
+        // `FireworkExplosion.COLOR_LIST_CODEC` saves a list of ints and reads an array too.
+        let colors = |key: &str| {
+            field(compound, key, |tag| match tag {
+                NbtTag::IntArray(colors) => Some(colors.clone()),
+                NbtTag::ByteArray(colors) => {
+                    Some(colors.iter().map(|&color| i32::from(color as i8)).collect())
+                }
+                tag => Some(entries(
+                    tag.extract_list()?,
+                    "color",
+                    NbtTag::as_numeric_int,
+                )),
+            })
+            .unwrap_or_default()
+        };
+        let flag = |key: &str| field(compound, key, read_bool).unwrap_or(false);
         Some(Self {
             shape,
-            colors,
-            fade_colors,
-            has_trail,
-            has_twinkle,
+            colors: colors("colors"),
+            fade_colors: colors("fade_colors"),
+            has_trail: flag("has_trail"),
+            has_twinkle: flag("has_twinkle"),
         })
     }
 }
@@ -1036,10 +1099,19 @@ impl DataComponentImpl for FireworkExplosionImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
         compound.put_string("shape", self.shape.to_name().to_string());
-        compound.put("colors", NbtTag::IntArray(self.colors.clone()));
-        compound.put("fade_colors", NbtTag::IntArray(self.fade_colors.clone()));
-        compound.put_bool("has_trail", self.has_trail);
-        compound.put_bool("has_twinkle", self.has_twinkle);
+        for (key, colors) in [("colors", &self.colors), ("fade_colors", &self.fade_colors)] {
+            if !colors.is_empty() {
+                compound.put_list(key, colors.iter().copied().map(NbtTag::Int).collect());
+            }
+        }
+        for (key, flag) in [
+            ("has_trail", self.has_trail),
+            ("has_twinkle", self.has_twinkle),
+        ] {
+            if flag {
+                compound.put_bool(key, true);
+            }
+        }
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
@@ -1054,6 +1126,9 @@ pub struct FireworksImpl {
     pub explosions: Vec<FireworkExplosionImpl>,
 }
 impl FireworksImpl {
+    /// `Fireworks.MAX_EXPLOSIONS`.
+    pub const MAX_EXPLOSIONS: usize = 256;
+
     pub fn new(flight_duration: i32, explosions: Vec<FireworkExplosionImpl>) -> Self {
         Self {
             flight_duration,
@@ -1062,19 +1137,16 @@ impl FireworksImpl {
     }
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
         let compound = tag.extract_compound()?;
-        let flight_duration = compound
-            .get_numeric_byte("flight_duration")
-            .map(i32::from)
-            .or_else(|| compound.get_numeric_int("flight_duration"))
-            .unwrap_or(1);
-        let mut explosions = Vec::new();
-        if let Some(list) = compound.get_list("explosions") {
-            for item in list {
-                if let Some(explosion) = FireworkExplosionImpl::read_data(item) {
-                    explosions.push(explosion);
-                }
-            }
-        }
+        let flight_duration = field(compound, "flight_duration", NbtTag::as_numeric_int)
+            .map_or(0, |duration| i32::from(duration as u8));
+        let explosions = field(compound, "explosions", |tag| {
+            Some(entries(
+                at_most(tag.extract_list()?, Self::MAX_EXPLOSIONS, "explosion"),
+                "explosion",
+                FireworkExplosionImpl::read_data,
+            ))
+        })
+        .unwrap_or_default();
         Some(Self {
             flight_duration,
             explosions,
@@ -1084,9 +1156,14 @@ impl FireworksImpl {
 impl DataComponentImpl for FireworksImpl {
     fn write_data(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put_int("flight_duration", self.flight_duration);
-        let explosions_list: Vec<NbtTag> = self.explosions.iter().map(|e| e.write_data()).collect();
-        compound.put_list("explosions", explosions_list);
+        if self.flight_duration != 0 {
+            // `ExtraCodecs.UNSIGNED_BYTE`.
+            compound.put_byte("flight_duration", self.flight_duration as i8);
+        }
+        if !self.explosions.is_empty() {
+            let explosions = self.explosions.iter().map(|e| e.write_data()).collect();
+            compound.put_list("explosions", explosions);
+        }
         NbtTag::Compound(compound)
     }
     fn get_hash(&self) -> i32 {
@@ -1297,26 +1374,17 @@ pub const RecipesImpl: RecipesImpl = RecipesImpl {
 };
 impl RecipesImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let mut recipes = Vec::new();
-        if let NbtTag::List(list) = data {
-            for tag in list {
-                if let NbtTag::String(s) = tag {
-                    recipes.push(Cow::Owned(s.to_string()));
-                }
-            }
-        } else if let Some(compound) = data.extract_compound()
-            && let Some(list) = compound
+        let list = match data {
+            NbtTag::List(list) => list.as_slice(),
+            NbtTag::Compound(compound) => compound
                 .get_list("recipes")
-                .or_else(|| compound.get_list("Recipes"))
-        {
-            for tag in list {
-                if let NbtTag::String(s) = tag {
-                    recipes.push(Cow::Owned(s.to_string()));
-                }
-            }
-        }
+                .or_else(|| compound.get_list("Recipes"))?,
+            _ => return None,
+        };
         Some(Self {
-            recipes: Cow::Owned(recipes),
+            recipes: Cow::Owned(entries(list, "recipe", |tag| {
+                read_identifier(tag).map(Cow::Owned)
+            })),
         })
     }
 }

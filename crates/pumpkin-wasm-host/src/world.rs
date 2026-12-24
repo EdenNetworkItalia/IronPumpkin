@@ -27,7 +27,6 @@ use crate::pumpkin::plugin::world::{
     WorldSpawnLocation as WitWorldSpawnLocation,
 };
 use crate::pumpkin::{self, plugin::world::World};
-use crate::state::ChunkBuffer;
 use crate::state::PluginHostState;
 use pumpkin_core::block::entities::banner::BannerBlockEntity as InternalBannerBlockEntity;
 use pumpkin_core::block::entities::barrel::BarrelBlockEntity as InternalBarrelBlockEntity;
@@ -1489,7 +1488,9 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             );
         }
 
-        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+        let bytes = pumpkin_nbt::Nbt::from(nbt)
+            .write_unnamed()
+            .map_err(wasmtime::Error::from)?;
         Ok(Some(bytes.to_vec()))
     }
 
@@ -3281,12 +3282,10 @@ impl WasmChunkGenerator {
                 .store
                 .call_guest(move |mut guest| {
                     Box::pin(async move {
-                        let (buffer_resource, buffer_rep) = guest.with(|mut store| {
-                            let resource = store.data_mut().add(chunk_buffer)?;
-                            let rep = resource.rep();
-                            Ok::<_, wasmtime::Error>((resource, rep))
-                        })?;
-                        let result = plugin
+                        let buffer_resource =
+                            guest.with(|mut store| store.data_mut().add(chunk_buffer))?;
+                        // The guest owns the buffer once lowered, including its destruction.
+                        plugin
                             .instance::<crate::Plugin>()
                             .call_handle_generate_phase(
                                 &mut guest,
@@ -3294,13 +3293,7 @@ impl WasmChunkGenerator {
                                 phase,
                                 buffer_resource,
                             )
-                            .await;
-                        guest.with(|mut store| {
-                            let _ = store.data_mut().resource_table.delete::<ChunkBuffer>(
-                                wasmtime::component::Resource::new_own(buffer_rep),
-                            );
-                        });
-                        result
+                            .await
                     })
                 })
                 .await;

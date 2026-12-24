@@ -22,6 +22,7 @@ pub mod color;
 pub mod hover;
 pub mod legacy;
 mod nbt_de;
+mod saved;
 mod short_form;
 pub mod style;
 
@@ -1476,15 +1477,33 @@ impl TextComponent {
         Self::deserialize(nbt_de::TagDeserializer(tag)).ok()
     }
 
-    /// Reads a saved text component. A tag that does not decode reads as empty text and comes
-    /// back with it, for the holder to write back unchanged until the text changes: vanilla reads
-    /// text up to the NBT depth limit, deeper than the server's text bounds.
+    /// Reads a saved text component. A style field that a vanilla client does not decode is left
+    /// out, and a tag that does not decode reads as empty text: vanilla reads text up to the NBT
+    /// depth limit, deeper than the server's text bounds. In both cases the tag comes back with
+    /// the text, for the holder to write back unchanged until the text changes.
     #[must_use]
     pub fn from_saved_nbt(
         tag: &pumpkin_nbt::tag::NbtTag,
     ) -> (Self, Option<pumpkin_nbt::tag::NbtTag>) {
-        Self::try_from_nbt(tag)
-            .map_or_else(|| (Self::empty(), Some(tag.clone())), |text| (text, None))
+        Self::from_saved_nbt_with(tag, &|_| true)
+    }
+
+    /// [`Self::from_saved_nbt`], which also leaves out a hover event when `is_known` gives `false`
+    /// for its compound: a client does not decode an item or an entity type that it lacks.
+    #[must_use]
+    pub fn from_saved_nbt_with(
+        tag: &pumpkin_nbt::tag::NbtTag,
+        is_known: &dyn Fn(&pumpkin_nbt::compound::NbtCompound) -> bool,
+    ) -> (Self, Option<pumpkin_nbt::tag::NbtTag>) {
+        if tag.nesting_depth() > MAX_TEXT_NBT_DEPTH {
+            return (Self::empty(), Some(tag.clone()));
+        }
+        let mut readable = tag.clone();
+        let removed = saved::remove_bad_style(&mut readable, is_known);
+        Self::try_from_nbt(&readable).map_or_else(
+            || (Self::empty(), Some(tag.clone())),
+            |text| (text, removed.then(|| tag.clone())),
+        )
     }
 
     /// Creates a new text component with plain text content.

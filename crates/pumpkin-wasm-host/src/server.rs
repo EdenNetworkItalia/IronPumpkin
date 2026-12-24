@@ -454,10 +454,10 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         root.put_list("carvers", Vec::new());
         root.put_list("features", Vec::new());
 
-        let nbt_bytes = pumpkin_nbt::Nbt::from(root)
-            .write_unnamed()
-            .to_vec()
-            .into_boxed_slice();
+        let nbt_bytes = match pumpkin_nbt::Nbt::from(root).write_unnamed() {
+            Ok(bytes) => bytes.to_vec().into_boxed_slice(),
+            Err(error) => return Ok(Err(format!("custom biome does not encode: {error}"))),
+        };
 
         // Chunks store biomes as `u8`, so the registry cannot grow past 256 entries.
         let raw_id = server.datapack_manager.register_dynamic_registry_entry(

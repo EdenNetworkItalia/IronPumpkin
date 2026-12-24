@@ -20,7 +20,7 @@ use crate::{
             },
             template::{
                 BlockStateResolver, StructurePlaceSettings, StructureTemplate,
-                add_template_save_data, get_template,
+                add_template_save_data, get_template, is_randomizable_container,
                 processor::{IgnoredBlock, ProcessorContext, StructureProcessor},
             },
         },
@@ -283,14 +283,8 @@ impl IglooPiece {
                     }
                 }
 
-                if placed_nbt.get_string("LootTable").is_some()
-                    && placed_nbt.get_long("LootTableSeed").is_none()
-                {
-                    let mut rng =
-                        LegacyRand::from_seed(
-                            hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64,
-                        );
-                    placed_nbt.put_long("LootTableSeed", rng.next_i64());
+                if block_entity_nbt.is_some() && is_randomizable_container(final_block) {
+                    placed_nbt.put_long("LootTableSeed", random.next_i64());
                 }
 
                 chunk.add_block_entity(placed_nbt);

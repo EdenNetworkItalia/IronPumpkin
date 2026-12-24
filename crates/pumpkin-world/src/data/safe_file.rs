@@ -5,13 +5,15 @@
 //! of the unreadable file under `<name>_corrupted_<timestamp>` and tries `<name>_old`, as vanilla
 //! `PlayerDataStorage.load` and `backup` do. A caller that falls back to default data after a failed
 //! read therefore never destroys the only copy of the data that failed to read.
+//! An IO error is not corruption: it makes no copy, and it stops the saves of the file until a read
+//! works.
 //! [`write_atomic`] saves the files that an administrator edits, without an `_old` copy.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
     fs::{self, File, OpenOptions},
-    io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
+    io::{self, Cursor, ErrorKind, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard, PoisonError,
@@ -28,7 +30,7 @@ use pumpkin_nbt::{
 use tracing::{error, warn};
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
-const MAX_PLAIN_NBT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PLAIN_NBT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Why a file could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +49,10 @@ static REPLACING: Mutex<()> = Mutex::new(());
 
 /// The unreadable files that have no other copy. A save must not replace them.
 static ONLY_COPIES: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// The files that failed to read with an IO error. Their content can be whole, so a save must not
+/// replace them before a read works.
+static UNREAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// The writes of [`write_atomic`] that wait until another program closes the file.
 static DEFERRED: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new());
@@ -179,6 +185,22 @@ pub fn backup_corrupted(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Copies an unreadable file as [`backup_corrupted`] does, but never moves it, for a file that
+/// still holds readable data. Returns the copy, and whether it is new.
+pub(crate) fn copy_unreadable(path: &Path) -> io::Result<(PathBuf, bool)> {
+    let (stem, extension) = name_parts(path);
+    if let Some(earlier) = earlier_backup(path, &stem) {
+        return Ok((earlier, false));
+    }
+    copy_corrupted(path, &stem, &extension).map(|kept| (kept, true))
+}
+
+/// Moves a file that nothing reads any more to its `_corrupted_` name.
+pub(crate) fn move_unreadable(path: &Path) -> io::Result<PathBuf> {
+    let (stem, extension) = name_parts(path);
+    move_corrupted(path, &stem, &extension)
+}
+
 /// The `<stem>_corrupted_` copy that already holds the bytes of a file.
 fn earlier_backup(path: &Path, stem: &str) -> Option<PathBuf> {
     let prefix = format!("{stem}_corrupted_");
@@ -247,13 +269,30 @@ pub fn keep_unreadable(path: &Path, cause: &impl Display) {
     }
 }
 
-/// Allows the saves of a file that [`keep_unreadable`] stopped, after a read that worked.
+/// Allows the saves of a file again, after a read that worked.
 pub fn mark_readable(path: &Path) {
     lock(&ONLY_COPIES).remove(path);
+    lock(&UNREAD).remove(path);
 }
 
-/// Fails for an unreadable file that is the only copy of its data.
+/// Stops the saves of `path` because `unreadable`, the file or its `_old` copy, gave an IO error.
+fn stop_saves(path: &Path, unreadable: &Path, cause: io::Error) -> ReadError {
+    if lock(&UNREAD).insert(path.to_path_buf()) {
+        error!(
+            "Failed to read {}: {cause}. The server does not save {} until it reads again.",
+            unreadable.display(),
+            path.display()
+        );
+    }
+    ReadError::Io(cause)
+}
+
+/// Fails for a file that no read could open, and for an unreadable file that is the only copy of
+/// its data.
 fn check_replaceable(path: &Path) -> io::Result<()> {
+    if lock(&UNREAD).contains(path) {
+        return Err(io::Error::other("the file could not be read"));
+    }
     if !lock(&ONLY_COPIES).contains(path) {
         return Ok(());
     }
@@ -266,36 +305,37 @@ fn check_replaceable(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads an NBT file, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
-fn read_compound(mut file: File) -> Result<NbtCompound, ReadError> {
-    let mut header = Vec::new();
-    Read::by_ref(&mut file).take(2).read_to_end(&mut header)?;
-    file.rewind()?;
-    if header == GZIP_MAGIC {
-        return Ok(read_gzip_compound_tag(file)?);
+/// Reads NBT, gzip or plain (vanilla `SavedDataStorage.readTagFromDisk`).
+fn read_compound(bytes: &[u8]) -> Result<NbtCompound, ReadError> {
+    if bytes.starts_with(&GZIP_MAGIC) {
+        return Ok(read_gzip_compound_tag(Cursor::new(bytes))?);
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_PLAIN_NBT_BYTES).read_to_end(&mut bytes)?;
-    Ok(Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(bytes)))?.root_tag)
+    let plain = &bytes[..bytes.len().min(MAX_PLAIN_NBT_BYTES)];
+    Ok(Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(plain)))?.root_tag)
 }
 
 /// Reads an NBT file. A missing file gives `Ok(None)`.
+///
+/// The file is read whole before it is decoded, so [`ReadError::Io`] never means a broken file.
 fn read_existing(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(read_compound(file)?)),
-        Err(open_error) if open_error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(open_error) => Err(open_error.into()),
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(read_compound(&bytes)?)),
+        Err(read_error) if read_error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(read_error) => Err(read_error.into()),
     }
 }
 
 /// Reads an NBT file, falling back to its `_old` copy (vanilla `PlayerDataStorage.load`).
 ///
-/// - `Ok(Some(..))`: the file, or its `_old` copy when the file is missing or unreadable.
+/// - `Ok(Some(..))`: the file, or its `_old` copy when the file is missing or broken.
 /// - `Ok(None)`: neither file exists.
-/// - `Err(..)`: a file exists, but no copy can be read. The caller uses its defaults.
+/// - `Err(ReadError::Nbt(..))`: a file exists, but no copy can be decoded. The caller uses its
+///   defaults.
+/// - `Err(ReadError::Io(..))`: a file cannot be read now. Its content is unknown, and the file is
+///   not saved until a read works.
 ///
-/// A file that fails to read is logged once with its path and error. A copy of it stays under a
-/// `_corrupted_` name, so a later save, which moves the file to `_old`, destroys nothing.
+/// A broken file is logged with its path and error. A copy of it stays under a `_corrupted_` name,
+/// so a later save, which moves the file to `_old`, destroys nothing.
 pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
     let mut failure = None;
     match read_existing(path) {
@@ -304,7 +344,9 @@ pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
             return Ok(Some(compound));
         }
         Ok(None) => {}
+        Err(ReadError::Io(cause)) => return Err(stop_saves(path, path, cause)),
         Err(read_error) => {
+            lock(&UNREAD).remove(path);
             keep_unreadable(path, &read_error);
             failure = Some(read_error);
         }
@@ -312,13 +354,18 @@ pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
 
     let old = old_path(path);
     match read_existing(&old) {
-        Ok(Some(compound)) => {
-            if failure.is_some() {
+        Ok(found) => {
+            if failure.is_none() {
+                mark_readable(path);
+            } else if found.is_some() {
                 warn!("Using {} instead of {}", old.display(), path.display());
             }
-            Ok(Some(compound))
+            match (found, failure) {
+                (None, Some(failure)) => Err(failure),
+                (found, _) => Ok(found),
+            }
         }
-        Ok(None) => failure.map_or(Ok(None), Err),
+        Err(ReadError::Io(cause)) => Err(stop_saves(path, &old, cause)),
         Err(read_error) => {
             keep_unreadable(&old, &read_error);
             Err(failure.unwrap_or(read_error))
@@ -338,6 +385,8 @@ pub fn try_exists_with_old(path: &Path) -> io::Result<bool> {
 /// [`read_gzip_or_old`] reads. A failed second rename puts `_old` back.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
     check_replaceable(path)?;
+    // The save moves the file over its `_old` copy.
+    check_replaceable(&old_path(path))?;
     write_temporary(path, bytes, |temporary| replace_file(path, temporary))
 }
 
@@ -656,7 +705,7 @@ mod tests {
         let path = dir.path().join("a.dat");
         let mut compound = NbtCompound::new();
         compound.put_int("v", 1);
-        fs::write(&path, Nbt::new(String::new(), compound).write()).expect("write");
+        fs::write(&path, Nbt::new(String::new(), compound).write().unwrap()).expect("write");
 
         assert_eq!(value_of(&path, "v"), Some(1));
     }

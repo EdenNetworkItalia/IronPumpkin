@@ -293,11 +293,11 @@ fn load_datapack_tags(
     (resolved_categories, raw_categories)
 }
 
-/// The item tags as the pack writes them: the direct item ids and the `#` references of each
+/// The tags of a registry as the pack writes them: the direct ids and the `#` references of each
 /// tag. The runtime rebuilds the tags that a world data pack changes from these.
-fn raw_item_tag_definitions(
+fn raw_tag_definitions(
     raw: Option<&BTreeMap<String, Vec<String>>>,
-    item_id_map: &BTreeMap<String, u16>,
+    id_map: &BTreeMap<String, u16>,
 ) -> Vec<TokenStream> {
     let Some(raw) = raw else {
         return Vec::new();
@@ -307,7 +307,7 @@ fn raw_item_tag_definitions(
             let ids = values
                 .iter()
                 .filter(|v| !v.starts_with('#'))
-                .filter_map(|v| item_id_map.get(v).copied());
+                .filter_map(|v| id_map.get(v).copied());
             let references = values.iter().filter_map(|v| v.strip_prefix('#')).map(|v| {
                 if v.contains(':') {
                     v.to_string()
@@ -394,6 +394,7 @@ pub(crate) fn build() -> TokenStream {
     }
 
     let mut item_tag_definitions = Vec::new();
+    let mut block_tag_definitions = Vec::new();
     let mut datapack_id_maps: BTreeMap<String, BTreeMap<String, u16>> = BTreeMap::new();
     let mut all_registry_keys = HashSet::new();
 
@@ -409,7 +410,8 @@ pub(crate) fn build() -> TokenStream {
         let (tags, raw_tags) = load_datapack_tags(&datapack_data_dir);
         let is_latest = ver_folder == "26_4";
         if is_latest {
-            item_tag_definitions = raw_item_tag_definitions(raw_tags.get("item"), &item_id_map);
+            item_tag_definitions = raw_tag_definitions(raw_tags.get("item"), &item_id_map);
+            block_tag_definitions = raw_tag_definitions(raw_tags.get("block"), &block_id_map);
         }
 
         let mut ver_cat_match_arms = Vec::new();
@@ -535,6 +537,11 @@ pub(crate) fn build() -> TokenStream {
         /// ids and the names of the tags that it references with `#`, sorted by name.
         pub static ITEM_TAG_DEFINITIONS: &[(&str, &[u16], &[&str])] = &[
             #(#item_tag_definitions),*
+        ];
+
+        /// The generated block tags, as `ITEM_TAG_DEFINITIONS`.
+        pub static BLOCK_TAG_DEFINITIONS: &[(&str, &[u16], &[&str])] = &[
+            #(#block_tag_definitions),*
         ];
 
         #(#latest_tag_modules)*

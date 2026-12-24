@@ -17,8 +17,7 @@ impl JavaClient {
             block_entity.write_nbt(&mut compound);
         }
 
-        let nbt_bytes = Nbt::new(String::new(), compound).write_unnamed();
-        self.try_send_packet(&CTagQueryResponse::new(packet.transaction_id, &nbt_bytes));
+        self.answer_tag_query(packet.transaction_id, compound);
     }
 
     pub fn handle_entity_tag_query(&self, player: &Player, packet: &SEntityTagQuery) {
@@ -31,7 +30,15 @@ impl JavaClient {
             entity.write_nbt(&mut compound);
         }
 
-        let nbt_bytes = Nbt::new(String::new(), compound).write_unnamed();
-        self.try_send_packet(&CTagQueryResponse::new(packet.transaction_id, &nbt_bytes));
+        self.answer_tag_query(packet.transaction_id, compound);
+    }
+
+    fn answer_tag_query(&self, transaction_id: VarInt, compound: NbtCompound) {
+        match Nbt::new(String::new(), compound).write_unnamed() {
+            Ok(bytes) => {
+                self.try_send_packet(&CTagQueryResponse::new(transaction_id, &bytes));
+            }
+            Err(error) => tracing::error!("Failed to write the answer to a tag query: {error}"),
+        }
     }
 }

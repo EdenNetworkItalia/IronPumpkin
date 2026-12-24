@@ -111,7 +111,7 @@ fn signs_read_from_data_older_than_5002_get_the_op_flag() {
         nbt.root_tag
             .put_list("block_entities", vec![NbtTag::Compound(sign)]);
 
-        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).unwrap();
+        let chunk = ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).unwrap();
         let block_entities = chunk.pending_block_entities.lock().unwrap();
         block_entities[&pos].get_bool("allow_op_features")
     };
@@ -175,7 +175,8 @@ fn chunk_with_a_missing_section_loads_plains() {
         test_section(-4, "minecraft:stone", true),
         test_section(-2, "minecraft:stone", true),
     ])
-    .write();
+    .write()
+    .unwrap();
 
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk parses");
     assert_eq!(
@@ -229,7 +230,7 @@ fn chunk_with_a_26_3_bare_name_palette_keeps_its_blocks() {
     block_states.put("data", NbtTag::LongArray(vec![1; 256]));
     let mut section = test_section(-4, "minecraft:dirt", true);
     section.put("block_states", NbtTag::Compound(block_states));
-    let bytes = test_chunk(vec![section]).write();
+    let bytes = test_chunk(vec![section]).write().unwrap();
 
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("chunk parses");
     assert_eq!(
@@ -299,7 +300,7 @@ fn palette_entries_equal_the_vanilla_26_3_compounds() {
 /// writes).
 #[test]
 fn chunk_and_entity_writers_declare_the_world_data_version() {
-    use std::sync::atomic::AtomicBool;
+    use pumpkin_util::math::vector2::Vector2;
 
     let data_version = |bytes: &[u8]| {
         let mut cursor = std::io::Cursor::new(bytes);
@@ -321,17 +322,9 @@ fn chunk_and_entity_writers_declare_the_world_data_version() {
         "carriedBlockState",
         crate::block::state_nbt::block_state_to_nbt(Block::STONE.default_state.id),
     );
-    let entities = ChunkEntityData {
-        x: 0,
-        z: 0,
-        data: std::sync::Mutex::new(vec![enderman]),
-        live: AtomicBool::new(false),
-        evicted: AtomicBool::new(false),
-        activation: std::sync::atomic::AtomicU64::new(0),
-        dirty: AtomicBool::new(false),
-    }
-    .to_bytes()
-    .unwrap();
+    let entities = ChunkEntityData::new(Vector2::new(0, 0), vec![enderman])
+        .to_bytes()
+        .unwrap();
     assert_eq!(data_version(&entities), Some(WORLD_DATA_VERSION));
 }
 
@@ -407,7 +400,10 @@ fn chunk_with_an_unknown_biome_loads_plains() {
             NbtTag::List(vec![NbtTag::String(biome.to_string().into())]),
         );
         section.put("biomes", NbtTag::Compound(biomes));
-        ChunkData::from_bytes(&test_chunk(vec![section]).write(), Vector2::new(0, 0))
+        ChunkData::from_bytes(
+            &test_chunk(vec![section]).write().unwrap(),
+            Vector2::new(0, 0),
+        )
     };
 
     for biome in ["unknown_chunk_biome", "minecraft:unknown_chunk_biome"] {
@@ -501,7 +497,7 @@ fn vanilla_structures_tag_feeds_the_lookup_and_survives_a_save() {
     use pumpkin_data::structures::StructureKeys;
     use pumpkin_util::math::{block_box::BlockBox, position::BlockPos, vector2::Vector2};
 
-    let bytes = vanilla_chunk_with_structures().write();
+    let bytes = vanilla_chunk_with_structures().write().unwrap();
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(-2, 1))
         .expect("chunk with a structures tag parses");
 
@@ -586,7 +582,7 @@ fn saved_biome_palette_prefixes_vanilla_names() {
     use crate::chunk::ChunkData;
     use pumpkin_util::math::vector2::Vector2;
 
-    let bytes = chunk_with_biome_palette().write();
+    let bytes = chunk_with_biome_palette().write().unwrap();
     let chunk = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).unwrap();
     let bytes = chunk.to_bytes().unwrap();
     let mut cursor = std::io::Cursor::new(&bytes[..]);
@@ -762,7 +758,7 @@ mod saved_before_the_lighting_engine {
         assert_same_content(&chunk, &expected, true);
 
         // Saved again by this build, and read back.
-        let bytes = chunk.internal_to_bytes();
+        let bytes = chunk.internal_to_bytes().unwrap();
         let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
         assert_same_content(&resaved, &expected, true);
     }
@@ -813,7 +809,7 @@ mod saved_before_the_lighting_engine {
         assert_eq!(marks(&full), marks(&expected));
         assert_eq!(plugin_counter(&full), Some(7));
 
-        let bytes = full.internal_to_bytes();
+        let bytes = full.internal_to_bytes().unwrap();
         let resaved = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
         assert_eq!(marks(&resaved), marks(&expected));
         assert_eq!(plugin_counter(&resaved), Some(7));
@@ -834,7 +830,7 @@ fn saved_tick(x: i32, delay: i32, priority: i32, block: &str) -> NbtTag {
 fn chunk_with_block_ticks(block_ticks: Vec<NbtTag>) -> ChunkData {
     let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
     nbt.root_tag.put("block_ticks", NbtTag::List(block_ticks));
-    ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses")
+    ChunkData::from_bytes(&nbt.write().unwrap(), Vector2::new(0, 0)).expect("chunk parses")
 }
 
 /// Vanilla `SavedTick.unpack` triggers a saved tick at `gameTime + delay`, and the delay of an
@@ -1361,7 +1357,7 @@ mod layout_26_4 {
     }
 
     fn parse(root: NbtCompound) -> ChunkData {
-        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write();
+        let bytes = pumpkin_nbt::Nbt::new(String::new(), root).write().unwrap();
         ChunkData::internal_from_bytes(&bytes, POS).unwrap()
     }
 
@@ -1396,7 +1392,7 @@ mod layout_26_4 {
             ..chunk
         };
         chunk.ensure_block_biomes(|_| None, 0);
-        let root = read_root(&chunk.internal_to_bytes());
+        let root = read_root(&chunk.internal_to_bytes().unwrap());
         assert_eq!(root.get_string("status"), Some("minecraft:full"));
         assert!(!root.has("Status"));
         assert!(!root.has("retrogen"));
@@ -1411,7 +1407,8 @@ mod layout_26_4 {
         // 3 biomes use 2 bits (`Strategy.createForBiomes`).
         assert_eq!(longs, 4096 * 2 / 64);
 
-        let reloaded = ChunkData::internal_from_bytes(&chunk.internal_to_bytes(), POS).unwrap();
+        let reloaded =
+            ChunkData::internal_from_bytes(&chunk.internal_to_bytes().unwrap(), POS).unwrap();
         assert_eq!(noise_biomes(&reloaded, 0), pattern());
         assert_eq!(block_biomes(&reloaded, 0), block_biomes(&chunk, 0));
     }
@@ -1429,7 +1426,7 @@ mod layout_26_4 {
                 status,
                 ..parse(chunk_with("minecraft:noise_biomes", false))
             };
-            let bytes = chunk.internal_to_bytes();
+            let bytes = chunk.internal_to_bytes().unwrap();
             let root = read_root(&bytes);
             assert_eq!(root.get_string("status"), Some("minecraft:noise_biomes"));
             let retrogen = root.get_compound("retrogen").unwrap();
@@ -1468,7 +1465,7 @@ mod layout_26_4 {
         ] {
             let chunk = parse(chunk_with(status, false));
             assert_eq!(chunk.status, read, "{status}");
-            let root = read_root(&chunk.internal_to_bytes());
+            let root = read_root(&chunk.internal_to_bytes().unwrap());
             assert_eq!(root.get_string("status"), Some(chunk_status_name(read)));
             assert!(!root.has("retrogen"));
         }
@@ -1535,7 +1532,7 @@ mod layout_26_4 {
         assert!(chunk.dirty.load(Ordering::Relaxed));
 
         chunk.ensure_block_biomes(|_| None, 0);
-        let saved = chunk.internal_to_bytes();
+        let saved = chunk.internal_to_bytes().unwrap();
         assert!(!read_root(&saved).has("Status"));
         let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
         assert_eq!(noise_biomes(&reloaded, 0), pattern());
@@ -1546,7 +1543,7 @@ mod layout_26_4 {
         let vanilla = read_root(VANILLA_CHUNK);
         let chunk = ChunkData::internal_from_bytes(VANILLA_CHUNK, VANILLA_POS).unwrap();
         assert_eq!(chunk.status, ChunkStatus::Full);
-        let saved = read_root(&chunk.internal_to_bytes());
+        let saved = read_root(&chunk.internal_to_bytes().unwrap());
 
         let keys = |tag: &NbtCompound| {
             let mut keys: Vec<String> = tag.child_tags.keys().map(ToString::to_string).collect();
@@ -1575,7 +1572,8 @@ mod layout_26_4 {
         assert_eq!(names(saved_section), names(vanilla_section));
 
         // Section Y=4 is the ninth one from Y=-4.
-        let resaved = ChunkData::internal_from_bytes(&chunk.internal_to_bytes(), VANILLA_POS);
+        let resaved =
+            ChunkData::internal_from_bytes(&chunk.internal_to_bytes().unwrap(), VANILLA_POS);
         let blocks = block_biomes(&chunk, 8).unwrap();
         assert_eq!(block_biomes(&resaved.unwrap(), 8).unwrap(), blocks);
         let count = |biome: u8| -> usize {
@@ -1659,7 +1657,7 @@ mod layout_26_4 {
         root.put_compound("retrogen", retrogen("minecraft:terrain"));
         let chunk = parse(root);
         assert_eq!(chunk.status, ChunkStatus::Features);
-        let saved = chunk.internal_to_bytes();
+        let saved = chunk.internal_to_bytes().unwrap();
         let reloaded = ChunkData::internal_from_bytes(&saved, POS).unwrap();
         assert_eq!(reloaded.status, ChunkStatus::Features);
     }
@@ -1705,7 +1703,7 @@ mod layout_26_4 {
             let bytes = if pump {
                 chunk.internal_to_pump_bytes().unwrap()
             } else {
-                chunk.internal_to_bytes()
+                chunk.internal_to_bytes().unwrap()
             };
             let reloaded = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
             reloaded.ensure_block_biomes(|_| None, 0);
@@ -1770,7 +1768,7 @@ mod layout_26_4 {
 
             let pump = chunk.internal_to_pump_bytes().unwrap();
             let pump = ChunkData::pump_to_anvil_bytes(&pump, POS).unwrap();
-            for saved in [chunk.internal_to_bytes(), pump] {
+            for saved in [chunk.internal_to_bytes().unwrap(), pump] {
                 let root = read_root(&saved);
                 assert_eq!(root.get_string("status"), Some("minecraft:noise_biomes"));
                 let retrogen = root.get_compound("retrogen").unwrap();
@@ -1852,7 +1850,7 @@ mod layout_26_4 {
                     let bytes = if pump {
                         chunk.internal_to_pump_bytes().unwrap()
                     } else {
-                        chunk.internal_to_bytes()
+                        chunk.internal_to_bytes().unwrap()
                     };
                     chunk = ChunkData::internal_from_bytes(&bytes, POS).unwrap();
                     let kept = chunk

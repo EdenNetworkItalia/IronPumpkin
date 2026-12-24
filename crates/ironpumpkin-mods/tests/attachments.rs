@@ -396,7 +396,7 @@ fn a_chunk_saves_its_attachments_at_the_top_level() {
     holder.set_data(mana(), 77);
     holder.set_data(combo(), 1);
     let chunk = world.level.read_chunk_sync(&pos, Arc::clone).unwrap();
-    let bytes = chunk.internal_to_bytes();
+    let bytes = chunk.internal_to_bytes().unwrap();
 
     let root = pumpkin_nbt::Nbt::read(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
         &mut Cursor::new(bytes.to_vec()),
@@ -418,7 +418,7 @@ fn a_chunk_saves_its_attachments_at_the_top_level() {
     let map = guard.as_ref().unwrap();
     assert_eq!(map.iter().count(), 1);
 
-    let empty = ChunkData::empty(9, 9).internal_to_bytes();
+    let empty = ChunkData::empty(9, 9).internal_to_bytes().unwrap();
     let root = pumpkin_nbt::Nbt::read(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
         &mut Cursor::new(empty.to_vec()),
     ))

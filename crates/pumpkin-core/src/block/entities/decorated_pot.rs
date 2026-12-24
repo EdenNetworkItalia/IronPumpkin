@@ -149,7 +149,7 @@ impl BlockEntity for DecoratedPotBlockEntity {
             *self
                 .item
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(it.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(it.clone().create());
         }
     }
 

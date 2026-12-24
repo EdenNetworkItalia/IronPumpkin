@@ -99,9 +99,12 @@ fn legacy_forced_chunks_migrate_once_to_vanilla_storage() {
     write_gzip_compound_tag(legacy, File::create(&old_path).unwrap()).unwrap();
 
     assert_eq!(read_forced_chunks(dimension), [Vector2::new(-3, 7)]);
-    assert!(!old_path.exists());
+    assert!(old_path.is_file(), "the imported file stays");
     assert!(new_path.is_file());
     assert_eq!(read_forced_chunks(dimension), [Vector2::new(-3, 7)]);
+    // The kept file is not imported again.
+    write_forced_chunks(dimension, []).unwrap();
+    assert!(read_forced_chunks(dimension).is_empty());
 }
 
 #[test]

@@ -53,25 +53,23 @@ impl JavaClient {
         if let Some(title) = title {
             let mut written_book = ItemStack::new(1, &Item::WRITTEN_BOOK);
             let content = WrittenBookContentImpl {
-                title,
+                title: title.into(),
                 author: player.gameprofile.name.clone(),
                 generation: 0,
-                pages: pages.into_iter().map(TextComponent::text).collect(),
+                pages: pages
+                    .into_iter()
+                    .map(|page| TextComponent::text(page).into())
+                    .collect(),
                 resolved: false,
             };
-            written_book
-                .patch
-                .push((DataComponent::WrittenBookContent, Some(content.to_dyn())));
+            written_book.set_data_component(content);
             player.inventory().set_held_item(written_book);
         } else {
             let mut writable_book = held_stack;
-            let content = WritableBookContentImpl { pages };
-            writable_book
-                .patch
-                .retain(|(component, _)| *component != DataComponent::WritableBookContent);
-            writable_book
-                .patch
-                .push((DataComponent::WritableBookContent, Some(content.to_dyn())));
+            let content = WritableBookContentImpl {
+                pages: pages.into_iter().map(Into::into).collect(),
+            };
+            writable_book.set_data_component(content);
             player.inventory().set_held_item(writable_book);
         }
     }
