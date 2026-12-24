@@ -45,7 +45,7 @@ notify.workspace = true
 # config
 serde.workspace = true
 serde_repr.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 
 colored.workspace = true
 

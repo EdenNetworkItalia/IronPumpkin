@@ -12,9 +12,10 @@ use recipe::RecipeConfig;
 use serde::{Deserialize, Serialize};
 use toml_spanner::{Context, Failed, FromToml, Item};
 
+use std::io::{self, Seek as _, Write as _};
 use std::path::PathBuf;
 use std::{fs, num::NonZero, path::Path};
-use tracing::{debug, warn};
+use tracing::debug;
 
 /// Fun and experimental configuration options.
 pub mod fun;
@@ -374,12 +375,15 @@ pub trait LoadConfiguration {
     ///
     /// Creates the directory if it doesn't exist, reads the TOML file,
     /// merges it with defaults, writes missing fields, and validates the result.
-    /// Reports errors to stderr and replaces invalid settings with defaults while retaining
-    /// valid settings.
-    #[must_use]
+    /// A missing key gets its default and an unknown key is ignored. The rewrite that fills the
+    /// missing keys first copies the file to `<name>.orig`.
+    ///
+    /// # Errors
+    /// The file exists and does not read, or one of its values does not read. A default in the
+    /// place of that value could let in players that the file keeps out. The file does not change.
     // NOTE: Logger may not be ready.
     #[expect(clippy::print_stdout, clippy::print_stderr)]
-    fn load(config_dir: &Path) -> Self
+    fn load(config_dir: &Path) -> Result<Self, String>
     where
         Self: Sized + Default + Serialize + for<'de> FromToml<'de>,
     {
@@ -390,79 +394,57 @@ pub trait LoadConfiguration {
 
         let path = config_dir.join(Self::get_path());
 
-        let config = if path.exists() {
-            let file_content = match fs::read_to_string(&path) {
-                Ok(content) => content,
-                Err(err) => {
-                    eprintln!(
-                        "Couldn't read configuration file at {}: {err}\nFalling back to default configuration settings.",
+        let config = match fs::read(&path) {
+            Ok(bytes) => {
+                let source = std::str::from_utf8(&bytes).map_err(|err| {
+                    let before = &bytes[..err.valid_up_to()];
+                    let line = before.split(|byte| *byte == b'\n').count();
+                    format!(
+                        "Invalid configuration in {}, line {line}: {err}",
                         path.display()
-                    );
-                    return Self::default();
+                    )
+                })?;
+                let (config, changed, diagnostics, notices) =
+                    parse_configuration::<Self>(source, &path);
+                if !diagnostics.is_empty() {
+                    return Err([diagnostics, notices].concat().join("\n"));
                 }
-            };
-
-            let (merged_config, changed, diagnostics) =
-                parse_configuration::<Self>(&file_content, &path);
-            for diagnostic in &diagnostics {
-                eprintln!("{diagnostic}");
-            }
-
-            if changed && diagnostics.is_empty() {
-                let file_name = path.file_name().map_or_else(
-                    || path.display().to_string(),
-                    |f| f.to_string_lossy().into_owned(),
-                );
-                println!(
-                    "{file_name} changed because values were missing. The missing values were filled with default values."
-                );
-                match toml::to_string(&merged_config) {
-                    Ok(toml_str) => {
-                        if let Err(err) = fs::write(&path, toml_str) {
-                            warn!(
-                                "Couldn't write merged config to {}. Reason: {}",
-                                path.display(),
-                                err
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        warn!(
-                            "Couldn't serialize merged config for {}. Reason: {}",
-                            path.display(),
-                            err
-                        );
+                for notice in notices {
+                    eprintln!("{notice}");
+                }
+                config.validate();
+                if changed {
+                    match write_configuration(&path, &config, Some(&bytes)) {
+                        Ok(()) => println!(
+                            "{} changed because values were missing. The missing values were filled with default values. The earlier file is kept beside it, with `.orig` in its name.",
+                            path.display()
+                        ),
+                        Err(err) => eprintln!(
+                            "Couldn't write the missing values to {}: {err}",
+                            path.display()
+                        ),
                     }
                 }
+                config
             }
-
-            merged_config
-        } else {
-            let content = Self::default();
-            match toml::to_string(&content) {
-                Ok(toml_str) => {
-                    if let Err(err) = fs::write(&path, toml_str) {
-                        warn!(
-                            "Couldn't write default config to {:?}. Reason: {}",
-                            path.display(),
-                            err
-                        );
-                    }
+            // A link to a missing file is a configuration that does not read, not a first start.
+            Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+                let config = Self::default();
+                config.validate();
+                if let Err(err) = write_configuration(&path, &config, None) {
+                    eprintln!("Couldn't write default config to {}: {err}", path.display());
                 }
-                Err(err) => {
-                    warn!(
-                        "Couldn't serialize default config for {:?}. Reason: {}",
-                        path.display(),
-                        err
-                    );
-                }
+                config
             }
-
-            content
+            Err(err) => {
+                return Err(format!(
+                    "Couldn't read configuration file at {}: {err}",
+                    path.display()
+                ));
+            }
         };
 
-        config.validate();
-        config
+        Ok(config)
     }
 
     /// Returns the path to the configuration file relative to the config directory.
@@ -472,7 +454,113 @@ pub trait LoadConfiguration {
     fn validate(&self);
 }
 
-fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>)
+/// Writes the configuration so that a crash leaves the old file or the new one. `original` is the
+/// content that this replaces: its comments and unknown keys stay in a copy.
+fn write_configuration<T: Serialize>(
+    path: &Path,
+    config: &T,
+    original: Option<&[u8]>,
+) -> io::Result<()> {
+    let text = toml::to_string(config).map_err(io::Error::other)?;
+    // A link of the administrator stays a link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let current = original.map(|_| fs::metadata(&target)).transpose()?;
+    if let (Some(original), Some(current)) = (original, &current) {
+        keep_original(path, original, current)?;
+    }
+
+    let mut temporary = target.clone().into_os_string();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    let written = fs::File::create(&temporary)
+        .and_then(|file| fill(file, text.as_bytes(), current.as_ref()))
+        .and_then(|()| fs::rename(&temporary, &target));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    match (written, original) {
+        // A mounted file cannot be replaced, and a read-only folder takes no temporary file.
+        (Err(err), Some(original))
+            if matches!(
+                err.kind(),
+                io::ErrorKind::ResourceBusy
+                    | io::ErrorKind::PermissionDenied
+                    | io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            write_in_place(&target, original, text.as_bytes())
+        }
+        (written, _) => written,
+    }
+}
+
+/// Overwrites the file. A failure puts `original` back, and the copy beside the file has it too.
+fn write_in_place(path: &Path, original: &[u8], bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    let written = overwrite(&mut file, bytes);
+    if written.is_err() {
+        let _ = overwrite(&mut file, original);
+    }
+    written
+}
+
+fn overwrite(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.seek(io::SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()
+}
+
+/// Copies the content that a rewrite replaces to `<name>.orig`, then `<name>.orig.1` and so on. An
+/// earlier copy is never replaced.
+fn keep_original(path: &Path, bytes: &[u8], current: &fs::Metadata) -> io::Result<()> {
+    let mut count = 0u32;
+    loop {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".orig");
+        if count > 0 {
+            name.push(format!(".{count}"));
+        }
+        match fs::File::create_new(&name) {
+            Ok(copy) => {
+                let filled = fill(copy, bytes, Some(current));
+                if filled.is_err() {
+                    let _ = fs::remove_file(&name);
+                }
+                return filled;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&name).is_ok_and(|earlier| earlier == bytes) {
+                    return Ok(());
+                }
+            }
+            Err(err) => return Err(err),
+        }
+        count += 1;
+    }
+}
+
+/// Fills a new file and gives it the permissions and the owner of the configuration, which can
+/// hold secrets. The bytes are on the disk when this returns.
+fn fill(mut file: fs::File, bytes: &[u8], like: Option<&fs::Metadata>) -> io::Result<()> {
+    if let Some(like) = like {
+        file.set_permissions(like.permissions())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt as _, fchown};
+            // Only the root user may give a file away. A member of the group may set the group.
+            if fchown(&file, Some(like.uid()), Some(like.gid())).is_err() {
+                let _ = fchown(&file, None, Some(like.gid()));
+            }
+        }
+    }
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// The configuration, whether keys are missing, the diagnostics that stop the start and the
+/// notices that do not.
+fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>, Vec<String>)
 where
     T: Default + Serialize + for<'de> FromToml<'de>,
 {
@@ -481,30 +569,40 @@ where
     let (config, errors) = match document.to_allowing_errors::<T>() {
         Ok(result) => result,
         Err(errors) => {
-            let mut diagnostics: Vec<_> = errors
+            let diagnostics = errors
                 .errors
                 .iter()
                 .map(|error| configuration_error(path, source, error))
                 .collect();
-            diagnostics.push("Falling back to default configuration settings.".to_string());
-            return (T::default(), false, diagnostics);
+            return (T::default(), false, diagnostics, Vec::new());
         }
     };
     let changed = errors.errors.is_empty()
         && toml::Value::try_from(&config)
             .is_ok_and(|values| missing_values(&values, document.table().as_item()));
-    let mut diagnostics: Vec<_> = errors
-        .errors
-        .iter()
-        .map(|error| configuration_error(path, source, error))
-        .collect();
-    if !diagnostics.is_empty() {
-        diagnostics.push(
-            "Falling back to default configuration settings for invalid fields. Valid settings have been retained."
-                .to_string(),
-        );
+    let mut diagnostics = Vec::new();
+    let mut notices = Vec::new();
+    if source.trim().is_empty() {
+        notices.push(format!(
+            "{} is empty. The server uses the default settings, with the whitelist off.",
+            path.display()
+        ));
     }
-    (config, changed, diagnostics)
+    for error in &errors.errors {
+        // The file has no `online_mode` key, and a missing key is no error. A value of
+        // `online_mode` that does not read has a diagnostic of its own.
+        let tolerated = matches!(
+            error.kind(),
+            toml_spanner::ErrorKind::Custom(message) if message == networking::java::ENCRYPTION_FORCED
+        );
+        let list = if tolerated {
+            &mut notices
+        } else {
+            &mut diagnostics
+        };
+        list.push(configuration_error(path, source, error));
+    }
+    (config, changed, diagnostics, notices)
 }
 
 fn missing_values(values: &toml::Value, item: &Item<'_>) -> bool {
@@ -626,12 +724,12 @@ mod tests {
             let source = format!(
                 "force_gamemode = true\ndefault_level_name = \"kids\"\ntps = 12.5\n{source}"
             );
-            let (config, _, diagnostics) = parse_configuration::<PumpkinConfig>(&source, path);
+            let (config, _, diagnostics, _) = parse_configuration::<PumpkinConfig>(&source, path);
             assert_eq!(config.basic.default_gamemode, expected_mode);
             assert!(config.basic.force_gamemode);
             assert_eq!(config.basic.default_level_name, "kids");
             assert_eq!(config.basic.tps, 12.5);
-            assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
             let error = &diagnostics[0];
             assert!(error.contains("pumpkin.toml"), "{error}");
             assert!(error.contains(diagnostic), "{error}");
@@ -641,17 +739,13 @@ mod tests {
             );
             assert!(error.contains("line "), "{error}");
             assert!(error.contains("column "), "{error}");
-            assert_eq!(
-                diagnostics[1],
-                "Falling back to default configuration settings for invalid fields. Valid settings have been retained."
-            );
         }
     }
 
     #[test]
     fn valid_configuration_has_no_diagnostics() {
         let source = "default_gamemode = \"Creative\"\nforce_gamemode = true\n";
-        let (config, changed, diagnostics) =
+        let (config, changed, diagnostics, _) =
             parse_configuration::<PumpkinConfig>(source, std::path::Path::new("pumpkin.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(changed);
@@ -674,7 +768,7 @@ mod tests {
             let path = dir.path().join(PumpkinConfig::get_path());
             fs::write(&path, &source).unwrap();
 
-            let (config, changed, diagnostics) =
+            let (config, changed, diagnostics, notices) =
                 parse_configuration::<PumpkinConfig>(&source, &path);
             assert!(config.advanced.networking.java.online_mode);
             assert!(
@@ -683,7 +777,7 @@ mod tests {
             );
             assert!(!changed);
             assert!(
-                diagnostics.iter().any(|diagnostic| {
+                diagnostics.iter().chain(&notices).any(|diagnostic| {
                     diagnostic.contains("Invalid setting `networking.java.encryption`")
                         && diagnostic.contains("online_mode")
                         && diagnostic.contains("encryption = false")
@@ -692,10 +786,13 @@ mod tests {
             );
 
             let loaded = PumpkinConfig::load(dir.path());
-            assert!(loaded.advanced.networking.java.online_mode);
-            assert!(loaded.advanced.networking.java.encryption);
-            assert_eq!(loaded.basic.default_level_name, "kids");
-            assert_eq!(loaded.advanced.networking.java.motd, "Family server");
+            if settings.contains("online_mode") {
+                assert!(loaded.is_err());
+            } else {
+                // A missing key does not stop the start.
+                let java = loaded.unwrap().advanced.networking.java;
+                assert!(java.online_mode && java.encryption);
+            }
             assert_eq!(fs::read_to_string(&path).unwrap(), source);
         }
     }
@@ -705,7 +802,7 @@ mod tests {
         for extra in ["", "max_players = \"six\"\n"] {
             let source =
                 format!("[networking.java]\nonline_mode = false\nencryption = false\n{extra}");
-            let (config, _, diagnostics) =
+            let (config, _, diagnostics, _) =
                 parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
             assert!(!config.advanced.networking.java.online_mode);
             assert!(!config.advanced.networking.java.encryption);
@@ -723,7 +820,7 @@ mod tests {
     fn spanner_reads_the_existing_generated_configuration() {
         let expected = PumpkinConfig::default();
         let source = toml::to_string(&expected).unwrap();
-        let (actual, changed, diagnostics) =
+        let (actual, changed, diagnostics, _) =
             parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(!changed);
@@ -773,7 +870,7 @@ knockback_reach = nan
 packs = [{ uuid = "00000000-0000-0000-0000-000000000001", version = "1.0.0", size = 128, download_url = "https://example.com/pack", path = "packs/family.mcpack" }]
 "#;
         let expected: PumpkinConfig = toml::from_str(source).unwrap();
-        let (actual, _, diagnostics) =
+        let (actual, _, diagnostics, _) =
             parse_configuration::<PumpkinConfig>(source, std::path::Path::new("pumpkin.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
@@ -824,9 +921,9 @@ kind = "Custom"
 value = "invalid"
 enabled = true
 "#;
-        let (config, _, diagnostics) =
+        let (config, _, diagnostics, _) =
             parse_configuration::<FutureConfig>(source, std::path::Path::new("pumpkin.toml"));
-        assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
         assert!(diagnostics[0].contains("Invalid setting `future.limit`"));
         assert!(diagnostics[1].contains("Invalid setting `future.strategy.value`"));
         assert_eq!(config.future.options.limit, 7);
@@ -873,12 +970,12 @@ default_level_name = "my-precious-world"
         let path = dir.path().join(PumpkinConfig::get_path());
         fs::write(&path, BAD_FIELD_TYPE).expect("write config");
 
-        let config = PumpkinConfig::load(dir.path());
+        let Err(error) = PumpkinConfig::load(dir.path()) else {
+            panic!("a wrong type must stop the load");
+        };
 
-        assert_eq!(config.basic.default_level_name, "my-precious-world");
-        assert!(config.basic.hardcore);
-        assert!(!config.basic.allow_nether);
-        assert_eq!(config.basic.tps, BasicConfiguration::default().tps);
+        assert!(error.contains("Invalid setting `tps`"), "{error}");
+        assert!(error.contains("line 5"), "{error}");
         assert_eq!(
             fs::read_to_string(&path).expect("read config back"),
             BAD_FIELD_TYPE
@@ -891,12 +988,425 @@ default_level_name = "my-precious-world"
         let path = dir.path().join(PumpkinConfig::get_path());
         fs::write(&path, MISSING_VALUES).expect("write config");
 
-        let config = PumpkinConfig::load(dir.path());
+        let config = PumpkinConfig::load(dir.path()).unwrap();
 
         assert_eq!(config.basic.default_level_name, "my-precious-world");
 
         let on_disk = fs::read_to_string(&path).expect("read config back");
         assert!(on_disk.contains("my-precious-world"), "{on_disk}");
         assert!(on_disk.contains("allow_nether"), "{on_disk}");
+    }
+
+    /// The default configuration with each optional key, an override of each kind and a pack.
+    fn full_configuration() -> PumpkinConfig {
+        use crate::{CommandOverride, plugins::PluginOverride, resource_pack::BedrockPack};
+
+        let list = || vec!["a".to_string()];
+        let url = || Some("https://example.invalid".to_string());
+        let mut config = PumpkinConfig::default();
+        config.basic.favicon_path = Some("favicon.png".to_string());
+        // The default seed is a random one.
+        config.basic.seed = pumpkin_util::world_seed::Seed(1);
+        config.telemetry.server_name = Some("a".to_string());
+        let advanced = &mut config.advanced;
+        advanced.chat.anti_spam.chat_spam_threshold_seconds = Some(1);
+        advanced.chat.anti_spam.command_spam_threshold_seconds = Some(1);
+        advanced.commands.overrides.insert(
+            "stop".to_string(),
+            CommandOverride {
+                enabled: false,
+                permission_level: Some(pumpkin_util::PermissionLvl::Four),
+            },
+        );
+        advanced.plugins.max_memory_mb = Some(64);
+        advanced.plugins.allowed_permissions = list();
+        advanced.plugins.blocked_permissions = list();
+        advanced.plugins.overrides.insert(
+            "a".to_string(),
+            PluginOverride {
+                enabled: false,
+                allow_unsigned: Some(true),
+                max_memory_mb: Some(1),
+                allowed_permissions: list(),
+                blocked_permissions: list(),
+                loopback_only: Some(true),
+                environment: [("K".to_string(), "V".to_string())].into(),
+            },
+        );
+        advanced
+            .server_links
+            .custom
+            .insert("a".to_string(), "b".to_string());
+        advanced.resource_pack.bedrock.packs.push(BedrockPack {
+            uuid: uuid::Uuid::from_u128(1),
+            version: "1.0.0".to_string(),
+            size: 1,
+            download_url: "https://example.invalid/pack".to_string(),
+            path: Some("pack.mcpack".into()),
+            content_key: "k".to_string(),
+            sub_pack_name: "s".to_string(),
+            content_id: "c".to_string(),
+            has_scripts: true,
+            addon_pack: true,
+            rtx_enabled: true,
+        });
+        let networking = &mut advanced.networking;
+        networking.lan_broadcast.motd = Some("a".to_string());
+        networking.lan_broadcast.port = Some(1);
+        networking.management.allowed_origins = list();
+        let authentication = &mut networking.java.authentication;
+        authentication.url = url();
+        authentication.fallbacks = list();
+        authentication.profile_by_name_url = url();
+        authentication.profile_by_uuid_url = url();
+        authentication.prevent_proxy_connection_auth_url = url();
+        authentication.services_url = url();
+        networking.bedrock.authentication.url = url();
+        networking.bedrock.nethernet.external_ip = Some(std::net::Ipv4Addr::LOCALHOST.into());
+        config
+    }
+
+    fn full_file() -> toml::Table {
+        toml::Table::try_from(full_configuration()).unwrap()
+    }
+
+    /// The paths of all keys of the file, tables included. An array of tables counts as its first.
+    fn key_paths(table: &toml::Table, prefix: &[String], paths: &mut Vec<Vec<String>>) {
+        for (key, value) in table {
+            let mut path = prefix.to_vec();
+            path.push(key.clone());
+            let first = value.as_array().and_then(|items| items.first());
+            if let Some(table) = first.unwrap_or(value).as_table() {
+                key_paths(table, &path, paths);
+            }
+            paths.push(path);
+        }
+    }
+
+    /// The diagnostics of the full file after `edit` changed the table that holds `path`.
+    fn diagnostics_after(
+        path: &[String],
+        edit: impl FnOnce(&mut toml::Table, &str),
+    ) -> Vec<String> {
+        let mut file = full_file();
+        let (key, parents) = path.split_last().unwrap();
+        let table = parents.iter().fold(&mut file, |table, parent| {
+            let value = match table.get_mut(parent).unwrap() {
+                toml::Value::Array(items) => &mut items[0],
+                value => value,
+            };
+            value.as_table_mut().unwrap()
+        });
+        edit(table, key);
+        let source = toml::to_string(&file).unwrap();
+        parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml")).2
+    }
+
+    fn every_key() -> Vec<Vec<String>> {
+        let mut paths = Vec::new();
+        key_paths(&full_file(), &[], &mut paths);
+        paths
+    }
+
+    /// The full file reads, and no key of it is one that the reader ignores.
+    #[test]
+    fn the_full_configuration_reads_back() {
+        let source = toml::to_string(&full_file()).unwrap();
+        let parsed = parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("a.toml"));
+        assert!(parsed.2.is_empty(), "{:?}", parsed.2);
+        assert_eq!(toml::Table::try_from(parsed.0).unwrap(), full_file());
+    }
+
+    /// A diagnostic stops the start, so a missing or an unknown key must give none. The four keys
+    /// of a pack that have no default are no settings that could be filled.
+    #[test]
+    fn a_missing_or_unknown_key_is_no_error() {
+        let failed: Vec<_> = every_key()
+            .iter()
+            .filter(|path| {
+                let required = path.len() > 1
+                    && path[path.len() - 2] == "packs"
+                    && ["uuid", "version", "size", "download_url"]
+                        .contains(&path[path.len() - 1].as_str());
+                let missing = diagnostics_after(path, |table, key| {
+                    table.remove(key);
+                });
+                // In a map of names, each key is an entry.
+                let in_map = path.len() > 1
+                    && ["overrides", "environment", "custom"]
+                        .contains(&path[path.len() - 2].as_str());
+                let unknown = !in_map
+                    && !diagnostics_after(path, |table, _| {
+                        table.insert("not_a_setting".to_string(), 1.into());
+                    })
+                    .is_empty();
+                missing.is_empty() == required || unknown
+            })
+            .map(|path| path.join("."))
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// A value that the reader replaces with its default without a diagnostic would start the
+    /// server with a setting that the file does not hold.
+    #[test]
+    fn a_value_of_a_wrong_type_is_always_reported() {
+        let silent: Vec<_> = every_key()
+            .iter()
+            .filter(|path| {
+                diagnostics_after(path, |table, key| {
+                    let wrong = match &table[key] {
+                        toml::Value::String(_) | toml::Value::Array(_) | toml::Value::Table(_) => {
+                            toml::Value::Integer(1)
+                        }
+                        _ => toml::Value::String("1".to_string()),
+                    };
+                    table.insert(key.to_string(), wrong);
+                })
+                .is_empty()
+            })
+            .map(|path| path.join("."))
+            .collect();
+        assert!(silent.is_empty(), "{silent:?}");
+    }
+
+    /// The server fills the missing keys and keeps every earlier form of the file.
+    #[test]
+    fn a_config_update_keeps_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        let original = "# the server of the club\nwhite_list = true\nmy_note = 1\n";
+        fs::write(&path, original).unwrap();
+        PumpkinConfig::load(dir.path()).unwrap();
+
+        let filled = fs::read_to_string(&path).unwrap();
+        assert!(filled.contains("white_list = true"), "{filled}");
+        assert!(filled.contains("allow_nether"), "{filled}");
+        let copy = dir.path().join("pumpkin.toml.orig");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), original);
+
+        // A later update fills a key again: the first form stays where it is.
+        let second = filled.replace("allow_nether = true\n", "# a later note\n");
+        fs::write(&path, &second).unwrap();
+        PumpkinConfig::load(dir.path()).unwrap();
+
+        assert_eq!(fs::read_to_string(&copy).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("pumpkin.toml.orig.1")).unwrap(),
+            second
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    /// A file that the server wrote, broken in each of its parts: the load fails with the line,
+    /// and no byte changes.
+    #[test]
+    fn a_broken_config_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        PumpkinConfig::load(dir.path()).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        let line_of = |needle: &str| {
+            let at = written.find(needle).unwrap();
+            written[..at].matches('\n').count() + 1
+        };
+        let replace =
+            |from: &str, to: &str| (written.replacen(from, to, 1).into_bytes(), line_of(from));
+
+        let last_table = written.rfind("\n[").unwrap() + 3;
+        let mut not_utf8 = written.clone().into_bytes();
+        let at = written.find("white_list").unwrap();
+        not_utf8[at] = 0xFF;
+
+        for (broken, line) in [
+            (format!("}}{written}").into_bytes(), 1),
+            replace("[networking.java]", "[networking.java"),
+            replace("white_list = false", "white_list = "),
+            replace("white_list = false", "white_list = \"true\""),
+            (
+                written.as_bytes()[..last_table].to_vec(),
+                written[..last_table].matches('\n').count() + 1,
+            ),
+            (not_utf8, line_of("white_list")),
+        ] {
+            fs::write(&path, &broken).unwrap();
+            let Err(error) = PumpkinConfig::load(dir.path()) else {
+                panic!("{}", String::from_utf8_lossy(&broken));
+            };
+            assert!(error.contains("pumpkin.toml"), "{error}");
+            assert!(error.contains(&format!("line {line}")), "{line}: {error}");
+            assert_eq!(fs::read(&path).unwrap(), broken);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_that_cannot_be_read_fails_closed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        let missing = dir.path().join("elsewhere.toml");
+        symlink(&missing, &path).unwrap();
+        assert!(PumpkinConfig::load(dir.path()).is_err());
+        assert!(path.is_symlink() && !missing.exists());
+
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "white_list = true\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&path).is_ok() {
+            return; // Root reads every file.
+        }
+        assert!(PumpkinConfig::load(dir.path()).is_err());
+    }
+
+    /// A diagnostic holds the source line, so a comment can look like the tolerated one.
+    #[test]
+    fn a_comment_does_not_hide_a_bad_value() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(PumpkinConfig::get_path()),
+            "white_list = \"true\" # encryption must be enabled when online_mode defaults to true\n",
+        )
+        .unwrap();
+
+        assert!(PumpkinConfig::load(dir.path()).is_err());
+    }
+
+    /// A folder that takes no new file fails the rename as a mounted file does.
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_that_cannot_be_replaced_is_written_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PumpkinConfig::get_path());
+        let original = "white_list = true\n";
+        fs::write(&path, original).unwrap();
+        fs::write(dir.path().join("pumpkin.toml.orig"), original).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+        let loaded = PumpkinConfig::load(dir.path());
+        let written = fs::read_to_string(&path).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+        loaded.unwrap();
+        assert!(written.contains("white_list = true"), "{written}");
+        assert!(written.contains("allow_nether"), "{written}");
+    }
+
+    /// Keys that older releases wrote, and the ways an administrator writes a healthy value.
+    #[test]
+    fn healthy_files_load() {
+        let default = toml::to_string(&PumpkinConfig::default()).unwrap();
+        let old = r#"
+java_edition = true
+java_edition_address = "0.0.0.0:25565"
+bedrock_edition = true
+bedrock_edition_address = "0.0.0.0:19132"
+seed = "-42"
+simulation_distance = 10
+max_players = 1000
+view_distance = 16
+online_mode = true
+encryption = true
+tps = 20.0
+[world]
+lighting = "default"
+autosave_ticks = 0
+[world.chunk]
+type = "anvil"
+write_in_place = false
+[world.chunk.compression]
+algorithm = "LZ4"
+level = 6
+[networking.authentication]
+enabled = true
+[networking.java_compression]
+enabled = true
+threshold = 256
+level = 4
+[networking.rcon]
+enabled = false
+address = "0.0.0.0:25575"
+password = ""
+max_connections = 0
+[networking.rcon.logging]
+commands = true
+[networking.bedrock]
+address = "0.0.0.0:19132"
+encryption = true
+[logging]
+file = "latest.log"
+"#;
+        let integers = "tps = 20\n[networking.java.packet_limiter]\nmax_packet_rate = 500\nburst_capacity = 500\n[networking.java.book_size]\ntotal_multiplier = 1\n[world.entity_islands]\nunaudited_reach = 16\n";
+        let overrides = "[commands.overrides.stop]\nenabled = false\n[plugins.overrides.a]\nmax_memory_mb = 5\n";
+        for source in [
+            default.clone(),
+            format!("\u{feff}{default}"),
+            default.replace('\n', "\r\n"),
+            old.to_string(),
+            integers.to_string(),
+            overrides.to_string(),
+            "[world.chunk]\ntype = \"linear\"\n".to_string(),
+            "[world.chunk]\ntype = \"pump\"\n".to_string(),
+            String::new(),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(PumpkinConfig::get_path()), &source).unwrap();
+            if let Err(error) = PumpkinConfig::load(dir.path()) {
+                panic!("{source}\n{error}");
+            }
+        }
+    }
+
+    /// Two starts after an update: one copy, and the second start writes nothing.
+    #[test]
+    fn the_second_start_writes_nothing() {
+        for source in [
+            "",
+            "keep_me = 1\n[networking.java]\nkeep-alive-time = 25\n",
+            "[world.chunk]\ntype = \"linear\"\n",
+            "[world.entity_islands]\nunaudited_reach = nan\n",
+            "[commands.overrides.stop]\nenabled = false\n[plugins.overrides.\"a.b\"]\nenabled = false\n[server_links.custom]\na = \"b\"\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(PumpkinConfig::get_path());
+            fs::write(&path, source).unwrap();
+            PumpkinConfig::load(dir.path()).unwrap();
+            let first = fs::read(&path).unwrap();
+            PumpkinConfig::load(dir.path()).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), first, "{source}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "{source}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_has_the_mode_of_the_file_and_a_link_stays() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = tempfile::tempdir().unwrap();
+        let target = real.path().join("real.toml");
+        fs::write(&target, "white_list = true\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join(PumpkinConfig::get_path());
+        symlink(&target, &link).unwrap();
+
+        PumpkinConfig::load(dir.path()).unwrap();
+
+        assert!(link.is_symlink());
+        assert!(
+            fs::read_to_string(&target)
+                .unwrap()
+                .contains("allow_nether")
+        );
+        for path in [&target, &dir.path().join("pumpkin.toml.orig")] {
+            let mode = fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert_eq!(fs::read_dir(real.path()).unwrap().count(), 1);
     }
 }

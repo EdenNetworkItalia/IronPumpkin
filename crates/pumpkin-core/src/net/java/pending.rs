@@ -161,7 +161,7 @@ impl PendingConnection {
     ) -> Self {
         Self {
             id,
-            address,
+            address: crate::net::canonical_address(address),
             server_address: String::new(),
             version: AtomicCell::new(CURRENT_MC_VERSION),
             connection_state: AtomicCell::new(ConnectionState::HandShake),
@@ -456,6 +456,7 @@ impl PendingConnection {
 
         match result {
             Ok(Some(address)) => {
+                let address = crate::net::canonical_address(address);
                 debug!("Updated address from HAProxy header for client {}", self.id);
                 self.address = address;
                 true
