@@ -469,6 +469,30 @@ async fn load_beside_a_view(refused: bool) -> Duration {
     worst
 }
 
+/// A copy fails, the administrator makes room, and stops the server at once.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_save_tries_a_failed_copy_again() {
+    let (folder, entities) = saved_entities(Vector2::new(0, 0), Vector2::new(32, 0)).await;
+    let region = entities.join("r.0.0.mca");
+    let mut bytes = fs::read(&region).unwrap();
+    bytes[100..103].copy_from_slice(&[0, 0, 1]);
+    fs::write(&region, bytes).unwrap();
+    let level = open(folder.path());
+    let Some(denied) = Denied::new(&entities, 0o555) else {
+        return;
+    };
+    let work = Vector2::new(3, 0);
+    level.write_entity_chunks(vec![entity_chunk(work)]).await;
+    drop(denied);
+    level.shutdown().await;
+
+    let level = open(folder.path());
+    let chunk = level.load_entity_chunk(work).await.unwrap();
+    assert_eq!(chunk.data.lock().unwrap().len(), 1, "the work is lost");
+    level.shutdown().await;
+}
+
 /// Only the first fetch asks for the entities, as for a chunk that stays loaded.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

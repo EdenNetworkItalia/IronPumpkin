@@ -104,6 +104,16 @@ impl RegionGuard {
         self.state.load(Ordering::Acquire) == DAMAGED
     }
 
+    /// Lets the next copy start at once after a failed one, for a save that has no later one.
+    pub(crate) fn retry_now(&self) {
+        if self.needs_copy() {
+            self.damage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .failed = None;
+        }
+    }
+
     /// Copies a damaged file once. An error means that the file must not change.
     pub(crate) fn keep(&self) -> io::Result<()> {
         if !self.needs_copy() {

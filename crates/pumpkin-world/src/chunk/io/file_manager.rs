@@ -958,7 +958,16 @@ where
     }
 
     async fn flush_all(&self) {
-        let flushed = self.flush_entries(self.entries(), true).await;
+        let entries = self.entries();
+        for state in entries.iter().filter_map(|entry| entry.state()) {
+            state
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .file
+                .guard()
+                .retry_now();
+        }
+        let flushed = self.flush_entries(entries, true).await;
         self.close_flushed(flushed);
     }
 
