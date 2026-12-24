@@ -582,6 +582,12 @@ where
             .is_ok_and(|values| missing_values(&values, document.table().as_item()));
     let mut diagnostics = Vec::new();
     let mut notices = Vec::new();
+    if source.trim().is_empty() {
+        notices.push(format!(
+            "{} is empty. The server uses the default settings, with the whitelist off.",
+            path.display()
+        ));
+    }
     for error in &errors.errors {
         // The file has no `online_mode` key, and a missing key is no error. A value of
         // `online_mode` that does not read has a diagnostic of its own.

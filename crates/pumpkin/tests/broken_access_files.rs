@@ -43,9 +43,14 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 /// Starts the server in `dir`. A server that still runs after a minute is killed.
 fn start(dir: &Path) -> (Option<ExitStatus>, String) {
+    start_with(dir, &[])
+}
+
+fn start_with(dir: &Path, arguments: &[&str]) -> (Option<ExitStatus>, String) {
     let output = tempfile::tempdir().unwrap();
     let log = output.path().join("output");
     let mut server = Command::new(env!("CARGO_BIN_EXE_pumpkin"))
+        .args(arguments)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(File::create(&log).unwrap())
@@ -122,4 +127,20 @@ fn a_broken_config_fails_closed() {
     fs::write(dir.path().join("pumpkin.toml"), config).unwrap();
 
     assert_start_refused(dir.path(), &["pumpkin.toml", "line 1", "white_list"]);
+}
+
+/// A container often mounts an empty file. The server starts with the defaults and says so.
+#[test]
+fn an_empty_config_starts_with_one_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("pumpkin.toml"), "").unwrap();
+
+    let (status, output) = start_with(dir.path(), &["--init-settings"]);
+
+    assert_eq!(status.and_then(|status| status.code()), Some(0), "{output}");
+    assert_eq!(
+        output.matches("pumpkin.toml is empty").count(),
+        1,
+        "{output}"
+    );
 }
