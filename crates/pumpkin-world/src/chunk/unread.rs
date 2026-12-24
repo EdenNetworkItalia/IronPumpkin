@@ -4,11 +4,12 @@
 use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use pumpkin_data::dynamic::UNKNOWN_BLOCK;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use rustc_hash::FxHashMap;
 
 use super::{ChunkSections, palette::PalettedContainer};
-use crate::block::state_nbt::read_palette_entry;
+use crate::block::state_nbt::{palette_entry_name, read_palette_entry};
 
 /// The palettes of a section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -359,22 +360,74 @@ impl StoredUnread {
         })
     }
 
+    /// Puts the entries of `later`, which has the same palette, over these. Returns `false`, and
+    /// changes nothing, if there are too many.
+    pub(crate) fn merge(&mut self, later: &Self) -> bool {
+        let first = self.entries.len();
+        if first + later.entries.len() >= usize::from(u16::MAX) {
+            return false;
+        }
+        for (at, &number) in self.at.iter_mut().zip(&later.at) {
+            if number != 0 {
+                *at = first as u16 + number;
+            }
+        }
+        self.entries.extend_from_slice(&later.entries);
+        true
+    }
+
     /// Puts the value that this server reads from each entry in `values`, and keeps the entries
     /// that it does not read in full. An entry works again when its mod is back.
+    ///
+    /// A build that does not know these entries can have changed the chunk after them, and the
+    /// later edit wins. So an entry returns only where the file still holds its stand-in:
+    /// `is_stand_in` says so for the value of the position. `palettes` has the names in the file
+    /// that this server does not know. There the name must be that of the entry or of the
+    /// placeholder.
     pub(crate) fn restore<V: Copy + Default + Eq + Hash, const DIM: usize>(
         &self,
         values: &mut PalettedContainer<V, DIM>,
         palettes: &UnreadPalettes,
         read: impl Fn(&NbtTag) -> (V, bool),
+        is_stand_in: impl Fn(V, &NbtTag) -> bool,
     ) {
+        let named = palettes.lock();
+        let named = named.and_then(|named| named.get(&(self.layer, self.section)).cloned());
+        let mut checked = FxHashMap::default();
+        let mut at = self.at.clone();
+        for (index, (number, value)) in at.iter_mut().zip(values.iter()).enumerate() {
+            let Some(entry) = usize::from(*number).checked_sub(1) else {
+                continue;
+            };
+            let entry = &self.entries[entry];
+            let named = named.as_ref().and_then(|named| named.get(index));
+            let returns = named.map_or_else(
+                || {
+                    let checked = checked.entry((*number, value));
+                    *checked.or_insert_with(|| is_stand_in(value, entry))
+                },
+                |named| {
+                    let name = palette_entry_name(named);
+                    name == Some(UNKNOWN_BLOCK) || name == palette_entry_name(entry)
+                },
+            );
+            if !returns {
+                *number = 0;
+            }
+        }
+
         let entries: Vec<(V, bool)> = self.entries.iter().map(read).collect();
-        let restored = PalettedContainer::from_fn(|x, y, z| {
-            match usize::from(self.at[(y * DIM + z) * DIM + x]) {
+        let restored =
+            PalettedContainer::from_fn(|x, y, z| match usize::from(at[(y * DIM + z) * DIM + x]) {
                 0 => values.get(x, y, z),
                 number => entries[number - 1].0,
-            }
-        });
+            });
         *values = restored;
+        for (index, &number) in at.iter().enumerate() {
+            if number != 0 && entries[usize::from(number) - 1].1 {
+                palettes.forget(self.layer, self.section, index);
+            }
+        }
         let unread: Vec<_> = self
             .entries
             .iter()
@@ -384,7 +437,7 @@ impl StoredUnread {
             .map(|(index, (tag, _))| (index, tag.clone()))
             .collect();
         // A position without an entry has the index `u16::MAX`, which no entry has.
-        let indexes = self.at.iter().map(|&number| number.wrapping_sub(1));
+        let indexes = at.iter().map(|&number| number.wrapping_sub(1));
         palettes.keep_section(self.layer, self.section, &unread, indexes);
     }
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::sync::{Mutex, PoisonError};
 
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockId, BlockStateId};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
@@ -14,7 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::warn;
 
 use super::{DEFAULT_BIOME, palette_biome_id, parse_scheduled_tick};
-use crate::block::state_nbt::{read_palette_entry, state_compound_parts};
+use crate::block::state_nbt::{palette_entry_name, read_palette_entry, state_compound_parts};
 use crate::chunk::palette::{BiomePalette, BlockPalette, PalettedContainer, SectionBiomePalette};
 use crate::chunk::unread::{PaletteLayer, StoredUnread, UnreadPalettes, UnreadSection};
 use crate::chunk::{ChunkData, ChunkParsingError};
@@ -272,32 +272,80 @@ pub(super) fn numeric_state_tag(id: i64, data_version: i32) -> NbtTag {
     NbtTag::Compound(tag)
 }
 
-/// Reads the raw entries of a pump chunk again and puts the results in its palettes. Returns
-/// `false` for a palette that the chunk does not have.
-pub(super) fn restore_pump_palette(
-    stored: &StoredUnread,
+/// Whether `state` can stand for the raw `entry` in a pump file. Air stands for a block that is not
+/// a vanilla one: a save before the content registry freezes and a build without the placeholder
+/// write it.
+fn is_block_stand_in(state: BlockStateId, entry: &NbtTag) -> bool {
+    let block = Block::from_state_id(state);
+    match palette_entry_name(entry).and_then(Block::from_name) {
+        Some(saved) if saved.id == block.id => true,
+        Some(saved) if saved.id.as_u16() < BlockId::COUNT => false,
+        _ => block.is_placeholder() || state == BlockStateId::AIR,
+    }
+}
+
+/// Reads the raw entries of a pump chunk again and puts the results in its palettes. Returns the
+/// tags that have no place in this chunk: they stay in the file.
+pub(super) fn restore_pump_palettes(
+    tags: Vec<NbtTag>,
     unread: &UnreadPalettes,
     blocks: &mut [BlockPalette],
     noise_biomes: &mut [BiomePalette],
-    block_biomes: Option<&mut [SectionBiomePalette]>,
-) -> bool {
+    mut block_biomes: Option<&mut [SectionBiomePalette]>,
+) -> Vec<NbtTag> {
     // A mod biome never gets here: its chunk waits for the mod.
     let biome = |tag: &NbtTag| match tag {
         NbtTag::String(name) => palette_biome_id(name).unwrap_or((DEFAULT_BIOME, false)),
         _ => (DEFAULT_BIOME, false),
     };
-    match stored.layer {
-        PaletteLayer::Blocks => blocks
-            .get_mut(stored.section)
-            .map(|palette| stored.restore(palette, unread, read_palette_entry)),
-        PaletteLayer::NoiseBiomes => noise_biomes
-            .get_mut(stored.section)
-            .map(|palette| stored.restore(palette, unread, biome)),
-        PaletteLayer::BlockBiomes => block_biomes
-            .and_then(|sections| sections.get_mut(stored.section))
-            .map(|palette| stored.restore(palette, unread, biome)),
+    let is_biome_stand_in = |value, _: &NbtTag| value == DEFAULT_BIOME;
+
+    let mut waiting = Vec::new();
+    let mut found: Vec<StoredUnread> = Vec::new();
+    for tag in tags {
+        let sections = |layer| match layer {
+            PaletteLayer::Blocks => blocks.len(),
+            PaletteLayer::NoiseBiomes => noise_biomes.len(),
+            PaletteLayer::BlockBiomes => block_biomes.as_ref().map_or(0, |sections| sections.len()),
+        };
+        let stored =
+            StoredUnread::read(&tag).filter(|stored| stored.section < sections(stored.layer));
+        let has_place = stored.is_some_and(|stored| {
+            let palette = (stored.layer, stored.section);
+            let earlier = found
+                .iter_mut()
+                .find(|earlier| (earlier.layer, earlier.section) == palette);
+            // The later tag is the newer one.
+            if let Some(earlier) = earlier {
+                return earlier.merge(&stored);
+            }
+            found.push(stored);
+            true
+        });
+        if !has_place {
+            waiting.push(tag);
+        }
     }
-    .is_some()
+    for stored in found {
+        let section = stored.section;
+        match stored.layer {
+            PaletteLayer::Blocks => {
+                let palette = &mut blocks[section];
+                stored.restore(palette, unread, read_palette_entry, is_block_stand_in);
+            }
+            PaletteLayer::NoiseBiomes => {
+                let palette = &mut noise_biomes[section];
+                stored.restore(palette, unread, biome, is_biome_stand_in);
+            }
+            PaletteLayer::BlockBiomes => {
+                if let Some(sections) = &mut block_biomes {
+                    let palette = &mut sections[section];
+                    stored.restore(palette, unread, biome, is_biome_stand_in);
+                }
+            }
+        }
+    }
+    waiting
 }
 
 impl ChunkData {

@@ -583,6 +583,100 @@ fn mods_that_go_one_after_the_other_keep_their_blocks() {
     }
 }
 
+/// The raw entries of `old` in a pump file whose blocks are those of `edited`: a build that does not
+/// know the raw entries changed the chunk.
+fn edited_by_an_older_build(old: &[NbtTag], edited: &[NbtTag]) -> ChunkData {
+    let old = load(test_chunk(vec![blocks_section(-4, old)]).root_tag);
+    let tag = old.pump_unread_palettes(
+        &old.section.block_sections.read().unwrap(),
+        &old.section.biome_sections.read().unwrap(),
+        None,
+    );
+    assert!(!tag.is_empty());
+    let edited = load(test_chunk(vec![blocks_section(-4, edited)]).root_tag);
+    let mut preserved = edited.preserved_tags.lock().unwrap();
+    preserved.put_list(PUMP_UNREAD_PALETTES_TAG, tag);
+    drop(preserved);
+    edited
+}
+
+#[test]
+fn a_later_edit_wins_over_a_raw_entry() {
+    let lamp = || block("gone:lamp", &[("lit", "true")]);
+    let repeater = |properties| block("minecraft:repeater", properties);
+    let raw_repeater = || repeater(&[("delay", "3"), ("gone", "yes")]);
+    let plain = |name| block(name, &[]);
+    // The raw entry, the block in the file, and what the chunk has then.
+    let cases = [
+        (lamp(), plain(dynamic::UNKNOWN_BLOCK), lamp()),
+        // A save before the freeze, and a build without the placeholder, write air.
+        (lamp(), plain("minecraft:air"), lamp()),
+        (lamp(), plain("minecraft:chest"), plain("minecraft:chest")),
+        (lamp(), plain(COPPER), plain(LATER)),
+        (raw_repeater(), repeater(&[("delay", "1")]), raw_repeater()),
+        (
+            raw_repeater(),
+            plain("minecraft:air"),
+            plain("minecraft:air"),
+        ),
+        (
+            raw_repeater(),
+            plain("minecraft:stone"),
+            plain("minecraft:stone"),
+        ),
+    ];
+    let old: Vec<_> = cases.iter().map(|(old, ..)| old.clone()).collect();
+    let edited: Vec<_> = cases.iter().map(|(_, edited, _)| edited.clone()).collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(.., expected)| expected.clone())
+        .collect();
+
+    let chunk = edited_by_an_older_build(&old, &edited);
+    let bytes = renamed(&chunk.internal_to_pump_bytes().unwrap(), COPPER, LATER);
+    let chunk = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+    let blocks = saved_blocks(&saved(&chunk), -4);
+    for (index, (block, expected)) in blocks.iter().zip(&repeated(&expected)).enumerate() {
+        if expected.extract_compound().unwrap().get_string("id") == Some("minecraft:chest") {
+            let name = palette_entry_name(block);
+            assert_eq!(name, Some("minecraft:chest"), "block {index}");
+        } else {
+            assert_eq!(block, expected, "block {index}");
+        }
+    }
+}
+
+/// An entry of a newer build, or of a section that the chunk does not have, waits in its tag.
+#[test]
+fn a_raw_entry_without_a_place_stays_in_the_file() {
+    let lamp = || block("gone:lamp", &[]);
+    let chunk = load(test_chunk(vec![blocks_section(-4, &[lamp()])]).root_tag);
+    let mut newer = NbtCompound::new();
+    newer.put_string("Layer", "a_newer_layer".to_string());
+    let away = UnreadPalettes::default();
+    away.put(PaletteLayer::Blocks, 77, 5, lamp());
+    let placeholder = dynamic::unknown_block().unwrap().default_state.id;
+    let blocks = BlockPalette::Homogeneous(placeholder);
+    let away = away.section(PaletteLayer::Blocks, 77, &blocks, |_| placeholder);
+    let waiting = vec![
+        NbtTag::Compound(newer),
+        away.unwrap().to_nbt(PaletteLayer::Blocks, 77),
+    ];
+    let mut preserved = chunk.preserved_tags.lock().unwrap();
+    preserved.put_list(PUMP_UNREAD_PALETTES_TAG, waiting.clone());
+    drop(preserved);
+
+    let chunk = pump(&pump(&chunk));
+    let preserved = chunk.preserved_tags.lock().unwrap();
+    assert_eq!(
+        preserved.get_list(PUMP_UNREAD_PALETTES_TAG),
+        Some(&waiting[..])
+    );
+    drop(preserved);
+    let blocks = saved_blocks(&saved(&chunk), -4);
+    assert!(blocks.iter().all(|entry| *entry == lamp()));
+}
+
 /// `--convert-world` runs before the content registry freezes. The file has the name of the
 /// placeholder and the raw entries that it stands for.
 #[test]
@@ -721,6 +815,33 @@ mod review {
             "block {:?} noise {noise:?}",
             block_biome(&back, 1)
         );
+    }
+
+    /// A build before the change keeps the tag as an unknown root tag and writes the new blocks.
+    #[test]
+    fn older_build_changes_a_known_block() {
+        let old = [block(
+            "minecraft:repeater",
+            &[("delay", "3"), ("gone", "yes")],
+        )];
+        let chunk = load(test_chunk(vec![blocks_section(-4, &old)]).root_tag);
+        let tag = chunk.pump_unread_palettes(
+            &chunk.section.block_sections.read().unwrap(),
+            &chunk.section.biome_sections.read().unwrap(),
+            None,
+        );
+        assert!(!tag.is_empty());
+        let chest = [block("minecraft:chest", &[])];
+        let edited = load(test_chunk(vec![blocks_section(-4, &chest)]).root_tag);
+        edited
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_list(PUMP_UNREAD_PALETTES_TAG, tag);
+        // The writer replaces the list only when it has raw entries, so it stays here.
+        let back = pump(&edited);
+        let state = back.section.get_block_absolute_y(1, -64, 0).unwrap();
+        assert_eq!(Block::from_state_id(state).name, "chest");
     }
 
     #[test]

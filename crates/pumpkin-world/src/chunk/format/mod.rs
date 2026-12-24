@@ -49,7 +49,7 @@ use super::{
         BIOME_DISK_MIN_BITS, BLOCK_DISK_MIN_BITS, BiomePalette, BlockPalette, PalettedContainer,
         SectionBiomePalette,
     },
-    unread::{PaletteLayer, StoredUnread, UnreadPalettes},
+    unread::{PaletteLayer, UnreadPalettes},
 };
 pub mod anvil;
 pub mod linear;
@@ -136,7 +136,7 @@ use pump_block_biomes::{PUMP_BLOCK_BIOMES_TAG, pump_block_biomes, read_pump_bloc
 use unread::{
     PUMP_UNREAD_PALETTES_TAG, SavedPalette, extract_u8_array, extract_u16_array, keep_list,
     keep_unread_pump_palette, numeric_state_tag, read_block_entities, read_ticks, report_unread,
-    restore_pump_palette, retain_unread_block_entities, save_palette, take_list, tick_tag,
+    restore_pump_palettes, retain_unread_block_entities, save_palette, take_list, tick_tag,
 };
 
 impl SingleChunkDataSerializer for ChunkData {
@@ -2191,22 +2191,14 @@ impl ChunkData {
             }
             _ => None,
         };
-        let mut other_unread = Vec::new();
-        for tag in take_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG) {
-            let restored = StoredUnread::read(&tag).is_some_and(|stored| {
-                restore_pump_palette(
-                    &stored,
-                    &unread_palettes,
-                    &mut block_palettes,
-                    &mut biome_palettes,
-                    block_biomes.as_deref_mut(),
-                )
-            });
-            if !restored {
-                other_unread.push(tag);
-            }
-        }
-        keep_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG, other_unread);
+        let waiting = restore_pump_palettes(
+            take_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG),
+            &unread_palettes,
+            &mut block_palettes,
+            &mut biome_palettes,
+            block_biomes.as_deref_mut(),
+        );
+        keep_list(&mut preserved_tags, PUMP_UNREAD_PALETTES_TAG, waiting);
 
         let (random_tick_sections, randomly_ticking_mask) =
             ChunkSections::build_random_tick_sections_cache(&block_palettes);
