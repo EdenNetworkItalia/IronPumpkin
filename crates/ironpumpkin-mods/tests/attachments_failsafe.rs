@@ -378,9 +378,18 @@ fn a_converted_mob_keeps_the_raw_entries() {
     assert_eq!(saved_compound(drowned.get_entity()), expected);
 }
 
-/// The saved NBT of the block entity at `pos` after a save of the world.
-fn saved_block_entity(world: &Arc<World>, pos: BlockPos) -> NbtCompound {
-    support::RUNTIME.block_on(world.save()).unwrap();
+/// The NBT that the live block entity at `pos` saves into the chunk data.
+fn saved_block_entity(world: &World, pos: BlockPos) -> NbtCompound {
+    if let Some(live) = world.get_live_block_entity(&pos) {
+        world.update_block_entity(&live);
+    }
+    pending_block_entity(world, pos)
+}
+
+/// The NBT of the block entity at `pos` in the chunk data. No test here calls `world.save()`
+/// for it: that also saves chunks later, in the background, and a change during that save can
+/// be lost or written over.
+fn pending_block_entity(world: &World, pos: BlockPos) -> NbtCompound {
     world
         .level
         .read_chunk_sync(&pos.chunk_position(), |chunk| {
@@ -399,14 +408,14 @@ fn saved_block_entity(world: &Arc<World>, pos: BlockPos) -> NbtCompound {
 fn sleeping_sign(world: &Arc<World>, pos: BlockPos, attachments: NbtCompound) {
     load(world, pos.chunk_position());
     world.set_block_state(&pos, Block::OAK_SIGN.default_state.id, BlockFlags::empty());
-    let mut nbt = saved_block_entity(world, pos);
+    let mut nbt = pending_block_entity(world, pos);
     nbt.put_compound(ATTACHMENTS_NBT_KEY, attachments);
-    world.add_block_entity_nbt(pos, &nbt);
     world
         .block_entities
         .get_mut(&pos.chunk_position())
         .unwrap()
         .remove(&pos);
+    world.add_block_entity_nbt(pos, &nbt);
 }
 
 #[test]
