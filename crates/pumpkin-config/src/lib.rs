@@ -404,16 +404,13 @@ pub trait LoadConfiguration {
                         path.display()
                     )
                 })?;
-                let (config, changed, diagnostics) = parse_configuration::<Self>(source, &path);
-                // A file with a value that does not read has another diagnostic than this one.
-                if diagnostics
-                    .iter()
-                    .any(|diagnostic| !diagnostic.contains(networking::java::ENCRYPTION_FORCED))
-                {
-                    return Err(diagnostics.join("\n"));
+                let (config, changed, diagnostics, notices) =
+                    parse_configuration::<Self>(source, &path);
+                if !diagnostics.is_empty() {
+                    return Err([diagnostics, notices].concat().join("\n"));
                 }
-                for diagnostic in &diagnostics {
-                    eprintln!("{diagnostic}");
+                for notice in notices {
+                    eprintln!("{notice}");
                 }
                 config.validate();
                 if changed {
@@ -529,7 +526,9 @@ fn fill(mut file: fs::File, bytes: &[u8], like: Option<&fs::Metadata>) -> io::Re
     file.sync_all()
 }
 
-fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>)
+/// The configuration, whether keys are missing, the diagnostics that stop the start and the
+/// notices that do not.
+fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>, Vec<String>)
 where
     T: Default + Serialize + for<'de> FromToml<'de>,
 {
@@ -543,18 +542,29 @@ where
                 .iter()
                 .map(|error| configuration_error(path, source, error))
                 .collect();
-            return (T::default(), false, diagnostics);
+            return (T::default(), false, diagnostics, Vec::new());
         }
     };
     let changed = errors.errors.is_empty()
         && toml::Value::try_from(&config)
             .is_ok_and(|values| missing_values(&values, document.table().as_item()));
-    let diagnostics = errors
-        .errors
-        .iter()
-        .map(|error| configuration_error(path, source, error))
-        .collect();
-    (config, changed, diagnostics)
+    let mut diagnostics = Vec::new();
+    let mut notices = Vec::new();
+    for error in &errors.errors {
+        // The file has no `online_mode` key, and a missing key is no error. A value of
+        // `online_mode` that does not read has a diagnostic of its own.
+        let tolerated = matches!(
+            error.kind(),
+            toml_spanner::ErrorKind::Custom(message) if message == networking::java::ENCRYPTION_FORCED
+        );
+        let list = if tolerated {
+            &mut notices
+        } else {
+            &mut diagnostics
+        };
+        list.push(configuration_error(path, source, error));
+    }
+    (config, changed, diagnostics, notices)
 }
 
 fn missing_values(values: &toml::Value, item: &Item<'_>) -> bool {
@@ -676,7 +686,7 @@ mod tests {
             let source = format!(
                 "force_gamemode = true\ndefault_level_name = \"kids\"\ntps = 12.5\n{source}"
             );
-            let (config, _, diagnostics) = parse_configuration::<PumpkinConfig>(&source, path);
+            let (config, _, diagnostics, _) = parse_configuration::<PumpkinConfig>(&source, path);
             assert_eq!(config.basic.default_gamemode, expected_mode);
             assert!(config.basic.force_gamemode);
             assert_eq!(config.basic.default_level_name, "kids");
@@ -697,7 +707,7 @@ mod tests {
     #[test]
     fn valid_configuration_has_no_diagnostics() {
         let source = "default_gamemode = \"Creative\"\nforce_gamemode = true\n";
-        let (config, changed, diagnostics) =
+        let (config, changed, diagnostics, _) =
             parse_configuration::<PumpkinConfig>(source, std::path::Path::new("pumpkin.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(changed);
@@ -720,7 +730,7 @@ mod tests {
             let path = dir.path().join(PumpkinConfig::get_path());
             fs::write(&path, &source).unwrap();
 
-            let (config, changed, diagnostics) =
+            let (config, changed, diagnostics, notices) =
                 parse_configuration::<PumpkinConfig>(&source, &path);
             assert!(config.advanced.networking.java.online_mode);
             assert!(
@@ -729,7 +739,7 @@ mod tests {
             );
             assert!(!changed);
             assert!(
-                diagnostics.iter().any(|diagnostic| {
+                diagnostics.iter().chain(&notices).any(|diagnostic| {
                     diagnostic.contains("Invalid setting `networking.java.encryption`")
                         && diagnostic.contains("online_mode")
                         && diagnostic.contains("encryption = false")
@@ -754,7 +764,7 @@ mod tests {
         for extra in ["", "max_players = \"six\"\n"] {
             let source =
                 format!("[networking.java]\nonline_mode = false\nencryption = false\n{extra}");
-            let (config, _, diagnostics) =
+            let (config, _, diagnostics, _) =
                 parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
             assert!(!config.advanced.networking.java.online_mode);
             assert!(!config.advanced.networking.java.encryption);
@@ -772,7 +782,7 @@ mod tests {
     fn spanner_reads_the_existing_generated_configuration() {
         let expected = PumpkinConfig::default();
         let source = toml::to_string(&expected).unwrap();
-        let (actual, changed, diagnostics) =
+        let (actual, changed, diagnostics, _) =
             parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert!(!changed);
@@ -822,7 +832,7 @@ knockback_reach = nan
 packs = [{ uuid = "00000000-0000-0000-0000-000000000001", version = "1.0.0", size = 128, download_url = "https://example.com/pack", path = "packs/family.mcpack" }]
 "#;
         let expected: PumpkinConfig = toml::from_str(source).unwrap();
-        let (actual, _, diagnostics) =
+        let (actual, _, diagnostics, _) =
             parse_configuration::<PumpkinConfig>(source, std::path::Path::new("pumpkin.toml"));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
@@ -873,7 +883,7 @@ kind = "Custom"
 value = "invalid"
 enabled = true
 "#;
-        let (config, _, diagnostics) =
+        let (config, _, diagnostics, _) =
             parse_configuration::<FutureConfig>(source, std::path::Path::new("pumpkin.toml"));
         assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
         assert!(diagnostics[0].contains("Invalid setting `future.limit`"));
@@ -1116,6 +1126,19 @@ default_level_name = "my-precious-world"
         if fs::read(&path).is_ok() {
             return; // Root reads every file.
         }
+        assert!(PumpkinConfig::load(dir.path()).is_err());
+    }
+
+    /// A diagnostic holds the source line, so a comment can look like the tolerated one.
+    #[test]
+    fn a_comment_does_not_hide_a_bad_value() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(PumpkinConfig::get_path()),
+            "white_list = \"true\" # encryption must be enabled when online_mode defaults to true\n",
+        )
+        .unwrap();
+
         assert!(PumpkinConfig::load(dir.path()).is_err());
     }
 }
