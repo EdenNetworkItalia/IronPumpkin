@@ -944,6 +944,11 @@ pub async fn reset_test_instance(
         .as_deref()
         .and_then(|id| server.datapack_manager.get_test_instance(id));
     let Some(definition) = definition else {
+        // Vanilla `resetTest` clears the status without a structure too.
+        entity.clear_error_markers();
+        entity.set_cleared();
+        let block_entity: Arc<dyn BlockEntity> = entity;
+        world.update_block_entity(&block_entity);
         return Ok(false);
     };
     let placement = test_instance_placement(server, &world, position)?;
@@ -2309,6 +2314,47 @@ mod tests {
                 .is_empty()
         );
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// `TestInstanceBlockEntity.resetTest` with a test that no pack has.
+    #[tokio::test]
+    async fn the_reset_of_an_unknown_test_clears_its_status_without_a_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let mut seen = Vec::new();
+        for (x, by_packet) in [(1, true), (2, false)] {
+            let position = BlockPos::new(x, 64, 1);
+            let entity = Arc::new(TestInstanceBlockBlockEntity::new(position));
+            let mut data = NbtCompound::new();
+            data.put_string("test", "minecraft:not_in_a_pack".to_string());
+            data.put_string("status", "running".to_string());
+            *entity
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(data);
+            world.add_block_entity(entity.clone());
+            let quiet = if by_packet {
+                !reset_test_instance(&server, world.clone(), position).await?
+            } else {
+                entity.reset_test(&world).is_none()
+            };
+            let status = entity
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|data| data.get_string("status").map(str::to_owned));
+            seen.push((quiet, status));
+        }
+        server.shutdown().await;
+        assert_eq!(seen, [(); 2].map(|()| (true, Some("cleared".to_owned()))));
         Ok(())
     }
 
