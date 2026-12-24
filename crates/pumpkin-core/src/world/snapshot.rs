@@ -1,0 +1,1507 @@
+//! One snapshot of the player data and the live entities, and its write.
+//!
+//! Vanilla reads both on the server thread, between two ticks: `MinecraftServer.saveEverything`
+//! and `PlayerList.remove`. Here a save waits for the end of the tick ([`Saves::at_tick_point`]),
+//! takes everything in one pass, and other threads write the snapshots in their order.
+
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
+use pumpkin_nbt::tag::NbtTag;
+use pumpkin_world::chunk::entity_record_uuids;
+use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
+use rayon::prelude::*;
+use tokio::sync::oneshot;
+use tracing::{error, warn};
+
+use super::{
+    Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
+    Ordering, Player, RemovalReason, Server, Uuid, Vector2, World,
+};
+
+/// The time after which a job no longer waits for the tick. The unregister of a proxy waits 10 s
+/// for a leave, which has up to four jobs: after one that waited in vain the next do not wait.
+const STUCK_TICK: Duration = Duration::from_secs(3);
+
+/// How many player files a save writes at the same time: each one waits for the disk.
+const FILE_WRITERS: usize = 8;
+
+/// The UUIDs of the entities of the ride in each player file, for the files that hold one.
+pub type FileRides = DashMap<Uuid, Vec<Uuid>>;
+
+type Job = Box<dyn FnOnce(bool) + Send>;
+type Queue = VecDeque<(Snapshot, oneshot::Sender<Outcome>)>;
+type Slot = Arc<Mutex<Option<Job>>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn key(world: &Arc<World>) -> usize {
+    Arc::as_ptr(world) as usize
+}
+
+fn player_key(player: &Arc<Player>) -> usize {
+    Arc::as_ptr(player) as usize
+}
+
+struct Ticker {
+    thread: std::thread::ThreadId,
+    pool: Arc<rayon::ThreadPool>,
+    served: Instant,
+}
+
+#[derive(Default)]
+struct Jobs {
+    ticker: Option<Ticker>,
+    waiting: Vec<Slot>,
+}
+
+/// The snapshots of a server: when they run, and the order of their writes. A world without a
+/// server has its own.
+#[derive(Default)]
+pub struct Saves {
+    jobs: Mutex<Jobs>,
+    /// Held by each pass, so no pass sees another one half done.
+    pass: Mutex<()>,
+    /// Held while an entity is in the lists of two worlds or of none.
+    world_change: RwLock<()>,
+    queue: Mutex<Queue>,
+    writer: tokio::sync::Mutex<()>,
+    /// What the files will hold after the writes that have not ended.
+    unwritten: Mutex<Vec<Weak<Contents>>>,
+    /// The players whose saved ride goes live now.
+    joining: Mutex<Vec<Arc<Player>>>,
+}
+
+/// Runs the jobs at the end of each tick as long as it lives, and the last ones when it drops.
+pub struct ServesJobs(Arc<Saves>);
+
+impl Drop for ServesJobs {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut jobs = lock(&self.0.jobs);
+            jobs.ticker = None;
+            std::mem::take(&mut jobs.waiting)
+        };
+        for job in &waiting {
+            self.0.run(job, false);
+        }
+    }
+}
+
+impl Saves {
+    /// Called on the thread of the ticker: from now on the jobs wait for [`Self::serve`].
+    pub(crate) fn start_serving(self: &Arc<Self>, pool: Arc<rayon::ThreadPool>) -> ServesJobs {
+        lock(&self.jobs).ticker = Some(Ticker {
+            thread: std::thread::current().id(),
+            pool,
+            served: Instant::now(),
+        });
+        ServesJobs(self.clone())
+    }
+
+    /// The point of the tick at which the waiting jobs run: nothing of the tick runs beside them.
+    pub(crate) fn serve(&self) {
+        let (waiting, parallel) = {
+            let mut jobs = lock(&self.jobs);
+            let Some(ticker) = &mut jobs.ticker else {
+                return;
+            };
+            ticker.served = Instant::now();
+            let parallel = ticker.pool.current_thread_index().is_some();
+            (std::mem::take(&mut jobs.waiting), parallel)
+        };
+        for job in &waiting {
+            self.run(job, parallel);
+        }
+    }
+
+    /// Runs `job` at the end of the tick, and at once when no ticker runs or when the caller is
+    /// part of the tick, as a plugin handler that saves the server. A tick that does not end
+    /// delays the job for [`STUCK_TICK`]. The argument tells whether the job may use the
+    /// simulation pool. The job fires no event and waits for nothing.
+    pub(crate) async fn at_tick_point<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(bool) -> R + Send + 'static,
+    ) -> Result<R, String> {
+        let (done, mut result) = oneshot::channel();
+        let job: Job = Box::new(move |parallel| {
+            let _ = done.send(job(parallel));
+        });
+        let job = Arc::new(Mutex::new(Some(job)));
+        let failed = |_| "The snapshot failed".to_owned();
+        if let Some(deadline) = self.wait_for_tick(&job) {
+            if let Ok(result) = tokio::time::timeout_at(deadline.into(), &mut result).await {
+                return result.map_err(failed);
+            }
+            warn!("The tick has not ended for {STUCK_TICK:?}, a save runs beside it");
+        }
+        self.run(&job, false);
+        result.await.map_err(failed)
+    }
+
+    /// Queues the job for the ticker. `None` when it cannot wait for the ticker.
+    fn wait_for_tick(&self, job: &Slot) -> Option<Instant> {
+        let mut jobs = lock(&self.jobs);
+        let ticker = jobs.ticker.as_ref()?;
+        let deadline = ticker.served + STUCK_TICK;
+        if ticker.thread == std::thread::current().id()
+            || ticker.pool.current_thread_index().is_some()
+            || deadline <= Instant::now()
+        {
+            return None;
+        }
+        jobs.waiting.push(job.clone());
+        Some(deadline)
+    }
+
+    fn run(&self, job: &Slot, parallel: bool) {
+        // The waiter or the ticker took it.
+        let Some(job) = lock(job).take() else {
+            return;
+        };
+        let _pass = lock(&self.pass);
+        if catch_unwind(AssertUnwindSafe(|| job(parallel))).is_err() {
+            error!("A snapshot of the entities panicked");
+        }
+    }
+
+    /// Runs `f` between two passes, on this thread.
+    pub(crate) fn between_passes<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _pass = lock(&self.pass);
+        f()
+    }
+
+    /// Runs `f`, which takes an entity from the list of one world to the list of another one. `f`
+    /// fires no event.
+    pub(crate) fn change_world<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _change = self
+            .world_change
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        f()
+    }
+
+    /// Notes that the saved ride of the player goes live now, until [`Self::ride_joined`].
+    pub(crate) fn ride_joins(&self, player: &Arc<Player>) {
+        lock(&self.joining).push(player.clone());
+    }
+
+    pub(crate) fn ride_joined(&self, player: &Arc<Player>) {
+        let mut joining = lock(&self.joining);
+        if let Some(index) = joining.iter().position(|other| Arc::ptr_eq(other, player)) {
+            joining.swap_remove(index);
+        }
+    }
+
+    /// Takes a snapshot at the end of the tick and waits for its write.
+    pub(crate) async fn save(self: &Arc<Self>, request: Request) -> Outcome {
+        let request = Arc::new(request);
+        let mut outcome = self.save_once(&request).await;
+        if outcome.arena_changed {
+            // The respawn of the dragon goes on during the write. The second one skips it.
+            outcome = self.save_once(&request).await;
+        }
+        outcome
+    }
+
+    async fn save_once(self: &Arc<Self>, request: &Arc<Request>) -> Outcome {
+        let (saves, request) = (self.clone(), request.clone());
+        let write = self
+            .at_tick_point(move |parallel| {
+                let snapshot = saves.capture(&request, parallel);
+                saves.write(&request.runtime, snapshot)
+            })
+            .await;
+        match write {
+            Ok(write) => write.await.unwrap_or_else(|_| Outcome::failed()),
+            Err(_) => Outcome::failed(),
+        }
+    }
+
+    /// `PlayerList.remove` for the ride of a player that leaves: the player data with the ride,
+    /// the chunks that change with it, and the removal of the ride from the world are one step.
+    /// Returns the entities of the ride once the player file holds them. `None` when the player
+    /// has no ride of its own, or when the file cannot hold it: the ride is in the world then.
+    pub(crate) async fn take_ride(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+    ) -> Option<Vec<Arc<dyn EntityBase>>> {
+        let (saves, leaving) = (self.clone(), player.clone());
+        let request = Request::of_players(server, vec![player.clone()]);
+        let (ride, write) = self
+            .at_tick_point(move |parallel| {
+                let online = request.online();
+                let parts = request.parts();
+                let forest = saves.forest(&request.worlds, &online);
+                let ride = forest.ride_of(&leaving)?;
+                if !can_save(server_storage(&request), &leaving) {
+                    return None;
+                }
+                let members = ride.members.iter().map(|&i| forest.nodes[i].entity.clone());
+                let ride = claim_ride(members.collect());
+                if ride.is_empty() {
+                    return None;
+                }
+                let snapshot = saves.snapshot(&request, parts, &forest, &online, parallel);
+                leaving.keep_ride(snapshot.players.iter().find_map(|part| {
+                    (part.uuid == leaving.gameprofile.id)
+                        .then(|| part.data.get_compound("RootVehicle").cloned())
+                        .flatten()
+                }));
+                Some((ride, saves.write(&request.runtime, snapshot)))
+            })
+            .await
+            .ok()
+            .flatten()?;
+        let outcome = write.await.unwrap_or_else(|_| Outcome::failed());
+        if outcome.player(&player.gameprofile.id).is_ok() {
+            return Some(ride);
+        }
+        self.between_passes(|| {
+            player.keep_ride(None);
+            return_to_world(&ride);
+        });
+        None
+    }
+
+    /// Takes the entities of the chunks out of the world, and returns them once the chunks hold
+    /// their records. A ride with a player stays, as `PersistentEntitySectionManager` stores only
+    /// what `shouldBeSaved` takes.
+    pub(crate) async fn unload(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        chunks: FxHashSet<Vector2<i32>>,
+    ) -> Vec<Arc<dyn EntityBase>> {
+        let runtime = tokio::runtime::Handle::current();
+        let (saves, world) = (self.clone(), world.clone());
+        let unloaded = self
+            .at_tick_point(move |parallel| {
+                let worlds = [world.clone()];
+                let online: Vec<_> = world.players.load().iter().cloned().collect();
+                let mut part = WorldPart::new(world, PartKind::Unload);
+                let forest = saves.forest(&worlds, &online);
+                let rides: Vec<_> = forest
+                    .rides
+                    .iter()
+                    .filter(|ride| {
+                        let root = &forest.nodes[ride.root];
+                        // Not an entity on its way to another world.
+                        root.entity.get_entity().removal_reason.load().is_none()
+                            && root.parent.is_none()
+                            && ride.players.is_empty()
+                            && chunks.contains(&root.chunk)
+                    })
+                    .collect();
+                part.records = chunks
+                    .iter()
+                    .map(|pos| (*pos, (true, Vec::new())))
+                    .collect();
+                let written = map(parallel, &rides, |ride| forest.record(ride.root));
+                for (ride, record) in rides.iter().zip(written) {
+                    let chunk = forest.nodes[ride.root].chunk;
+                    if let Some((_, records)) = part.records.get_mut(&chunk) {
+                        records.push(record);
+                    }
+                }
+                let unloaded: Vec<_> = rides
+                    .iter()
+                    .flat_map(|ride| &ride.members)
+                    .map(|&index| forest.nodes[index].entity.clone())
+                    .collect();
+                remove_from_lists(&unloaded);
+                let snapshot = Snapshot::new(Vec::new(), None, vec![part]);
+                (unloaded, saves.write(&runtime, snapshot))
+            })
+            .await;
+        let Ok((unloaded, write)) = unloaded else {
+            return Vec::new();
+        };
+        if write.await.is_err() {
+            // No chunk is known to hold its records.
+            return_to_world(&unloaded);
+            return Vec::new();
+        }
+        unloaded
+    }
+
+    /// Queues the snapshot. The writes run in the order of the snapshots. Player saves that wait
+    /// together are one write, so players that leave together do not wait for each other's disk
+    /// syncs.
+    fn write(
+        self: &Arc<Self>,
+        runtime: &tokio::runtime::Handle,
+        snapshot: Snapshot,
+    ) -> oneshot::Receiver<Outcome> {
+        let (done, outcome) = oneshot::channel();
+        let mut unwritten = lock(&self.unwritten);
+        unwritten.retain(|contents| contents.strong_count() > 0);
+        unwritten.push(Arc::downgrade(&snapshot.contents));
+        drop(unwritten);
+        lock(&self.queue).push_back((snapshot, done));
+        let saves = self.clone();
+        runtime.spawn(async move {
+            let _writer = saves.writer.lock().await;
+            let (snapshots, done): (Vec<_>, Vec<_>) = saves.next_write().into_iter().unzip();
+            let files: Vec<_> = snapshots.iter().map(Snapshot::files).collect();
+            let Some(snapshot) = snapshots.into_iter().reduce(Snapshot::merge) else {
+                return;
+            };
+            let mut outcome = snapshot.write().await;
+            for (files, done) in files.iter().zip(done) {
+                let _ = done.send(outcome.of_files(files));
+            }
+        });
+        outcome
+    }
+
+    /// The first snapshot of the queue, with the player saves behind it if it is one. A second save
+    /// of the same player waits for the next write.
+    fn next_write(&self) -> Vec<(Snapshot, oneshot::Sender<Outcome>)> {
+        let mut queue = lock(&self.queue);
+        let count = Self::joined(&queue).max(1).min(queue.len());
+        queue.drain(..count).collect()
+    }
+
+    fn joined(queue: &Queue) -> usize {
+        let mut files = FxHashSet::default();
+        queue
+            .iter()
+            .take_while(|(snapshot, _)| {
+                snapshot.is_player_save()
+                    && snapshot.files().into_iter().all(|file| files.insert(file))
+            })
+            .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn joined_writes(&self) -> usize {
+        Self::joined(&lock(&self.queue))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_waiting_job(&self) -> bool {
+        !lock(&self.jobs).waiting.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_writes(&self) -> usize {
+        lock(&self.queue).len()
+    }
+
+    /// Holds back all writes until the guard drops.
+    #[cfg(test)]
+    pub(crate) async fn hold_writes(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.writer.lock().await
+    }
+
+    fn capture(&self, request: &Request, parallel: bool) -> Snapshot {
+        let online = request.online();
+        // Before the read: an activation that the read misses keeps its records.
+        let parts = request.parts();
+        let forest = self.forest(&request.worlds, &online);
+        self.snapshot(request, parts, &forest, &online, parallel)
+    }
+
+    /// Reads the live entities of the worlds, and the place of each one in exactly one ride.
+    fn forest(&self, worlds: &[Arc<World>], online: &[Arc<Player>]) -> Forest {
+        // Before the lists: an activation adds its entities before it sets the flag.
+        let live = worlds
+            .iter()
+            .map(|world| (key(world), world.live_entity_chunks()))
+            .collect();
+        // A saved ride that goes live is in the player data until the join ends. The first read
+        // finds a join that ends before the read of the lists, the second one a later start.
+        let mut saved = SavedRides::default();
+        let players: Vec<_> = online
+            .iter()
+            .chain(lock(&self.joining).iter())
+            .cloned()
+            .collect();
+        saved.read(&players);
+        let lists: Vec<_> = {
+            let _change = self
+                .world_change
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            worlds
+                .iter()
+                .map(|world| {
+                    let players = world.players.load_full();
+                    (key(world), world.entities.load_full(), players)
+                })
+                .collect()
+        };
+        saved.read(&lock(&self.joining));
+
+        let mut forest = Forest {
+            nodes: Vec::new(),
+            rides: Vec::new(),
+            players: FxHashMap::default(),
+            live,
+            saved,
+        };
+        let mut moving = Vec::new();
+        let mut listed = FxHashSet::default();
+        for (world, entities, players) in lists {
+            for player in players.iter() {
+                listed.insert(player_key(player));
+                forest.nodes.push(Node::of_player(world, player));
+            }
+            for entity in entities.iter() {
+                let node = Node::of_entity(world, entity.clone());
+                if forest.saved.entities.contains_key(&node.uuid) {
+                    continue;
+                }
+                match entity.get_entity().removal_reason.load() {
+                    None => forest.nodes.push(node),
+                    Some(RemovalReason::ChangedDimension) => moving.push(node),
+                    Some(_) => {}
+                }
+            }
+        }
+        for player in online {
+            if listed.insert(player_key(player)) {
+                let world = key(&player.world());
+                forest.nodes.push(Node::of_player(world, player));
+            }
+        }
+        // An entity on its way to another world is in its old one until the new one has it.
+        for node in moving {
+            if !forest.nodes.iter().any(|other| other.uuid == node.uuid) {
+                forest.nodes.push(node);
+            }
+        }
+        forest.link();
+        forest
+    }
+
+    fn snapshot(
+        &self,
+        request: &Request,
+        mut worlds: FxHashMap<usize, WorldPart>,
+        forest: &Forest,
+        online: &[Arc<Player>],
+        parallel: bool,
+    ) -> Snapshot {
+        let storage = server_storage(request);
+        let places: Vec<_> = forest
+            .rides
+            .iter()
+            .map(|ride| forest.place(ride, storage))
+            .collect();
+        let written = if request.all {
+            self.all_places(request, forest, online, &places, &worlds)
+        } else {
+            self.moved_places(request, forest, online, &places, &worlds)
+        };
+
+        for place in &written {
+            if let Place::Chunk(world, pos) = *place
+                && let Some(part) = worlds.get_mut(&world)
+            {
+                let live = forest
+                    .live
+                    .get(&world)
+                    .is_some_and(|live| live.contains(&pos));
+                part.records.insert(pos, (live, Vec::new()));
+            }
+        }
+        let rides: Vec<_> = forest
+            .rides
+            .iter()
+            .zip(&places)
+            .filter_map(|(ride, place)| match *place {
+                Place::Chunk(world, pos) if worlds.contains_key(&world) => {
+                    written.contains(place).then_some((ride, world, pos))
+                }
+                _ => None,
+            })
+            .collect();
+        let records = map(parallel, &rides, |(ride, ..)| forest.record(ride.root));
+        for ((_, world, pos), record) in rides.iter().zip(records) {
+            if let Some((_, records)) = worlds
+                .get_mut(world)
+                .and_then(|part| part.records.get_mut(pos))
+            {
+                records.push(record);
+            }
+        }
+
+        let mut seen = FxHashSet::default();
+        let players: Vec<_> = request
+            .players
+            .iter()
+            .chain(online)
+            .filter(|player| {
+                can_save(storage, player)
+                    && written.contains(&Place::File(player.gameprofile.id))
+                    && seen.insert(player.gameprofile.id)
+            })
+            .collect();
+        let players = map(parallel, &players, |player| {
+            forest.player_part(player, storage, request)
+        });
+        if request.all {
+            for part in worlds.values_mut() {
+                part.dimension = Some(part.world.capture_dimension_data());
+            }
+        }
+        Snapshot::new(
+            players,
+            storage.map(|(storage, rides)| (storage.clone(), rides.clone())),
+            worlds.into_values().collect(),
+        )
+    }
+
+    /// Every chunk with live entities, and every file of a requested player or with a ride.
+    fn all_places(
+        &self,
+        request: &Request,
+        forest: &Forest,
+        online: &[Arc<Player>],
+        places: &[Place],
+        worlds: &FxHashMap<usize, WorldPart>,
+    ) -> FxHashSet<Place> {
+        let mut written: FxHashSet<_> = places.iter().copied().collect();
+        for (&world, part) in worlds {
+            let live = forest.live.get(&world).into_iter().flatten().copied();
+            let dormant = part.world.level.entity_chunks_with_snapshot();
+            written.extend(live.chain(dormant).map(|pos| Place::Chunk(world, pos)));
+        }
+        let requested = request.players.iter().map(|player| player.gameprofile.id);
+        written.extend(requested.map(Place::File));
+        if let Some((_, rides)) = server_storage(request) {
+            let unwritten = self.unwritten();
+            written.extend(
+                online
+                    .iter()
+                    .map(|player| player.gameprofile.id)
+                    .filter(|id| {
+                        rides.contains_key(id)
+                            || unwritten.iter().any(|contents| {
+                                contents.iter().any(|(place, ride)| {
+                                    *place == Place::File(*id) && !ride.is_empty()
+                                })
+                            })
+                    })
+                    .map(Place::File),
+            );
+        }
+        written
+    }
+
+    fn unwritten(&self) -> Vec<Arc<Contents>> {
+        lock(&self.unwritten)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+
+    /// The files of the requested players, and what changes with their rides. An entity that
+    /// enters or leaves one of these places takes along the place where it was or is, until no
+    /// written place shares an entity with a place that is not written.
+    fn moved_places(
+        &self,
+        request: &Request,
+        forest: &Forest,
+        online: &[Arc<Player>],
+        places: &[Place],
+        worlds: &FxHashMap<usize, WorldPart>,
+    ) -> FxHashSet<Place> {
+        let mut written: FxHashSet<_> = request
+            .players
+            .iter()
+            .map(|player| Place::File(player.gameprofile.id))
+            .collect();
+        let Some((_, file_rides)) = server_storage(request) else {
+            return written;
+        };
+        // What each place holds now, and what its file holds or gets.
+        let mut held: Vec<(Place, Vec<Uuid>)> = Vec::new();
+        for (ride, place) in forest.rides.iter().zip(places) {
+            held.push((*place, forest.uuids(ride)));
+        }
+        for (entity, player) in &forest.saved.entities {
+            held.push((Place::File(*player), vec![*entity]));
+        }
+        let current = held.len();
+        for player in online.iter().chain(&request.players) {
+            let id = player.gameprofile.id;
+            if let Some(ride) = file_rides.get(&id) {
+                held.push((Place::File(id), ride.clone()));
+            }
+        }
+        let on_disk = held.len();
+        for contents in self.unwritten() {
+            held.extend(contents.iter().cloned());
+        }
+        let of_written = |held: &[(Place, Vec<Uuid>)]| -> FxHashSet<Uuid> {
+            held.iter()
+                .filter(|(place, _)| written.contains(place))
+                .flat_map(|(_, uuids)| uuids)
+                .copied()
+                .collect()
+        };
+        let now = of_written(&held[..current]);
+        let elsewhere = held[current..].iter().any(|(place, uuids)| {
+            !written.contains(place) && uuids.iter().any(|uuid| now.contains(uuid))
+        });
+        // A write that waits can fail, so what it would do is not enough.
+        if !elsewhere
+            && now == of_written(&held[current..on_disk])
+            && of_written(&held[on_disk..]).is_subset(&now)
+        {
+            return written;
+        }
+        // The chunk of a ride takes it when the player file cannot be written.
+        let mut fallbacks: FxHashMap<Place, Place> = FxHashMap::default();
+        for (ride, place) in forest.rides.iter().zip(places) {
+            let root = &forest.nodes[ride.root];
+            fallbacks.insert(*place, Place::Chunk(root.world, root.chunk));
+        }
+        for (&world, part) in worlds {
+            let chunks = part.world.level.entity_chunk_contents();
+            held.extend(
+                chunks
+                    .into_iter()
+                    .map(|(pos, uuids)| (Place::Chunk(world, pos), uuids)),
+            );
+        }
+
+        let mut contents: FxHashMap<Place, Vec<Uuid>> = FxHashMap::default();
+        let mut holders: FxHashMap<Uuid, Vec<Place>> = FxHashMap::default();
+        for (place, uuids) in held {
+            for uuid in &uuids {
+                holders.entry(*uuid).or_default().push(place);
+            }
+            contents.entry(place).or_default().extend(uuids);
+        }
+        let mut open: Vec<_> = written.iter().copied().collect();
+        while let Some(place) = open.pop() {
+            if let Some(chunk) = fallbacks.remove(&place)
+                && written.insert(chunk)
+            {
+                open.push(chunk);
+            }
+            for uuid in contents.remove(&place).unwrap_or_default() {
+                for holder in holders.remove(&uuid).unwrap_or_default() {
+                    if written.insert(holder) {
+                        open.push(holder);
+                    }
+                }
+            }
+        }
+        written
+    }
+}
+
+/// Which players and entities a save writes.
+pub struct Request {
+    server: Option<Arc<Server>>,
+    runtime: tokio::runtime::Handle,
+    worlds: Vec<Arc<World>>,
+    /// The players whose file is written also without a ride.
+    players: Vec<Arc<Player>>,
+    /// All live entities and the data of the worlds. Else only what moves between the files of
+    /// `players` and other places.
+    all: bool,
+    /// Also the worlds that `/save-off` stopped.
+    forced: bool,
+    /// Also the worlds that close.
+    closing: bool,
+}
+
+impl Request {
+    pub(crate) fn of_players(server: &Arc<Server>, players: Vec<Arc<Player>>) -> Self {
+        Self {
+            server: Some(server.clone()),
+            runtime: server.runtime.clone(),
+            worlds: server.worlds.load().to_vec(),
+            players,
+            all: false,
+            forced: false,
+            closing: false,
+        }
+    }
+
+    pub(crate) fn of_server(server: &Arc<Server>, players: Vec<Arc<Player>>) -> Self {
+        Self {
+            all: true,
+            forced: true,
+            ..Self::of_players(server, players)
+        }
+    }
+
+    /// All worlds of the server of `world`: an entity can come from another one.
+    pub(crate) fn of_world(world: &Arc<World>) -> Self {
+        let mut request = world.server.upgrade().map_or_else(
+            || Self {
+                server: None,
+                runtime: tokio::runtime::Handle::current(),
+                worlds: Vec::new(),
+                players: Vec::new(),
+                all: true,
+                forced: true,
+                closing: false,
+            },
+            |server| Self::of_server(&server, Vec::new()),
+        );
+        if !request.worlds.iter().any(|other| Arc::ptr_eq(other, world)) {
+            request.worlds.push(world.clone());
+        }
+        request
+    }
+
+    pub(crate) const fn unforced(mut self) -> Self {
+        self.forced = false;
+        self
+    }
+
+    pub(crate) const fn before_close(mut self) -> Self {
+        self.closing = true;
+        self
+    }
+
+    /// The part of each world that the save writes.
+    fn parts(&self) -> FxHashMap<usize, WorldPart> {
+        let kind = if self.all {
+            PartKind::All
+        } else {
+            PartKind::Chunks
+        };
+        self.worlds
+            .iter()
+            .filter(|world| self.closing || !world.closing.load(Ordering::Acquire))
+            .filter(|world| self.forced || world.level.save_enabled.load(Ordering::Relaxed))
+            .map(|world| (key(world), WorldPart::new(world.clone(), kind)))
+            .collect()
+    }
+
+    /// The players of the worlds, and the ones that change their world now.
+    fn online(&self) -> Vec<Arc<Player>> {
+        let mut online = self.players.clone();
+        for world in &self.worlds {
+            online.extend(world.players.load().iter().cloned());
+            online.extend(world.players_in_credits.load().iter().cloned());
+        }
+        if let Some(server) = &self.server {
+            let players = server.players.load();
+            let active = players
+                .iter()
+                .filter(|player| !player.client.closed() && !player.get_entity().is_removed());
+            online.extend(active.cloned());
+        }
+        let mut seen = FxHashSet::default();
+        online.retain(|player| seen.insert(player_key(player)));
+        online
+    }
+}
+
+fn server_storage(request: &Request) -> Option<(&Arc<PlayerDataStorage>, &Arc<FileRides>)> {
+    let data = &request.server.as_ref()?.player_data_storage;
+    data.storage()
+        .is_save_enabled()
+        .then(|| (data.storage(), data.file_rides()))
+}
+
+fn can_save(storage: Option<(&Arc<PlayerDataStorage>, &Arc<FileRides>)>, player: &Player) -> bool {
+    storage.is_some() && player.client.should_persist_player_data()
+}
+
+fn map<T: Sync, R: Send>(parallel: bool, items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    if parallel {
+        items.par_iter().map(f).collect()
+    } else {
+        items.iter().map(f).collect()
+    }
+}
+
+/// Where the saved copy of an entity is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Place {
+    /// The chunk of a world, which its address names.
+    Chunk(usize, Vector2<i32>),
+    /// The file of a player.
+    File(Uuid),
+}
+
+type Contents = Vec<(Place, Vec<Uuid>)>;
+
+/// The rides of joining players that the player data holds.
+#[derive(Default)]
+struct SavedRides {
+    data: FxHashMap<Uuid, NbtCompound>,
+    /// The entities of these rides, each with its player.
+    entities: FxHashMap<Uuid, Uuid>,
+}
+
+impl SavedRides {
+    fn read(&mut self, players: &[Arc<Player>]) {
+        for player in players {
+            let id = player.gameprofile.id;
+            if self.data.contains_key(&id) {
+                continue;
+            }
+            if let Some(ride) = player.kept_ride() {
+                let entities = ride_uuids(&ride);
+                self.entities
+                    .extend(entities.into_iter().map(|entity| (entity, id)));
+                self.data.insert(id, ride);
+            }
+        }
+    }
+}
+
+/// The UUIDs of the entities in the `RootVehicle` tag of a player, the root with its passengers.
+pub fn ride_uuids(root_vehicle: &NbtCompound) -> Vec<Uuid> {
+    let mut uuids = Vec::new();
+    if let Some(root) = root_vehicle.get_compound("Entity") {
+        entity_record_uuids(root, &mut uuids);
+    }
+    uuids
+}
+
+struct Node {
+    entity: Arc<dyn EntityBase>,
+    player: Option<Arc<Player>>,
+    uuid: Uuid,
+    world: usize,
+    chunk: Vector2<i32>,
+    parent: Option<usize>,
+    children: Vec<usize>,
+}
+
+impl Node {
+    fn of_entity(world: usize, entity: Arc<dyn EntityBase>) -> Self {
+        let base = entity.get_entity();
+        Self {
+            uuid: base.entity_uuid,
+            world,
+            chunk: base.chunk_pos.load(),
+            player: None,
+            parent: None,
+            children: Vec::new(),
+            entity,
+        }
+    }
+
+    fn of_player(world: usize, player: &Arc<Player>) -> Self {
+        Self {
+            player: Some(player.clone()),
+            ..Self::of_entity(world, player.clone())
+        }
+    }
+}
+
+struct Ride {
+    root: usize,
+    /// The root and its passengers, without the players and what rides them.
+    members: Vec<usize>,
+    players: Vec<usize>,
+}
+
+/// The rides as one read of each `vehicle` link gives them. A link that changes during the read
+/// moves an entity between two rides, never into two or out of all.
+struct Forest {
+    nodes: Vec<Node>,
+    rides: Vec<Ride>,
+    /// The node and the ride of each player.
+    players: FxHashMap<usize, (usize, Option<usize>)>,
+    live: FxHashMap<usize, FxHashSet<Vector2<i32>>>,
+    saved: SavedRides,
+}
+
+impl Forest {
+    fn link(&mut self) {
+        let index: FxHashMap<i32, usize> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.entity.get_entity().entity_id, index))
+            .collect();
+        for node in &mut self.nodes {
+            let vehicle = node.entity.get_entity().get_vehicle();
+            // A vehicle that is not in a world holds no passenger.
+            node.parent =
+                vehicle.and_then(|vehicle| index.get(&vehicle.get_entity().entity_id).copied());
+        }
+        // Two links read at different times can form a circle.
+        for start in 0..self.nodes.len() {
+            let (mut at, mut steps) = (start, 0);
+            while let Some(parent) = self.nodes[at].parent {
+                steps += 1;
+                if parent == start || steps > self.nodes.len() {
+                    self.nodes[at].parent = None;
+                    break;
+                }
+                at = parent;
+            }
+        }
+        for child in 0..self.nodes.len() {
+            if let Some(parent) = self.nodes[child].parent {
+                self.nodes[parent].children.push(child);
+            }
+        }
+        for vehicle in 0..self.nodes.len() {
+            if self.nodes[vehicle].children.len() > 1 {
+                self.sort_passengers(vehicle);
+            }
+        }
+        self.rides = (0..self.nodes.len())
+            .filter(|&root| self.is_root(root))
+            .map(|root| self.ride(root))
+            .collect();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if let Some(player) = &node.player {
+                self.players.insert(player_key(player), (index, None));
+            }
+        }
+        for (index, ride) in self.rides.iter().enumerate() {
+            let player = self.only_player(ride).map(player_key);
+            if let Some((_, ride)) = player.and_then(|player| self.players.get_mut(&player)) {
+                *ride = Some(index);
+            }
+        }
+    }
+
+    /// The seats follow the order of the passengers.
+    fn sort_passengers(&mut self, vehicle: usize) {
+        let mut children = std::mem::take(&mut self.nodes[vehicle].children);
+        let order: Vec<i32> = lock(&self.nodes[vehicle].entity.get_entity().passengers)
+            .iter()
+            .map(|passenger| passenger.get_entity().entity_id)
+            .collect();
+        children.sort_by_key(|&child| {
+            let id = self.nodes[child].entity.get_entity().entity_id;
+            order
+                .iter()
+                .position(|&other| other == id)
+                .unwrap_or(usize::MAX)
+        });
+        self.nodes[vehicle].children = children;
+    }
+
+    /// An entity on a player has its own record: the player does not take it along.
+    fn is_root(&self, index: usize) -> bool {
+        let node = &self.nodes[index];
+        node.player.is_none()
+            && node
+                .parent
+                .is_none_or(|parent| self.nodes[parent].player.is_some())
+    }
+
+    fn ride(&self, root: usize) -> Ride {
+        let (mut members, mut players) = (Vec::new(), Vec::new());
+        let mut open = vec![(root, true)];
+        while let Some((index, member)) = open.pop() {
+            let node = &self.nodes[index];
+            let member = member && node.player.is_none();
+            if member {
+                members.push(index);
+            } else if node.player.is_some() {
+                players.push(index);
+            }
+            open.extend(node.children.iter().map(|&child| (child, member)));
+        }
+        Ride {
+            root,
+            members,
+            players,
+        }
+    }
+
+    /// `Entity.hasExactlyOnePlayerPassenger`.
+    fn only_player(&self, ride: &Ride) -> Option<&Arc<Player>> {
+        match ride.players[..] {
+            [player] => self.nodes[player].player.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn ride_of(&self, player: &Arc<Player>) -> Option<&Ride> {
+        let (_, ride) = self.players.get(&player_key(player))?;
+        ride.map(|ride| &self.rides[ride])
+    }
+
+    fn uuids(&self, ride: &Ride) -> Vec<Uuid> {
+        ride.members
+            .iter()
+            .map(|&index| self.nodes[index].uuid)
+            .collect()
+    }
+
+    /// `Entity.shouldBeSaved`: the file of its only player holds a ride. A ride that no file can
+    /// hold is in the chunk of its root.
+    fn place(
+        &self,
+        ride: &Ride,
+        storage: Option<(&Arc<PlayerDataStorage>, &Arc<FileRides>)>,
+    ) -> Place {
+        let root = &self.nodes[ride.root];
+        self.only_player(ride)
+            .filter(|player| can_save(storage, player))
+            .map_or(Place::Chunk(root.world, root.chunk), |player| {
+                Place::File(player.gameprofile.id)
+            })
+    }
+
+    fn record(&self, index: usize) -> NbtCompound {
+        let node = &self.nodes[index];
+        let mut record = NbtCompound::new();
+        node.entity.write_nbt(&mut record);
+        // The live passengers: the ones of the snapshot replace them.
+        record.child_tags.remove("Passengers");
+        let passengers: Vec<_> = node
+            .children
+            .iter()
+            .filter(|&&child| self.nodes[child].player.is_none())
+            .map(|&child| NbtTag::Compound(self.record(child)))
+            .collect();
+        if !passengers.is_empty() {
+            record.put_list("Passengers", passengers);
+        }
+        record
+    }
+
+    fn player_part(
+        &self,
+        player: &Arc<Player>,
+        storage: Option<(&Arc<PlayerDataStorage>, &Arc<FileRides>)>,
+        request: &Request,
+    ) -> PlayerPart {
+        let uuid = player.gameprofile.id;
+        let mut data = NbtCompound::new();
+        EntityBase::write_nbt(player.as_ref(), &mut data);
+        data.child_tags.remove("RootVehicle");
+        let mut fallback = None;
+        let vehicle = self
+            .players
+            .get(&player_key(player))
+            .and_then(|(node, _)| self.nodes[*node].parent);
+        let root_vehicle = match (vehicle, self.saved.data.get(&uuid)) {
+            (Some(vehicle), None) => self
+                .ride_of(player)
+                .filter(|ride| self.place(ride, storage) == Place::File(uuid))
+                .map(|ride| {
+                    let root = &self.nodes[ride.root];
+                    fallback = request
+                        .worlds
+                        .iter()
+                        .find(|world| key(world) == root.world)
+                        .map(|world| (world.clone(), root.chunk));
+                    let mut root_vehicle = NbtCompound::new();
+                    root_vehicle.put_uuid("Attach", self.nodes[vehicle].uuid);
+                    root_vehicle.put_compound("Entity", self.record(ride.root));
+                    root_vehicle
+                }),
+            (_, Some(saved)) => Some(saved.clone()),
+            (None, None) => player.saved_attach(),
+        };
+        let ride = root_vehicle.as_ref().map(ride_uuids).unwrap_or_default();
+        if let Some(root_vehicle) = root_vehicle {
+            data.put_compound("RootVehicle", root_vehicle);
+        }
+        PlayerPart {
+            uuid,
+            data,
+            ride,
+            fallback,
+        }
+    }
+}
+
+/// Claims the entities for the player that takes them along and removes them from the lists of
+/// their worlds. Returns none when something else removed the root, the first one, before.
+/// [`World::finish_ride_removal`] does the rest, which fires events.
+pub(super) fn claim_ride(mut ride: Vec<Arc<dyn EntityBase>>) -> Vec<Arc<dyn EntityBase>> {
+    let claim = |entity: &Arc<dyn EntityBase>| {
+        let base = entity.get_entity();
+        base.removal_reason
+            .compare_exchange(None, Some(RemovalReason::UnloadedWithPlayer))
+            .is_ok()
+    };
+    let Some(root) = ride.first().cloned() else {
+        return ride;
+    };
+    if !claim(&root) {
+        return Vec::new();
+    }
+    ride.retain(|entity| Arc::ptr_eq(entity, &root) || claim(entity));
+    for entity in &ride {
+        entity.get_entity().removed.store(true, Ordering::Release);
+    }
+    remove_from_lists(&ride);
+    ride
+}
+
+/// Puts entities back into the lists of their worlds, unless something removed them meanwhile.
+fn return_to_world(entities: &[Arc<dyn EntityBase>]) {
+    for entity in entities {
+        let base = entity.get_entity();
+        if base
+            .removal_reason
+            .compare_exchange(Some(RemovalReason::UnloadedWithPlayer), None)
+            .is_ok()
+        {
+            base.removed.store(false, Ordering::Release);
+        }
+    }
+    let live = entities
+        .iter()
+        .filter(|entity| entity.get_entity().removal_reason.load().is_none());
+    for (world, entities) in by_world(live) {
+        world.entities.rcu(|list| {
+            let mut list = (**list).clone();
+            list.extend(entities.iter().cloned());
+            list
+        });
+    }
+}
+
+fn remove_from_lists<'a>(removed: impl IntoIterator<Item = &'a Arc<dyn EntityBase>>) {
+    for (world, removed) in by_world(removed) {
+        let ids: FxHashSet<_> = removed
+            .iter()
+            .map(|entity| entity.get_entity().entity_id)
+            .collect();
+        world.entities.rcu(|list| {
+            let mut list = (**list).clone();
+            list.retain(|entity| !ids.contains(&entity.get_entity().entity_id));
+            list
+        });
+    }
+}
+
+fn by_world<'a>(
+    entities: impl IntoIterator<Item = &'a Arc<dyn EntityBase>>,
+) -> impl Iterator<Item = (Arc<World>, Vec<Arc<dyn EntityBase>>)> {
+    let mut worlds: FxHashMap<usize, (Arc<World>, Vec<_>)> = FxHashMap::default();
+    for entity in entities {
+        let world = entity.get_entity().world.load_full();
+        let (_, entities) = worlds
+            .entry(key(&world))
+            .or_insert_with(|| (world, Vec::new()));
+        entities.push(entity.clone());
+    }
+    worlds.into_values()
+}
+
+/// Counts the snapshots of a world whose write has not ended. An activation meanwhile keeps the
+/// records of the entities that it makes live.
+struct Saving(Arc<World>);
+
+impl Saving {
+    fn start(world: &Arc<World>) -> Self {
+        world.unwritten_snapshots.fetch_add(1, Ordering::SeqCst);
+        Self(world.clone())
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        self.0.unwritten_snapshots.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    /// All live entities.
+    All,
+    /// The listed chunks.
+    Chunks,
+    /// Chunks that leave memory: the chunk system writes them.
+    Unload,
+}
+
+struct WorldPart {
+    world: Arc<World>,
+    records: EntityChunkRecords,
+    dimension: Option<DimensionData>,
+    kind: PartKind,
+    saving: Vec<Saving>,
+}
+
+impl WorldPart {
+    fn new(world: Arc<World>, kind: PartKind) -> Self {
+        Self {
+            records: EntityChunkRecords::default(),
+            dimension: None,
+            kind,
+            saving: vec![Saving::start(&world)],
+            world,
+        }
+    }
+
+    async fn write(self) -> WorldOutcome {
+        let Self {
+            world,
+            records,
+            dimension,
+            kind,
+            saving,
+        } = self;
+        let positions: Vec<_> = records.keys().copied().collect();
+        #[cfg(test)]
+        if kind == PartKind::Unload {
+            super::tests::pause_unload(&world.level, &positions).await;
+        }
+        world
+            .save_entities_by_chunk(records, kind == PartKind::Unload)
+            .await;
+        let written = match kind {
+            PartKind::All => world.level.save_dirty_entity_chunks(true).await,
+            PartKind::Chunks => world.level.save_entity_chunks(&positions).await,
+            PartKind::Unload => Ok(()),
+        };
+        let entities = written.map_err(|err| format!("Failed to save the entities: {err}"));
+        let mut arena_changed = false;
+        let dimension = match dimension {
+            Some(data) => world.write_dimension_data(data, &mut arena_changed).await,
+            None => Ok(()),
+        };
+        drop(saving);
+        WorldOutcome {
+            world: key(&world),
+            result: dimension.and(entities),
+            arena_changed,
+        }
+    }
+}
+
+struct PlayerPart {
+    uuid: Uuid,
+    data: NbtCompound,
+    /// The entities of the ride in `data`.
+    ride: Vec<Uuid>,
+    /// The chunk that holds the ride when the write of the file fails.
+    fallback: Option<(Arc<World>, Vector2<i32>)>,
+}
+
+struct Snapshot {
+    players: Vec<PlayerPart>,
+    storage: Option<(Arc<PlayerDataStorage>, Arc<FileRides>)>,
+    worlds: Vec<WorldPart>,
+    contents: Arc<Contents>,
+    /// The contents of the merged snapshots.
+    merged: Vec<Arc<Contents>>,
+}
+
+impl Snapshot {
+    fn new(
+        players: Vec<PlayerPart>,
+        storage: Option<(Arc<PlayerDataStorage>, Arc<FileRides>)>,
+        worlds: Vec<WorldPart>,
+    ) -> Self {
+        let mut contents: Contents = players
+            .iter()
+            .map(|part| (Place::File(part.uuid), part.ride.clone()))
+            .collect();
+        for part in &worlds {
+            for (pos, (_, records)) in &part.records {
+                let mut uuids = Vec::new();
+                for record in records {
+                    entity_record_uuids(record, &mut uuids);
+                }
+                contents.push((Place::Chunk(key(&part.world), *pos), uuids));
+            }
+        }
+        Self {
+            players,
+            storage,
+            worlds,
+            contents: Arc::new(contents),
+            merged: Vec::new(),
+        }
+    }
+
+    fn files(&self) -> Vec<Uuid> {
+        self.players.iter().map(|part| part.uuid).collect()
+    }
+
+    fn is_player_save(&self) -> bool {
+        let mut worlds = self.worlds.iter();
+        worlds.all(|part| part.kind == PartKind::Chunks)
+    }
+
+    /// Adds a later player save with other players. Its chunks replace the ones of this one.
+    fn merge(mut self, later: Self) -> Self {
+        self.players.extend(later.players);
+        self.storage = self.storage.or(later.storage);
+        self.merged.push(later.contents);
+        for part in later.worlds {
+            let mut worlds = self.worlds.iter_mut();
+            if let Some(world) = worlds.find(|world| Arc::ptr_eq(&world.world, &part.world)) {
+                world.records.extend(part.records);
+                world.saving.extend(part.saving);
+            } else {
+                self.worlds.push(part);
+            }
+        }
+        self
+    }
+
+    /// Writes the player files, then the chunks, as `MinecraftServer.saveEverything`.
+    async fn write(mut self) -> Outcome {
+        let mut outcome = Outcome::default();
+        if let Some(storage) = self.storage.take()
+            && !self.players.is_empty()
+        {
+            let mut players = std::mem::take(&mut self.players);
+            let share = players.len().div_ceil(FILE_WRITERS);
+            let mut writes = Vec::new();
+            while !players.is_empty() {
+                let rest = players.split_off(share.min(players.len()));
+                let (storage, players) = (storage.clone(), std::mem::replace(&mut players, rest));
+                writes.push(tokio::task::spawn_blocking(move || {
+                    write_players(&storage, players)
+                }));
+            }
+            let mut written = Vec::new();
+            let mut failed = false;
+            for write in writes {
+                match write.await {
+                    Ok(files) => written.extend(files),
+                    Err(_) => failed = true,
+                }
+            }
+            if failed {
+                // Without the files, the chunks must not drop the rides.
+                return Outcome::failed();
+            }
+            for (uuid, error, kept) in written {
+                outcome.players.push((uuid, error));
+                if let Some((world, chunk, ride)) = kept {
+                    self.keep_in_chunk(world, chunk, ride);
+                }
+            }
+        }
+        for part in std::mem::take(&mut self.worlds) {
+            outcome.worlds.push(part.write().await);
+        }
+        outcome.arena_changed = outcome.worlds.iter().any(|world| world.arena_changed);
+        outcome
+    }
+
+    fn keep_in_chunk(&mut self, world: Arc<World>, chunk: Vector2<i32>, ride: NbtCompound) {
+        let index = self
+            .worlds
+            .iter()
+            .position(|part| Arc::ptr_eq(&part.world, &world))
+            .unwrap_or_else(|| {
+                self.worlds.push(WorldPart::new(world, PartKind::Chunks));
+                self.worlds.len() - 1
+            });
+        let records = &mut self.worlds[index].records;
+        records.entry(chunk).or_default().1.push(ride);
+    }
+}
+
+type KeptRide = Option<(Arc<World>, Vector2<i32>, NbtCompound)>;
+
+/// Writes the files, and returns for each player the error and the ride that the file does not
+/// hold.
+fn write_players(
+    (storage, rides): &(Arc<PlayerDataStorage>, Arc<FileRides>),
+    players: Vec<PlayerPart>,
+) -> Vec<(Uuid, Option<PlayerDataError>, KeptRide)> {
+    let write = |part: PlayerPart| {
+        // A file that is not written still holds its last ride.
+        let held = rides
+            .get(&part.uuid)
+            .is_some_and(|held| part.ride.iter().all(|uuid| held.contains(uuid)));
+        let fallback = part.fallback.filter(|_| !held);
+        let ride = fallback.and_then(|(world, chunk)| {
+            let ride = part
+                .data
+                .get_compound("RootVehicle")?
+                .get_compound("Entity")?;
+            Some((world, chunk, ride.clone()))
+        });
+        if let Err(err) = storage.save_player_data(&part.uuid, part.data) {
+            return (part.uuid, Some(err), ride);
+        }
+        if part.ride.is_empty() {
+            rides.remove(&part.uuid);
+        } else {
+            rides.insert(part.uuid, part.ride);
+        }
+        (part.uuid, None, None)
+    };
+    players.into_iter().map(write).collect()
+}
+
+#[derive(Clone)]
+struct WorldOutcome {
+    world: usize,
+    result: Result<(), String>,
+    arena_changed: bool,
+}
+
+/// What a write did.
+#[derive(Default)]
+pub struct Outcome {
+    players: Vec<(Uuid, Option<PlayerDataError>)>,
+    worlds: Vec<WorldOutcome>,
+    /// The arena of the dragon changed during the write, so its fight is not saved.
+    arena_changed: bool,
+    failed: bool,
+}
+
+impl Outcome {
+    fn failed() -> Self {
+        Self {
+            failed: true,
+            ..Self::default()
+        }
+    }
+
+    /// The outcome for the snapshot with these player files.
+    fn of_files(&mut self, files: &[Uuid]) -> Self {
+        Self {
+            players: self
+                .players
+                .extract_if(.., |(player, _)| files.contains(player))
+                .collect(),
+            worlds: self.worlds.clone(),
+            arena_changed: self.arena_changed,
+            failed: self.failed,
+        }
+    }
+
+    fn player(&self, uuid: &Uuid) -> Result<(), String> {
+        let error = self.players.iter().find(|(player, _)| player == uuid);
+        match error {
+            Some((_, Some(error))) => Err(error.to_string()),
+            _ if self.failed => Err("The save failed".to_owned()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The first error of a player file.
+    pub(crate) fn players(&mut self) -> Result<(), PlayerDataError> {
+        if self.failed {
+            return Err(PlayerDataError::Io(std::io::Error::other(
+                "The save failed",
+            )));
+        }
+        let error = self.players.iter_mut().find_map(|(_, error)| error.take());
+        error.map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn world(&self, world: &Arc<World>) -> Result<(), String> {
+        if self.failed {
+            return Err("The save failed".to_owned());
+        }
+        let outcome = self
+            .worlds
+            .iter()
+            .find(|outcome| outcome.world == key(world));
+        outcome.map_or(Ok(()), |outcome| outcome.result.clone())
+    }
+}

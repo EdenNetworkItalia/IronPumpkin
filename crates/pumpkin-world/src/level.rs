@@ -1561,10 +1561,10 @@ impl Level {
             .collect()
     }
 
-    /// The loaded entity chunks whose region file holds one of these entities, or gets it with
-    /// the next write.
+    /// The entities that the region file of each loaded entity chunk holds, or gets with the next
+    /// write.
     #[must_use]
-    pub fn entity_chunks_holding(&self, uuids: &FxHashSet<Uuid>) -> Vec<Vector2<i32>> {
+    pub fn entity_chunk_contents(&self) -> Vec<(Vector2<i32>, Vec<Uuid>)> {
         let chunks: Vec<_> = self
             .loaded_entity_chunks
             .iter()
@@ -1572,22 +1572,20 @@ impl Level {
             .collect();
         chunks
             .into_iter()
-            .filter(|(_, chunk)| {
-                chunk.stored.holds_any(uuids)
-                    || chunk.is_dirty() && {
-                        let mut queued = Vec::new();
-                        for record in chunk
-                            .data
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .iter()
-                        {
-                            entity_record_uuids(record, &mut queued);
-                        }
-                        queued.iter().any(|uuid| uuids.contains(uuid))
+            .map(|(pos, chunk)| {
+                let mut uuids = chunk.stored.uuids();
+                if chunk.is_dirty() {
+                    for record in chunk
+                        .data
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                    {
+                        entity_record_uuids(record, &mut uuids);
                     }
+                }
+                (pos, uuids)
             })
-            .map(|(pos, _)| pos)
             .collect()
     }
 

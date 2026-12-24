@@ -20,6 +20,7 @@ use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::scoreboard::Scoreboard;
+use crate::world::snapshot::Request;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -177,6 +178,7 @@ pub struct Server {
     pub defaultgamemode: std::sync::Mutex<DefaultGamemode>,
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
+    pub(crate) saves: Arc<crate::world::snapshot::Saves>,
     /// Command storage for `/data` command
     pub command_storage:
         std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
@@ -451,6 +453,7 @@ impl Server {
             )),
             defaultgamemode,
             player_data_storage,
+            saves: Arc::default(),
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
@@ -1167,6 +1170,11 @@ impl Server {
         DatapackManager::is_feature_enabled(self, feature)
     }
 
+    /// This server as the worlds hold it.
+    fn shared(&self) -> Option<Arc<Self>> {
+        self.worlds.load().first()?.server.upgrade()
+    }
+
     pub async fn save_all(&self) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
@@ -1189,9 +1197,24 @@ impl Server {
             }
         }
 
-        if let Err(err) = self.player_data_storage.save_all_players(self) {
-            error!("Failed to save player data: {err}");
-            result = result.and(Err(format!("Failed to save player data: {err}")));
+        let players = self.player_data_storage.saved_players(self);
+        let mut snapshot = match self.shared() {
+            Some(server) => {
+                let request = Request::of_server(&server, players.clone());
+                self.saves.save(request).await
+            }
+            None => return Err("No world is loaded".to_owned()),
+        };
+        match snapshot.players() {
+            Ok(()) => {
+                for player in &players {
+                    self.player_data_storage.fire_save_to_file(player);
+                }
+            }
+            Err(err) => {
+                error!("Failed to save player data: {err}");
+                result = result.and(Err(format!("Failed to save player data: {err}")));
+            }
         }
 
         if let Err(err) = self
@@ -1204,7 +1227,8 @@ impl Server {
         }
 
         for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
+            let entities = snapshot.world(world);
+            if let Err(err) = world.save_after_snapshot(entities).await {
                 error!("{err}");
                 result = result.and(Err(err));
             }
@@ -1649,10 +1673,22 @@ impl Server {
         debug!("Done awaiting tasks for server");
 
         info!("Starting worlds");
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.shutdown().await {
-                error!("Failed to save dimension during shutdown: {err}");
+        let worlds = self.worlds.load_full();
+        for world in worlds.iter() {
+            world.prepare_to_close().await;
+        }
+        // One snapshot of all worlds, then the storages close.
+        if let Some(server) = self.shared() {
+            let request = Request::of_server(&server, Vec::new()).before_close();
+            let snapshot = self.saves.save(request).await;
+            for world in worlds.iter() {
+                if let Err(err) = snapshot.world(world) {
+                    error!("Failed to save dimension during shutdown: {err}");
+                }
             }
+        }
+        for world in worlds.iter() {
+            world.close_storage().await;
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
@@ -2113,6 +2149,7 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
+            self.saves.serve();
             Self::resume_player_flushes(&suspended);
         });
     }
