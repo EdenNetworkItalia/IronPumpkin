@@ -441,3 +441,51 @@ fn a_released_claim_during_a_read_error_is_kept() {
 
     assert!(storage.acquire_ticket(&bed));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failed_shared_save_keeps_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    written_region(dir.path());
+    let storage = std::sync::Mutex::new(PoiStorage::new(dir.path().to_path_buf()));
+    storage.lock().unwrap().add_portal(ADDED);
+    if read_only_folder_is_writable(dir.path()) {
+        return;
+    }
+
+    let result = PoiStorage::save_shared(&storage);
+    set_mode(dir.path(), 0o755);
+
+    assert!(result.is_err());
+    PoiStorage::save_shared(&storage).unwrap();
+    assert_eq!(positions(dir.path()), [FIRST, SECOND, ADDED]);
+}
+
+/// Writers and savers: every record that was added is in the file at the end.
+#[test]
+fn records_added_during_saves_are_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = std::sync::Mutex::new(PoiStorage::new(dir.path().to_path_buf()));
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..40 {
+                    PoiStorage::save_shared(&storage).unwrap();
+                }
+            });
+        }
+        scope.spawn(|| {
+            for x in 0..500 {
+                storage
+                    .lock()
+                    .unwrap()
+                    .add_portal(BlockPos(Vector3::new(x, 64, 1)));
+                std::thread::yield_now();
+            }
+        });
+    });
+    PoiStorage::save_shared(&storage).unwrap();
+    let mut read = PoiStorage::new(dir.path().to_path_buf());
+    assert_eq!(read.get_in_square(FIRST, 1000, None).len(), 500);
+    assert!(std::fs::read_dir(dir.path()).unwrap().count() <= 2);
+}
