@@ -512,6 +512,7 @@ impl AnvilRegion {
             {
                 sync_file(file)?;
                 self.unsynced = false;
+                self.remove_pending_external_deletes();
             }
             return Ok(());
         }
@@ -607,13 +608,17 @@ impl AnvilRegion {
         if sync && let Some(file) = &self.file {
             sync_file(file)?;
             self.unsynced = false;
-        }
-        for path in self.pending_external_deletes.drain(..) {
-            remove_external(&path);
+            self.remove_pending_external_deletes();
         }
         self.truncate_unused_tail();
         self.staged.clear();
         Ok(())
+    }
+
+    fn remove_pending_external_deletes(&mut self) {
+        for path in self.pending_external_deletes.drain(..) {
+            remove_external(&path);
+        }
     }
 
     /// Has to run before each change of the file.
@@ -1294,6 +1299,14 @@ mod tests {
             AnvilRegion::encode_chunk(noise(2, 100), &config).unwrap(),
         );
         region.flush(false).unwrap();
+        assert!(external.exists());
+        assert!(
+            region
+                .flush_with_sync(true, |_| Err(std::io::Error::other("sync failed")))
+                .is_err()
+        );
+        assert!(external.exists());
+        region.flush(true).unwrap();
         assert!(!external.exists());
     }
 
