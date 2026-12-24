@@ -33,6 +33,10 @@ pub fn new_cell(value: AttachmentValue) -> AttachmentCell {
     Arc::new(Mutex::new(value))
 }
 
+/// The root key, beside [`ATTACHMENTS_NBT_KEY`], of the saved entries that did not read and that
+/// the game then replaced or removed. They are never read as attachments again.
+pub const REPLACED_NBT_KEY: &str = "ironpumpkin:replaced_attachments";
+
 /// The key of a saved value without entries, once a type saves a value beside it.
 const UNREAD_VALUE_KEY: &str = "ironpumpkin:unread";
 
@@ -51,9 +55,29 @@ impl UnreadAttachments {
         self.entries.keep(name, tag);
     }
 
-    /// Drops the entry `name`, which the game replaced or removed.
-    pub fn remove(&mut self, name: &str) {
-        self.entries.remove(name);
+    /// Drops the entry `name` and returns it.
+    pub fn remove(&mut self, name: &str) -> Option<NbtTag> {
+        self.entries.remove(name)
+    }
+
+    /// Keeps the entry `name`, or the one of that name that is there.
+    fn keep_first(&mut self, name: &str, tag: NbtTag) {
+        let first = self.entries.remove(name).unwrap_or(tag);
+        self.entries.keep(name, first);
+    }
+
+    /// [`keep_saved`](Self::keep_saved), where what is there stays.
+    fn keep_saved_first(&mut self, saved: &NbtTag) {
+        match saved {
+            NbtTag::Compound(entries) if !entries.is_empty() => {
+                for (name, tag) in &entries.child_tags {
+                    self.keep_first(name, tag.clone());
+                }
+            }
+            value => {
+                self.value.get_or_insert_with(|| Box::new(value.clone()));
+            }
+        }
     }
 
     /// Keeps the whole saved value of a holder, which no type reads.
@@ -98,6 +122,8 @@ pub struct AttachmentMap {
     entries: Vec<(u32, AttachmentCell)>,
     /// What the holder saves beside the values of its types.
     pub unread: UnreadAttachments,
+    /// The unread entries that the game replaced or removed, saved under [`REPLACED_NBT_KEY`].
+    replaced: UnreadAttachments,
 }
 
 impl AttachmentMap {
@@ -138,6 +164,27 @@ impl AttachmentMap {
         }
         self.entries.push((index, cell));
         None
+    }
+
+    /// Moves the unread entry `name`, which the game replaces or removes, to the replaced ones,
+    /// so its saved bytes are not lost. Returns whether there was one.
+    pub fn replace_unread(&mut self, name: &str) -> bool {
+        let Some(tag) = self.unread.remove(name) else {
+            return false;
+        };
+        self.replaced.keep_first(name, tag);
+        true
+    }
+
+    /// Takes the values of the types out of the map, so only the saved entries stay.
+    pub fn take_cells(&mut self) -> Vec<(u32, AttachmentCell)> {
+        std::mem::take(&mut self.entries)
+    }
+
+    /// Whether the holder keeps nothing, typed or saved.
+    #[must_use]
+    pub fn is_bare(&self) -> bool {
+        self.entries.is_empty() && self.unread.is_empty() && self.replaced.is_empty()
     }
 
     /// Removes the cell of the type `index` and returns it.
@@ -229,11 +276,7 @@ impl Attachments {
     /// that becomes a full chunk, or the reverse, keeps its attachments.
     #[must_use]
     pub fn share(&self) -> Self {
-        let map = self
-            .lock()
-            .as_ref()
-            .filter(|map| !map.is_empty() || !map.unread.is_empty())
-            .cloned();
+        let map = self.lock().as_ref().filter(|map| !map.is_bare()).cloned();
         Self {
             map: Mutex::new(map),
             sync: Mutex::new(()),
@@ -248,22 +291,35 @@ impl Attachments {
             .keep_saved(saved);
     }
 
-    /// Gives the holder the kept entries of the holder that it replaces.
-    pub fn keep_unread(&self, unread: UnreadAttachments) {
-        if !unread.is_empty() {
-            self.lock().get_or_insert_with(Box::default).unread = unread;
-        }
-    }
-
-    /// The kept entries of the holder.
-    #[must_use]
-    pub fn unread(&self) -> UnreadAttachments {
+    /// Keeps the saved replaced entries of the holder. An entry that is there stays.
+    pub fn keep_replaced(&self, saved: &NbtTag) {
         self.lock()
-            .as_ref()
-            .map_or_else(UnreadAttachments::default, |map| map.unread.clone())
+            .get_or_insert_with(Box::default)
+            .replaced
+            .keep_saved_first(saved);
     }
 
-    /// The value to save for the holder, whose types write `typed`. `None` for no key.
+    /// Gives `to`, the holder that replaces this one, what this one keeps.
+    pub fn copy_kept(&self, to: &Self) {
+        let Some((unread, mut replaced)) = self
+            .lock()
+            .as_ref()
+            .filter(|map| !map.unread.is_empty() || !map.replaced.is_empty())
+            .map(|map| (map.unread.clone(), map.replaced.clone()))
+        else {
+            return;
+        };
+        let mut guard = to.lock();
+        let map = guard.get_or_insert_with(Box::default);
+        map.unread = unread;
+        if let Some(saved) = map.replaced.saved(None) {
+            replaced.keep_saved_first(&saved);
+        }
+        map.replaced = replaced;
+    }
+
+    /// The value to save under [`ATTACHMENTS_NBT_KEY`] for the holder, whose types write `typed`.
+    /// `None` for no key.
     #[must_use]
     pub fn saved(&self, typed: Option<NbtCompound>) -> Option<NbtTag> {
         match self.lock().as_ref() {
@@ -272,12 +328,25 @@ impl Attachments {
         }
     }
 
-    /// Adds the kept entries to the attachments that the types wrote into `nbt`.
-    pub fn save_unread(&self, nbt: &mut NbtCompound) {
-        let unread = self.unread();
-        if unread.is_empty() {
-            return;
+    /// The value to save under [`REPLACED_NBT_KEY`], `None` for no key.
+    #[must_use]
+    pub fn saved_replaced(&self) -> Option<NbtTag> {
+        self.lock().as_ref()?.replaced.saved(None)
+    }
+
+    /// Adds what the holder keeps to the attachments that the types wrote into `nbt`.
+    pub fn save_kept(&self, nbt: &mut NbtCompound) {
+        if let Some(replaced) = self.saved_replaced() {
+            nbt.put(REPLACED_NBT_KEY, replaced);
         }
+        let unread = self
+            .lock()
+            .as_ref()
+            .filter(|map| !map.unread.is_empty())
+            .map(|map| map.unread.clone());
+        let Some(unread) = unread else {
+            return;
+        };
         let typed = match nbt.child_tags.remove(ATTACHMENTS_NBT_KEY) {
             Some(NbtTag::Compound(typed)) => Some(typed),
             _ => None,
@@ -337,22 +406,29 @@ pub(crate) fn warn_pump_drop(pos: (i32, i32)) {
 /// Whether the NBT bytes of a chunk hold the attachment key, for the converter, which runs
 /// without the attachment codec.
 pub(crate) fn bytes_hold_attachments(nbt: &[u8]) -> bool {
-    nbt.windows(ATTACHMENTS_NBT_KEY.len())
-        .any(|window| window == ATTACHMENTS_NBT_KEY.as_bytes())
+    [ATTACHMENTS_NBT_KEY, REPLACED_NBT_KEY].iter().any(|key| {
+        nbt.windows(key.len())
+            .any(|window| window == key.as_bytes())
+    })
 }
 
 /// Writes the attachments of `chunk` into its NBT root.
 pub(crate) fn write_chunk(chunk: &ChunkData, root: &mut NbtCompound) {
-    let typed = CHUNK_ATTACHMENT_CODEC
+    if let Some(typed) = CHUNK_ATTACHMENT_CODEC
         .get()
-        .and_then(|codec| codec.write(chunk));
-    if let Some(saved) = chunk.attachments.saved(typed) {
-        root.put(ATTACHMENTS_NBT_KEY, saved);
+        .and_then(|codec| codec.write(chunk))
+    {
+        root.put_compound(ATTACHMENTS_NBT_KEY, typed);
     }
+    chunk.attachments.save_kept(root);
 }
 
 /// Reads the attachments of `chunk` from its NBT root.
 pub(crate) fn read_chunk(chunk: &ChunkData, root: &NbtCompound) {
+    // Before the entries: an entry that does not read now does not take the place of an old one.
+    if let Some(replaced) = root.get(REPLACED_NBT_KEY) {
+        chunk.attachments.keep_replaced(replaced);
+    }
     let Some(saved) = root.get(ATTACHMENTS_NBT_KEY) else {
         return;
     };

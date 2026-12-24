@@ -179,6 +179,32 @@ fn unusable() -> NbtCompound {
     saved
 }
 
+const REPLACED: &str = "ironpumpkin:replaced_attachments";
+
+/// The entries of [`unusable`] that a registered type does not read.
+fn broken() -> NbtCompound {
+    let mut broken = compound(
+        "failsafetest:name",
+        NbtTag::Compound(compound("nick", NbtTag::String("Bob".into()))),
+    );
+    broken.put_int("failsafetest:mana", 12);
+    broken
+}
+
+/// A replaced entry that would read: it must never be read back.
+fn replaced_mana() -> NbtCompound {
+    compound(
+        "failsafetest:mana",
+        NbtTag::Compound(compound("mana", NbtTag::Int(3))),
+    )
+}
+
+fn replaced_of(entity: &Entity) -> Option<NbtTag> {
+    let mut nbt = NbtCompound::new();
+    entity.write_nbt(&mut nbt);
+    nbt.get(REPLACED).cloned()
+}
+
 fn holder_nbt(attachments: NbtCompound) -> NbtCompound {
     compound(ATTACHMENTS_NBT_KEY, NbtTag::Compound(attachments))
 }
@@ -240,7 +266,7 @@ fn a_root_value_that_is_not_a_compound_survives() {
 }
 
 #[test]
-fn a_new_value_and_a_removal_drop_the_raw_entry() {
+fn a_new_value_and_a_removal_move_the_raw_entry_aside() {
     let world = started();
     let entity = pig(&world);
     entity.read_nbt_non_mut(&holder_nbt(unusable()));
@@ -256,11 +282,13 @@ fn a_new_value_and_a_removal_drop_the_raw_entry() {
         compound("name", NbtTag::String("".into())),
     );
     assert_eq!(saved_compound(&entity), expected);
+    assert_eq!(replaced_of(&entity), Some(NbtTag::Compound(broken())));
 
     // A removal does not bring the old entry back.
     entity.remove_data(mana());
     entity.remove_data(name());
     assert_eq!(saved_compound(&entity), absent());
+    assert_eq!(replaced_of(&entity), Some(NbtTag::Compound(broken())));
 
     // A removal of an entry that did not read, with no value in memory.
     let other = pig(&world);
@@ -268,6 +296,80 @@ fn a_new_value_and_a_removal_drop_the_raw_entry() {
     assert_eq!(other.remove_data(mana()), None);
     assert_eq!(other.remove_data(name()), None);
     assert_eq!(saved_compound(&other), absent());
+    assert_eq!(replaced_of(&other), Some(NbtTag::Compound(broken())));
+}
+
+/// A replaced entry is saved and loaded as it is, keeps the first value of its name, and no
+/// type reads it.
+#[test]
+fn a_replaced_entry_is_kept_and_never_read() {
+    let world = started();
+    let mut nbt = holder_nbt(unusable());
+    nbt.put_compound(REPLACED, replaced_mana());
+    let entity = pig(&world);
+    entity.read_nbt_non_mut(&nbt);
+    assert!(!entity.has_data(mana()));
+    assert_eq!(
+        replaced_of(&entity),
+        Some(NbtTag::Compound(replaced_mana()))
+    );
+
+    // The first mana stays, the name joins it.
+    entity.set_data(mana(), 1);
+    entity.set_data(name(), "new".to_owned());
+    let mut expected = replaced_mana();
+    expected.put_compound(
+        "failsafetest:name",
+        compound("nick", NbtTag::String("Bob".into())),
+    );
+    assert_eq!(replaced_of(&entity), Some(NbtTag::Compound(expected)));
+}
+
+/// A death without copy on death drops the unread entry of a known type, and keeps what was
+/// replaced, as an End exit and a conversion do.
+#[test]
+fn replaced_entries_survive_a_clone_and_a_conversion() {
+    let world = started();
+    let _serial = support::serial();
+    let player = support::player_with_writer("FailsafeReplaced");
+    let entity = player.get_entity();
+    entity.read_nbt_non_mut(&holder_nbt(unusable()));
+    entity.set_data(name(), "replaces".to_owned());
+    let replaced = compound(
+        "failsafetest:name",
+        NbtTag::Compound(compound("nick", NbtTag::String("Bob".into()))),
+    );
+    for end_exit in [true, false] {
+        support::RUNTIME.block_on(world.respawn_player(&player, end_exit));
+        assert_eq!(
+            replaced_of(entity),
+            Some(NbtTag::Compound(replaced.clone())),
+            "end exit {end_exit}"
+        );
+    }
+    support::RUNTIME.block_on(world.remove_player(&player, false));
+
+    let zombie = from_type(
+        &EntityType::ZOMBIE,
+        Vector3::new(0.5, 80.0, 0.5),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    zombie
+        .get_entity()
+        .read_nbt_non_mut(&holder_nbt(unusable()));
+    zombie.get_entity().set_data(name(), "replaces".to_owned());
+    let drowned = convert_to(
+        zombie.get_mob().unwrap(),
+        &EntityType::DROWNED,
+        ConversionParams::single(true, true),
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        replaced_of(drowned.get_entity()),
+        Some(NbtTag::Compound(replaced))
+    );
 }
 
 /// Sets a name on each frog in `EntityEvent.EntityConstructing`.
@@ -286,10 +388,10 @@ impl EventHandler<EntityEventEntityConstructing> for NameFrogs {
     }
 }
 
-/// The constructing value exists before the load: it must not overwrite the saved entry that
-/// does not read.
+/// The constructing value exists before the load and stays, as on `NeoForge`. The saved entry
+/// that does not read moves aside and is not overwritten.
 #[test]
-fn a_broken_value_is_not_replaced_by_a_value_of_the_constructing_event() {
+fn a_value_of_the_constructing_event_moves_the_broken_entry_aside() {
     let world = started();
     support::server()
         .plugin_manager
@@ -305,7 +407,14 @@ fn a_broken_value_is_not_replaced_by_a_value_of_the_constructing_event() {
     );
     let entity = Entity::new(world, Vector3::new(0.5, 80.0, 0.5), &EntityType::FROG);
     entity.read_nbt_non_mut(&holder_nbt(broken.clone()));
-    assert_eq!(saved_compound(&entity), broken);
+    assert_eq!(
+        saved_compound(&entity),
+        compound(
+            "failsafetest:name",
+            NbtTag::Compound(compound("name", NbtTag::String("constructed".into())))
+        )
+    );
+    assert_eq!(replaced_of(&entity), Some(NbtTag::Compound(broken)));
 }
 
 #[test]
@@ -404,12 +513,14 @@ fn pending_block_entity(world: &World, pos: BlockPos) -> NbtCompound {
         .unwrap()
 }
 
-/// A sign at `pos` that sleeps in the chunk data with `attachments` in its saved NBT.
+/// A sign at `pos` that sleeps in the chunk data with `attachments` in its saved NBT, and with
+/// a replaced entry.
 fn sleeping_sign(world: &Arc<World>, pos: BlockPos, attachments: NbtCompound) {
     load(world, pos.chunk_position());
     world.set_block_state(&pos, Block::OAK_SIGN.default_state.id, BlockFlags::empty());
     let mut nbt = pending_block_entity(world, pos);
     nbt.put_compound(ATTACHMENTS_NBT_KEY, attachments);
+    nbt.put_compound(REPLACED, replaced_mana());
     world
         .block_entities
         .get_mut(&pos.chunk_position())
@@ -426,10 +537,9 @@ fn an_unknown_attachment_survives_on_a_block_entity() {
     let sign = world.get_block_entity(&pos).unwrap();
     let holder = attachments::block_entity(&world, &sign);
     assert!(!holder.has_attachments());
-    assert_eq!(
-        saved_block_entity(&world, pos).get_compound(ATTACHMENTS_NBT_KEY),
-        Some(&unusable())
-    );
+    let saved = saved_block_entity(&world, pos);
+    assert_eq!(saved.get_compound(ATTACHMENTS_NBT_KEY), Some(&unusable()));
+    assert_eq!(saved.get_compound(REPLACED), Some(&replaced_mana()));
 
     holder.set_data(mana(), 2);
     holder.remove_data(name());
@@ -455,12 +565,14 @@ fn an_unknown_attachment_survives_on_a_chunk() {
     let pos = Vector2::new(31, 31);
     let mut root = nbt_root(&ChunkData::empty(31, 31).internal_to_bytes().unwrap());
     root.put_compound(ATTACHMENTS_NBT_KEY, unusable());
+    root.put_compound(REPLACED, replaced_mana());
     let bytes = Nbt::new(String::new(), root).write().unwrap();
 
     let loaded = ChunkData::internal_from_bytes(&bytes, pos).unwrap();
     assert!(!loaded.attachments.has_attachments());
     let saved = nbt_root(&loaded.internal_to_bytes().unwrap());
     assert_eq!(saved.get_compound(ATTACHMENTS_NBT_KEY), Some(&unusable()));
+    assert_eq!(saved.get_compound(REPLACED), Some(&replaced_mana()));
 }
 
 fn level_file(world: &World) -> PathBuf {
@@ -496,7 +608,10 @@ fn an_unknown_attachment_survives_on_a_level() {
     let _serial = support::serial();
     let path = level_file(&world);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, level_bytes(NbtTag::Compound(unusable()))).unwrap();
+    let mut file = compound("data", NbtTag::Compound(unusable()));
+    file.put_compound(REPLACED, replaced_mana());
+    file.put_int("DataVersion", 5141);
+    std::fs::write(&path, write_gzip_compound_tag_to_bytes(file).unwrap()).unwrap();
 
     world.attachments.level.replace(None);
     hooks::load_level(&world);
@@ -504,6 +619,7 @@ fn an_unknown_attachment_survives_on_a_level() {
     hooks::save_level(&world);
     let root = read_gzip_compound_tag(std::fs::File::open(&path).unwrap()).unwrap();
     assert_eq!(root.get_compound("data"), Some(&unusable()));
+    assert_eq!(root.get_compound(REPLACED), Some(&replaced_mana()));
     world.attachments.level.replace(None);
 }
 
@@ -667,6 +783,7 @@ fn raw_entries_never_reach_an_update_tag() {
     };
     let pending = sent(CChunkData::new(&world, &chunk, &[], true));
     assert_eq!(pending.get_compound(ATTACHMENTS_NBT_KEY), Some(&readable));
+    assert!(!pending.has(REPLACED));
     // A campfire's update tag is not its saved data: it carries no attachment.
     let fire = BlockPos(Vector3::new(262, 70, 260));
     world.set_block_state(&fire, Block::CAMPFIRE.default_state.id, BlockFlags::empty());
@@ -682,4 +799,5 @@ fn raw_entries_never_reach_an_update_tag() {
     let state = world.get_block_state_id(&pos);
     let live = world.block_entity_update_tag(&sign, state).unwrap();
     assert_eq!(live.get_compound(ATTACHMENTS_NBT_KEY), Some(&readable));
+    assert!(!live.has(REPLACED));
 }

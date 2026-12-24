@@ -22,7 +22,7 @@ use pumpkin_util::{
 use pumpkin_world::attachments::report_kept;
 pub use pumpkin_world::attachments::{
     ATTACHMENTS_NBT_KEY, AttachmentCell, AttachmentMap, AttachmentValue, Attachments,
-    UnreadAttachments, new_cell,
+    REPLACED_NBT_KEY, UnreadAttachments, new_cell,
 };
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -249,11 +249,15 @@ pub fn write_entity(entity: &Entity, nbt: &mut NbtCompound) {
     if let Some(hooks) = hooks() {
         hooks.write_entity(entity, nbt);
     }
-    entity.attachments.save_unread(nbt);
+    entity.attachments.save_kept(nbt);
 }
 
 /// See [`AttachmentHooks::read_entity`].
 pub fn read_entity(entity: &Entity, nbt: &NbtCompound) {
+    // Before the entries: an entry that does not read now does not take the place of an old one.
+    if let Some(replaced) = nbt.get(REPLACED_NBT_KEY) {
+        entity.attachments.keep_replaced(replaced);
+    }
     let Some(saved) = nbt.get(ATTACHMENTS_NBT_KEY) else {
         return;
     };
@@ -277,7 +281,7 @@ pub fn write_block_entity(
 ) {
     write_update_tag(world, block_entity, nbt);
     if let Some(slot) = world.attachments.block_entity(block_entity) {
-        slot.save_unread(nbt);
+        slot.save_kept(nbt);
     }
 }
 
@@ -299,6 +303,12 @@ pub fn saved_for_client(
 
 /// See [`AttachmentHooks::read_block_entity`].
 pub fn read_block_entity(world: &World, block_entity: &Arc<dyn BlockEntity>, nbt: &NbtCompound) {
+    if let Some(replaced) = nbt.get(REPLACED_NBT_KEY) {
+        world
+            .attachments
+            .block_entity_or_insert(block_entity)
+            .keep_replaced(replaced);
+    }
     let Some(saved) = nbt.get(ATTACHMENTS_NBT_KEY) else {
         return;
     };
@@ -339,9 +349,9 @@ pub fn clone_player(player: &Player, was_death: bool, keep_dropped: bool) -> Att
 }
 
 /// See [`AttachmentHooks::copy_on_conversion`]. The new mob also gets what the old one keeps,
-/// and the hooks then drop the entries of the types that a conversion does not copy.
+/// and the hooks then drop the unread entries of the types that a conversion does not copy.
 pub fn copy_on_conversion(from: &Entity, to: &Entity) {
-    to.attachments.keep_unread(from.attachments.unread());
+    from.attachments.copy_kept(&to.attachments);
     if let Some(hooks) = hooks() {
         hooks.copy_on_conversion(from, to);
     }

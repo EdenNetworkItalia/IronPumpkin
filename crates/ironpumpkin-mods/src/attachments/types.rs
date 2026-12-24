@@ -3,12 +3,13 @@
 
 use std::{
     any::Any,
+    collections::BTreeSet,
     sync::{Mutex, OnceLock, PoisonError},
 };
 
 use pumpkin_core::{
     entity::player::Player,
-    plugin::attachments::{AttachmentCell, UnreadAttachments},
+    plugin::attachments::{AttachmentCell, AttachmentMap, REPLACED_NBT_KEY, UnreadAttachments},
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
@@ -170,6 +171,27 @@ impl<T: Send + Sync + 'static> ErasedType for TypedEntry<T> {
     }
 }
 
+/// Whether the log line of `case` is new in this run. A world without one of its mods has the
+/// same case in each of its holders.
+fn first_time(case: String) -> bool {
+    // The cases come from saved data, so their number is bounded.
+    const CASES: usize = 1024;
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    logged.len() < CASES && logged.insert(case)
+}
+
+/// Logs, once per type, where the saved entry of the type `name` that did not read is now.
+pub(super) fn log_replaced(name: &str, holder: &AttachmentHolder<'_>) {
+    if first_time(format!("replaced {name}")) {
+        warn!(
+            "The saved data attachment {name}, first of {holder:?}, did not read and is now \
+             replaced or removed: the saved value stays in {REPLACED_NBT_KEY} of its holder. \
+             Others of this type are not logged."
+        );
+    }
+}
+
 /// What [`Types::read_map`] made of the saved entries of a holder.
 #[derive(Default)]
 pub(super) struct ReadEntries<'a> {
@@ -253,10 +275,13 @@ impl Types {
         let mut read = ReadEntries::default();
         for (key, tag) in &nbt.child_tags {
             let Some(entry) = self.by_name(key).filter(|entry| entry.has_serializer()) else {
-                warn!(
-                    "Unknown or non-serializable data attachment {key} of {holder:?}: it stays \
-                     in the save, unused"
-                );
+                if first_time(format!("unknown {key}")) {
+                    warn!(
+                        "Unknown or non-serializable data attachment {key}, first seen on \
+                         {holder:?}: it stays in the save, unused. Others of this type are not \
+                         logged."
+                    );
+                }
                 read.unread.push((key, tag, None));
                 continue;
             };
@@ -267,10 +292,13 @@ impl Types {
             match value {
                 Ok(value) => read.values.push((entry.index(), value)),
                 Err(message) => {
-                    error!(
-                        "Failed to deserialize data attachment {key} of {holder:?}: it stays in \
-                         the save, unused. {message}"
-                    );
+                    if first_time(format!("failed {key} {message}")) {
+                        error!(
+                            "Failed to deserialize data attachment {key}, first of {holder:?}: \
+                             it stays in the save, unused. Others that fail the same way are not \
+                             logged. {message}"
+                        );
+                    }
                     read.unread.push((key, tag, Some(entry.index())));
                 }
             }
@@ -305,6 +333,21 @@ impl Types {
                 unread.remove(entry.name());
             }
         }
+    }
+
+    /// Replaces the unread entries that a value of their type on the holder would be saved
+    /// over, and returns their names.
+    pub(super) fn replace_under_values(&self, map: &mut AttachmentMap) -> Vec<&'static str> {
+        let mut replaced = Vec::new();
+        for entry in &self.list {
+            if entry.has_serializer()
+                && map.contains(entry.index())
+                && map.replace_unread(entry.name())
+            {
+                replaced.push(entry.name());
+            }
+        }
+        replaced
     }
 
     /// `AttachmentInternals.copyAttachments`: the copies of the attachments of `from` with a

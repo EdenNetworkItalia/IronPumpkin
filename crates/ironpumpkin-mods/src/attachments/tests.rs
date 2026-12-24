@@ -185,6 +185,49 @@ fn unknown_invalid_and_broken_entries_stay_unread() {
     assert_eq!(int(&read, returned), Some(5));
 }
 
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A world without one of its mods holds the same entry in many holders.
+#[test]
+fn an_entry_that_stays_unread_is_logged_once_for_the_run() {
+    let broken = leak_entry(
+        0,
+        "test:logged",
+        None,
+        AttachmentTypeBuilder::new(|| 0i32).serialize(int_serializer()),
+    );
+    let types = types(&[broken.erased()]);
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("gonemod:logged", NbtCompound::new());
+    nbt.put_compound("test:logged", NbtCompound::new());
+    let chunk = ChunkData::empty(0, 0);
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..3 {
+            types.read_map(&AttachmentHolder::Chunk(&chunk), &nbt);
+        }
+    });
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("gonemod:logged").count(), 1, "{log}");
+    assert_eq!(log.matches("test:logged").count(), 1, "{log}");
+}
+
 #[test]
 fn a_serializer_that_skips_a_value_drops_its_key() {
     let ty = leak_entry(

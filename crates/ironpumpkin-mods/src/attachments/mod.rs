@@ -18,7 +18,8 @@
 //!   `LevelAttachmentsSavedData` does.
 //! - Kept entries: a saved entry that no type reads, because its mod is absent or the read
 //!   fails, stays in the save, where `NeoForge` drops it. No mod and no client gets it. A new
-//!   value or a removal of its type drops it.
+//!   value or a removal of its type moves it under `ironpumpkin:replaced_attachments` of the
+//!   holder, which is never read again.
 //! - Copy on death: when a player respawns after death, only the types with copy on death keep
 //!   their value, through their copy handler or a write and a read of their serializer. When a
 //!   player leaves the End, every type with a serializer keeps its value. A type without a
@@ -790,18 +791,25 @@ pub fn dropped_data<T: Clone + Send + Sync + 'static>(
     Some(typed(&mut guard, ty).clone())
 }
 
-/// Stores `value` for the type `index` when the holder has none, and drops the kept entry of
-/// the type: the new value replaces it.
+/// Stores `value` for the type `index` when the holder has none. A saved entry of the type
+/// that did not read is moved aside: the new value replaces it.
 fn insert(
     slot: &Attachments,
     index: u32,
     name: &str,
     value: AttachmentValue,
+    holder: &AttachmentHolder<'_>,
 ) -> Result<AttachmentCell, (AttachmentCell, AttachmentValue)> {
-    let mut guard = slot.lock();
-    let map = guard.get_or_insert_with(Box::default);
-    map.unread.remove(name);
-    map.insert_new(index, value)
+    let (inserted, replaced) = {
+        let mut guard = slot.lock();
+        let map = guard.get_or_insert_with(Box::default);
+        let replaced = map.replace_unread(name);
+        (map.insert_new(index, value), replaced)
+    };
+    if replaced {
+        types::log_replaced(name, holder);
+    }
+    inserted
 }
 
 fn take_value<T: 'static>(value: AttachmentValue) -> Option<T> {
@@ -864,7 +872,7 @@ pub trait AttachmentAccess: private::Holder {
             || {
                 // `getData`: the default comes from the holder with no lock held.
                 let value: AttachmentValue = Box::new((ty.entry.default)(&self.view()));
-                let inserted = insert(&slot, index, ty.name(), value);
+                let inserted = insert(&slot, index, ty.name(), value, &self.view());
                 match inserted {
                     Ok(cell) => (cell, true),
                     Err((cell, _)) => (cell, false),
@@ -898,7 +906,7 @@ pub trait AttachmentAccess: private::Holder {
     fn set_data<T: Send + Sync + 'static>(&self, ty: AttachmentType<T>, value: T) -> Option<T> {
         self.changed();
         let slot = self.slot();
-        let inserted = insert(&slot, ty.index(), ty.name(), Box::new(value));
+        let inserted = insert(&slot, ty.index(), ty.name(), Box::new(value), &self.view());
         let previous = match inserted {
             Ok(_) => None,
             Err((cell, value)) => {
@@ -917,13 +925,16 @@ pub trait AttachmentAccess: private::Holder {
     fn remove_data<T: Send + Sync + 'static>(&self, ty: AttachmentType<T>) -> Option<T> {
         self.changed();
         let slot = self.existing_slot()?;
-        let removed = {
+        let (removed, replaced) = {
             let mut guard = slot.lock();
             let map = guard.as_mut()?;
-            map.unread.remove(ty.name());
-            map.remove(ty.index())
+            let replaced = map.replace_unread(ty.name());
+            (map.remove(ty.index()), replaced)
         };
         drop(slot);
+        if replaced {
+            types::log_replaced(ty.name(), &self.view());
+        }
         let previous = removed.and_then(|cell| {
             let mut guard = cell::lock(&cell, ty.name());
             take_value(std::mem::replace(&mut *guard, Box::new(())))

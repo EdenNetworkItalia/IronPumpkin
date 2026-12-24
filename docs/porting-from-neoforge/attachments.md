@@ -144,13 +144,13 @@ NeoForge logs and drops an entry that it cannot use, so the next save of the hol
 - an entry that its serializer does not read, or that is not an NBT compound. NeoForge reads such a value as an empty compound;
 - the whole `neoforge:attachments` value, when it is not a compound, or when no mod registers any attachment type.
 
-A kept entry is inactive. No mod or plugin reads it, `has_data` is `false` for it, and no client gets it, neither from the attachment sync nor from a block entity update tag. The server writes it back unchanged, and it reads again when its mod returns. A kept entry goes away only in these cases:
+A kept entry is inactive. No mod or plugin reads it, `has_data` is `false` for it, and no client gets it, neither from the attachment sync nor from a block entity update tag. The server writes it back unchanged, and it reads again when its mod returns.
 
-- `set_data`, `get_data` or `with_data` gives the type a new value. The new value replaces the entry.
-- `remove_data` removes it.
-- A death or a mob conversion, for a type that is registered, has a serializer and has no copy on death, because its value does not survive them either. The server cannot know the rules of an absent type, so the new player or the new mob keeps its entry.
+A registered type whose entry did not read can still get a value: `set_data`, `get_data` and `with_data` give it one, and an `EntityConstructing` handler can set one before the load. `remove_data` removes it. In these cases the entry moves, unchanged, to the key `ironpumpkin:replaced_attachments` beside `neoforge:attachments`, a compound of attachment name to saved value. The level file has the same key beside `data`. The server never reads it as an attachment. An entry that is already there stays. It survives a death and a mob conversion. To get a value back, copy it under `neoforge:attachments` while the server is stopped.
 
-The server logs each kept entry when it reads the holder. Without any attachment type, it logs this once.
+A death or a mob conversion drops a kept entry of a type that is registered, has a serializer and has no copy on death, because its value does not survive them either. The server cannot know the rules of an absent type, so the new player or the new mob keeps its entry.
+
+The server logs an unknown type once per name, and a failed read once per name and cause, with the first holder. Without any attachment type, it logs this once.
 
 A level file that does not read, or that has no `data` compound, is copied to `data_attachments_corrupted_<time>.dat` before the next save writes over it. The server reads the `_old` copy of the last save when there is one. Without any attachment type, the server does not open or write the file.
 
