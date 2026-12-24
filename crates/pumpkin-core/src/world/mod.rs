@@ -3,6 +3,7 @@ use crate::block::blocks::infested::InfestedBlock;
 use crate::block::entities::beacon::BeaconBlockEntity;
 use crate::block::entities::command_block::CommandBlockEntity;
 use crate::block::entities::piston::PistonBlockEntity;
+use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
 use crate::block::entities::{
     BlockEntity, UpdateTagSource, block_entity_from_nbt, update_tag_source,
 };
@@ -9630,6 +9631,10 @@ impl World {
             crate::block::blocks::command::CommandBlock::schedule_auto_if_needed(
                 self, command, &pos, was_auto,
             );
+            existing.clone()
+        } else if let Some(spawner) = existing.as_any().downcast_ref::<TrialSpawnerBlockEntity>() {
+            // A handler can edit the spawner during its tick, which still has to count its mob.
+            spawner.load_additional(&load_nbt, self);
             existing.clone()
         } else {
             block_entity_from_nbt(&load_nbt)?

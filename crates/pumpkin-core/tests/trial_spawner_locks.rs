@@ -1,7 +1,8 @@
 //! A trial spawner changes blocks, plays sounds and spawns entities on its tick. Each of them runs
-//! mod handlers on the tick thread. A handler can read the spawner, turn it into another spawner
-//! or break it: the spawner is not locked while a handler runs, and the rest of the tick writes no
-//! old value back.
+//! mod handlers on the tick thread. A handler can read the spawner, edit its data, turn it into
+//! another spawner or break it, and another thread can save and unload it: the spawner is not
+//! locked while a handler runs, the rest of the tick writes no old value back, and nothing spawns
+//! twice. The data of a missing mod or data pack stays in the save.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -19,8 +20,9 @@ use std::{
 use pumpkin_core::{
     block::entities::{BlockEntity, trial_spawner::TrialSpawnerBlockEntity},
     entity::{EntityBase, r#type::from_type},
+    item::{ItemBehaviour, items::spawn_egg::SpawnEggItem},
     plugin::{
-        BoxFuture, EventHandler, EventPriority, Payload,
+        BoxFuture, Cancellable, EventHandler, EventPriority, Payload,
         block::BlockPhysicsEvent,
         entity::{
             EntityPotionEffectEvent, EntitySpawnEvent, ItemSpawnEvent, TrialSpawnerSpawnEvent,
@@ -32,16 +34,18 @@ use pumpkin_core::{
     world::{World, sound::sound_holder_name},
 };
 use pumpkin_data::{
-    Block, BlockId,
+    Block, BlockDirection, BlockId,
     block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState},
     effect::StatusEffect,
     entity::EntityType,
+    item::Item,
+    item_stack::ItemStack,
     potion::Effect,
     trial_spawner::TrialSpawnerKey,
 };
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
-use pumpkin_world::world::BlockFlags;
+use pumpkin_world::{level::ChunkSaveHook, world::BlockFlags};
 use uuid::Uuid;
 
 /// How long a tick may take. A tick that holds the lock its handler takes never returns.
@@ -70,6 +74,8 @@ where
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Read,
+    /// `/data merge block` of the data that the spawner has.
+    Merge,
     Convert,
     Break,
 }
@@ -105,8 +111,10 @@ struct Case {
     data: fn(nbt: &mut NbtCompound, scene: &Scene),
     /// What runs, the tick or a conversion.
     action: fn(&Scene),
-    /// The state after `action` with a handler that only reads.
+    /// The state after `action` with a handler that changes nothing.
     next: TrialSpawnerState,
+    /// The one entity that `action` spawns with such a handler.
+    spawns: Option<&'static EntityType>,
 }
 
 const TICK: Case = Case {
@@ -117,6 +125,70 @@ const TICK: Case = Case {
     data: |_, _| {},
     action: |scene| scene.spawner().tick(&scene.world),
     next: TrialSpawnerState::Active,
+    spawns: None,
+};
+
+const OPEN_SHUTTER: Case = Case {
+    on: On::Sound("trial_spawner.open_shutter"),
+    state: TrialSpawnerState::WaitingForRewardEjection,
+    data: |nbt, scene| finished(nbt, scene, 40),
+    next: TrialSpawnerState::EjectingReward,
+    ..TICK
+};
+
+const REWARD: Case = Case {
+    on: On::RewardItem,
+    state: TrialSpawnerState::EjectingReward,
+    data: |nbt, scene| {
+        register_player(nbt, scene);
+        finished(nbt, scene, 60);
+        nbt.put_string(
+            "ejecting_loot_table",
+            "minecraft:spawners/trial_chamber/key".to_owned(),
+        );
+    },
+    next: TrialSpawnerState::EjectingReward,
+    spawns: Some(&EntityType::ITEM),
+    ..TICK
+};
+
+const COOLDOWN_END: Case = Case {
+    state: TrialSpawnerState::Cooldown,
+    ominous: true,
+    data: |nbt, scene| finished(nbt, scene, COOLDOWN),
+    next: TrialSpawnerState::WaitingForPlayers,
+    ..TICK
+};
+
+const ITEM_SPAWNER: Case = Case {
+    on: On::ItemSpawner,
+    ominous: true,
+    near: Near::Player,
+    data: |nbt, scene| {
+        register_player(nbt, scene);
+        nbt.put_long("next_mob_spawns_at", scene.now + 1000);
+    },
+    spawns: Some(&EntityType::OMINOUS_ITEM_SPAWNER),
+    ..TICK
+};
+
+const MOB_SPAWN: Case = Case {
+    on: On::MobSpawn,
+    data: |nbt, scene| {
+        register_player(nbt, scene);
+        let above = scene.pos.up().to_centered_f64();
+        let mut entity = NbtCompound::new();
+        entity.put_string("id", "minecraft:breeze".to_owned());
+        entity.put_list(
+            "Pos",
+            vec![above.x.into(), (above.y - 0.5).into(), above.z.into()],
+        );
+        let mut spawn_data = NbtCompound::new();
+        spawn_data.put_compound("entity", entity);
+        nbt.put_compound("spawn_data", spawn_data);
+    },
+    spawns: Some(&EntityType::BREEZE),
+    ..TICK
 };
 
 struct Scene {
@@ -136,6 +208,55 @@ impl Scene {
     fn state(&self) -> TrialSpawnerLikeProperties {
         TrialSpawnerLikeProperties::from_state_id(self.world.get_block_state_id(&self.pos))
     }
+
+    /// Ticks the spawner that the world has now.
+    fn tick_at(&self, time: i64) {
+        self.world.level_time.lock().unwrap().world_age = time;
+        self.world
+            .get_block_entity(&self.pos)
+            .unwrap()
+            .tick(&self.world);
+    }
+
+    /// The saved data of the spawner that the world has now.
+    fn data(&self) -> NbtCompound {
+        self.world.get_block_entity_nbt(&self.pos).unwrap()
+    }
+
+    fn count(&self, ty: &EntityType) -> usize {
+        let is_here = |at| near(self.pos, at);
+        self.world
+            .entities
+            .load()
+            .iter()
+            .map(|entity| entity.get_entity())
+            .filter(|entity| entity.entity_type.id == ty.id && is_here(entity.pos.load()))
+            .count()
+    }
+}
+
+fn near(pos: BlockPos, at: Vector3<f64>) -> bool {
+    at.squared_distance_to_vec(&pos.to_centered_f64()) < 400.0
+}
+
+/// `/data merge block` of the data that the spawner has.
+fn merge(world: &Arc<World>, pos: BlockPos) {
+    let nbt = world.get_block_entity_nbt(&pos).unwrap();
+    world.load_block_entity_nbt(pos, &nbt).unwrap();
+}
+
+/// Saves and unloads the block entities on another thread, as the chunk scheduler does.
+fn unload(world: &Arc<World>, pos: BlockPos) {
+    let world = world.clone();
+    std::thread::spawn(move || {
+        let chunk = world
+            .level
+            .read_chunk_sync(&pos.chunk_position(), Arc::clone)
+            .unwrap();
+        world.before_chunk_save(&chunk, true);
+    })
+    .join()
+    .unwrap();
 }
 
 /// What the handler does, and what it saw.
@@ -157,6 +278,7 @@ impl Actor {
         *self.left.lock().unwrap() = Some(nbt);
         match self.act {
             Act::Read => return,
+            Act::Merge => merge(&self.world, self.spawner.position),
             Act::Convert => {
                 self.spawner
                     .set_entity_type(&EntityType::HUSK, None, &self.world);
@@ -179,30 +301,35 @@ fn saved(spawner: &TrialSpawnerBlockEntity) -> NbtCompound {
     nbt
 }
 
-/// Registers the handler for the rest of the process. `matches` keeps the events of this scene.
-fn register<E>(actor: &Arc<Actor>, matches: impl Fn(&E) -> bool + Send + Sync + 'static)
+/// Registers the handler for the rest of the process.
+fn on<E>(run: impl Fn(&mut E) + Send + Sync + 'static)
 where
     E: Payload + Send + Sync + 'static,
 {
-    let actor = actor.clone();
     support::server().plugin_manager.register_with::<E, _>(
-        Arc::new(Blocking(
-            move |event: &mut E| {
-                if matches(event) {
-                    actor.run();
-                }
-            },
-            PhantomData,
-        )),
+        Arc::new(Blocking(run, PhantomData)),
         EventPriority::Normal,
         true,
         false,
     );
 }
 
+/// `matches` keeps the events of this scene.
+fn register<E>(actor: &Arc<Actor>, matches: impl Fn(&E) -> bool + Send + Sync + 'static)
+where
+    E: Payload + Send + Sync + 'static,
+{
+    let actor = actor.clone();
+    on::<E>(move |event| {
+        if matches(event) {
+            actor.run();
+        }
+    });
+}
+
 fn listen(on: On, scene: &Scene, actor: &Arc<Actor>) {
     let (pos, player, mob) = (scene.pos, scene.player, scene.mob);
-    let near = move |at: Vector3<f64>| at.squared_distance_to_vec(&pos.to_centered_f64()) < 400.0;
+    let near = move |at| near(pos, at);
     match on {
         On::BlockChange => {
             register::<BlockPhysicsEvent>(actor, move |event| event.changed_pos == pos);
@@ -331,6 +458,12 @@ fn check(case: Case, act: Act) {
         left: Mutex::new(None),
     });
     listen(case.on, &scene, &actor);
+    let spawnable = [
+        &EntityType::ITEM,
+        &EntityType::OMINOUS_ITEM_SPAWNER,
+        &EntityType::BREEZE,
+    ];
+    let before = spawnable.map(|ty| scene.count(ty));
 
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -349,7 +482,13 @@ fn check(case: Case, act: Act) {
     let left = left.expect("the handler hears the event");
 
     match act {
-        Act::Read => assert_eq!(scene.state().trial_spawner_state, case.next),
+        Act::Read | Act::Merge => {
+            assert_eq!(scene.state().trial_spawner_state, case.next);
+            for (ty, before) in spawnable.into_iter().zip(before) {
+                let spawned = usize::from(case.spawns.is_some_and(|spawns| spawns.id == ty.id));
+                assert_eq!(scene.count(ty), before + spawned, "{}", ty.resource_name);
+            }
+        }
         Act::Convert => {
             assert_eq!(
                 scene.state().trial_spawner_state,
@@ -383,6 +522,11 @@ macro_rules! paths {
             #[test]
             fn the_handler_can_read_the_spawner() {
                 check($case, Act::Read);
+            }
+
+            #[test]
+            fn the_handler_can_merge_the_data_of_the_spawner() {
+                check($case, Act::Merge);
             }
 
             #[test]
@@ -420,27 +564,8 @@ paths! {
         next: TrialSpawnerState::WaitingForRewardEjection,
         ..TICK
     };
-    open_shutter_sound: Case {
-        on: On::Sound("trial_spawner.open_shutter"),
-        state: TrialSpawnerState::WaitingForRewardEjection,
-        data: |nbt, scene| finished(nbt, scene, 40),
-        next: TrialSpawnerState::EjectingReward,
-        ..TICK
-    };
-    reward_item: Case {
-        on: On::RewardItem,
-        state: TrialSpawnerState::EjectingReward,
-        data: |nbt, scene| {
-            register_player(nbt, scene);
-            finished(nbt, scene, 60);
-            nbt.put_string(
-                "ejecting_loot_table",
-                "minecraft:spawners/trial_chamber/key".to_owned(),
-            );
-        },
-        next: TrialSpawnerState::EjectingReward,
-        ..TICK
-    };
+    open_shutter_sound: OPEN_SHUTTER;
+    reward_item: REWARD;
     close_shutter_sound: Case {
         on: On::Sound("trial_spawner.close_shutter"),
         state: TrialSpawnerState::EjectingReward,
@@ -449,13 +574,7 @@ paths! {
         ..TICK
     };
     /// The ominous flag goes first, then the state.
-    cooldown_end: Case {
-        state: TrialSpawnerState::Cooldown,
-        ominous: true,
-        data: |nbt, scene| finished(nbt, scene, COOLDOWN),
-        next: TrialSpawnerState::WaitingForPlayers,
-        ..TICK
-    };
+    cooldown_end: COOLDOWN_END;
     /// Bad Omen of the player becomes Trial Omen.
     omen_effect: Case {
         on: On::TrialOmen,
@@ -479,44 +598,13 @@ paths! {
         },
         ..TICK
     };
-    item_spawner: Case {
-        on: On::ItemSpawner,
-        ominous: true,
-        near: Near::Player,
-        data: |nbt, scene| {
-            register_player(nbt, scene);
-            nbt.put_long("next_mob_spawns_at", scene.now + 1000);
-        },
-        ..TICK
-    };
+    item_spawner: ITEM_SPAWNER;
     item_spawner_sound: Case {
         on: On::Sound("trial_spawner.spawn_item_begin"),
-        ominous: true,
-        near: Near::Player,
-        data: |nbt, scene| {
-            register_player(nbt, scene);
-            nbt.put_long("next_mob_spawns_at", scene.now + 1000);
-        },
-        ..TICK
+        ..ITEM_SPAWNER
     };
-    mob_spawn: Case {
-        on: On::MobSpawn,
-        data: |nbt, scene| {
-            register_player(nbt, scene);
-            let above = scene.pos.up().to_centered_f64();
-            let mut entity = NbtCompound::new();
-            entity.put_string("id", "minecraft:breeze".to_owned());
-            entity.put_list(
-                "Pos",
-                vec![above.x.into(), (above.y - 0.5).into(), above.z.into()],
-            );
-            let mut spawn_data = NbtCompound::new();
-            spawn_data.put_compound("entity", entity);
-            nbt.put_compound("spawn_data", spawn_data);
-        },
-        ..TICK
-    };
-    /// A spawn egg or a dispenser sets the mob.
+    mob_spawn: MOB_SPAWN;
+    /// A spawn egg sets the mob.
     entity_type_change: Case {
         action: |scene| {
             scene.spawner().set_entity_type(&EntityType::ZOMBIE, None, &scene.world);
@@ -533,4 +621,338 @@ paths! {
         next: TrialSpawnerState::Inactive,
         ..TICK
     };
+}
+
+type Handler = fn(&Arc<World>, BlockPos);
+
+const NOTHING: Handler = |_, _| {};
+
+/// How many rewards one player gets in five ejection steps.
+fn rewards(handler: Handler) -> usize {
+    let _serial = support::serial();
+    let scene = scene(&REWARD);
+    let (world, pos) = (scene.world.clone(), scene.pos);
+    on::<ItemSpawnEvent>(move |event| {
+        if near(pos, event.position) {
+            handler(&world, pos);
+        }
+    });
+    for step in 0..5 {
+        scene.tick_at(scene.now + step * 30);
+    }
+    scene.count(&EntityType::ITEM)
+}
+
+#[test]
+fn one_player_gets_one_reward() {
+    assert_eq!(rewards(NOTHING), 1);
+}
+
+#[test]
+fn a_data_merge_during_the_reward_gives_no_second_reward() {
+    assert_eq!(rewards(merge), 1);
+}
+
+#[test]
+fn an_unload_during_the_reward_gives_no_second_reward() {
+    assert_eq!(rewards(unload), 1);
+}
+
+/// How many item spawners come in 100 ticks. 160 ticks pass between two of them.
+fn item_spawners(handler: Handler) -> usize {
+    let _serial = support::serial();
+    let scene = scene(&ITEM_SPAWNER);
+    let (world, pos) = (scene.world.clone(), scene.pos);
+    on::<EntitySpawnEvent>(move |event| {
+        if near(pos, event.position)
+            && event.entity_type == EntityType::OMINOUS_ITEM_SPAWNER.id.to_string()
+        {
+            handler(&world, pos);
+        }
+    });
+    for tick in 0..100 {
+        scene.tick_at(scene.now + tick);
+    }
+    scene.count(&EntityType::OMINOUS_ITEM_SPAWNER)
+}
+
+#[test]
+fn a_data_merge_during_the_item_spawner_keeps_its_cooldown() {
+    assert_eq!(item_spawners(merge), 1);
+}
+
+#[test]
+fn an_unload_during_the_item_spawner_keeps_its_cooldown() {
+    assert_eq!(item_spawners(unload), 1);
+}
+
+/// The breezes in the world, and the mobs that the spawner counted and tracks after one tick.
+fn mobs(handler: impl Fn(&mut TrialSpawnerSpawnEvent) + Send + Sync + 'static) -> [usize; 3] {
+    let _serial = support::serial();
+    let scene = scene(&MOB_SPAWN);
+    let pos = scene.pos;
+    on::<TrialSpawnerSpawnEvent>(move |event| {
+        if event.spawner_pos == pos {
+            handler(event);
+        }
+    });
+    scene.tick_at(scene.now);
+    let data = scene.data();
+    [
+        scene.count(&EntityType::BREEZE),
+        data.get_int("total_mobs_spawned").unwrap() as usize,
+        data.get_list("current_mobs").map_or(0, <[_]>::len),
+    ]
+}
+
+#[test]
+fn a_data_merge_during_the_mob_spawn_keeps_the_count() {
+    assert_eq!(
+        mobs(|event| merge(&support::world(), event.spawner_pos)),
+        [1, 1, 1]
+    );
+}
+
+#[test]
+fn an_unload_during_the_mob_spawn_keeps_the_count() {
+    assert_eq!(
+        mobs(|event| unload(&support::world(), event.spawner_pos)),
+        [1, 1, 1]
+    );
+}
+
+#[test]
+fn a_cancelled_mob_does_not_count() {
+    assert_eq!(mobs(|event| event.set_cancelled(true)), [0, 0, 0]);
+}
+
+/// The tick of a spawner that is not the one of the block any more changes no block.
+fn state_after_the_shutter_sound(handler: Handler) -> TrialSpawnerState {
+    let _serial = support::serial();
+    let scene = scene(&OPEN_SHUTTER);
+    let (world, pos) = (scene.world.clone(), scene.pos);
+    on::<PlayLevelSoundEventAtPosition>(move |event| {
+        let sound = event.sound.as_ref().map(sound_holder_name);
+        if near(pos, event.position) && sound.is_some_and(|name| name.ends_with("open_shutter")) {
+            handler(&world, pos);
+        }
+    });
+    scene.tick_at(scene.now);
+    scene.state().trial_spawner_state
+}
+
+#[test]
+fn the_old_spawner_does_not_move_a_new_one() {
+    let state = state_after_the_shutter_sound(|world, pos| {
+        let state = world.get_block_state_id(&pos);
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+        world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
+    });
+    assert_eq!(state, TrialSpawnerState::WaitingForRewardEjection);
+}
+
+#[test]
+fn an_unloaded_spawner_does_not_move_its_block() {
+    assert_eq!(
+        state_after_the_shutter_sound(unload),
+        TrialSpawnerState::WaitingForRewardEjection
+    );
+}
+
+const UNREAD_SPAWN_DATA: &str = "ironpumpkin:unread_spawn_data";
+
+/// Spawn data whose equipment does not load.
+fn unread_spawn_data(name: &str) -> NbtCompound {
+    let mut equipment = NbtCompound::new();
+    equipment.put_string("missing:type", name.to_owned());
+    let mut entity = NbtCompound::new();
+    entity.put_string("id", "minecraft:zombie".to_owned());
+    let mut unread = NbtCompound::new();
+    unread.put_compound("entity", entity);
+    unread.put_compound("equipment", equipment);
+    unread
+}
+
+/// A spawner whose spawn data does not load, after one tick.
+fn unread_scene(case: &Case) -> Scene {
+    let scene = scene(case);
+    let mut nbt = scene.data();
+    nbt.put_compound("spawn_data", unread_spawn_data("first"));
+    let spawner = Arc::new(TrialSpawnerBlockEntity::from_nbt(&nbt, scene.pos));
+    scene.world.add_block_entity(spawner);
+    scene.tick_at(scene.now);
+    scene
+}
+
+#[test]
+fn a_tick_keeps_the_spawn_data_that_does_not_load() {
+    let _serial = support::serial();
+    let first = unread_spawn_data("first");
+    for case in [
+        Case {
+            state: TrialSpawnerState::WaitingForPlayers,
+            ..TICK
+        },
+        COOLDOWN_END,
+    ] {
+        let scene = unread_scene(&case);
+        assert_eq!(
+            scene.state().trial_spawner_state,
+            TrialSpawnerState::WaitingForPlayers
+        );
+        assert_eq!(scene.data().get_compound(UNREAD_SPAWN_DATA), Some(&first));
+
+        let block_entity = scene.world.get_block_entity(&scene.pos).unwrap();
+        let state = scene.world.get_block_state_id(&scene.pos);
+        assert!(
+            block_entity
+                .update_tag(state)
+                .unwrap()
+                .get(UNREAD_SPAWN_DATA)
+                .is_none()
+        );
+        let mut picked = scene.data();
+        block_entity.remove_components_from_tag(&mut picked);
+        assert!(picked.get(UNREAD_SPAWN_DATA).is_none());
+
+        // A second value that does not load does not replace the first.
+        let mut nbt = scene.data();
+        nbt.put_compound("spawn_data", unread_spawn_data("second"));
+        scene.world.load_block_entity_nbt(scene.pos, &nbt).unwrap();
+        assert_eq!(scene.data().get_compound(UNREAD_SPAWN_DATA), Some(&first));
+    }
+}
+
+#[test]
+fn a_conversion_removes_the_spawn_data_that_does_not_load() {
+    let _serial = support::serial();
+    let scene = unread_scene(&TICK);
+    assert!(scene.data().get(UNREAD_SPAWN_DATA).is_some());
+    set_mob(&scene);
+    assert!(scene.data().get(UNREAD_SPAWN_DATA).is_none());
+}
+
+/// `/data merge block` with other spawn data. The merged data still has the unread spawn data.
+#[test]
+fn new_spawn_data_of_the_operator_removes_the_spawn_data_that_does_not_load() {
+    let _serial = support::serial();
+    let scene = unread_scene(&TICK);
+    merge(&scene.world, scene.pos);
+    assert!(scene.data().get(UNREAD_SPAWN_DATA).is_some());
+    let mut nbt = scene.data();
+    let mut entity = NbtCompound::new();
+    entity.put_string("id", "minecraft:husk".to_owned());
+    let mut spawn_data = NbtCompound::new();
+    spawn_data.put_compound("entity", entity);
+    nbt.put_compound("spawn_data", spawn_data.clone());
+    scene.world.load_block_entity_nbt(scene.pos, &nbt).unwrap();
+    assert!(scene.data().get(UNREAD_SPAWN_DATA).is_none());
+    assert_eq!(scene.data().get_compound("spawn_data"), Some(&spawn_data));
+}
+
+fn set_mob(scene: &Scene) {
+    let entity = scene.world.get_block_entity(&scene.pos).unwrap();
+    entity
+        .as_any()
+        .downcast_ref::<TrialSpawnerBlockEntity>()
+        .unwrap()
+        .set_entity_type(&EntityType::HUSK, None, &scene.world);
+}
+
+/// A spawn egg replaces the mob. The rest of the config stays, as in vanilla
+/// `TrialSpawnerConfig.withSpawning`.
+#[test]
+fn a_conversion_keeps_the_config_data_that_does_not_load() {
+    let _serial = support::serial();
+    let scene = scene(&Case {
+        state: TrialSpawnerState::Inactive,
+        data: |nbt, _| {
+            let mut bad_loot = NbtCompound::new();
+            bad_loot.put_string("missing:type", "kept".to_owned());
+            let mut config = NbtCompound::new();
+            config.put_list("loot_tables_to_eject", vec![bad_loot.into()]);
+            config.put_string("missing:config", "kept".to_owned());
+            nbt.put_compound("normal_config", config);
+        },
+        ..TICK
+    });
+    let mut before = scene.data().get_compound("normal_config").unwrap().clone();
+    set_mob(&scene);
+    let mut after = scene.data().get_compound("normal_config").unwrap().clone();
+    let potentials = after.get_list("spawn_potentials").unwrap();
+    let entity = potentials[0]
+        .extract_compound()
+        .and_then(|entry| entry.get_compound("data"))
+        .and_then(|data| data.get_compound("entity"))
+        .unwrap();
+    assert_eq!(entity.get_string("id"), Some("minecraft:husk"));
+    for config in [&mut before, &mut after] {
+        config.child_tags.remove("spawn_potentials");
+    }
+    assert_eq!(after, before);
+}
+
+/// Uses a zombie spawn egg on the spawner, and returns how many eggs are left of two.
+fn use_egg(scene: &Scene) -> u8 {
+    let player = support::player("Breeder");
+    let mut egg = ItemStack::new(2, &Item::ZOMBIE_SPAWN_EGG);
+    SpawnEggItem.use_on_block(
+        &mut egg,
+        &player,
+        scene.pos,
+        BlockDirection::Up,
+        Vector3::new(0.5, 1.0, 0.5),
+        &Block::TRIAL_SPAWNER,
+        support::server(),
+    );
+    egg.item_count
+}
+
+/// The config of a missing data pack is inactive: no tick and no spawn egg changes the spawner,
+/// so it works again when the pack returns. The data of an operator replaces it.
+#[test]
+fn a_spawner_of_a_missing_data_pack_stays_as_it_is() {
+    let _serial = support::serial();
+    let scene = scene(&Case {
+        state: TrialSpawnerState::Inactive,
+        data: |nbt, _| nbt.put_string("ominous_config", "missing:pack/ominous".to_owned()),
+        ..TICK
+    });
+    let before = scene.data();
+    scene.tick_at(scene.now);
+    assert_eq!(use_egg(&scene), 2);
+    assert_eq!(scene.data(), before);
+    assert_eq!(
+        scene.state().trial_spawner_state,
+        TrialSpawnerState::Inactive
+    );
+
+    let mut nbt = before;
+    nbt.put_string(
+        "ominous_config",
+        "minecraft:trial_chamber/breeze/ominous".to_owned(),
+    );
+    scene.world.load_block_entity_nbt(scene.pos, &nbt).unwrap();
+    assert_eq!(use_egg(&scene), 1);
+    assert!(scene.data().get_compound("ominous_config").is_some());
+}
+
+/// A default replaces a value out of its range. The save keeps the value.
+#[test]
+fn values_out_of_range_stay_in_the_save() {
+    let _serial = support::serial();
+    let scene = scene(&Case {
+        state: TrialSpawnerState::Inactive,
+        data: |nbt, _| {
+            nbt.put_int("target_cooldown_length", -1);
+            nbt.put_int("required_player_range", 999);
+            nbt.put_int("total_mobs_spawned", -5);
+        },
+        ..TICK
+    });
+    scene.tick_at(scene.now);
+    let data = scene.data();
+    assert_eq!(data.get_int("target_cooldown_length"), Some(-1));
+    assert_eq!(data.get_int("required_player_range"), Some(999));
+    assert_eq!(data.get_int("total_mobs_spawned"), Some(-5));
 }

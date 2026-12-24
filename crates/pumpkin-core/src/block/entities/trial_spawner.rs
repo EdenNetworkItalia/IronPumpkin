@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 use std::sync::{
-    Arc, Mutex, Weak,
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -133,6 +133,8 @@ pub struct WeightedLootTable {
 #[derive(Clone, Debug)]
 pub struct TrialSpawnerConfig {
     registry_key: Option<String>,
+    /// No data pack has the config of `registry_key`.
+    missing: bool,
     /// The inline config as it was read. It is written back as it is, with the entries that do
     /// not load.
     saved: Option<NbtCompound>,
@@ -151,6 +153,7 @@ impl Default for TrialSpawnerConfig {
     fn default() -> Self {
         Self {
             registry_key: None,
+            missing: false,
             saved: None,
             spawn_range: 4,
             total_mobs: 6.0,
@@ -219,6 +222,7 @@ impl From<&pumpkin_data::trial_spawner::TrialSpawnerConfigData> for TrialSpawner
 
         Self {
             registry_key: None,
+            missing: false,
             saved: None,
             spawn_range: data.spawn_range,
             total_mobs: data.total_mobs,
@@ -257,11 +261,12 @@ impl TrialSpawnerConfig {
             },
             |pair| format!("minecraft:{}/{mode}", pair.name()),
         );
-        let mut config = pumpkin_data::trial_spawner::get_trial_spawner_config(&key)
-            .map(Self::from)
-            .unwrap_or_default();
-        config.registry_key = Some(key);
-        config
+        let builtin = pumpkin_data::trial_spawner::get_trial_spawner_config(&key);
+        Self {
+            missing: builtin.is_none(),
+            registry_key: Some(key),
+            ..builtin.map(Self::from).unwrap_or_default()
+        }
     }
 
     fn resolve_datapack(&mut self, world: &World) {
@@ -396,17 +401,64 @@ impl TrialSpawnerConfig {
         cfg
     }
 
-    /// Whether an entry of the saved config did not load.
-    fn has_unread_entries(&self) -> bool {
-        let saved = |key| {
-            self.saved
-                .as_ref()
-                .and_then(|saved| saved.get_list(key))
-                .map(<[_]>::len)
+    /// Whether a value or an entry of the saved config did not load.
+    fn has_unread_values(&self) -> bool {
+        let Some(saved) = &self.saved else {
+            return false;
         };
-        saved("spawn_potentials").is_some_and(|len| len != self.spawn_potentials.len())
-            || saved("loot_tables_to_eject")
-                .is_some_and(|len| len != self.loot_tables_to_eject.len())
+        let int = |key, value| {
+            saved
+                .get(key)
+                .is_some_and(|tag| tag.as_numeric_int() != Some(value))
+        };
+        let float = |key, value| {
+            saved
+                .get(key)
+                .is_some_and(|tag| tag.as_numeric_float() != Some(value))
+        };
+        let list = |key, len| {
+            saved
+                .get(key)
+                .is_some_and(|tag| tag.extract_list().map(<[_]>::len) != Some(len))
+        };
+        int("spawn_range", self.spawn_range)
+            || int("ticks_between_spawn", self.ticks_between_spawn)
+            || float("total_mobs", self.total_mobs)
+            || float("simultaneous_mobs", self.simultaneous_mobs)
+            || float(
+                "total_mobs_added_per_player",
+                self.total_mobs_added_per_player,
+            )
+            || float(
+                "simultaneous_mobs_added_per_player",
+                self.simultaneous_mobs_added_per_player,
+            )
+            || list("spawn_potentials", self.spawn_potentials.len())
+            || list("loot_tables_to_eject", self.loot_tables_to_eject.len())
+            || saved
+                .get("items_to_drop_when_ominous")
+                .is_some_and(|tag| tag.extract_string().is_none())
+    }
+
+    /// Vanilla `withSpawning`: the config with one mob. The other values stay, also the saved ones
+    /// that do not load.
+    fn set_spawn_data(&mut self, data: SpawnData) {
+        self.registry_key = None;
+        self.spawn_potentials = vec![WeightedSpawnData { data, weight: 1 }];
+        let potentials = self.spawn_potentials_nbt();
+        if let Some(saved) = &mut self.saved {
+            saved.put("spawn_potentials", potentials);
+        }
+    }
+
+    fn spawn_potentials_nbt(&self) -> NbtTag {
+        let potential = |potential: &WeightedSpawnData| {
+            let mut tag = NbtCompound::new();
+            tag.put_int("weight", potential.weight);
+            tag.put_compound("data", potential.data.to_nbt());
+            NbtTag::Compound(tag)
+        };
+        NbtTag::List(self.spawn_potentials.iter().map(potential).collect())
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -427,14 +479,7 @@ impl TrialSpawnerConfig {
         );
         nbt.put_int("ticks_between_spawn", self.ticks_between_spawn);
 
-        let mut potentials_list = Vec::new();
-        for pot in &self.spawn_potentials {
-            let mut pot_cmp = NbtCompound::new();
-            pot_cmp.put_int("weight", pot.weight);
-            pot_cmp.put_compound("data", pot.data.to_nbt());
-            potentials_list.push(NbtTag::Compound(pot_cmp));
-        }
-        nbt.put("spawn_potentials", NbtTag::List(potentials_list));
+        nbt.put("spawn_potentials", self.spawn_potentials_nbt());
 
         let mut loot_list = Vec::new();
         for loot in &self.loot_tables_to_eject {
@@ -458,6 +503,8 @@ pub struct TrialSpawnerFullConfig {
     pub ominous: TrialSpawnerConfig,
     pub target_cooldown_length: i64,
     pub required_player_range: i32,
+    /// The saved values that a default replaces. They are written back as they are.
+    unread: NbtCompound,
 }
 
 impl Default for TrialSpawnerFullConfig {
@@ -467,6 +514,7 @@ impl Default for TrialSpawnerFullConfig {
             ominous: TrialSpawnerConfig::default(),
             target_cooldown_length: TrialSpawner::DEFAULT_TARGET_COOLDOWN_LENGTH,
             required_player_range: TrialSpawner::DEFAULT_PLAYER_SCAN_RANGE,
+            unread: NbtCompound::new(),
         }
     }
 }
@@ -479,6 +527,7 @@ impl TrialSpawnerFullConfig {
             ominous: TrialSpawnerConfig::from_registry(key.name(), "ominous"),
             target_cooldown_length: TrialSpawner::DEFAULT_TARGET_COOLDOWN_LENGTH,
             required_player_range: TrialSpawner::DEFAULT_PLAYER_SCAN_RANGE,
+            unread: NbtCompound::new(),
         }
     }
 
@@ -513,12 +562,39 @@ impl TrialSpawnerFullConfig {
             .filter(|n| (1..=128).contains(n))
             .unwrap_or(TrialSpawner::DEFAULT_PLAYER_SCAN_RANGE);
 
+        let mut unread = NbtCompound::new();
+        for (key, value) in [
+            ("target_cooldown_length", target_cooldown_length as i32),
+            ("required_player_range", required_player_range),
+        ] {
+            if let Some(tag) = nbt.get(key)
+                && tag.as_numeric_int() != Some(value)
+            {
+                unread.put(key, tag.clone());
+            }
+        }
+
         Self {
             normal,
             ominous,
             target_cooldown_length,
             required_player_range,
+            unread,
         }
+    }
+
+    /// The config key that no data pack has. Such a spawner is inactive: it does not tick and no
+    /// spawn egg converts it, so it works again when the data pack returns.
+    fn missing_key(&self) -> Option<&str> {
+        [&self.normal, &self.ominous]
+            .into_iter()
+            .find(|config| config.missing)
+            .and_then(|config| config.registry_key.as_deref())
+    }
+
+    fn resolve_datapack(&mut self, world: &World) {
+        self.normal.resolve_datapack(world);
+        self.ominous.resolve_datapack(world);
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
@@ -537,6 +613,7 @@ impl TrialSpawnerFullConfig {
 
         nbt.put_int("target_cooldown_length", self.target_cooldown_length as i32);
         nbt.put_int("required_player_range", self.required_player_range);
+        nbt.merge(&self.unread);
     }
 }
 
@@ -562,24 +639,58 @@ pub struct TrialSpawnerStateData {
     pub(crate) next_spawn_data: Option<SpawnData>,
     pub ejecting_loot_table: Option<String>,
     dispensing: DispensingCache,
-    /// The saved spawn data that did not load. It stays in the save until the spawner has other
-    /// spawn data to write.
-    unread_spawn_data: Option<NbtCompound>,
+    /// The first saved `spawn_data` that did not load. The spawner chooses other spawn data, so
+    /// the save keeps this one under [`Self::UNREAD_SPAWN_DATA`].
+    unread_spawn_data: Option<NbtTag>,
+    /// The saved `total_mobs_spawned` out of its range, until the spawner sets the count.
+    unread_total: Option<NbtTag>,
+}
+
+/// What [`TrialSpawnerStateData::count_mob`] changed.
+#[derive(Clone, Copy)]
+struct CountedMob {
+    mob: Uuid,
+    is_new: bool,
+    previous_spawn: i64,
 }
 
 impl TrialSpawnerStateData {
+    const UNREAD_SPAWN_DATA: &str = "ironpumpkin:unread_spawn_data";
+
     pub fn reset(&mut self) {
         self.current_mobs.clear();
         self.next_spawn_data = None;
-        self.unread_spawn_data = None;
         self.reset_statistics();
     }
 
     fn reset_statistics(&mut self) {
         self.registered_players.clear();
         self.total_mobs_spawned = 0;
+        self.unread_total = None;
         self.next_mob_spawns_at = 0;
         self.cooldown_ends_at = 0;
+    }
+
+    /// Counts and tracks `mob` once.
+    fn count_mob(&mut self, mob: Uuid, next_mob_spawns_at: i64) -> CountedMob {
+        let is_new = self.current_mobs.insert(mob);
+        if is_new {
+            self.total_mobs_spawned += 1;
+            self.unread_total = None;
+        }
+        CountedMob {
+            mob,
+            is_new,
+            previous_spawn: std::mem::replace(&mut self.next_mob_spawns_at, next_mob_spawns_at),
+        }
+    }
+
+    /// Takes back a mob that did not spawn.
+    fn uncount_mob(&mut self, counted: CountedMob) {
+        if counted.is_new && self.current_mobs.remove(&counted.mob) {
+            self.total_mobs_spawned = (self.total_mobs_spawned - 1).max(0);
+        }
+        self.next_mob_spawns_at = counted.previous_spawn;
     }
 
     /// Rolls the items that an ominous spawner drops. The spawner keeps the result, as vanilla
@@ -642,9 +753,14 @@ impl TrialSpawnerStateData {
             .get_numeric_int("total_mobs_spawned")
             .unwrap_or_default()
             .max(0);
-        if let Some(saved) = nbt.get_compound("spawn_data") {
-            data.next_spawn_data = SpawnData::from_nbt(saved);
-            if data.next_spawn_data.is_none() {
+        data.unread_total = nbt
+            .get("total_mobs_spawned")
+            .filter(|tag| tag.as_numeric_int() != Some(data.total_mobs_spawned))
+            .cloned();
+        data.unread_spawn_data = nbt.get(Self::UNREAD_SPAWN_DATA).cloned();
+        if let Some(saved) = nbt.get("spawn_data") {
+            data.next_spawn_data = saved.extract_compound().and_then(SpawnData::from_nbt);
+            if data.next_spawn_data.is_none() && data.unread_spawn_data.is_none() {
                 data.unread_spawn_data = Some(saved.clone());
             }
         }
@@ -668,14 +784,17 @@ impl TrialSpawnerStateData {
         nbt.put_long("cooldown_ends_at", self.cooldown_ends_at);
         nbt.put_long("next_mob_spawns_at", self.next_mob_spawns_at);
         nbt.put_int("total_mobs_spawned", self.total_mobs_spawned);
+        if self.total_mobs_spawned == 0
+            && let Some(unread) = &self.unread_total
+        {
+            nbt.put("total_mobs_spawned", unread.clone());
+        }
 
-        let has_entity = |data: &SpawnData| data.entity.get("id").is_some();
-        let spawn_data = match (&self.next_spawn_data, &self.unread_spawn_data) {
-            (data, Some(unread)) if !data.as_ref().is_some_and(has_entity) => Some(unread.clone()),
-            (data, _) => data.as_ref().map(SpawnData::to_nbt),
-        };
-        if let Some(spawn_data) = spawn_data {
-            nbt.put_compound("spawn_data", spawn_data);
+        if let Some(spawn_data) = &self.next_spawn_data {
+            nbt.put_compound("spawn_data", spawn_data.to_nbt());
+        }
+        if let Some(unread) = &self.unread_spawn_data {
+            nbt.put(Self::UNREAD_SPAWN_DATA, unread.clone());
         }
 
         if let Some(loot) = &self.ejecting_loot_table {
@@ -713,7 +832,7 @@ impl UpdateTagFields {
 }
 
 /// The spawner state of the block state `state_id`, inactive for another block.
-fn spawner_state(state_id: BlockStateId) -> TrialSpawnerState {
+pub(crate) fn spawner_state(state_id: BlockStateId) -> TrialSpawnerState {
     if Block::from_state_id(state_id).id == pumpkin_data::BlockId::TRIAL_SPAWNER {
         TrialSpawnerLikeProperties::from_state_id(state_id).trial_spawner_state
     } else {
@@ -732,6 +851,8 @@ pub struct TrialSpawner {
     /// Counts the changes to another mob or config. A tick that sees a new count stops, because
     /// its values belong to the old config.
     conversions: u32,
+    /// [`Self::log_unread_data`] ran for the loaded data.
+    unread_data_logged: bool,
 }
 
 /// A mob that the spawner chose. `spawn` runs with the spawner unlocked, because it fires events
@@ -796,6 +917,7 @@ impl TrialSpawner {
             override_peaceful_and_mob_spawn_rule: false,
             is_ominous: false,
             conversions: 0,
+            unread_data_logged: false,
         }
     }
 
@@ -825,6 +947,7 @@ impl TrialSpawner {
             self.data = TrialSpawnerStateData::from_nbt(nbt);
         }
         self.config = TrialSpawnerFullConfig::from_nbt(nbt);
+        self.unread_data_logged = false;
     }
 
     pub fn store(&self, nbt: &mut NbtCompound) {
@@ -832,13 +955,28 @@ impl TrialSpawner {
         self.data.write_nbt(nbt);
     }
 
-    fn log_unread_data(&self, spawner_pos: BlockPos) {
-        if self.config.normal.has_unread_entries()
-            || self.config.ominous.has_unread_entries()
-            || self.data.unread_spawn_data.is_some()
+    fn log_unread_data(&mut self, spawner_pos: BlockPos) {
+        if std::mem::replace(&mut self.unread_data_logged, true) {
+            return;
+        }
+        if let Some(key) = self.config.missing_key() {
+            tracing::warn!(
+                "The trial spawner at {spawner_pos} uses the config {key}, which no data pack has. It stays inactive and a spawn egg does not change it."
+            );
+        }
+        if self.data.unread_spawn_data.is_some() {
+            tracing::warn!(
+                "The trial spawner at {spawner_pos} has spawn data that does not load. The save keeps it as `{}`.",
+                TrialSpawnerStateData::UNREAD_SPAWN_DATA
+            );
+        }
+        if self.config.normal.has_unread_values()
+            || self.config.ominous.has_unread_values()
+            || !self.config.unread.is_empty()
+            || self.data.unread_total.is_some()
         {
             tracing::warn!(
-                "The trial spawner at {spawner_pos:?} has saved data that does not load. The save keeps it."
+                "The trial spawner at {spawner_pos} has saved values that do not load. The save keeps them and the spawner uses the defaults."
             );
         }
     }
@@ -941,7 +1079,7 @@ impl TrialSpawner {
         spawner_pos: BlockPos,
     ) -> Option<TrialSpawnerSpawn> {
         self.fill_next_spawn_data();
-        Self::spawn(self.choose_mob()?, world, spawner_pos).ok()
+        Self::spawn(self.choose_mob()?, world, spawner_pos, |_| true).ok()
     }
 
     fn choose_mob(&self) -> Option<TrialSpawnerRequest> {
@@ -956,9 +1094,7 @@ impl TrialSpawner {
 
     /// Counts a spawned mob, and returns whether the spawner has new spawn data.
     fn record_spawn(&mut self, mob: Uuid, after_spawn: AfterSpawn) -> bool {
-        self.data.current_mobs.insert(mob);
-        self.data.total_mobs_spawned += 1;
-        self.data.next_mob_spawns_at = after_spawn.next_mob_spawns_at;
+        self.data.count_mob(mob, after_spawn.next_mob_spawns_at);
         let config = if after_spawn.ominous_config {
             self.ominous_config()
         } else {
@@ -971,10 +1107,13 @@ impl TrialSpawner {
         true
     }
 
+    /// `reserve` gets the mob before its first event, and answers whether the spawner still wants
+    /// it.
     fn spawn(
         request: TrialSpawnerRequest,
         world: &Arc<World>,
         spawner_pos: BlockPos,
+        reserve: impl FnOnce(Uuid) -> bool,
     ) -> Result<TrialSpawnerSpawn, SpawnFailure> {
         let TrialSpawnerRequest {
             entity_type,
@@ -1011,6 +1150,7 @@ impl TrialSpawner {
         if entity
             .get_mob()
             .is_some_and(|mob| !mob.check_spawn_obstruction(world.as_ref()))
+            || !reserve(entity.get_entity().entity_uuid)
         {
             return Err(SpawnFailure::Attempt);
         }
@@ -1275,15 +1415,16 @@ impl TrialSpawner {
         }
     }
 
-    fn override_entity_to_spawn(&mut self, data: SpawnData) {
+    fn reset_for_conversion(&mut self) {
         self.conversions = self.conversions.wrapping_add(1);
         self.data.reset();
-        let potential = WeightedSpawnData { data, weight: 1 };
-        for config in [&mut self.config.normal, &mut self.config.ominous] {
-            config.registry_key = None;
-            config.saved = None;
-            config.spawn_potentials = vec![potential.clone()];
-        }
+        self.data.unread_spawn_data = None;
+    }
+
+    fn override_entity_to_spawn(&mut self, data: SpawnData) {
+        self.reset_for_conversion();
+        self.config.normal.set_spawn_data(data.clone());
+        self.config.ominous.set_spawn_data(data);
     }
 
     pub const fn set_player_detector(&mut self, player_detector: PlayerDetector) {
@@ -1300,7 +1441,8 @@ impl TrialSpawner {
 /// A block change, a sound, a world event, a loot roll and an entity run mod handlers, and a
 /// handler can read, change or break the spawner. So each of them runs with the spawner unlocked,
 /// and [`Self::look`] and [`Self::update`] answer `None`, which ends the tick, when the spawner
-/// is gone or converted.
+/// is gone or converted. Another thread can also save and unload the spawner between two locked
+/// steps, so a reward, an item spawner and a mob count before their first event, not after it.
 struct SpawnerTick<'a> {
     spawner: &'a TrialSpawnerBlockEntity,
     world: &'a Arc<World>,
@@ -1314,7 +1456,7 @@ impl SpawnerTick<'_> {
         if !self.spawner.is_live(self.world) {
             return None;
         }
-        let spawner = self.spawner.trial_spawner.lock().ok()?;
+        let spawner = self.spawner.lock();
         (spawner.conversions == self.conversions).then(|| read(&spawner))
     }
 
@@ -1322,11 +1464,9 @@ impl SpawnerTick<'_> {
         if !self.spawner.is_live(self.world) {
             return None;
         }
-        self.spawner
-            .with_spawner(|spawner| {
-                (spawner.conversions == self.conversions).then(|| change(spawner))
-            })
-            .flatten()
+        self.spawner.with_spawner(|spawner| {
+            (spawner.conversions == self.conversions).then(|| change(spawner))
+        })
     }
 
     fn mark_updated(&self) {
@@ -1335,6 +1475,8 @@ impl SpawnerTick<'_> {
 
     fn run(&self, state: TrialSpawnerState, previous_spawn: i64) -> Option<()> {
         let next_state = self.next_state(state)?;
+        // The last effect of the state can have put another spawner in this place.
+        self.look(|_| ())?;
         // A handler that set another state wins.
         if next_state != state && TrialSpawner::get_state(self.world, self.pos) == state {
             TrialSpawner::set_state(self.world, self.pos, next_state);
@@ -1465,22 +1607,25 @@ impl SpawnerTick<'_> {
         if since_start as f32 % TrialSpawner::TIME_BETWEEN_EACH_EJECTION != 0.0 {
             return Some(state);
         }
-        let player = self.look(|spawner| spawner.data.registered_players.iter().next().copied())?;
-        let Some(player) = player else {
+        // The player leaves before the reward, so a handler sees one player fewer than in vanilla.
+        // A copy of the data that a handler or a save takes during the reward must not have the
+        // player who gets it.
+        let reward = self.update(|spawner| {
+            let player = spawner.data.registered_players.iter().next().copied()?;
+            spawner.data.registered_players.remove(&player);
+            if spawner.data.ejecting_loot_table.is_none() {
+                spawner.data.ejecting_loot_table = spawner.active_config().pick_loot_table();
+            }
+            Some(spawner.data.ejecting_loot_table.clone())
+        })?;
+        let Some(loot_table) = reward else {
             self.play_sound(Sound::BlockTrialSpawnerCloseShutter);
             self.update(|spawner| spawner.data.ejecting_loot_table = None)?;
             return Some(TrialSpawnerState::Cooldown);
         };
-        let loot_table = self.update(|spawner| {
-            if spawner.data.ejecting_loot_table.is_none() {
-                spawner.data.ejecting_loot_table = spawner.active_config().pick_loot_table();
-            }
-            spawner.data.ejecting_loot_table.clone()
-        })?;
         if let Some(loot_table) = loot_table {
             TrialSpawner::eject_reward(self.world, self.pos, &loot_table);
         }
-        self.update(|spawner| spawner.data.registered_players.remove(&player))?;
         Some(state)
     }
 
@@ -1516,19 +1661,32 @@ impl SpawnerTick<'_> {
         let Some(request) = self.look(TrialSpawner::choose_mob)? else {
             return Some(());
         };
-        match TrialSpawner::spawn(request, self.world, self.pos) {
+        let mut counted = None;
+        let spawned = TrialSpawner::spawn(request, self.world, self.pos, |mob| {
+            counted =
+                self.update(|spawner| spawner.data.count_mob(mob, after_spawn.next_mob_spawns_at));
+            counted.is_some()
+        });
+        match spawned {
             Ok(spawned) => {
                 let mob = spawned.entity.get_entity().entity_uuid;
                 let recorded = self.update(|spawner| spawner.record_spawn(mob, after_spawn));
                 if recorded == Some(true) {
                     self.mark_updated();
                 }
+                // Vanilla counts the mob after this event.
                 spawned.emit_place_event(self.world);
             }
-            Err(SpawnFailure::Cancelled) => {
-                self.update(|spawner| spawner.delay_cancelled_spawn(self.game_time))?;
+            Err(failure) => {
+                if let Some(counted) = counted {
+                    self.update(|spawner| {
+                        spawner.data.uncount_mob(counted);
+                        if matches!(failure, SpawnFailure::Cancelled) {
+                            spawner.delay_cancelled_spawn(self.game_time);
+                        }
+                    })?;
+                }
             }
-            Err(SpawnFailure::Attempt) => {}
         }
         Some(())
     }
@@ -1712,6 +1870,10 @@ impl SpawnerTick<'_> {
             return Some(());
         };
 
+        self.update(|spawner| {
+            spawner.data.cooldown_ends_at =
+                self.game_time + TrialSpawnerConfig::TICKS_BETWEEN_ITEM_SPAWNERS;
+        })?;
         let item_spawner = crate::entity::ominous_item_spawner::OminousItemSpawnerEntity::create(
             self.world.clone(),
             pos,
@@ -1728,10 +1890,7 @@ impl SpawnerTick<'_> {
             1.0,
             pitch,
         );
-        self.update(|spawner| {
-            spawner.data.cooldown_ends_at =
-                self.game_time + TrialSpawnerConfig::TICKS_BETWEEN_ITEM_SPAWNERS;
-        })
+        Some(())
     }
 }
 
@@ -1763,10 +1922,13 @@ impl BlockEntity for TrialSpawnerBlockEntity {
         let block = TrialSpawnerLikeProperties::from_state_id(block_id);
         let game_time = world.get_world_age();
         let started = self.with_spawner(|spawner| {
+            if spawner.config.missing_key().is_some() {
+                return None;
+            }
             spawner.is_ominous = block.ominous;
             let previous_spawn = spawner.data.next_mob_spawns_at;
             spawner.untrack_lost_mobs(world, self.position, game_time);
-            (spawner.conversions, previous_spawn)
+            Some((spawner.conversions, previous_spawn))
         });
         let Some((conversions, previous_spawn)) = started else {
             return;
@@ -1816,16 +1978,19 @@ impl BlockEntity for TrialSpawnerBlockEntity {
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
-        if let Ok(spawner) = self.trial_spawner.lock() {
-            spawner.store(nbt);
-        }
+        self.lock().store(nbt);
+    }
+
+    /// A picked item goes to the client.
+    fn remove_components_from_tag(&self, nbt: &mut NbtCompound) {
+        nbt.child_tags
+            .remove(TrialSpawnerStateData::UNREAD_SPAWN_DATA);
     }
 
     fn set_world(&self, world: Weak<World>) {
         if let Some(level) = world.upgrade() {
             self.with_spawner(|spawner| {
-                spawner.config.normal.resolve_datapack(&level);
-                spawner.config.ominous.resolve_datapack(&level);
+                spawner.config.resolve_datapack(&level);
                 spawner.log_unread_data(self.position);
             });
         }
@@ -1863,7 +2028,7 @@ impl TrialSpawnerBlockEntity {
     /// Runs `body` while the spawner lock is held, as another thread can hold it.
     #[cfg(test)]
     pub(crate) fn hold_spawner_for_test<R>(&self, body: impl FnOnce() -> R) -> R {
-        let _spawner = self.trial_spawner.lock().unwrap();
+        let _spawner = self.lock();
         body()
     }
 
@@ -1876,25 +2041,53 @@ impl TrialSpawnerBlockEntity {
         }
     }
 
+    fn lock(&self) -> MutexGuard<'_, TrialSpawner> {
+        self.trial_spawner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Runs `change` with the spawner locked, then copies the update tag fields. The fields lock
     /// is taken last and held only for the copy.
-    fn with_spawner<R>(&self, change: impl FnOnce(&mut TrialSpawner) -> R) -> Option<R> {
-        let mut spawner = self.trial_spawner.lock().ok()?;
+    fn with_spawner<R>(&self, change: impl FnOnce(&mut TrialSpawner) -> R) -> R {
+        let mut spawner = self.lock();
         let result = change(&mut spawner);
         *self
             .update_tag_fields
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.data.update_tag_fields();
-        Some(result)
+        result
     }
 
-    /// Whether the block at the position of this spawner is still this spawner.
+    /// Loads the data of a `/data` command into this spawner. A handler can run the command during
+    /// the tick, which then goes on with the new data, as after vanilla
+    /// `BlockDataAccessor.setData`.
+    pub(crate) fn load_additional(&self, nbt: &NbtCompound, world: &World) {
+        let spawn_data =
+            |spawner: &TrialSpawner| spawner.data.next_spawn_data.as_ref().map(SpawnData::to_nbt);
+        self.with_spawner(|spawner| {
+            let previous = spawn_data(spawner);
+            let unread = spawner.data.unread_spawn_data.take();
+            let dispensing = std::mem::take(&mut spawner.data.dispensing);
+            spawner.load(nbt);
+            spawner.data.dispensing = dispensing;
+            // The command read the unread spawn data from this spawner. New spawn data replaces it.
+            let loaded = spawn_data(spawner);
+            if loaded.is_some() && loaded != previous && spawner.data.unread_spawn_data == unread {
+                spawner.data.unread_spawn_data = None;
+            }
+            spawner.config.resolve_datapack(world);
+        });
+    }
+
+    /// Whether the block at the position of this spawner is still this spawner. A spawner that an
+    /// unload took out of the world is not: its saved copy goes on.
     fn is_live(&self, world: &World) -> bool {
         world.get_block_state_id(&self.position).to_block().id
             == pumpkin_data::BlockId::TRIAL_SPAWNER
             && world
                 .get_live_block_entity(&self.position)
-                .is_none_or(|live| std::ptr::addr_eq(Arc::as_ptr(&live), self))
+                .is_some_and(|live| std::ptr::addr_eq(Arc::as_ptr(&live), self))
     }
 
     /// Sets the block of a converted spawner inactive, as vanilla `overrideEntityToSpawn`.
@@ -1908,11 +2101,11 @@ impl TrialSpawnerBlockEntity {
     /// Spawns one mob of the spawner now, as a tick does, and returns its UUID.
     pub fn spawn_mob(&self, world: &Arc<World>) -> Option<Uuid> {
         let (filled, request) =
-            self.with_spawner(|spawner| (spawner.fill_next_spawn_data(), spawner.choose_mob()))?;
+            self.with_spawner(|spawner| (spawner.fill_next_spawn_data(), spawner.choose_mob()));
         if filled {
             TrialSpawner::mark_updated(world, self.position);
         }
-        let spawned = TrialSpawner::spawn(request?, world, self.position).ok()?;
+        let spawned = TrialSpawner::spawn(request?, world, self.position, |_| true).ok()?;
         spawned.emit_place_event(world);
         Some(spawned.entity.get_entity().entity_uuid)
     }
@@ -1922,12 +2115,14 @@ impl TrialSpawnerBlockEntity {
         Self::with_config(position, TrialSpawnerFullConfig::from_key(key))
     }
 
+    /// Converts the spawner to another mob. Returns `false` and changes nothing when the data pack
+    /// of its config is missing.
     pub fn set_entity_type(
         &self,
         entity_type: &'static EntityType,
         data: Option<&NbtCompound>,
         world: &Arc<World>,
-    ) {
+    ) -> bool {
         let spawn_data = data.map_or_else(
             || SpawnData::from_entity_type(entity_type),
             |tag| {
@@ -1936,17 +2131,24 @@ impl TrialSpawnerBlockEntity {
                 spawn_data
             },
         );
-        self.with_spawner(|spawner| spawner.override_entity_to_spawn(spawn_data));
-        self.restart(world);
+        let converted = self.with_spawner(|spawner| {
+            let has_config = spawner.config.missing_key().is_none();
+            if has_config {
+                spawner.override_entity_to_spawn(spawn_data);
+            }
+            has_config
+        });
+        if converted {
+            self.restart(world);
+        }
+        converted
     }
 
     pub fn set_trial_spawner_key(&self, key: &TrialSpawnerKey, world: &Arc<World>) {
         self.with_spawner(|spawner| {
             spawner.config = TrialSpawnerFullConfig::from_key(key);
-            spawner.config.normal.resolve_datapack(world);
-            spawner.config.ominous.resolve_datapack(world);
-            spawner.data.reset();
-            spawner.conversions = spawner.conversions.wrapping_add(1);
+            spawner.config.resolve_datapack(world);
+            spawner.reset_for_conversion();
         });
         self.restart(world);
     }
@@ -2156,11 +2358,11 @@ mod tests {
             spawner.tick(&world);
             assert_eq!(TrialSpawner::get_state(&world, pos), state, "tick {time}");
             let registered = spawner.with_spawner(|spawner| spawner.data.registered_players.len());
-            assert_eq!(registered, Some(players), "tick {time}");
+            assert_eq!(registered, players, "tick {time}");
         }
         assert_eq!(
             spawner.with_spawner(|spawner| spawner.data.ejecting_loot_table.clone()),
-            Some(None)
+            None
         );
         assert_eq!(
             world
@@ -2304,7 +2506,7 @@ mod tests {
     }
 
     /// Spawn data and config entries of a missing mod stay in the save as they are, also after the
-    /// spawner chose empty spawn data in their place.
+    /// spawner chose other spawn data.
     #[test]
     fn saved_data_that_does_not_load_is_written_back() {
         let mut unread = NbtCompound::new();
@@ -2325,10 +2527,30 @@ mod tests {
         for _ in 0..2 {
             let mut written = NbtCompound::new();
             spawner.store(&mut written);
-            assert_eq!(written.get_compound("spawn_data"), Some(&unread));
+            assert_eq!(
+                written.get_compound(TrialSpawnerStateData::UNREAD_SPAWN_DATA),
+                Some(&unread)
+            );
             assert_eq!(written.get_compound("normal_config"), Some(&config));
-            spawner.data.next_spawn_data = Some(SpawnData::default());
+            spawner.data.next_spawn_data = Some(SpawnData::from_entity_type(&EntityType::HUSK));
         }
+    }
+
+    /// A handler that panics must not make the save lose the spawner.
+    #[test]
+    fn a_poisoned_spawner_is_saved() {
+        let spawner =
+            TrialSpawnerBlockEntity::from_key(BlockPos::new(8, 64, 8), &TrialSpawnerKey::Breeze);
+        let mut before = NbtCompound::new();
+        spawner.write_nbt(&mut before);
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| spawner.hold_spawner_for_test::<()>(|| panic!("poison")));
+            assert!(holder.join().is_err());
+        });
+        assert!(spawner.trial_spawner.is_poisoned());
+        let mut after = NbtCompound::new();
+        spawner.write_nbt(&mut after);
+        assert_eq!(after, before);
     }
 
     /// Answers whether another thread can read the saved data of the spawner during the event.
