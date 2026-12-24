@@ -943,7 +943,7 @@ impl ChunkData {
                         let data = bs_compound.get_long_array("data");
                         let palette = bs_compound
                             .get("palette")
-                            .and_then(extract_u16_array)
+                            .and_then(|palette| extract_u16_array(palette, data_version))
                             .unwrap_or_else(|| SavedPalette::single(BlockStateId::AIR));
                         palette.keep_unread::<16>(
                             &unread_palettes,
@@ -1931,7 +1931,10 @@ impl ChunkData {
                 let unknown: Vec<_> = unknown
                     .into_inner()
                     .into_iter()
-                    .map(|raw| (usize::from(raw), numeric_state_tag(raw, data_version)))
+                    .map(|raw| {
+                        let tag = numeric_state_tag(i64::from(raw), data_version);
+                        (usize::from(raw), tag)
+                    })
                     .collect();
                 if !unknown.is_empty() {
                     let ids =
@@ -2953,7 +2956,7 @@ mod tests {
         entry2.put_compound("Properties", props);
 
         let list_tag = NbtTag::List(vec![NbtTag::Compound(entry1), NbtTag::Compound(entry2)]);
-        let result = extract_u16_array(&list_tag).expect("should extract palette");
+        let result = extract_u16_array(&list_tag, WORLD_DATA_VERSION).expect("should extract palette");
 
         assert_eq!(result.values.len(), 2);
         assert_eq!(result.values[0], Block::STONE.default_state.id);

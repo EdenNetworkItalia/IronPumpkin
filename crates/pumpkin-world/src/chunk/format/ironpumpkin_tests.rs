@@ -75,7 +75,7 @@ fn chunk_palette_reads_both_key_shapes_and_bare_names() {
         NbtTag::Compound(old_entry),
         NbtTag::String("minecraft:stone".to_string().into()),
     ]);
-    let result = extract_u16_array(&palette).expect("should extract palette");
+    let result = extract_u16_array(&palette, WORLD_DATA_VERSION).expect("should extract palette");
     assert_eq!(
         &*result.values,
         &[
@@ -201,7 +201,7 @@ fn extract_u16_array_reads_the_26_3_bare_names() {
         vanilla_grass,
         NbtTag::String("test:missing_bare_block".into()),
     ]);
-    let result = extract_u16_array(&list_tag).expect("should extract palette");
+    let result = extract_u16_array(&list_tag, WORLD_DATA_VERSION).expect("should extract palette");
 
     assert_eq!(
         *result.values,

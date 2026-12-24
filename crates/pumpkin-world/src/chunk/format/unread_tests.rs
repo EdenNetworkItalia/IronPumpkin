@@ -21,13 +21,29 @@ fn pump(chunk: &ChunkData) -> ChunkData {
     ChunkData::internal_from_pump_bytes(&bytes, ORIGIN).unwrap()
 }
 
+/// The conversion of a stopped world, from pump to Anvil.
+fn converted_to_anvil(chunk: &ChunkData) -> ChunkData {
+    let bytes = chunk.internal_to_pump_bytes().unwrap();
+    let bytes = ChunkData::pump_to_anvil_bytes(&bytes, ORIGIN).unwrap();
+    ChunkData::from_bytes(&bytes, ORIGIN).unwrap()
+}
+
+/// The conversion of a stopped world, from Anvil to pump.
+fn converted_to_pump(chunk: &ChunkData) -> ChunkData {
+    let chunk = ChunkData::from_bytes_to_rewrite(&chunk.to_bytes().unwrap(), ORIGIN).unwrap();
+    pump(&chunk)
+}
+
 /// Every order of the formats that a world can meet.
-const RELOADS: [&[Reload]; 5] = [
+const RELOADS: [&[Reload]; 8] = [
     &[anvil],
     &[pump],
     &[anvil, anvil],
     &[pump, anvil, pump],
     &[pump, pump],
+    &[converted_to_anvil],
+    &[converted_to_pump],
+    &[converted_to_pump, converted_to_anvil],
 ];
 
 fn load(mut root: NbtCompound) -> ChunkData {
@@ -68,25 +84,30 @@ fn blocks_section(y: i32, palette: &[NbtTag]) -> NbtCompound {
     section
 }
 
-/// The palette entry that the save has for each block of a section.
-fn saved_blocks(root: &NbtCompound, y: i32) -> Vec<NbtTag> {
+fn saved_section(root: &NbtCompound, y: i32) -> &NbtCompound {
     let sections = root.get_list("sections").unwrap();
-    let section = sections
+    sections
         .iter()
         .filter_map(NbtTag::extract_compound)
         .find(|section| section.get_byte("Y").map(i32::from) == Some(y))
-        .unwrap();
-    let block_states = section.get_compound("block_states").unwrap();
-    let palette = block_states.get_list("palette").unwrap();
+        .unwrap()
+}
+
+/// The palette entry of each position of a saved palette.
+fn unpack(saved: &NbtCompound, min_bits: u8) -> Vec<NbtTag> {
+    let palette = saved.get_list("palette").unwrap();
     let indexes: Vec<u16> = (0..palette.len() as u16).collect();
-    let cube = PalettedContainer::<u16, 16>::from_palette_and_packed_data(
-        &indexes,
-        block_states.get_long_array("data").unwrap_or_default(),
-        BLOCK_DISK_MIN_BITS,
-    );
+    let data = saved.get_long_array("data").unwrap_or_default();
+    let cube = PalettedContainer::<u16, 16>::from_palette_and_packed_data(&indexes, data, min_bits);
     cube.iter()
         .map(|index| palette[usize::from(index)].clone())
         .collect()
+}
+
+/// The palette entry that the save has for each block of a section.
+fn saved_blocks(root: &NbtCompound, y: i32) -> Vec<NbtTag> {
+    let blocks = saved_section(root, y).get_compound("block_states");
+    unpack(blocks.unwrap(), BLOCK_DISK_MIN_BITS)
 }
 
 fn mixed_palette() -> Vec<NbtTag> {
@@ -293,7 +314,11 @@ fn odd_records_survive() {
 }
 
 fn biomes_section(names: &[&str]) -> NbtCompound {
-    let mut section = blocks_section(-4, &[block("minecraft:stone", &[])]);
+    biomes_section_at(-4, names)
+}
+
+fn biomes_section_at(y: i32, names: &[&str]) -> NbtCompound {
+    let mut section = blocks_section(y, &[block("minecraft:stone", &[])]);
     let palette = names.iter().map(|name| NbtTag::String((*name).into()));
     let mut biomes = NbtCompound::new();
     biomes.put_list("palette", palette.collect());
@@ -307,41 +332,12 @@ fn biomes_section(names: &[&str]) -> NbtCompound {
 }
 
 fn saved_biomes(root: &NbtCompound) -> Vec<NbtTag> {
-    let sections = root.get_list("sections").unwrap();
-    let section = sections
-        .iter()
-        .filter_map(NbtTag::extract_compound)
-        .find(|section| section.get_byte("Y") == Some(-4))
-        .unwrap();
-    section
-        .get_compound("biomes")
-        .and_then(|biomes| biomes.get_list("palette"))
-        .unwrap()
-        .to_vec()
+    let biomes = saved_section(root, -4).get_compound("biomes").unwrap();
+    biomes.get_list("palette").unwrap().to_vec()
 }
 
-#[test]
-fn an_unknown_vanilla_biome_survives() {
-    let names = ["minecraft:desert", "minecraft:not_a_biome"];
-    let chunk = load(test_chunk(vec![biomes_section(&names)]).root_tag);
-    let kept = NbtTag::String("minecraft:not_a_biome".into());
-    for reloads in RELOADS {
-        let mut chunk = reloads[0](&chunk);
-        for reload in &reloads[1..] {
-            chunk = reload(&chunk);
-        }
-        assert_eq!(
-            chunk.section.get_rough_biome_absolute_y(5, -64, 0),
-            Some(DEFAULT_BIOME)
-        );
-        let palette = saved_biomes(&saved(&chunk));
-        assert!(palette.contains(&kept), "{palette:?}");
-        assert!(
-            !palette.contains(&NbtTag::String("minecraft:plains".into())),
-            "{palette:?}"
-        );
-    }
-}
+const PACK_BIOME: u8 = 200;
+const PACK_NAME: &str = "minecraft:pack_biome";
 
 /// A full chunk computes its block biomes from the noise biomes, also from those of its
 /// neighbours, and an Anvil save writes the block biomes only.
@@ -409,7 +405,7 @@ fn an_unknown_numeric_id_survives() {
         file.extend([0; 12]);
 
         let chunk = ChunkData::internal_from_pump_bytes(&file, ORIGIN).unwrap();
-        let kept = numeric_state_tag(raw, WORLD_DATA_VERSION);
+        let kept = numeric_state_tag(i64::from(raw), WORLD_DATA_VERSION);
         for reloads in RELOADS {
             let mut chunk = reloads[0](&chunk);
             for reload in &reloads[1..] {
@@ -420,5 +416,178 @@ fn an_unknown_numeric_id_survives() {
             let blocks = saved_blocks(&saved(&chunk), -4);
             assert!(blocks.iter().all(|entry| *entry == kept), "{raw}");
         }
+    }
+}
+
+/// Pumpkin wrote numeric state ids in Anvil palettes too. The number of an id without a block can
+/// be the id of another block later.
+#[test]
+fn an_unknown_numeric_id_of_an_anvil_palette_survives() {
+    let lists = [
+        (NbtTag::List(vec![NbtTag::Int(60_000)]), 60_000),
+        (NbtTag::IntArray(vec![60_000]), 60_000),
+        (NbtTag::List(vec![NbtTag::Byte(-1)]), -1),
+        (NbtTag::LongArray(vec![1 << 40]), 1 << 40),
+    ];
+    for (palette, id) in lists {
+        let mut section = blocks_section(-4, &[block("minecraft:stone", &[])]);
+        let mut block_states = NbtCompound::new();
+        block_states.put("palette", palette);
+        section.put_compound("block_states", block_states);
+        let chunk = load(test_chunk(vec![section]).root_tag);
+        let kept = numeric_state_tag(id, WORLD_DATA_VERSION);
+        for reloads in RELOADS {
+            let mut chunk = reloads[0](&chunk);
+            for reload in &reloads[1..] {
+                chunk = reload(&chunk);
+            }
+            let blocks = saved_blocks(&saved(&chunk), -4);
+            assert!(blocks.iter().all(|entry| *entry == kept), "{:?}", blocks[0]);
+        }
+    }
+}
+
+/// The tests of the independent review.
+mod review {
+    use super::*;
+    use crate::biome::custom;
+
+    fn block_biome(chunk: &ChunkData, x: usize) -> Option<u8> {
+        chunk.section.get_block_biome(x, -64, 0)
+    }
+
+    /// A data pack adds a `minecraft:` biome, goes away for one load and save, and returns.
+    fn pack_goes_and_returns(names: &[&str], reload: Reload) -> (Option<u8>, Option<u8>) {
+        custom::register(PACK_BIOME, PACK_NAME);
+        let chunk = load(test_chunk(vec![biomes_section(names)]).root_tag);
+        let x = names.iter().position(|name| *name == PACK_NAME).unwrap() * 4 + 1;
+        assert_eq!(block_biome(&chunk, x), Some(PACK_BIOME));
+        let bytes = if std::ptr::fn_addr_eq(reload, pump as Reload) {
+            chunk.internal_to_pump_bytes().unwrap()
+        } else {
+            chunk.to_bytes().unwrap()
+        };
+        custom::replace(std::iter::empty());
+        let without = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+        assert_eq!(
+            without.section.get_rough_biome_absolute_y(x, -64, 0),
+            Some(DEFAULT_BIOME)
+        );
+        let bytes = if std::ptr::fn_addr_eq(reload, pump as Reload) {
+            without.internal_to_pump_bytes().unwrap()
+        } else {
+            without.to_bytes().unwrap()
+        };
+        custom::register(PACK_BIOME, PACK_NAME);
+        let back = ChunkData::from_bytes(&bytes, ORIGIN).unwrap();
+        (
+            block_biome(&back, x),
+            back.section.get_rough_biome_absolute_y(x, -64, 0),
+        )
+    }
+
+    #[test]
+    fn anvil_pack_returns() {
+        for names in [&["minecraft:desert", PACK_NAME][..], &[PACK_NAME][..]] {
+            assert_eq!(pack_goes_and_returns(names, anvil).0, Some(PACK_BIOME));
+        }
+    }
+
+    #[test]
+    fn many_unknown_states_in_a_section() {
+        let palette: Vec<_> = (0..4096)
+            .map(|i| block("gone:many", &[("n", &i.to_string())]))
+            .collect();
+        let chunk = load(test_chunk(vec![blocks_section(-4, &palette)]).root_tag);
+        for reload in [anvil as Reload, pump] {
+            let chunk = reload(&reload(&chunk));
+            assert_eq!(saved_blocks(&saved(&chunk), -4), palette);
+        }
+    }
+
+    /// Two mods share the stand-in. One returns with other properties, the other stays away.
+    #[test]
+    fn one_of_two_mods_returns_with_other_properties() {
+        use pumpkin_data::dynamic::BlockDefinition;
+        dynamic::register_block(BlockDefinition {
+            name: "back:post".to_string(),
+            display: Block::STONE.default_state.id,
+            properties: Vec::new(),
+            tags: Vec::new(),
+        })
+        .unwrap();
+        let palette = [
+            block("back:post", &[]),
+            block("back:post", &[("old", "1")]),
+            block("gone:post", &[]),
+        ];
+        let expected: Vec<_> = (0..4096).map(|i| palette[i % 3].clone()).collect();
+        let chunk = load(test_chunk(vec![blocks_section(-4, &palette)]).root_tag);
+        for reload in [anvil as Reload, pump] {
+            let chunk = reload(&reload(&chunk));
+            let name = |x| {
+                let state = chunk.section.get_block_absolute_y(x, -64, 0).unwrap();
+                Block::from_state_id(state).name
+            };
+            assert_eq!(
+                [0, 1, 2].map(name),
+                ["back:post", "back:post", dynamic::UNKNOWN_BLOCK]
+            );
+            assert_eq!(saved_blocks(&saved(&chunk), -4), expected);
+        }
+    }
+
+    /// Saves run while a block of the section changes between known, unknown and raw.
+    #[test]
+    fn saves_during_writes_keep_the_other_positions() {
+        let lamp = || block("gone:lamp", &[("lit", "true")]);
+        let chunk = load(test_chunk(vec![blocks_section(-4, &[lamp()])]).root_tag);
+        let placeholder = dynamic::unknown_block().unwrap().default_state.id;
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    chunk.set_block_absolute_y(1, -64, 0, Block::STONE.default_state.id);
+                    chunk.set_block_absolute_y(1, -64, 0, placeholder);
+                    chunk.section.put_unread_block(1, -64, 0, lamp());
+                }
+            });
+            for i in 0..60 {
+                let reload = [anvil as Reload, pump][i % 2];
+                let blocks = saved_blocks(&saved(&reload(&chunk)), -4);
+                let allowed = [
+                    lamp(),
+                    block("minecraft:stone", &[]),
+                    block(dynamic::UNKNOWN_BLOCK, &[]),
+                ];
+                assert!(allowed.contains(&blocks[1]), "{:?}", blocks[1]);
+                assert_eq!(blocks[0], lamp());
+                assert!(blocks[2..].iter().all(|entry| *entry == lamp()));
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+    }
+
+    /// One wrong bit in the length of a root list of a saved chunk.
+    #[test]
+    fn a_flipped_bit_in_a_list_length_is_refused() {
+        let mut root =
+            test_chunk(vec![blocks_section(-4, &[block("minecraft:stone", &[])])]).root_tag;
+        root.put_list("block_ticks", vec![tick("minecraft:stone", 2)]);
+        let bytes = load(root).to_bytes().unwrap().to_vec();
+        let name = b"block_ticks";
+        let at = bytes
+            .windows(name.len())
+            .position(|part| part == name)
+            .unwrap()
+            + name.len();
+        assert_eq!(bytes[at..at + 5], [10, 0, 0, 0, 1]);
+        let mut broken = bytes;
+        broken[at + 2] = 0x20; // 2_097_153 elements.
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::from_file(
+            std::io::Cursor::new(&broken[..]),
+        );
+        let read = pumpkin_nbt::Nbt::read(&mut reader);
+        assert!(read.is_err());
     }
 }

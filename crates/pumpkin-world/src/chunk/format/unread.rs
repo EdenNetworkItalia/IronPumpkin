@@ -81,8 +81,11 @@ impl<V> SavedPalette<V> {
     }
 }
 
-/// A palette is a list of names and compounds, or an array of the ids that Pumpkin wrote before.
-pub(super) fn extract_u16_array(tag: &NbtTag) -> Option<SavedPalette<BlockStateId>> {
+/// A palette is a list of names and compounds, or of the ids that Pumpkin wrote before.
+pub(super) fn extract_u16_array(
+    tag: &NbtTag,
+    data_version: i32,
+) -> Option<SavedPalette<BlockStateId>> {
     let read = |tag: &NbtTag| Ok::<_, std::convert::Infallible>(read_palette_entry(tag));
     let palette = match tag {
         NbtTag::IntArray(ids) => SavedPalette::read(ids.iter().map(|&id| NbtTag::Int(id)), read),
@@ -91,7 +94,18 @@ pub(super) fn extract_u16_array(tag: &NbtTag) -> Option<SavedPalette<BlockStateI
         NbtTag::List(entries) => SavedPalette::read(entries.iter(), read),
         _ => return None,
     };
-    let Ok(palette) = palette;
+    let Ok(mut palette) = palette;
+    // The number of an unknown id can be another block in a later version.
+    for (_, entry) in &mut palette.unread {
+        let id = match entry {
+            NbtTag::Byte(id) => i64::from(*id),
+            NbtTag::Short(id) => i64::from(*id),
+            NbtTag::Int(id) => i64::from(*id),
+            NbtTag::Long(id) => *id,
+            _ => continue,
+        };
+        *entry = numeric_state_tag(id, data_version);
+    }
     Some(palette)
 }
 
@@ -248,9 +262,12 @@ pub(super) fn keep_unread_pump_palette<const DIM: usize>(
 
 /// The raw entry of a numeric state id that means nothing in this server. The id is only valid
 /// with its data version and the mods of that time, so it never reads as a block again.
-pub(super) fn numeric_state_tag(raw: u16, data_version: i32) -> NbtTag {
+pub(super) fn numeric_state_tag(id: i64, data_version: i32) -> NbtTag {
     let mut tag = NbtCompound::new();
-    tag.put_int("PumpkinStateId", i32::from(raw));
+    match i32::try_from(id) {
+        Ok(id) => tag.put_int("PumpkinStateId", id),
+        Err(_) => tag.put_long("PumpkinStateId", id),
+    }
     tag.put_int("DataVersion", data_version);
     NbtTag::Compound(tag)
 }
