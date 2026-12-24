@@ -43,6 +43,7 @@ impl BannedPlayerEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannedIpEntry {
+    #[serde(deserialize_with = "canonical_ip")]
     pub ip: IpAddr,
     #[serde(with = "format::date", default = "OffsetDateTime::now_utc")]
     pub created: time::OffsetDateTime,
@@ -63,7 +64,7 @@ impl BannedIpEntry {
         reason: String,
     ) -> Self {
         Self {
-            ip,
+            ip: ip.to_canonical(),
             created: OffsetDateTime::now_utc(),
             source,
             expires,
@@ -104,7 +105,7 @@ impl BanEntry for BannedIpEntry {
     fn from_key(entry: &Value, expires: Option<OffsetDateTime>) -> Option<Self> {
         let field = |name| entry.get(name).and_then(Value::as_str);
         Some(Self {
-            ip: field(Self::KEY)?.parse().ok()?,
+            ip: field(Self::KEY)?.parse::<IpAddr>().ok()?.to_canonical(),
             created: created_or_epoch(field("created")),
             source: field("source").unwrap_or(UNKNOWN_SOURCE).to_string(),
             expires,
@@ -115,6 +116,10 @@ impl BanEntry for BannedIpEntry {
 
 const UNKNOWN_SOURCE: &str = "(Unknown)";
 const DEFAULT_REASON: &str = "Banned by an operator.";
+
+fn canonical_ip<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<IpAddr, D::Error> {
+    IpAddr::deserialize(deserializer).map(|ip| ip.to_canonical())
+}
 
 // Vanilla `BanListEntry(user, JsonObject)` reads each of these keys as optional.
 fn unknown_source() -> String {

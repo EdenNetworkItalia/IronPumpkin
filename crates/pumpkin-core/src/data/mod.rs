@@ -558,4 +558,23 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("volume"), &data).unwrap();
         assert!(BannedPlayerList::read(&data.join("banned-players.json")).is_err());
     }
+
+    /// A dual-stack listener gives an IPv4 client as an IPv4-mapped address.
+    #[test]
+    fn an_ip_ban_holds_for_the_mapped_form_of_the_address() {
+        let ip = |text: &str| text.parse::<std::net::IpAddr>().unwrap();
+        let ban = |text: &str| {
+            BannedIpEntry::new(ip(text), "Server".to_string(), None, "grief".to_string())
+        };
+        let mut list = BannedIpList::default();
+        list.banned_ips = vec![ban("192.0.2.1"), ban("::ffff:192.0.2.2")];
+        assert!(list.get_entry(&ip("::ffff:192.0.2.1")).is_some());
+        assert!(list.get_entry(&ip("192.0.2.2")).is_some());
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("banned-ips.json");
+        fs::write(&path, r#"[{"ip":"::ffff:192.0.2.3"}]"#).unwrap();
+        let mut list = BannedIpList::read(&path).unwrap().unwrap();
+        assert!(list.get_entry(&ip("192.0.2.3")).is_some());
+    }
 }

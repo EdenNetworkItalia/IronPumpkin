@@ -447,7 +447,7 @@ async fn execute_method(
                                     .map(|p| p.client.address().ip())
                             })
                         },
-                        |ip_str| ip_str.parse().ok(),
+                        |ip_str| ip_str.parse::<IpAddr>().ok().map(|ip| ip.to_canonical()),
                     );
 
                     if let Some(ip) = target_ip {
@@ -504,6 +504,7 @@ async fn execute_method(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for ip_str in &ips {
                     if let Ok(ip) = ip_str.parse::<IpAddr>() {
+                        let ip = ip.to_canonical();
                         ip_ban_guard.banned_ips.retain(|b| b.ip != ip);
                         server.management_hub.broadcast_ip_unbanned(ip_str);
                     }
@@ -553,6 +554,7 @@ async fn execute_method(
                     if let Some(ref ip_str) = ban.ip
                         && let Ok(ip) = ip_str.parse::<IpAddr>()
                     {
+                        let ip = ip.to_canonical();
                         let expires = ban.expires.as_deref().and_then(|exp| {
                             OffsetDateTime::parse(
                                 exp,
