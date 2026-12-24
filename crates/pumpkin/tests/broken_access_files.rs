@@ -48,13 +48,15 @@ fn start(dir: &Path) -> (Option<ExitStatus>, String) {
 
 fn start_with(dir: &Path, arguments: &[&str]) -> (Option<ExitStatus>, String) {
     let output = tempfile::tempdir().unwrap();
+    // One handle for both streams: with two, a write to one overwrites the other.
     let log = output.path().join("output");
+    let streams = File::create(&log).unwrap();
     let mut server = Command::new(env!("CARGO_BIN_EXE_pumpkin"))
         .args(arguments)
         .current_dir(dir)
         .stdin(Stdio::null())
-        .stdout(File::create(&log).unwrap())
-        .stderr(File::options().append(true).open(&log).unwrap())
+        .stdout(streams.try_clone().unwrap())
+        .stderr(streams)
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
