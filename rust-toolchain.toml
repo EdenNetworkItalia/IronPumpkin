@@ -1,4 +1,5 @@
 [toolchain]
-# Anything in the latest stable version of Rust is fine to use.
-channel = "stable"
+# Upstream uses `stable`. Each new version brings clippy lints that its code does not pass yet, so
+# this moves up with an upstream merge. Keep it equal to `rust_toolchain_version` in `rust.yml`.
+channel = "1.100.1"
 components = ["rust-analyzer", "rust-src"]
