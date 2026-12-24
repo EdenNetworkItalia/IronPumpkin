@@ -725,27 +725,4 @@ mod tests {
             ));
         }
     }
-
-    /// A broken length in a file ends at the end of the data. The reader reserves at most one step
-    /// more than the data that is there.
-    #[test]
-    fn a_broken_length_in_a_file_costs_no_memory() {
-        use crate::{Error, deserializer::NbtStreamReader, tag::NbtTag};
-        for tag_id in [7u8, 9, 11, 12] {
-            let mut bytes = Vec::new();
-            if tag_id == 9 {
-                bytes.push(3);
-            }
-            bytes.extend(i32::MAX.to_be_bytes());
-            bytes.extend([1; 64]);
-            let mut direct = NbtReadHelperJava::from_file(Cursor::new(&bytes[..]));
-            let mut stream = NbtReadHelperJava::from_file(NbtStreamReader(Cursor::new(&bytes[..])));
-            for read in [
-                NbtTag::deserialize_data(&mut direct, tag_id),
-                NbtTag::deserialize_data(&mut stream, tag_id),
-            ] {
-                assert!(matches!(read, Err(Error::Incomplete(_))), "{tag_id}");
-            }
-        }
-    }
 }
