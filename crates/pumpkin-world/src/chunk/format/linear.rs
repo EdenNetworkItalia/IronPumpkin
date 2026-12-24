@@ -408,6 +408,7 @@ impl LinearV2File {
         raw_file: Bytes,
         path: &Path,
         region: Vector2<i32>,
+        mut decompressed_budget: usize,
     ) -> Result<Self, ChunkReadingError> {
         let mut this = Self::empty(path, region);
         let mut buf = raw_file;
@@ -455,7 +456,6 @@ impl LinearV2File {
             bucket_entries.push(BucketSizeEntry::from_bytes(&mut buf)?);
         }
 
-        let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
             let data = buf.split_to(buf.remaining().min(entry.size as usize));
             if data.len() < entry.size as usize {
@@ -483,7 +483,7 @@ impl LinearV2File {
                     });
                 }
                 // The hash is right, so the bucket is not damaged: it is only too large.
-                Err(err @ ChunkReadingError::IoError(_)) => return Err(err),
+                Err(err @ ChunkReadingError::UnsupportedRegion(_)) => return Err(err),
                 Err(err) => this
                     .guard
                     .report(|| format!("bucket {bucket_idx} does not read: {err}")),
@@ -504,8 +504,8 @@ impl LinearV2File {
     ) -> Result<usize, ChunkReadingError> {
         let decompressed =
             zrip::decompress_with_limit(compressed, budget).map_err(|err| match err {
-                zrip::DecompressError::OutputTooSmall => ChunkReadingError::IoError(
-                    std::io::Error::other("the region is larger than the limit of an open region"),
+                zrip::DecompressError::OutputTooSmall => ChunkReadingError::UnsupportedRegion(
+                    "its chunks are larger than the limit of an open region".to_string(),
                 ),
                 err => ChunkReadingError::Compression(CompressionError::ZstdError(
                     std::io::Error::other(err),
@@ -542,7 +542,7 @@ impl RegionFile for LinearV2File {
             Ok(bytes) if bytes.is_empty() => Ok(Self::empty(path, region)),
             Ok(bytes) => {
                 let has_classic_length = has_classic_length(&bytes);
-                let file = Self::parse(bytes.into(), path, region)?;
+                let file = Self::parse(bytes.into(), path, region, MAX_DECOMPRESSED_REGION_BYTES)?;
                 // An intact v2 file can have this length too.
                 if has_classic_length && file.guard.is_damaged() {
                     return Err(ChunkReadingError::UnsupportedRegion(
@@ -791,6 +791,27 @@ mod tests {
             file.read_chunk(CHUNK_COUNT - 1).unwrap().unwrap(),
             fake_nbt(3)
         );
+    }
+
+    /// Not an IO error, which would read the whole file again every few seconds.
+    #[test]
+    fn a_region_above_the_limit_is_unsupported() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("r.0.0.linear");
+        let region = Vector2::new(0, 0);
+        let mut file = LinearV2File::open(&path, region).unwrap();
+        file.stage_chunk(0, vec![0; 50_000].into());
+        file.stage_chunk(CHUNK_COUNT - 1, vec![0; 50_000].into());
+        file.flush(true).unwrap();
+        let parse = |limit| {
+            let bytes = std::fs::read(&path).unwrap();
+            LinearV2File::parse(bytes.into(), &path, region, limit)
+        };
+        assert!(parse(200_000).is_ok_and(|file| !file.guard.is_damaged()));
+        // The second bucket passes the limit.
+        for limit in [10_000, 80_000] {
+            assert!(parse(limit).is_err_and(|err| err.is_unsupported_version()));
+        }
     }
 
     #[test]
