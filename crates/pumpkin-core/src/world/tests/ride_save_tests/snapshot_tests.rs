@@ -825,6 +825,59 @@ async fn failed_player_file(earlier_save: bool) -> TestResult {
     Ok(())
 }
 
+/// The stored entities of a chunk do not load. The live ones that unload there stay in the world
+/// until they do, and the chunk holds both then.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn entities_stay_live_while_the_stored_ones_of_their_chunk_do_not_load() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let beyond = Vector3::new(24.5, 64.0, 8.5);
+    let (folder, server, world) = started(&[HERE]).await?;
+    let stored = entity(&world, &EntityType::COW);
+    assert!(world.spawn_entity(stored.clone()));
+    stored.get_entity().set_pos(beyond);
+    server.save_all().await?;
+    server.shutdown().await;
+
+    let (folder, server, world) = after_a_crash(&folder).await?;
+    let region = world.level.level_folder.entities_folder.join("r.0.0.mca");
+    let mode = std::fs::metadata(&region)?.permissions();
+    std::fs::set_permissions(&region, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::read(&region).is_ok() {
+        // No mode stops root.
+        return Ok(());
+    }
+    load_test_chunks(&world, &[HERE]);
+    world.level.wait_for_tasks().await;
+    let live = entity(&world, &EntityType::PIG);
+    assert!(world.spawn_entity(live.clone()));
+    live.get_entity().set_pos(beyond);
+    let uuids = [&stored, &live].map(|entity| entity.get_entity().entity_uuid);
+    let unload = async || {
+        world.save_live_entities().await?;
+        let chunks = world.entity_chunks_to_clean();
+        world.remove_entities_in_chunks(&chunks).await;
+        world.level.clean_entity_chunks(&chunks);
+        world.level.wait_for_tasks().await;
+        let waiting = world.refused_entity_saves().len();
+        Ok::<_, String>((live_copies(&world, uuids[1]), waiting))
+    };
+    let refused = [unload().await?, unload().await?];
+    std::fs::set_permissions(&region, mode)?;
+    let unloaded = unload().await?;
+    let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
+    let mut records = Vec::new();
+    for uuid in uuids {
+        records.push(records_on_disk(&crashed, THERE, uuid).await);
+    }
+    crashed_server.shutdown().await;
+    server.shutdown().await;
+    assert_eq!(refused, [(1, 1); 2], "(live, chunks that wait)");
+    assert_eq!(unloaded, (0, 0));
+    assert_eq!(records, [1, 1], "stored cow, live pig");
+    Ok(())
+}
+
 /// Waits for this many snapshots in the queue of the held writer.
 async fn wait_for_snapshots(server: &Arc<Server>, count: usize) {
     while server.saves.queued_writes() < count {

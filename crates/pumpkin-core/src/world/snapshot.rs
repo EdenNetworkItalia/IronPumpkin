@@ -271,8 +271,9 @@ impl Saves {
     }
 
     /// Takes the entities of the chunks out of the world, and returns them once the chunks hold
-    /// their records. A ride with a player stays, as `PersistentEntitySectionManager` stores only
-    /// what `shouldBeSaved` takes.
+    /// their records. The entities of a chunk whose stored data does not load stay live.
+    /// A ride with a player stays, as `PersistentEntitySectionManager` stores only what
+    /// `shouldBeSaved` takes.
     pub(crate) async fn unload(
         self: &Arc<Self>,
         world: &Arc<World>,
@@ -311,10 +312,13 @@ impl Saves {
                 }
                 let unloaded: Vec<_> = rides
                     .iter()
-                    .flat_map(|ride| &ride.members)
-                    .map(|&index| forest.nodes[index].entity.clone())
+                    .flat_map(|ride| {
+                        let chunk = forest.nodes[ride.root].chunk;
+                        ride.members.iter().map(move |&index| (chunk, index))
+                    })
+                    .map(|(chunk, index)| (chunk, forest.nodes[index].entity.clone()))
                     .collect();
-                remove_from_lists(&unloaded);
+                remove_from_lists(unloaded.iter().map(|(_, entity)| entity));
                 let snapshot = Snapshot::new(Vec::new(), None, vec![part]);
                 (unloaded, saves.write(&runtime, snapshot))
             })
@@ -322,12 +326,18 @@ impl Saves {
         let Ok((unloaded, write)) = unloaded else {
             return Vec::new();
         };
-        if write.await.is_err() {
-            // No chunk is known to hold its records.
-            return_to_world(&unloaded);
-            return Vec::new();
-        }
-        unloaded
+        let refused: Option<FxHashSet<_>> = write.await.ok().map(|outcome| {
+            let worlds = outcome.worlds.into_iter();
+            worlds.flat_map(|world| world.refused).collect()
+        });
+        // Without an answer no chunk is known to hold its records.
+        let (stay, unloaded): (Vec<_>, Vec<_>) = unloaded.into_iter().partition(|(chunk, _)| {
+            refused
+                .as_ref()
+                .is_none_or(|refused| refused.contains(chunk))
+        });
+        return_to_world(&entities(stay));
+        entities(unloaded)
     }
 
     /// Queues the snapshot. The writes run in the order of the snapshots. Player saves that wait
@@ -814,6 +824,10 @@ fn can_save(storage: Option<(&Arc<PlayerDataStorage>, &Arc<FileRides>)>, player:
     storage.is_some() && player.client.should_persist_player_data()
 }
 
+fn entities(placed: Vec<(Vector2<i32>, Arc<dyn EntityBase>)>) -> Vec<Arc<dyn EntityBase>> {
+    placed.into_iter().map(|(_, entity)| entity).collect()
+}
+
 fn map<T: Sync, R: Send>(parallel: bool, items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
     if parallel {
         items.par_iter().map(f).collect()
@@ -1251,7 +1265,7 @@ impl WorldPart {
         if kind == PartKind::Unload {
             super::tests::pause_unload(&world.level, &positions).await;
         }
-        world
+        let refused = world
             .save_entities_by_chunk(records, kind == PartKind::Unload)
             .await;
         let written = match kind {
@@ -1259,7 +1273,14 @@ impl WorldPart {
             PartKind::Chunks => world.level.save_entity_chunks(&positions).await,
             PartKind::Unload => Ok(()),
         };
-        let entities = written.map_err(|err| format!("Failed to save the entities: {err}"));
+        let mut entities = written.map_err(|err| format!("Failed to save the entities: {err}"));
+        // No later save can write them.
+        if !refused.is_empty() && world.closing.load(Ordering::Acquire) {
+            entities = entities.and(Err(format!(
+                "The live entities of {} chunks are not saved, their stored entities do not load",
+                refused.len()
+            )));
+        }
         let mut arena_changed = false;
         let dimension = match dimension {
             Some(data) => world.write_dimension_data(data, &mut arena_changed).await,
@@ -1269,6 +1290,7 @@ impl WorldPart {
         WorldOutcome {
             world: key(&world),
             result: dimension.and(entities),
+            refused,
             arena_changed,
         }
     }
@@ -1440,6 +1462,8 @@ fn write_players(
 struct WorldOutcome {
     world: usize,
     result: Result<(), String>,
+    /// The chunks whose stored entities do not load. Their live entities are not saved.
+    refused: Vec<Vector2<i32>>,
     arena_changed: bool,
 }
 

@@ -477,6 +477,8 @@ pub struct World {
     own_saves: Arc<snapshot::Saves>,
     /// The snapshots of this world whose write has not ended.
     unwritten_snapshots: std::sync::atomic::AtomicUsize,
+    /// The chunks whose live entities wait for their save until the stored ones load.
+    refused_entity_saves: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -730,6 +732,7 @@ impl World {
             raids_tick_lock: std::sync::Mutex::new(()),
             own_saves: Arc::default(),
             unwritten_snapshots: std::sync::atomic::AtomicUsize::new(0),
+            refused_entity_saves: std::sync::Mutex::default(),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -1446,7 +1449,14 @@ impl World {
     /// Writes the records of a snapshot into the saved data of their chunks. A chunk that was live
     /// at the snapshot is rebuilt from scratch, also when no record is left. A chunk that never
     /// went live keeps its saved records, and only the records of the last save are rebuilt.
-    async fn save_entities_by_chunk(&self, chunks: EntityChunkRecords, unloading: bool) {
+    /// Returns the chunks whose stored entities do not load: nothing is written there, so the
+    /// caller keeps their entities.
+    async fn save_entities_by_chunk(
+        self: &Arc<Self>,
+        chunks: EntityChunkRecords,
+        unloading: bool,
+    ) -> Vec<Vector2<i32>> {
+        let mut refused = Vec::new();
         for (pos, (was_live, records)) in chunks {
             loop {
                 let chunk = if records.is_empty() {
@@ -1454,8 +1464,21 @@ impl World {
                         break;
                     };
                     chunk
+                } else if let Some(chunk) = self.level.load_entity_chunk(pos).await {
+                    self.refused_entity_saves().remove(&pos);
+                    chunk
                 } else {
-                    self.level.get_entity_chunk(pos).await
+                    if self.refused_entity_saves().insert(pos) {
+                        error!(
+                            "The stored entities of chunk ({}, {}) in {} do not load. The {} live entities there stay in the world, and are saved once they do",
+                            pos.x,
+                            pos.y,
+                            self.get_world_name(),
+                            records.len()
+                        );
+                    }
+                    refused.push(pos);
+                    break;
                 };
                 #[cfg(test)]
                 tests::save_window(&chunk).await;
@@ -1496,6 +1519,13 @@ impl World {
                 break;
             }
         }
+        refused
+    }
+
+    fn refused_entity_saves(&self) -> std::sync::MutexGuard<'_, FxHashSet<Vector2<i32>>> {
+        self.refused_entity_saves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn attach_level_hooks(self: &Arc<Self>) {
