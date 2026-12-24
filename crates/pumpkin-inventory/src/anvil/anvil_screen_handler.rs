@@ -240,12 +240,6 @@ pub fn set_enchantments(result: &mut ItemStack, enchantments: Vec<(&'static Ench
     if result.is_empty() {
         return;
     }
-    if enchantments.is_empty() {
-        result.patch.retain(|(id, _)| {
-            *id != DataComponent::Enchantments && *id != DataComponent::StoredEnchantments
-        });
-        return;
-    }
     if result.item == &Item::ENCHANTED_BOOK
         || result
             .get_data_component::<StoredEnchantmentsImpl>()
@@ -778,6 +772,31 @@ mod tests {
         let result = anvil_inv.get_stack(2);
         assert_eq!(result.get_hover_name(), "Excalibur");
         assert_eq!(result.get_repair_cost(), 0); // Only renaming does not increase repair cost
+    }
+
+    /// The anvil writes the enchantments of the result again. The mod of one is gone: the item
+    /// shows none, and the save keeps it.
+    #[test]
+    fn a_rename_keeps_an_enchantment_that_did_not_load() {
+        let player = DummyPlayer::new(10, false);
+        let anvil_inv = Arc::new(SimpleInventory::new(3));
+        let mut handler = AnvilScreenHandler::new(1, &player.inventory, anvil_inv.clone());
+        let saved = pumpkin_nbt::snbt::parse_snbt(
+            r#"{id:"iron_sword",components:{enchantments:{"mymod:gone":1}}}"#,
+        )
+        .unwrap();
+        let sword = ItemStack::read_item_stack(saved.extract_compound().unwrap()).unwrap();
+        anvil_inv.set_stack(0, sword);
+
+        handler.set_item_name("Excalibur", false);
+
+        let result = anvil_inv.get_stack(2).to_nbt().unwrap();
+        let components = result.get_compound("components").unwrap();
+        assert!(components.get("minecraft:custom_name").is_some());
+        assert_eq!(
+            components.get("minecraft:enchantments"),
+            Some(&pumpkin_nbt::snbt::parse_snbt(r#"{"mymod:gone":1}"#).unwrap())
+        );
     }
 
     #[test]

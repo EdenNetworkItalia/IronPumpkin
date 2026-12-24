@@ -1,0 +1,8 @@
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":5,"template":"minecraft:igloo/bottom","rotation":"180","pieces":5,"loot":[[85,49,86,"minecraft:chests/igloo_chest",3787727334315125262]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":6,"template":"minecraft:igloo/bottom","rotation":"180","pieces":6,"loot":[[85,46,86,"minecraft:chests/igloo_chest",-2849941361682336360]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":7,"template":"minecraft:igloo/bottom","rotation":"none","pieces":7,"loot":[[81,43,84,"minecraft:chests/igloo_chest",2329895467550281168]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":12,"template":"minecraft:igloo/bottom","rotation":"none","pieces":8,"loot":[[81,40,84,"minecraft:chests/igloo_chest",-836494515961739132]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":14,"template":"minecraft:igloo/bottom","rotation":"clockwise_90","pieces":6,"loot":[[84,46,83,"minecraft:chests/igloo_chest",1391967945202706811]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":15,"template":"minecraft:igloo/bottom","rotation":"clockwise_90","pieces":5,"loot":[[84,49,83,"minecraft:chests/igloo_chest",-6462268138444940529]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":16,"template":"minecraft:igloo/bottom","rotation":"counterclockwise_90","pieces":8,"loot":[[82,40,87,"minecraft:chests/igloo_chest",-4393374035154263921]]}
+{"structure":"minecraft:igloo","world":"beach","chunk":[5,5],"seed":24,"template":"minecraft:igloo/bottom","rotation":"counterclockwise_90","pieces":6,"loot":[[82,46,87,"minecraft:chests/igloo_chest",-767368254287832979]]}

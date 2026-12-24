@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::chunk::io::{RegionFile, RegionGuard, sync_file, write_file_atomically};
+use crate::chunk::io::{RegionFile, RegionGuard, write_file_atomically};
 use crate::chunk::{ChunkReadingError, ChunkWritingError, CompressionError};
 use bytes::{Buf, BufMut, Bytes};
 use pumpkin_util::math::vector2::Vector2;
-use tracing::{error, warn};
+use tracing::warn;
 use xxhash_rust::xxh64::xxh64;
 
 use super::{anvil::CHUNK_COUNT, zstd};
@@ -23,6 +23,11 @@ const VALID_GRID_SIZES: &[u8] = &[1, 2, 4, 8, 16, 32];
 /// Default grid size.  2×2 = 4 buckets gives a reasonable write amplification
 /// tradeoff for most worlds.
 const DEFAULT_GRID_SIZE: u8 = 2;
+
+/// The bytes before and after the compressed stream of the classic layout, see
+/// [`has_classic_length`].
+const CLASSIC_HEADER_BYTES: usize = 32;
+const CLASSIC_LENGTH_AT: usize = 20;
 
 /// Upper bound on all decompressed buckets of one region (512 MiB) to guard
 /// against corrupt or crafted files. An open region keeps all of it in memory.
@@ -49,6 +54,7 @@ struct LinearV2Superblock {
 
 impl LinearV2Superblock {
     const SIZE: usize = 26;
+    const GRID_SIZE_AT: usize = 17;
 
     fn from_bytes(buf: &[u8]) -> Result<Self, ChunkReadingError> {
         if buf.len() < Self::SIZE {
@@ -62,13 +68,14 @@ impl LinearV2Superblock {
         b = &b[8..];
 
         if sig != SIGNATURE {
-            error!("Linear v2: invalid superblock signature");
             return Err(ChunkReadingError::InvalidHeader);
         }
 
         let version = b.get_u8();
         if version != 0x02 {
-            return Err(ChunkReadingError::UnsupportedRegionVersion(version.into()));
+            return Err(ChunkReadingError::UnsupportedRegion(format!(
+                "version {version}"
+            )));
         }
 
         let newest_timestamp = b.get_u64();
@@ -77,7 +84,6 @@ impl LinearV2Superblock {
         let region_z = b.get_i32();
 
         if !VALID_GRID_SIZES.contains(&grid_size) {
-            error!("Linear v2: invalid grid size {grid_size}");
             return Err(ChunkReadingError::InvalidHeader);
         }
 
@@ -291,6 +297,18 @@ impl BucketChunkEntry {
     }
 }
 
+/// Whether a file has the length of the classic layout, which `LinearPaper`, `LinearPurpur`,
+/// `Kaiiju` and `Leaves` write also with version byte 2: signature, version, timestamp (8),
+/// compression level (1), chunk count (2), stream length (4), 8 bytes, one zstd stream, signature.
+fn has_classic_length(file: &[u8]) -> bool {
+    file.get(CLASSIC_LENGTH_AT..CLASSIC_LENGTH_AT + 4)
+        .and_then(|length| length.try_into().ok())
+        .is_some_and(|length| {
+            let stream = u32::from_be_bytes(length) as usize;
+            file.len() == CLASSIC_HEADER_BYTES + stream + SIGNATURE.len()
+        })
+}
+
 // ---------------------------------------------------------------------------
 // Main LinearV2File struct
 // ---------------------------------------------------------------------------
@@ -315,8 +333,8 @@ pub struct LinearV2File {
     /// `None` marks a bucket with staged chunks, the only ones a flush compresses again.
     buckets: Vec<Option<CompressedBucket>>,
     staged: bool,
-    /// The file was written without a sync since the last sync.
-    unsynced: bool,
+    /// The open found no file, and nothing is written yet.
+    absent: bool,
     guard: Arc<RegionGuard>,
 }
 
@@ -331,7 +349,7 @@ impl LinearV2File {
             chunks_data: vec![None; CHUNK_COUNT].into_boxed_slice(),
             buckets: vec![None; Self::bucket_count(DEFAULT_GRID_SIZE)],
             staged: false,
-            unsynced: false,
+            absent: false,
             guard: Arc::new(RegionGuard::new(path)),
         }
     }
@@ -387,6 +405,7 @@ impl LinearV2File {
         raw_file: Bytes,
         path: &Path,
         region: Vector2<i32>,
+        mut decompressed_budget: usize,
     ) -> Result<Self, ChunkReadingError> {
         let mut this = Self::empty(path, region);
         let mut buf = raw_file;
@@ -404,9 +423,11 @@ impl LinearV2File {
         }
         let superblock = match LinearV2Superblock::from_bytes(&superblock) {
             Ok(superblock) => superblock,
-            Err(err @ ChunkReadingError::UnsupportedRegionVersion(_)) => return Err(err),
+            Err(err @ ChunkReadingError::UnsupportedRegion(_)) => return Err(err),
             Err(err) => {
-                this.guard.report(|| err.to_string());
+                let grid_size = superblock[LinearV2Superblock::GRID_SIZE_AT];
+                this.guard
+                    .report(|| format!("{err} (grid size {grid_size})"));
                 return Ok(this);
             }
         };
@@ -432,7 +453,6 @@ impl LinearV2File {
             bucket_entries.push(BucketSizeEntry::from_bytes(&mut buf)?);
         }
 
-        let mut decompressed_budget = MAX_DECOMPRESSED_REGION_BYTES;
         for (bucket_idx, entry) in bucket_entries.iter().enumerate() {
             let data = buf.split_to(buf.remaining().min(entry.size as usize));
             if data.len() < entry.size as usize {
@@ -460,7 +480,7 @@ impl LinearV2File {
                     });
                 }
                 // The hash is right, so the bucket is not damaged: it is only too large.
-                Err(err @ ChunkReadingError::IoError(_)) => return Err(err),
+                Err(err @ ChunkReadingError::UnsupportedRegion(_)) => return Err(err),
                 Err(err) => this
                     .guard
                     .report(|| format!("bucket {bucket_idx} does not read: {err}")),
@@ -481,8 +501,8 @@ impl LinearV2File {
     ) -> Result<usize, ChunkReadingError> {
         let decompressed =
             zrip::decompress_with_limit(compressed, budget).map_err(|err| match err {
-                zrip::DecompressError::OutputTooSmall => ChunkReadingError::IoError(
-                    std::io::Error::other("the region is larger than the limit of an open region"),
+                zrip::DecompressError::OutputTooSmall => ChunkReadingError::UnsupportedRegion(
+                    "its chunks are larger than the limit of an open region".to_string(),
                 ),
                 err => ChunkReadingError::Compression(CompressionError::ZstdError(
                     std::io::Error::other(err),
@@ -517,10 +537,37 @@ impl RegionFile for LinearV2File {
     fn open(path: &Path, region: Vector2<i32>) -> Result<Self, ChunkReadingError> {
         match std::fs::read(path) {
             Ok(bytes) if bytes.is_empty() => Ok(Self::empty(path, region)),
-            Ok(bytes) => Self::parse(bytes.into(), path, region),
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::empty(path, region)),
+            Ok(bytes) => {
+                let has_classic_length = has_classic_length(&bytes);
+                let file = Self::parse(bytes.into(), path, region, MAX_DECOMPRESSED_REGION_BYTES)?;
+                // An intact v2 file can have this length too.
+                if has_classic_length && file.guard.is_damaged() {
+                    return Err(ChunkReadingError::UnsupportedRegion(
+                        "the classic Linear layout of LinearPaper, LinearPurpur, Kaiiju and Leaves"
+                            .to_string(),
+                    ));
+                }
+                Ok(file)
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self {
+                absent: true,
+                ..Self::empty(path, region)
+            }),
             Err(err) => Err(ChunkReadingError::IoError(err)),
         }
+    }
+
+    fn is_absent(&self) -> bool {
+        self.absent
+    }
+
+    fn take_staged(&mut self) -> Vec<(usize, Bytes)> {
+        self.staged = false;
+        self.chunks_data
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, chunk)| Some((index, chunk.take()?)))
+            .collect()
     }
 
     fn guard(&self) -> &Arc<RegionGuard> {
@@ -574,12 +621,8 @@ impl RegionFile for LinearV2File {
         self.staged
     }
 
-    fn flush(&mut self, sync: bool) -> std::io::Result<()> {
+    fn flush(&mut self, _sync: bool) -> std::io::Result<()> {
         if !self.staged {
-            if sync && self.unsynced {
-                sync_file(&self.path)?;
-                self.unsynced = false;
-            }
             return Ok(());
         }
         self.guard.keep()?;
@@ -628,9 +671,13 @@ impl RegionFile for LinearV2File {
         }
         out.extend_from_slice(&SIGNATURE);
 
-        write_file_atomically(&self.path, &out, sync)?;
+        // Nothing here has read a file that came after the open, and the rename would replace it.
+        if self.absent && self.path.try_exists()? {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        write_file_atomically(&self.path, &out, true)?;
+        self.absent = false;
         self.staged = false;
-        self.unsynced = !sync;
         Ok(())
     }
 }
@@ -738,17 +785,25 @@ mod tests {
         );
     }
 
+    /// Not an IO error, which would read the whole file again every few seconds.
     #[test]
-    fn sync_flush_syncs_an_unsynced_write() {
+    fn a_region_above_the_limit_is_unsupported() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("r.0.0.linear");
-        let mut file = LinearV2File::open(&path, Vector2::new(0, 0)).unwrap();
-        file.stage_chunk(0, fake_nbt(1));
-        file.flush(false).unwrap();
-
-        // The sync opens the written file, so it fails once the file is gone.
-        std::fs::remove_file(&path).unwrap();
-        assert!(file.flush(true).is_err());
+        let region = Vector2::new(0, 0);
+        let mut file = LinearV2File::open(&path, region).unwrap();
+        file.stage_chunk(0, vec![0; 50_000].into());
+        file.stage_chunk(CHUNK_COUNT - 1, vec![0; 50_000].into());
+        file.flush(true).unwrap();
+        let parse = |limit| {
+            let bytes = std::fs::read(&path).unwrap();
+            LinearV2File::parse(bytes.into(), &path, region, limit)
+        };
+        assert!(parse(200_000).is_ok_and(|file| !file.guard.is_damaged()));
+        // The second bucket passes the limit.
+        for limit in [10_000, 80_000] {
+            assert!(parse(limit).is_err_and(|err| err.is_unsupported_version()));
+        }
     }
 
     #[test]

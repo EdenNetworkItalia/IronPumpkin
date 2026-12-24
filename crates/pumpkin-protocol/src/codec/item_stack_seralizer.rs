@@ -109,8 +109,17 @@ impl DecodedPatch {
         self.custom.retain(|(entry, _)| *entry != id);
     }
 
+    /// `ItemStack.OPTIONAL_STREAM_CODEC`: the stack gets a patch cleaned against the item.
     pub(crate) fn into_stack(self, count: u8, item: &'static Item) -> ItemStack {
         let mut stack = ItemStack::new_with_component(count, item, self.patch);
+        stack.custom_components = self.custom;
+        stack
+    }
+
+    /// `ItemStackTemplate.STREAM_CODEC`: the template keeps the patch as decoded.
+    pub(crate) fn into_template(self, count: u8, item: &'static Item) -> ItemStack {
+        let mut stack = ItemStack::new(count, item);
+        stack.patch = self.patch;
         stack.custom_components = self.custom;
         stack
     }
@@ -213,6 +222,7 @@ fn serialize_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
+            let stack = &*stack.client_form();
             let (to_add, to_remove) = item_component_counts(stack, version.content_ids())?;
             write.put_var_int(&VarInt::from(stack.item_count))?;
             write.put_var_int(&VarInt::from(item_id))?;
@@ -277,6 +287,7 @@ fn serialize_length_prefixed_item_stack_with_id(
         if stack.is_empty() {
             write.put_var_int(&VarInt(0))
         } else {
+            let stack = &*stack.client_form();
             let (to_add, to_remove) = item_component_counts(stack, version.content_ids())?;
             write.put_var_int(&VarInt::from(stack.item_count))?;
             write.put_var_int(&VarInt::from(item_id))?;
@@ -311,6 +322,7 @@ fn serialize_item_cost_with_id(
     version: EncodingKey,
     write: &mut impl NetworkWriteExt,
 ) -> Result<(), WritingError> {
+    let stack = &*stack.client_form();
     let component_count =
         added_components(stack).count() + custom_components(stack, version.content_ids()).len();
     let component_count = i32::try_from(component_count)
@@ -1020,6 +1032,7 @@ impl OptionalItemStackHash {
 
 impl ItemComponentHash {
     fn matches(&self, stack: &ItemStack, ids: ContentIds) -> bool {
+        let stack = &*stack.client_form();
         // The client holds the patch as a map, so a repeated component counts once and its
         // last entry wins.
         let mut patch = BTreeMap::new();
@@ -1433,6 +1446,145 @@ mod tests {
             written,
             [var_ints(&[1, sword, 1, 0]), var_ints(&[unbreakable, 0])].concat()
         );
+    }
+
+    /// A 26.4.1 creative slot stack for a diamond sword whose patch holds a value equal to the
+    /// default of the item (`max_stack_size` 1) and a removal of a component that the sword
+    /// lacks (`custom_name`). Vanilla builds the stack with `PatchedDataComponentMap.fromPatch`, which
+    /// drops both entries.
+    fn redundant_patch_sword() -> Vec<u8> {
+        let max_stack_size = i32::from(DataComponent::MaxStackSize.to_id());
+        let custom_name = i32::from(DataComponent::CustomName.to_id());
+        let sword = i32::from(Item::DIAMOND_SWORD.id);
+        // Count 1, one added and one removed component, the length-prefixed value `1`.
+        [var_ints(&[
+            1,
+            sword,
+            1,
+            1,
+            max_stack_size,
+            1,
+            1,
+            custom_name,
+        ])]
+        .concat()
+    }
+
+    #[test]
+    fn a_decoded_patch_drops_default_values_and_removals_of_missing_components() {
+        let stack = read_creative_stack(&redundant_patch_sword())
+            .unwrap()
+            .to_stack();
+        assert_eq!(stack.item, &Item::DIAMOND_SWORD);
+        assert!(stack.patch.is_empty());
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn assert_slot_and_hash(name: &str, stack: &ItemStack, slot: &str, hashed: &str) {
+        let mut bytes = Vec::new();
+        ItemStackSerializer::from(stack.clone())
+            .write(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, unhex(slot), "{name}");
+        let hashed = unhex(hashed);
+        let hash = OptionalItemStackHash::read(&mut hashed.as_slice()).unwrap();
+        assert!(hash.hash_equals(stack, ContentIds::Display), "{name}");
+    }
+
+    /// Recorded from the 26.4.1 server classes: the bytes of `ItemStack.OPTIONAL_STREAM_CODEC`
+    /// and of `HashedStack.STREAM_CODEC` for the same steps.
+    #[test]
+    fn cleaned_stacks_have_the_bytes_and_the_hashes_of_vanilla() {
+        use pumpkin_data::data_component_impl::{BundleContentsImpl, ContainerImpl};
+
+        assert_eq!(redundant_patch_sword(), unhex("01b108010101010106"));
+        let sword = read_creative_stack(&redundant_patch_sword())
+            .unwrap()
+            .to_stack();
+        assert_slot_and_hash("creative sword", &sword, "01b1080000", "01b108010000");
+
+        // A template keeps its patch: the sword has no `unbreakable` to remove.
+        let mut template = ItemStack::new(2, &Item::IRON_SWORD);
+        template.patch = vec![
+            (
+                DataComponent::Damage,
+                Some(DamageImpl { damage: 300 }.to_dyn()),
+            ),
+            (DataComponent::Unbreakable, None),
+        ];
+        let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+        bundle.set_data_component(BundleContentsImpl::new(vec![template]));
+        assert_slot_and_hash(
+            "bundle",
+            &bundle,
+            "01990901003501ac0802010103ac0204",
+            "01990901013582fadd5a00",
+        );
+        bundle.set_data_component(BundleContentsImpl::new(Vec::new()));
+        assert_slot_and_hash("emptied bundle", &bundle, "0199090000", "019909010000");
+
+        let mut shulker = ItemStack::new(1, &Item::SHULKER_BOX);
+        shulker.set_data_component(ContainerImpl { items: Vec::new() });
+        assert_slot_and_hash("empty box", &shulker, "01a6050000", "01a605010000");
+        shulker.set_data_component(ContainerImpl {
+            items: vec![(0, ItemStack::new(5, &Item::STONE))],
+        });
+        assert_slot_and_hash(
+            "filled box",
+            &shulker,
+            "01a60501004e010101050000",
+            "01a60501014e8ad6f10b00",
+        );
+        shulker.remove_data_component(DataComponent::Container);
+        assert_slot_and_hash(
+            "box without container",
+            &shulker,
+            "01a60500014e",
+            "01a6050100014e",
+        );
+
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.remove_data_component(DataComponent::CustomName);
+        assert_slot_and_hash("sword", &sword, "01ac080000", "01ac08010000");
+    }
+
+    /// The patch of the server keeps an entry only for its saved form. The client does not get
+    /// it, and the hash that it sends back matches.
+    #[test]
+    fn a_client_does_not_get_an_entry_that_holds_only_a_saved_form() {
+        let saved = pumpkin_nbt::snbt::parse_snbt(
+            r#"{id:"iron_sword",components:{enchantments:{"mymod:gone":1}}}"#,
+        )
+        .unwrap();
+        let sword = ItemStack::read_item_stack(saved.extract_compound().unwrap()).unwrap();
+        assert_eq!(sword.patch.len(), 1);
+        assert_slot_and_hash("sword", &sword, "01ac080000", "01ac08010000");
+    }
+
+    /// The bytes of `HashedStack.STREAM_CODEC` from a 26.4.1 client for a plain diamond sword:
+    /// the item, count 1 and an empty patch.
+    #[test]
+    fn a_vanilla_client_hash_of_the_cleaned_stack_matches() {
+        let sword = i32::from(Item::DIAMOND_SWORD.id);
+        let mut bytes = vec![1];
+        bytes.extend(var_ints(&[sword, 1, 0, 0]));
+        let hash = OptionalItemStackHash::read(&mut bytes.as_slice()).unwrap();
+
+        let mut stack = read_creative_stack(&redundant_patch_sword())
+            .unwrap()
+            .to_stack();
+        for ids in [ContentIds::Real, ContentIds::Display] {
+            assert!(hash.hash_equals(&stack, ids));
+        }
+        // A patch that kept the redundant removal would not match.
+        stack.patch.push((DataComponent::CustomName, None));
+        assert!(!hash.hash_equals(&stack, ContentIds::Real));
     }
 
     #[test]
@@ -1863,7 +2015,7 @@ mod tests {
             vec![
                 (
                     DataComponent::MaxStackSize,
-                    Some(MaxStackSizeImpl { size: 1 }.to_dyn()),
+                    Some(MaxStackSizeImpl { size: 16 }.to_dyn()),
                 ),
                 (
                     DataComponent::Damage,
@@ -1878,7 +2030,7 @@ mod tests {
                     DataComponent::ItemModel,
                     Some(
                         ItemModelImpl {
-                            id: Cow::Borrowed("minecraft:diamond_sword"),
+                            id: Cow::Borrowed("minecraft:other"),
                         }
                         .to_dyn(),
                     ),
@@ -1886,7 +2038,7 @@ mod tests {
                 (DataComponent::Lore, None),
                 (DataComponent::Rarity, None),
                 (DataComponent::Enchantments, None),
-                (DataComponent::CustomName, None),
+                (DataComponent::Tool, None),
                 (DataComponent::MaxDamage, None),
             ],
         )
@@ -2092,11 +2244,10 @@ mod tests {
                 )
             })
             .collect();
-        let serializer = ItemStackSerializer::from(ItemStack::new_with_component(
-            1,
-            &Item::DIAMOND_SWORD,
-            oversized,
-        ));
+        // The constructor cleans a patch to one entry per type, so set the field directly.
+        let mut stack = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        stack.patch = oversized;
+        let serializer = ItemStackSerializer::from(stack);
 
         for version in COMPONENT_VERSIONS {
             let mut bytes = Vec::new();

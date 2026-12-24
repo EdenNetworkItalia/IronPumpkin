@@ -977,12 +977,12 @@ pub(crate) fn add_stew_effect(
     } else {
         duration * 20
     };
-    if let Some(effects) = stack.get_data_component_mut::<SuspiciousStewEffectsImpl>() {
+    stack.edit_data_component(|effects: &mut SuspiciousStewEffectsImpl| {
         effects.effects.to_mut().push(SuspiciousStewEffect {
             effect: effect.minecraft_name.into(),
             duration,
         });
-    }
+    });
 }
 
 #[cfg(test)]

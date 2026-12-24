@@ -148,14 +148,15 @@ decompiled vanilla reference; the owner opens the PR.
 
 ## Review of a wave
 
-Verify once per change set, not once per agent. A small diff gets its tests run inline. When
-every task of a wave is done, before the commit, one `opus` agent with `effort: high` reviews the
-whole wave's diff against vanilla, NeoForge sources and AGENTS.md. It gets the spec and the diff,
-not the implementer's summary, and reproduces the bug or exercises the feature. Keep each review
-small: split by crate or concern when the diff exceeds roughly 800 changed lines, and brief the
-reviewer with the tasks' acceptance criteria, the reference sources and the question each slice
-must answer. The session fixes small findings itself; larger findings go back to the implementing
-agent or into a follow-up task.
+Owner rule (2026-12-24): one independent review per change set, and only where a fault is expensive:
+saved data, locks and concurrency, the network, access. The session reads every other diff itself.
+The reviewer is one `opus` agent with `effort: high`. It gets the spec and the diff, not the
+implementer's summary, checks against vanilla, the NeoForge sources and AGENTS.md, and reproduces
+the bug or exercises the feature. Split a review by crate or concern when the diff exceeds roughly
+800 changed lines, and brief the reviewer with the acceptance criteria, the reference sources and
+the question each slice must answer. The session fixes small findings itself; larger findings go
+back to the implementing agent. The session checks the fixes with the tests of the reviewer. A
+second review runs only when the fixes change the design.
 
 ## Test levels
 
@@ -179,8 +180,14 @@ CI run takes about an hour and repeats tests that ran minutes before.
 The workstation has 62 GB of RAM, and `/tmp` is a tmpfs that uses it. Run every cargo command
 through `tools/cargo-slot.sh` (for example `tools/cargo-slot.sh nextest run -p pumpkin-core
 --lib --test-threads 4`). The script lets at most two cargo commands run at once across all
-checkouts and worktrees, with `CARGO_BUILD_JOBS=5`. Give nextest `--test-threads 4`. A test of
+checkouts and worktrees, with `CARGO_BUILD_JOBS=5`. Give nextest `--test-threads 4`. The script also
+links with lld and gives the largest crates the parallel front end of rustc
+(`IRONPUMPKIN_RUSTC_THREADS=1` turns it off when the compiler itself fails). A test of
 `wasm_dispatch` builds its Wasm guests at ~8 GB of rustc memory, inside the slot of its test run.
+
+At most three or four agents that build run at once: with ten agents, a build waited half an hour for
+a slot that it used for seven minutes. When a build compiles more than expected, run it with `-v` and
+read the `Dirty` lines first.
 
 ## Resuming after a context reset
 
@@ -212,8 +219,9 @@ the working tree, trust the working tree and fix the issues. Then pick only free
 
 Parallel agents work in git worktrees (T3 puts them under `~/.t3/worktrees/`), each with the `target/` of its
 own worktree (the cargo default). Never point a worktree at the `target/` of another checkout:
-cargo then serves the artifacts of one worktree to another. A worktree lacks the gitignored
-`assets/datapack/` (44 MB): copy it from the main checkout before the first build. Boot tests run
+cargo then serves the artifacts of one worktree to another. Before the first build of a new worktree,
+run `tools/warm-worktree.sh <built worktree>` in it: it copies the build folder and the gitignored
+`assets/datapack/` in seconds, and the first build compiles only what differs. Boot tests run
 `cargo run --manifest-path <worktree>/Cargo.toml -p pumpkin` from a small scratch directory.
 Temporary files go under `target/scratch/<task>` on disk, never under `/tmp`. When a branch lands,
 remove its worktree and its `target/`. Delete downloads, server installs and captures when the

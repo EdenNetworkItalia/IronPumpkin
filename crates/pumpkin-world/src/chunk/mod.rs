@@ -43,10 +43,13 @@ pub enum ChunkReadingError {
     InvalidHeader,
     #[error("The region file lost the place of the chunk")]
     RegionIsInvalid,
-    /// Written by another server version; its chunks must stay untouched.
-    #[error("Unsupported region file version {0}")]
-    UnsupportedRegionVersion(u32),
-    #[error("Compression error {0}")]
+    /// A healthy file that this server cannot read; its chunks must stay untouched.
+    #[error("Unsupported region file: {0}")]
+    UnsupportedRegion(String),
+    /// A fault of this server, not of the stored chunk, which must stay untouched.
+    #[error("The decoder of the chunk panicked")]
+    DecoderPanicked,
+    #[error("Compression error: {0}")]
     Compression(CompressionError),
     #[error("Tried to read chunk which does not exist")]
     ChunkNotExist,
@@ -55,12 +58,26 @@ pub enum ChunkReadingError {
 }
 
 impl ChunkReadingError {
+    /// Whether a later read of the same bytes can work: the disk answers again, or a mod or a
+    /// data pack registers its content.
+    #[must_use]
+    pub const fn can_pass(&self) -> bool {
+        matches!(
+            self,
+            Self::IoError(_)
+                | Self::ParsingError(
+                    ChunkParsingError::MissingCustomBiome(_)
+                        | ChunkParsingError::UnregisteredBlock(_)
+                )
+        )
+    }
+
     #[must_use]
     /// The chunk was saved in a version this build can't read, so it must stay untouched.
     pub const fn is_unsupported_version(&self) -> bool {
         matches!(
             self,
-            Self::UnsupportedRegionVersion(_)
+            Self::UnsupportedRegion(_)
                 | Self::ParsingError(
                     ChunkParsingError::UnsupportedDataVersion(_)
                         | ChunkParsingError::UnsupportedPumpVersion(_)
@@ -81,8 +98,9 @@ pub enum ChunkWritingError {
 
 #[derive(Error, Debug)]
 pub enum CompressionError {
-    #[error("Compression scheme not recognised")]
-    UnknownCompression,
+    /// Healthy data that a mod or another server can read; it must stay untouched.
+    #[error("unknown compression type {0}")]
+    UnknownCompression(String),
     #[error("Error while working with zlib compression: {0}")]
     ZlibError(std::io::Error),
     #[error("Error while working with Gzip compression: {0}")]

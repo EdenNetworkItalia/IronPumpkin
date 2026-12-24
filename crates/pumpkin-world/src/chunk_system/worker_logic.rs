@@ -27,6 +27,8 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
+    /// The answer comes later, after a copy of damaged data.
+    WaitsForCopy,
     /// The stored chunk does not load and must stay as it is.
     Refused {
         /// The cause can pass, so a later read can work.
@@ -136,7 +138,7 @@ fn receive_failure(pos: ChunkPos, err: Option<ChunkReadingError>, level: &Level)
             RecvChunk::MissingCustomBiome(name)
         }
         Some(err) if !err.may_replace() => RecvChunk::Refused {
-            retry: !err.is_unsupported_version(),
+            retry: err.can_pass(),
         },
         _ => {
             let chunk = ProtoChunk::new(pos.x, pos.y, &level.world_gen.load());
@@ -261,6 +263,9 @@ pub async fn io_read_work(
             waiting.retain(|waiting| *waiting != pos);
         }
         if !waiting.is_empty() {
+            for pos in &waiting {
+                let _ = send.send((*pos, RecvChunk::WaitsForCopy));
+            }
             level.chunk_system_tasks.spawn(deliver_rest(
                 t_recv,
                 waiting,

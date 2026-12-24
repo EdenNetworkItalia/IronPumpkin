@@ -7,7 +7,6 @@ use crate::entity::mob::Mob;
 use crate::entity::player::Player;
 use crate::item::items::projectile_weapon::ProjectileWeaponItem;
 use crate::item::{ItemBehaviour, ItemMetadata};
-use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{ChargedProjectilesImpl, EquipmentSlot};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -199,9 +198,9 @@ impl CrossbowItem {
         }
     }
     pub fn clear_charged_projectiles(stack: &mut ItemStack) {
-        stack
-            .patch
-            .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
+        stack.set_data_component(ChargedProjectilesImpl {
+            projectiles: Vec::new(),
+        });
     }
 
     fn load_projectiles_into_stack(
@@ -213,11 +212,7 @@ impl CrossbowItem {
         if drawn.is_empty() {
             return false;
         }
-        Self::clear_charged_projectiles(stack);
-        stack.patch.push((
-            DataComponent::ChargedProjectiles,
-            Some(Box::new(ChargedProjectilesImpl { projectiles: drawn })),
-        ));
+        stack.set_data_component(ChargedProjectilesImpl { projectiles: drawn });
         true
     }
 
@@ -398,7 +393,7 @@ impl CrossbowItem {
         }
         let charged_projectiles: Vec<ItemStack> = stack
             .get_data_component::<ChargedProjectilesImpl>()
-            .map(|c| c.projectiles.clone())
+            .map(ChargedProjectilesImpl::item_copies)
             .filter(|list| !list.is_empty())?;
         Some((slot, stack, charged_projectiles))
     }
@@ -678,70 +673,71 @@ impl CrossbowItem {
 
     fn fire_projectiles(player: &Player, hand: Hand) {
         let mut held = player.inventory().get_stack_in_hand(hand);
-        let charged_opt = held.get_data_component::<ChargedProjectilesImpl>().cloned();
+        let charged_opt = held
+            .get_data_component::<ChargedProjectilesImpl>()
+            .map(ChargedProjectilesImpl::item_copies);
 
-        if let Some(charged) = charged_opt {
-            let projectiles = charged.projectiles;
-            if !projectiles.is_empty() {
-                let world = player.world();
-                for index in 0..projectiles.len() {
-                    let pitch = Self::shot_sound_pitch(index);
-                    world.play_sound_fine(
-                        Sound::ItemCrossbowShoot,
-                        SoundCategory::Players,
-                        &player.position(),
-                        1.0,
-                        pitch,
-                    );
-                }
-
-                let has_firework = projectiles
-                    .iter()
-                    .any(|p| p.item.id == Item::FIREWORK_ROCKET.id);
-                let power = if has_firework {
-                    Self::FIREWORK_POWER
-                } else {
-                    Self::ARROW_POWER
-                };
-
-                let is_creative = player.gamemode.load() == GameMode::Creative;
-                ProjectileWeaponItem::shoot_projectiles(
-                    &world,
-                    player.get_entity(),
-                    &held,
-                    &projectiles,
-                    power,
+        if let Some(projectiles) = charged_opt
+            && !projectiles.is_empty()
+        {
+            let world = player.world();
+            for index in 0..projectiles.len() {
+                let pitch = Self::shot_sound_pitch(index);
+                world.play_sound_fine(
+                    Sound::ItemCrossbowShoot,
+                    SoundCategory::Players,
+                    &player.position(),
                     1.0,
-                    true,
-                    is_creative,
-                    Self::shot_rotation,
+                    pitch,
                 );
-
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
-                        item_id: held.item.registry_key.to_string(),
-                    },
-                );
-
-                let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
-
-                held.patch
-                    .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
-                player.inventory().set_stack_in_hand(hand, held.clone());
-                let slot = if hand == Hand::Left {
-                    EquipmentSlot::OFF_HAND
-                } else {
-                    EquipmentSlot::MAIN_HAND
-                };
-                player.damage_item_in_slot(&slot, durability_use);
-                player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
             }
+
+            let has_firework = projectiles
+                .iter()
+                .any(|p| p.item.id == Item::FIREWORK_ROCKET.id);
+            let power = if has_firework {
+                Self::FIREWORK_POWER
+            } else {
+                Self::ARROW_POWER
+            };
+
+            let is_creative = player.gamemode.load() == GameMode::Creative;
+            ProjectileWeaponItem::shoot_projectiles(
+                &world,
+                player.get_entity(),
+                &held,
+                &projectiles,
+                power,
+                1.0,
+                true,
+                is_creative,
+                Self::shot_rotation,
+            );
+
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
+                    item_id: held.item.registry_key.to_string(),
+                },
+            );
+
+            let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
+
+            Self::clear_charged_projectiles(&mut held);
+            player.inventory().set_stack_in_hand(hand, held.clone());
+            let slot = if hand == Hand::Left {
+                EquipmentSlot::OFF_HAND
+            } else {
+                EquipmentSlot::MAIN_HAND
+            };
+            player.damage_item_in_slot(&slot, durability_use);
+            player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_data::data_component::DataComponent;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector2::Vector2;

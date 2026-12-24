@@ -732,6 +732,33 @@ mod saved_before_the_lighting_engine {
         }
     }
 
+    /// A panic of a decoder is caught, but its chunk stays refused.
+    #[test]
+    fn broken_chunk_bytes_never_panic_the_decoder() {
+        let mut state = 0x1234_5679u64;
+        let mut below = |end: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 16) as usize % end
+        };
+        for source in [FULL_NBT, FULL_PUMP] {
+            for _ in 0..1500 {
+                let mut bytes = source.to_vec();
+                for _ in 0..=below(3) {
+                    let at = below(bytes.len());
+                    match below(4) {
+                        0 => bytes[at] = below(256) as u8,
+                        1 => bytes[at] = 0xFF,
+                        2 => bytes[at] ^= 1 << below(8),
+                        _ => bytes.truncate(at.max(32)),
+                    }
+                }
+                let _ = ChunkData::from_bytes(&bytes.into(), POS);
+            }
+        }
+    }
+
     #[test]
     fn a_full_chunk_keeps_its_blocks_marks_light_and_plugin_data() {
         let expected = before_lighting_chunk();

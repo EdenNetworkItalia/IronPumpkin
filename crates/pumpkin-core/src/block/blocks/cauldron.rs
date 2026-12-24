@@ -137,9 +137,7 @@ fn content_collision_box(block_id: BlockId, state_id: BlockStateId) -> BoundingB
 }
 
 pub(crate) fn clean_shulker_box_copy(stack: &ItemStack) -> ItemStack {
-    let mut cleaned = stack.copy_with_count(1);
-    cleaned.item = &Item::SHULKER_BOX;
-    cleaned
+    stack.transmute_copy(&Item::SHULKER_BOX, 1)
 }
 
 pub(crate) fn clean_banner_single_layer(stack: &ItemStack) -> Option<ItemStack> {
@@ -153,15 +151,9 @@ pub(crate) fn clean_banner_single_layer(stack: &ItemStack) -> Option<ItemStack> 
     let mut remaining_layers = patterns.layers.clone();
     remaining_layers.pop();
     let mut cleaned = stack.copy_with_count(1);
-    if remaining_layers.is_empty() {
-        cleaned
-            .patch
-            .retain(|(id, _)| *id != DataComponent::BannerPatterns);
-    } else {
-        cleaned.set_data_component(BannerPatternsImpl {
-            layers: remaining_layers,
-        });
-    }
+    cleaned.set_data_component(BannerPatternsImpl {
+        layers: remaining_layers,
+    });
     Some(cleaned)
 }
 
@@ -173,18 +165,7 @@ pub(crate) fn remove_cauldron_dye(stack: &mut ItemStack) -> bool {
     {
         return false;
     }
-    if stack
-        .item
-        .components
-        .iter()
-        .any(|(id, _)| *id == DataComponent::DyedColor)
-    {
-        stack.remove_data_component(DataComponent::DyedColor);
-    } else {
-        stack
-            .patch
-            .retain(|(id, _)| *id != DataComponent::DyedColor);
-    }
+    stack.remove_data_component(DataComponent::DyedColor);
     true
 }
 

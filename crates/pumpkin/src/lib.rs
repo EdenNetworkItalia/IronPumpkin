@@ -6,6 +6,7 @@
 #[cfg(target_os = "wasi")]
 compile_error!("Compiling for WASI targets is not supported!");
 
+mod banner;
 mod dedicated_server;
 mod entry;
 mod game_test_server;

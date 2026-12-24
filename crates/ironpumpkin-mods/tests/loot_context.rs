@@ -33,9 +33,7 @@ use ironpumpkin_mods::{
                 BlockEntity,
                 brushable_block::BrushableBlockBlockEntity,
                 decorated_pot::DecoratedPotBlockEntity,
-                trial_spawner::{
-                    SpawnData, TrialSpawnerBlockEntity, TrialSpawnerFullConfig, WeightedSpawnData,
-                },
+                trial_spawner::{TrialSpawnerBlockEntity, TrialSpawnerFullConfig},
                 vault::VaultBlockEntity,
             },
             registry::BlockActionResult,
@@ -416,25 +414,32 @@ fn trial_spawner_rolls_the_equipment_set_for_the_spawned_mob() {
     let _serial = support::serial();
     LazyLock::force(&SETUP);
     let world = support::world();
-    let pos = BlockPos::new(50, 100, 0);
+    let pos = BlockPos::new(56, 200, 8);
+    set(pos, Block::TRIAL_SPAWNER.default_state.id);
     let mut equipment = NbtCompound::new();
     equipment.put_string(
         "loot_table",
         "minecraft:equipment/trial_chamber_melee".to_owned(),
     );
-    let mut config = TrialSpawnerFullConfig::default();
-    config.normal.spawn_potentials = vec![WeightedSpawnData {
-        data: SpawnData {
-            equipment: Some(equipment),
-            ..SpawnData::from_entity_type(&EntityType::ZOMBIE)
-        },
-        weight: 1,
-    }];
+    let mut entity = NbtCompound::new();
+    entity.put_string("id", "minecraft:zombie".to_owned());
+    let mut data = NbtCompound::new();
+    data.put_compound("entity", entity);
+    data.put_compound("equipment", equipment);
+    let mut potential = NbtCompound::new();
+    potential.put_compound("data", data);
+    potential.put_int("weight", 1);
+    let mut normal = NbtCompound::new();
+    normal.put_list("spawn_potentials", vec![potential.into()]);
+    let mut config = NbtCompound::new();
+    config.put_compound("normal_config", normal);
+    let config = TrialSpawnerFullConfig::from_nbt(&config);
     let spawner = TrialSpawnerBlockEntity::with_config(pos, config);
 
     let mut spawned = None;
     let rolls = rolls_of("minecraft:equipment/trial_chamber_melee", || {
-        spawned = spawner.spawn_mob(&world);
+        // A random position can be blocked by the spawner itself.
+        spawned = (0..64).find_map(|_| spawner.spawn_mob(&world));
     });
     let mob = spawned.unwrap();
     assert_eq!(rolls.len(), 1);

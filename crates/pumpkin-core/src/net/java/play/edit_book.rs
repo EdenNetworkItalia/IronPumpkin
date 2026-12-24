@@ -62,21 +62,14 @@ impl JavaClient {
                     .collect(),
                 resolved: false,
             };
-            written_book
-                .patch
-                .push((DataComponent::WrittenBookContent, Some(content.to_dyn())));
+            written_book.set_data_component(content);
             player.inventory().set_held_item(written_book);
         } else {
             let mut writable_book = held_stack;
             let content = WritableBookContentImpl {
                 pages: pages.into_iter().map(Into::into).collect(),
             };
-            writable_book
-                .patch
-                .retain(|(component, _)| *component != DataComponent::WritableBookContent);
-            writable_book
-                .patch
-                .push((DataComponent::WritableBookContent, Some(content.to_dyn())));
+            writable_book.set_data_component(content);
             player.inventory().set_held_item(writable_book);
         }
     }
