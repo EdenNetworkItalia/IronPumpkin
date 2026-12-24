@@ -32,6 +32,9 @@ const DEPENDENCY_GC_INTERVAL: Duration = Duration::from_millis(50);
 const UNLOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// Time until a refused chunk is read again without a new request, when its error can pass.
 const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(10);
+/// The most refused chunks that one unload pass reads again without a request. After an IO error
+/// on a whole folder, thousands of them would hold the next chunk back for a second.
+const REFUSED_RETRIES: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TaskPriority {
@@ -1185,12 +1188,17 @@ impl GenerationSchedule {
     }
 
     fn retry_blocked_stages(&mut self, level: &Level) {
-        self.retry_requested_chunks();
+        let retries = self.refused_chunks_to_retry();
         self.blocked_stages.retain(|&task, reason| {
             let Some(node) = self.graph.nodes.get_mut(task) else {
                 return false;
             };
-            if reason.holds(level) {
+            let holds = if matches!(reason, BlockedStage::Refused { .. }) {
+                !retries.contains(&task)
+            } else {
+                reason.holds(level)
+            };
+            if holds {
                 return true;
             }
             if node.in_degree == 0 && !node.in_queue {
@@ -1227,30 +1235,52 @@ impl GenerationSchedule {
         });
     }
 
-    /// Lets the refused chunks go that a request waits for: they are read again at once.
-    fn retry_requested_chunks(&mut self) {
+    /// The refused chunks to read again: each one that a request waits for, and those that wait
+    /// the longest since their time came.
+    fn refused_chunks_to_retry(&mut self) -> HashSetType<NodeKey> {
         let refused: Vec<_> = self
             .blocked_stages
             .iter()
-            .filter(|(_, reason)| matches!(reason, BlockedStage::Refused { .. }))
-            .map(|(&task, reason)| (task, reason.retries_on_request()))
+            .filter_map(|(&task, reason)| match reason {
+                BlockedStage::Refused { retry_at } => Some((task, *retry_at)),
+                _ => None,
+            })
             .collect();
-        for (task, retries) in refused {
-            self.release_full_steps(task);
-            if retries
-                && self.listener.has_pending_requests()
-                && self
-                    .listener
-                    .has_request_for(&self.positions_behind(&[task]))
-            {
-                self.blocked_stages.insert(
-                    task,
-                    BlockedStage::Refused {
-                        retry_at: Some(Instant::now()),
-                    },
-                );
-            }
+        if refused.is_empty() {
+            return HashSetType::default();
         }
+        for (task, _) in &refused {
+            self.release_full_steps(*task);
+        }
+
+        let now = Instant::now();
+        let mut due: Vec<_> = refused
+            .iter()
+            .filter_map(|&(task, retry_at)| Some((retry_at.filter(|at| *at <= now)?, task)))
+            .collect();
+        due.sort_unstable_by_key(|(at, _)| *at);
+        let due = due.into_iter().take(REFUSED_RETRIES).map(|(_, task)| task);
+
+        let requested = self.listener.requested();
+        // No chunk further away needs a refused one.
+        let near: HashSetType<_> = requested
+            .iter()
+            .flat_map(|pos| {
+                let radius = StagedChunkEnum::FULL_RADIUS;
+                (-radius..=radius)
+                    .flat_map(move |dx| (-radius..=radius).map(move |dy| pos.add_raw(dx, dy)))
+            })
+            .collect();
+        let wanted = refused.iter().filter(|(task, retry_at)| {
+            retry_at.is_some()
+                && self
+                    .graph
+                    .nodes
+                    .get(*task)
+                    .is_some_and(|node| near.contains(&node.pos))
+                && !self.positions_behind(&[*task]).is_disjoint(&requested)
+        });
+        wanted.map(|(task, _)| *task).chain(due).collect()
     }
 
     /// The chunks that cannot complete before `tasks` run. A chunk whose own read has not ended, or
@@ -1639,8 +1669,10 @@ impl GenerationSchedule {
                     .fail_single_chunk_listeners(pos, "the stored chunk does not load");
                 if let Some(task) = task {
                     self.release_full_steps(task);
-                    let refused = self.positions_behind(&[task]);
-                    self.listener.cancel_blocked(&refused, || true);
+                    if self.listener.has_pending_requests() {
+                        let refused = self.positions_behind(&[task]);
+                        self.listener.cancel_blocked(&refused, || true);
+                    }
                 }
                 self.check_waiting_tasks();
             }

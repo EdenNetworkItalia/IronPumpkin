@@ -6,7 +6,7 @@ use crate::chunk::{
     io::{RegionFile, file_manager::COPYING},
 };
 use pumpkin_config::chunk::AnvilChunkConfig;
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Instant};
 
 const SPAWN: Vector2<i32> = Vector2::new(0, 0);
 /// In another region file than the spawn chunk.
@@ -419,4 +419,65 @@ async fn an_io_error_gives_no_empty_entity_chunk() {
     drop(denied);
     assert_eq!(entity_counts(&level, bulk, single).await, [Some(1); 2]);
     level.shutdown().await;
+}
+
+/// One ticket for the whole view: in a debug build, each ticket checks the levels of all others.
+#[cfg(unix)]
+fn hold_view(level: &Level, view_distance: u8) {
+    let mut loading = level.chunk_loading.lock().unwrap();
+    loading.add_ticket(
+        SPAWN,
+        ChunkLoading::get_level_from_view_distance(view_distance),
+    );
+    loading.send_change();
+}
+
+/// The longest of 8 healthy loads beside the 4225 chunks of a player with view distance 32, which
+/// are healthy too or refused with an IO error.
+#[cfg(unix)]
+async fn load_beside_a_view(refused: bool) -> Duration {
+    const VIEW: i32 = 32;
+
+    let folder = TempDir::new().unwrap();
+    let level = open(folder.path());
+    let radius = VIEW + 12;
+    let saved = (-radius..=radius)
+        .flat_map(|x| (-radius..=radius).map(move |z| saved_chunk(Vector2::new(x, z), None)))
+        .collect();
+    level.write_chunks(saved).await;
+    let regions = level.level_folder.region_folder.clone();
+    level.shutdown().await;
+    let mut denied = Vec::new();
+    if refused {
+        for region in fs::read_dir(&regions).unwrap() {
+            denied.push(Denied::new(&region.unwrap().path(), 0o000).unwrap());
+        }
+    }
+    let level = open(folder.path());
+    hold_view(&level, VIEW as u8);
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let mut worst = Duration::ZERO;
+    for i in 0..8 {
+        let start = Instant::now();
+        let pos = Vector2::new(-300 - i * 30, -300);
+        fetch(&level, pos).await;
+        worst = worst.max(start.elapsed());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    drop(denied);
+    level.shutdown().await;
+    worst
+}
+
+/// The storage of a whole world is away while players are online.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement of a minute"]
+async fn many_refused_chunks_do_not_slow_the_loads() {
+    let healthy = load_beside_a_view(false).await;
+    let refused = load_beside_a_view(true).await;
+    assert!(
+        refused < healthy * 3 + Duration::from_millis(300),
+        "healthy {healthy:?}, refused {refused:?}"
+    );
 }
