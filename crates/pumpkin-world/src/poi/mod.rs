@@ -96,6 +96,10 @@ pub struct PoiRegion {
     unread: bool,
     /// The file is damaged or empty. The next write keeps the `_old` file as it is.
     keep_old: bool,
+    /// The positions that lost a record while the file did not read.
+    removed: rustc_hash::FxHashSet<(i32, i32, i32)>,
+    /// The change of the free tickets of a position while the file did not read.
+    tickets: FxHashMap<(i32, i32, i32), i32>,
 }
 
 /// The parts of a region file that do not read.
@@ -148,6 +152,13 @@ impl PoiRegion {
             .get(&Self::pos_key(pos))
     }
 
+    /// Notes a ticket change for the record that the unread file can hold.
+    fn count_ticket(&mut self, pos: &BlockPos, change: i32) {
+        if self.unread {
+            *self.tickets.entry(Self::pos_key(pos)).or_default() += change;
+        }
+    }
+
     fn entry_at_mut(&mut self, pos: &BlockPos) -> Option<&mut PoiEntry> {
         let section = SectionPos::of(pos);
         let key = Self::pos_key(pos);
@@ -168,6 +179,10 @@ impl PoiRegion {
     pub fn remove(&mut self, pos: &BlockPos) -> bool {
         let section = SectionPos::of(pos);
         let key = Self::pos_key(pos);
+        if self.unread {
+            self.removed.insert(key);
+            self.tickets.remove(&key);
+        }
         let removed = self
             .sections
             .get_mut(&section)
@@ -438,12 +453,26 @@ impl PoiRegion {
         Ok(Some(file))
     }
 
-    /// Reads a file that did not read before, and puts the records of the meantime on it.
+    /// Reads a file that did not read before, and applies the changes of the meantime to it.
     fn read_again(&mut self, path: &Path) -> std::io::Result<()> {
         let mut read = Self::load(path)?;
+        for (x, y, z) in self.removed.drain() {
+            read.remove(&BlockPos(Vector3::new(x, y, z)));
+        }
+        for ((x, y, z), change) in self.tickets.drain() {
+            if let Some(entry) = read.entry_at_mut(&BlockPos(Vector3::new(x, y, z)))
+                && let Some(poi_type) = PoiType::from_name(&entry.poi_type)
+            {
+                entry.free_tickets = (entry.free_tickets + change).clamp(0, poi_type.max_tickets());
+            }
+        }
         let added = std::mem::take(&mut self.sections);
         for entry in added.into_values().flat_map(FxHashMap::into_values) {
-            read.add(entry);
+            // A record that the file holds keeps its tickets.
+            let saved = read.entry_at(&entry.pos());
+            if saved.is_none_or(|saved| saved.poi_type != entry.poi_type) {
+                read.add(entry);
+            }
         }
         *self = read;
         Ok(())
@@ -959,6 +988,7 @@ impl PoiStorage {
     pub fn release(&mut self, pos: &BlockPos) -> bool {
         let (rx, rz) = Self::region_coords(pos);
         let region = self.get_or_load_region(rx, rz);
+        region.count_ticket(pos, 1);
         let Some(entry) = region.entry_at(pos) else {
             return false;
         };
@@ -988,6 +1018,7 @@ impl PoiStorage {
             return false;
         };
         entry.free_tickets -= 1;
+        region.count_ticket(pos, -1);
         true
     }
 
@@ -1178,6 +1209,15 @@ impl PoiStorage {
         let mut result = Ok(());
         for (&(rx, rz), region) in &mut self.regions {
             let path = self.folder.join(format!("r.{rx}.{rz}.mca"));
+            if region.unread
+                && let Err(err) = region.read_again(&path)
+            {
+                // The first failure is in the log. A save that has nothing to write is quiet.
+                if region.is_dirty() {
+                    result = Err(with_path(&path, &err));
+                }
+                continue;
+            }
             if region.is_dirty() {
                 match region.take_file(&path) {
                     Ok(Some(bytes)) => files.push(RegionFile {
@@ -1189,9 +1229,6 @@ impl PoiStorage {
                     Ok(None) => {}
                     Err(err) => result = Err(with_path(&path, &err)),
                 }
-            } else if region.unread {
-                // A failure leaves it unread. The first one is in the log.
-                let _ = region.read_again(&path);
             }
         }
         (files, result)

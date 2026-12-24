@@ -386,3 +386,58 @@ fn a_region_that_vanilla_cleared_is_no_damage() {
     assert_eq!(positions(dir.path()), []);
     assert!(kept_copies(dir.path()).is_empty());
 }
+
+/// A bed that a villager holds, and a portal that breaks while the file does not read.
+#[cfg(unix)]
+#[test]
+fn changes_during_a_read_error_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let bed = ADDED;
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(FIRST);
+    assert!(storage.add_poi(bed, PoiType::Home));
+    assert!(storage.acquire_ticket(&bed));
+    storage.save_all().unwrap();
+    let path = dir.path().join("r.0.0.mca");
+    set_mode(&path, 0o200);
+    if std::fs::read(&path).is_ok() {
+        return; // Root reads every file.
+    }
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.remove(&FIRST);
+    storage.refresh_section(SectionPos::of(&bed), &[(bed, PoiType::Home)]);
+    assert!(storage.save_all().is_err());
+    set_mode(&path, 0o600);
+    storage.save_all().unwrap();
+
+    let portal = storage.get_type(&FIRST).is_some();
+    let free = storage.acquire_ticket(&bed);
+    assert!(
+        !portal && !free,
+        "the broken portal is back: {portal}, the taken bed is free: {free}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_released_claim_during_a_read_error_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let bed = ADDED;
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    assert!(storage.add_poi(bed, PoiType::Home));
+    assert!(storage.acquire_ticket(&bed));
+    storage.save_all().unwrap();
+    let path = dir.path().join("r.0.0.mca");
+    set_mode(&path, 0o200);
+    if std::fs::read(&path).is_ok() {
+        return; // Root reads every file.
+    }
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.release(&bed);
+    set_mode(&path, 0o600);
+    storage.save_all().unwrap();
+
+    assert!(storage.acquire_ticket(&bed));
+}
