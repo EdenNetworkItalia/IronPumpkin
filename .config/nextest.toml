@@ -4,3 +4,12 @@ fail-fast = false
 # Without a limit, a hung test holds the CI job until the 6-hour job timeout. The slowest tests
 # are the first ones of `wasm_dispatch`, which wait for the build of the Wasm guests.
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# These tests load up to 1500 chunks on every core. Beside other tests, the CI runners reach the
+# time limits inside them.
+[[profile.default.overrides]]
+filter = '''
+binary(player_chunk_sets) or binary(chunk_sets_high_simulation) or binary(chunk_sets_low_simulation)
+or test(a_copy_of_a_region_does_not_hold_the_other_regions)
+'''
+threads-required = "num-test-threads"
