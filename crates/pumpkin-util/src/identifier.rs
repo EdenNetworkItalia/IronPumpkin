@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{borrow::Cow, fmt::Display};
 
 use pumpkin_codecs::{DataResult, FlatTryFrom, comap_flat_map_codec_impl};
 use serde::{Deserialize, Serialize};
@@ -345,14 +345,6 @@ impl Identifier {
     #[must_use]
     pub fn is_pumpkin_then(&self) -> Option<&str> {
         self.is_pumpkin().then_some(&self.path)
-    }
-}
-
-impl FromStr for Identifier {
-    type Err = IdentifierError;
-
-    fn from_str(value: &str) -> IdentifierCreationResult {
-        Self::parse(value)
     }
 }
 
