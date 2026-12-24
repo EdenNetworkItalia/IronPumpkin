@@ -405,7 +405,7 @@ mod tests {
             .matches('\n')
             .count()
             + 1;
-        let mut broken = written.clone();
+        let mut broken = written;
         broken.replace_range(key_at..=key_at, "x");
 
         fs::write(&path, &broken).unwrap();

@@ -365,7 +365,7 @@ impl PoiRegion {
         result
     }
 
-    fn written(&mut self, ok: bool) {
+    const fn written(&mut self, ok: bool) {
         if ok {
             self.keep_old = false;
         } else {
@@ -1199,7 +1199,7 @@ impl PoiStorage {
         let _saving = lock(&saving);
         let (files, result) = lock(storage).take_files();
         write_files(files, result, |region, ok| {
-            lock(storage).written(region, ok)
+            lock(storage).written(region, ok);
         })
     }
 
