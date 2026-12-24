@@ -47,8 +47,8 @@ fn custom_state_ids_resolve_to_their_block_and_values() {
         dynamic::RegistryError::RegistryFrozen
     );
 
-    // Name order: the reserved placeholder with one state, crop, lamp, plain.
-    let base = BlockStateId::COUNT + 1;
+    // Name order: crop, lamp, plain. The reserved placeholder comes last.
+    let base = BlockStateId::COUNT;
     let crop = Block::from_name("test:crop").unwrap();
     let lamp = Block::from_name("test:lamp").unwrap();
     let plain = Block::from_name("test:plain").unwrap();
@@ -98,7 +98,9 @@ fn custom_state_ids_resolve_to_their_block_and_values() {
     assert_eq!(plain.default_state.id, plain_state);
     assert_eq!(plain.states.len(), 1);
     assert!(props(plain, plain_state).is_none());
-    assert_eq!(BlockStateId::new(base + 11), None);
+    let unknown = dynamic::unknown_block().unwrap();
+    assert_eq!(unknown.default_state.id.as_u16(), base + 11);
+    assert_eq!(BlockStateId::new(base + 12), None);
 
     // Generated blocks keep their own properties.
     let detector = &Block::DAYLIGHT_DETECTOR;

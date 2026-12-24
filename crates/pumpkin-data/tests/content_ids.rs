@@ -91,9 +91,9 @@ fn block(name: &str) -> &'static Block {
 fn block_state_mapper() {
     let lamp = block("test:lamp");
     let gone = block("test:gone");
-    // The placeholder sorts first, so it takes the first server state ids. The client never sees
-    // its states, so the lamp's client-side state ids start at the generated count.
-    assert!(gone.states[0].id < lamp.states[0].id);
+    // The placeholder takes the last ids although its name sorts first. The client never sees its
+    // states, so the ids of the lamp are the same on both sides.
+    assert!(gone.states[0].id > lamp.states[0].id);
     for (index, state) in lamp.states.iter().enumerate() {
         assert!(state.id.as_u16() >= BlockStateId::COUNT);
         assert_eq!(
@@ -196,7 +196,7 @@ fn network_tags_follow_the_mode() {
     // The custom table holds both custom members, the placeholder too, in id order.
     assert_eq!(
         dynamic::tag_ids(RegistryKey::Block, name).unwrap().1,
-        [gone, lamp]
+        [lamp, gone]
     );
 
     let display =
