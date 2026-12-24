@@ -1,4 +1,6 @@
-use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
+use crate::chunk_system::{
+    ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel, schedule::REFUSED_RETRY_DELAY,
+};
 use crate::generation::generator::WorldGenerator;
 use crate::generation::structure::start::StructureStart;
 use crate::lighting::DynamicLightEngine;
@@ -1249,15 +1251,51 @@ impl Level {
             .clone()
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one fetch merges cached chunks, waiters of other reads and its own disk read"
-    )]
+    /// The entity chunks at `chunks`, each as soon as it is there. A chunk whose stored data does
+    /// not read for now follows when it does, as long as the chunk is watched.
     pub fn receive_entity_chunks(
         self: &Arc<Self>,
         chunks: Vec<Vector2<i32>>,
     ) -> Receiver<Weak<ChunkEntityData>> {
         let (sender, receiver) = mpsc::channel(64);
+        self.fetch_entity_chunks(chunks, sender);
+        receiver
+    }
+
+    /// Fetches refused entity chunks again after a while, if something watches them: nothing else
+    /// asks for the entities of a chunk that stays loaded.
+    fn fetch_refused_entity_chunks(
+        self: &Arc<Self>,
+        mut chunks: Vec<Vector2<i32>>,
+        sender: mpsc::Sender<Weak<ChunkEntityData>>,
+    ) {
+        chunks.retain(|pos| self.is_chunk_watched(pos));
+        if chunks.is_empty() {
+            return;
+        }
+        let level = self.clone();
+        self.spawn_task(async move {
+            select! {
+                () = level.cancel_token.cancelled() => return,
+                () = sender.closed() => return,
+                () = tokio::time::sleep(REFUSED_RETRY_DELAY) => {}
+            }
+            chunks.retain(|pos| level.is_chunk_watched(pos));
+            if !chunks.is_empty() {
+                level.fetch_entity_chunks(chunks, sender);
+            }
+        });
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fetch merges cached chunks, waiters of other reads and its own disk read"
+    )]
+    fn fetch_entity_chunks(
+        self: &Arc<Self>,
+        chunks: Vec<Vector2<i32>>,
+        sender: mpsc::Sender<Weak<ChunkEntityData>>,
+    ) {
         let level = self.clone();
 
         self.spawn_task(async move {
@@ -1280,9 +1318,12 @@ impl Level {
                             let (tx, rx) = oneshot::channel();
                             entry.get_mut().push(tx);
                             let sender = sender.clone();
+                            let waiter = level.clone();
                             level.spawn_task(async move {
                                 if let Ok(chunk) = rx.await {
                                     let _ = sender.send(Arc::downgrade(&chunk)).await;
+                                } else {
+                                    waiter.fetch_refused_entity_chunks(vec![pos], sender);
                                 }
                             });
                             None
@@ -1310,6 +1351,7 @@ impl Level {
                 }
 
                 if !to_fetch.is_empty() {
+                    let mut refused = Vec::new();
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
                         LoadedData<SyncEntityChunk, ChunkReadingError>,
                     >(to_fetch.len());
@@ -1334,7 +1376,11 @@ impl Level {
                                 let _ = sender.send(Arc::downgrade(&chunk)).await;
                             }
                             // The stored chunk stays as it is. The storage has logged the cause.
-                            LoadedData::Error((_, err)) if !err.may_replace() => {}
+                            LoadedData::Error((pos, err)) if !err.may_replace() => {
+                                if err.can_pass() {
+                                    refused.push(pos);
+                                }
+                            }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
                                 let (tx, rx) = oneshot::channel();
                                 pending.positions.remove(&pos);
@@ -1364,6 +1410,9 @@ impl Level {
                             }
                         }
                     }
+                    if !refused.is_empty() {
+                        level.fetch_refused_entity_chunks(refused, sender.clone());
+                    }
                 }
             };
 
@@ -1372,8 +1421,6 @@ impl Level {
                 () = fetch_task => {}
             }
         });
-
-        receiver
     }
 
     pub async fn get_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncEntityChunk {

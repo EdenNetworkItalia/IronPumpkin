@@ -31,7 +31,7 @@ const DEPENDENCY_GC_INTERVAL: Duration = Duration::from_millis(50);
 /// Time between the passes that unload chunks and retry the blocked stages.
 const UNLOAD_INTERVAL: Duration = Duration::from_secs(1);
 /// Time until a refused chunk is read again without a new request, when its error can pass.
-const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(10);
+pub(crate) const REFUSED_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// The most refused chunks that one unload pass reads again without a request. After an IO error
 /// on a whole folder, thousands of them would hold the next chunk back for a second.
 const REFUSED_RETRIES: usize = 256;

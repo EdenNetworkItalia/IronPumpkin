@@ -469,6 +469,41 @@ async fn load_beside_a_view(refused: bool) -> Duration {
     worst
 }
 
+/// Only the first fetch asks for the entities, as for a chunk that stays loaded.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_entities_come_back_after_the_error() {
+    let (pos, unwatched) = (Vector2::new(0, 0), Vector2::new(32, 0));
+    let (folder, entities) = saved_entities(pos, unwatched).await;
+    let level = open(folder.path());
+    let regions = ["r.0.0.mca", "r.1.0.mca"].map(|name| entities.join(name));
+    let denied = regions.each_ref().map(|region| Denied::new(region, 0o000));
+    if denied[0].is_none() {
+        return;
+    }
+    level.mark_chunks_as_newly_watched(&[pos]);
+    let mut receiver = level.receive_entity_chunks(vec![pos, unwatched]);
+    // Waits for the read of the first fetch.
+    let mut second = level.receive_entity_chunks(vec![pos]);
+    assert!(
+        timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .is_err()
+    );
+    drop(denied);
+
+    for receiver in [&mut receiver, &mut second] {
+        let chunk = timeout(Duration::from_secs(25), receiver.recv()).await;
+        let chunk = chunk.unwrap().unwrap().upgrade().unwrap();
+        assert_eq!(chunk.data.lock().unwrap().len(), 1);
+        assert_eq!((chunk.x, chunk.z), (pos.x, pos.y));
+        // The channel ends, because nothing watches the other chunk.
+        let end = timeout(Duration::from_secs(25), receiver.recv()).await;
+        assert!(end.unwrap().is_none());
+    }
+    level.shutdown().await;
+}
+
 /// The storage of a whole world is away while players are online.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
