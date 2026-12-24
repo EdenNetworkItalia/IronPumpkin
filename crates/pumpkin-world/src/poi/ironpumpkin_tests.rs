@@ -314,3 +314,52 @@ fn a_shared_poi_storage_is_saved() {
 
     assert_eq!(positions(dir.path()), [FIRST]);
 }
+
+const LATER: BlockPos = BlockPos(Vector3::new(49, 64, 1));
+
+/// Loads a region that was saved twice after `damage` broke its file. Its `_old` file has FIRST
+/// and SECOND. Returns the records that read and whether a save keeps the `_old` content.
+fn good_old_after(damage: impl FnOnce(&mut Vec<u8>)) -> (Vec<BlockPos>, bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    storage.add_portal(FIRST);
+    storage.add_portal(SECOND);
+    storage.save_all().unwrap();
+    storage.add_portal(ADDED);
+    storage.save_all().unwrap();
+    let old = std::fs::read(dir.path().join("r.0.0.mca_old")).unwrap();
+
+    let path = dir.path().join("r.0.0.mca");
+    let mut bytes = std::fs::read(&path).unwrap();
+    damage(&mut bytes);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf());
+    let mut read = storage.get_in_square(FIRST, 100, Some(POI_TYPE_NETHER_PORTAL));
+    read.sort_unstable_by_key(|pos| pos.0.x);
+    storage.add_portal(LATER);
+    storage.save_all().unwrap();
+    let old_is_kept = std::fs::read_dir(dir.path())
+        .unwrap()
+        .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == old);
+    (read, old_is_kept)
+}
+
+#[test]
+fn a_damaged_region_does_not_cost_its_good_old_copy() {
+    let (read, old_is_kept) = good_old_after(|bytes| bytes.truncate(100));
+    assert_eq!((read, old_is_kept), (vec![FIRST, SECOND], true));
+}
+
+#[test]
+fn an_empty_region_file_does_not_cost_its_good_old_copy() {
+    let (read, old_is_kept) = good_old_after(Vec::clear);
+    assert_eq!((read, old_is_kept), (vec![FIRST, SECOND], true));
+}
+
+/// Only the chunk that does not read comes from `_old`: the others are newer in the file.
+#[test]
+fn a_damaged_chunk_is_read_from_the_old_copy() {
+    let (read, old_is_kept) = good_old_after(|bytes| bytes[3 * SECTOR_SIZE + 4] = 9);
+    assert_eq!((read, old_is_kept), (vec![FIRST, SECOND, ADDED], true));
+}
