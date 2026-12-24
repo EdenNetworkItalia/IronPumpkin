@@ -237,7 +237,7 @@ fn a_broken_world_gen_settings_stops_a_world_with_regions() {
             .to_string();
         assert!(error.contains("world_gen_settings.dat"), "{name}: {error}");
         assert_eq!(fs::read(&path).unwrap(), bytes, "{name}");
-        assert_eq!(copies(&path), [bytes.clone()], "{name}");
+        assert_eq!(copies(&path), std::slice::from_ref(&bytes), "{name}");
 
         // Without chunks there is no terrain to disagree with: the seed of level.dat counts.
         fs::remove_dir_all(dir.path().join("dimensions")).unwrap();

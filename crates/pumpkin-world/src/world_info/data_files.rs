@@ -688,6 +688,7 @@ pub fn game_rules_to_nbt(level: &LevelData, data_version: i32) -> NbtCompound {
     saved_data(inner, data_version)
 }
 
+#[must_use]
 pub fn game_rules_from_nbt(root: &NbtCompound) -> GameRuleRegistry {
     parse_game_rules(root).0
 }

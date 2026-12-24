@@ -1270,17 +1270,7 @@ impl DatapackManager {
         if legacy {
             enable_legacy_pack_features(level, &available);
         }
-        let saved: Vec<&'static str> = level
-            .enabled_features
-            .iter()
-            .filter_map(|feature| {
-                let flag = feature_flags::ALL.iter().find(|flag| **flag == feature);
-                if flag.is_none() {
-                    warn!("Unknown feature flag: {feature}");
-                }
-                flag.copied()
-            })
-            .collect();
+        let saved = known_features(&level.enabled_features);
         let allowed: Vec<&'static str> = if new_world {
             feature_flags::ALL.to_vec()
         } else {
@@ -2585,6 +2575,20 @@ fn is_world_archive_pack(world_path: &Path, id: &str) -> bool {
         && id
             .strip_prefix("file/")
             .is_some_and(|name| world_path.join("datapacks").join(name).is_file())
+}
+
+/// The saved feature flags that this server has.
+fn known_features(saved: &[String]) -> Vec<&'static str> {
+    saved
+        .iter()
+        .filter_map(|feature| {
+            let flag = feature_flags::ALL.iter().find(|flag| **flag == feature);
+            if flag.is_none() {
+                warn!("Unknown feature flag: {feature}");
+            }
+            flag.copied()
+        })
+        .collect()
 }
 
 /// Vanilla `MinecraftServer.getSelectedPacks` with `disableInactive`: every available pack that

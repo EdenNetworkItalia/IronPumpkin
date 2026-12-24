@@ -32,16 +32,15 @@ async fn start(world: &Path) -> Result<Arc<Server>, String> {
         enabled: false,
         ..TelemetryConfig::default()
     };
-    let data = VanillaData {
-        banned_ip_list: Default::default(),
-        banned_player_list: Default::default(),
-        operator_config: Default::default(),
-        user_cache: Default::default(),
-        whitelist_config: Default::default(),
-    };
-    Server::new(basic, advanced, telemetry, data, Vec::new())
-        .await
-        .map_err(|error| error.to_string())
+    Server::new(
+        basic,
+        advanced,
+        telemetry,
+        VanillaData::default(),
+        Vec::new(),
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tokio::test]
@@ -51,15 +50,10 @@ async fn a_world_without_level_dat_is_refused() {
     fs::create_dir_all(&region).unwrap();
     fs::write(region.join("r.0.0.mca"), [0u8; 8192]).unwrap();
 
-    let started = start(dir.path()).await;
-
-    let error = match started {
-        Ok(server) => {
-            server.shutdown().await;
-            panic!("a new world started over old region files");
-        }
-        Err(error) => error,
-    };
+    let error = start(dir.path())
+        .await
+        .err()
+        .expect("a new world started over old region files");
     assert!(error.contains("level.dat"), "{error}");
     assert!(!dir.path().join("level.dat").exists());
     assert!(!dir.path().join("data").exists(), "a default was saved");
