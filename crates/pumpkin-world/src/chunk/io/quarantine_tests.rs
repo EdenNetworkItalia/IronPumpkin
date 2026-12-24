@@ -12,7 +12,7 @@ use std::{
 
 use bytes::Bytes;
 use futures::future::join_all;
-use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
+use pumpkin_config::chunk::{AnvilChunkConfig, ChunkCompression, ChunkConfig, Compression};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::vector2::Vector2;
 use tempfile::TempDir;
@@ -799,6 +799,62 @@ async fn a_record_with_an_unknown_compression_stays_in_the_region() {
         assert!(now[place] == *bytes, "type {compression}, shared {shared}");
         assert!(kept_records(&folder.entities_folder).is_empty());
     }
+}
+
+/// Regions that are not damaged: other compressions, an unpadded end, other sector orders, an
+/// empty file, an empty header, and a pump file without the hash.
+#[tokio::test]
+async fn healthy_regions_are_not_damaged() {
+    fn damaged<R: RegionFile>(path: &Path) -> bool {
+        let region = R::open(path, REGION).unwrap();
+        region.check_before_write().unwrap();
+        region.guard().is_damaged()
+    }
+    for algorithm in [Compression::GZip, Compression::ZLib, Compression::LZ4] {
+        let config = AnvilChunkConfig {
+            compression: ChunkCompression {
+                algorithm,
+                level: 6,
+            },
+        };
+        let dir = TempDir::new().unwrap();
+        let folder = level_folder(dir.path());
+        let manager = Manager::<AnvilRegion>::new(config);
+        let mut random = Random(5);
+        let data = entities(&mut random, 9000);
+        assert!(save(&manager, &folder, REGION, data.clone()).await);
+        manager.flush_all().await;
+        let manager = Manager::<AnvilRegion>::new(AnvilChunkConfig::default());
+        let chunk = read(&manager, &folder, &[REGION]).await.remove(0).1;
+        assert!(matches!(chunk, Read::Loaded(got) if got == data));
+        assert!(!damaged::<AnvilRegion>(
+            &folder.entities_folder.join("r.0.0.mca")
+        ));
+    }
+
+    let world_anvil = world::<AnvilRegion>(anvil_records, false).await;
+    let last = world_anvil
+        .records
+        .values()
+        .max_by_key(|r| r.end)
+        .unwrap()
+        .clone();
+    let (_dir, _folder, path, _) = stored::<AnvilRegion>(&world_anvil, |bytes| {
+        let len = u32::from_be_bytes(bytes[last.start..last.start + 4].try_into().unwrap());
+        bytes.truncate(last.start + 4 + len as usize);
+        assert_ne!(bytes.len() % 4096, 0);
+    });
+    assert!(!damaged::<AnvilRegion>(&path), "an unpadded end");
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("r.0.0.mca");
+    for len in [0, 8192] {
+        fs::write(&path, vec![0; len]).unwrap();
+        assert!(!damaged::<AnvilRegion>(&path), "{len} bytes");
+    }
+    let world_pump = world::<PumpFile>(pump_records, false).await;
+    let (_dir, _folder, path, _) = stored::<PumpFile>(&world_pump, |bytes| bytes[16..24].fill(0));
+    assert!(!damaged::<PumpFile>(&path), "a pump file without the hash");
 }
 
 type SyncFile<'a> = &'a dyn Fn(&fs::File) -> std::io::Result<()>;
