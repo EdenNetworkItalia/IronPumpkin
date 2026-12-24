@@ -404,7 +404,8 @@ fn unknown_blocks_survive_a_resume() {
     use crate::generation::proto_chunk::WorldgenPhaseSnapshot;
     use pumpkin_config::lighting::LightingEngineConfig;
     use pumpkin_data::{Block, dynamic};
-    use pumpkin_nbt::tag::NbtTag;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::math::position::BlockPos;
 
     let _ = dynamic::freeze();
     let world_gen = get_world_gen(
@@ -421,6 +422,21 @@ fn unknown_blocks_survive_a_resume() {
         chunk.set_block_absolute_y(x, 70, 5, placeholder.id);
         assert!(chunk.section.put_unread_block(x, 70, 5, lamp.clone()));
     }
+    // Mods can use a vanilla block entity type.
+    let chest = |x: i32| {
+        let mut chest = NbtCompound::new();
+        chest.put_string(
+            "id",
+            ["gone:chest", "minecraft:chest"][x as usize % 2].to_string(),
+        );
+        for (key, value) in [("x", x), ("y", 70), ("z", 5)] {
+            chest.put_int(key, value);
+        }
+        (BlockPos::new(x, 70, 5), chest)
+    };
+    let mut pending = chunk.pending_block_entities.lock().unwrap();
+    pending.extend((0..3).map(chest));
+    drop(pending);
     let biome = NbtTag::String("minecraft:not_a_biome".into());
     let cell = PaletteLayer::NoiseBiomes.index(1, 2, 3);
     let unread = &chunk.section.unread;
@@ -441,6 +457,9 @@ fn unknown_blocks_survive_a_resume() {
     let section = &chunk.section;
     let kept = [0, 1, 2].map(|x| section.unread_block(x, 70, 5));
     assert_eq!(kept, [None, Some(lamp.clone()), Some(lamp)]);
+    // The block entity goes with the block that the generator replaced.
+    let pending = chunk.pending_block_entities.lock().unwrap();
+    assert_eq!(*pending, (1..3).map(chest).collect());
     assert_eq!(section.get_block_absolute_y(1, 70, 5), Some(placeholder.id));
     let kept = section.unread.get(PaletteLayer::NoiseBiomes, 6, cell);
     assert_eq!(kept, Some(biome));
@@ -456,8 +475,8 @@ fn sections_above_the_dimension_survive_a_resume() {
     use crate::chunk_system::chunk_state::Chunk;
     use pumpkin_config::lighting::LightingEngineConfig;
     use pumpkin_data::{Block, biome::Biome, chunk::ChunkStatus, dynamic};
-    use pumpkin_nbt::tag::NbtTag;
-    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 
     let _ = dynamic::freeze();
     let world_gen = get_world_gen(
@@ -479,9 +498,24 @@ fn sections_above_the_dimension_survive_a_resume() {
     biomes.fill(BiomePalette::Homogeneous(Biome::PLAINS.id));
     biomes[26] = BiomePalette::Homogeneous(Biome::DESERT.id);
     drop(biomes);
-    for (y, state) in [(319, stone), (320, stone), (370, placeholder)] {
+    let chest_block = Block::CHEST.default_state.id;
+    for (y, state) in [
+        (319, stone),
+        (320, stone),
+        (369, chest_block),
+        (370, placeholder),
+    ] {
         chunk.set_block_absolute_y(1, y, 2, state);
     }
+    let mut chest = NbtCompound::new();
+    chest.put_string("id", "minecraft:chest".to_string());
+    for (key, value) in [("x", 1), ("y", 369), ("z", 2)] {
+        chest.put_int(key, value);
+    }
+    let chest_pos = BlockPos::new(1, 369, 2);
+    let mut pending = chunk.pending_block_entities.lock().unwrap();
+    pending.insert(chest_pos, chest.clone());
+    drop(pending);
     assert!(chunk.section.put_unread_block(1, 370, 2, lamp.clone()));
 
     let proto = ProtoChunk::from_chunk_data(&chunk, &world_gen);
@@ -496,6 +530,8 @@ fn sections_above_the_dimension_survive_a_resume() {
     assert_eq!(section.count, 28);
     let blocks = [319, 320, 370].map(|y| section.get_block_absolute_y(1, y, 2));
     assert_eq!(blocks, [Some(stone), Some(stone), Some(placeholder)]);
+    let pending = resumed.pending_block_entities.lock().unwrap();
+    assert_eq!(pending.get(&chest_pos), Some(&chest));
     assert_eq!(section.unread_block(1, 370, 2), Some(lamp));
     let biomes = [321, 345, 353, 369].map(|y| section.get_rough_biome_absolute_y(1, y, 2));
     let (plains, desert) = (Some(Biome::PLAINS.id), Some(Biome::DESERT.id));

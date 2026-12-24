@@ -266,6 +266,9 @@ pub struct ProtoChunk {
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
+    /// The saved block entities whose block generation does not know: at a placeholder, and in
+    /// [`Self::sections_above`]. They are no part of the log above, and go with their block.
+    kept_block_entities: Vec<NbtCompound>,
     /// The `NeoForge` data attachments of the chunk data this chunk resumed from.
     pub attachments: crate::attachments::Attachments,
     /// The entity NBT and whether the spawn runs vanilla `Mob.finalizeSpawn`.
@@ -638,6 +641,7 @@ impl ProtoChunk {
             },
             blending_data: None,
             pending_block_entities: Vec::new(),
+            kept_block_entities: Vec::new(),
             attachments: crate::attachments::Attachments::default(),
             pending_structure_entities: Vec::new(),
             block_ticks: Vec::new(),
@@ -707,16 +711,6 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        // Chunks loaded from disk carry their block entities in the chunk data.
-        // Keep them so the world can create the block entities when the chunk
-        // becomes active, and so saving the chunk again does not drop them.
-        proto_chunk.pending_block_entities = chunk_data
-            .pending_block_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .cloned()
-            .collect();
         proto_chunk.attachments = chunk_data.attachments.share();
         proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
         proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
@@ -734,6 +728,7 @@ impl ProtoChunk {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         proto_chunk.copy_sections_from(&chunk_data.section);
+        proto_chunk.copy_block_entities_from(chunk_data);
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
         if saved_stage == StagedChunkEnum::Noise {
@@ -1056,6 +1051,34 @@ impl ProtoChunk {
         }
     }
 
+    /// Chunks loaded from disk carry their block entities in the chunk data. Keep them so the world
+    /// can create the block entities when the chunk becomes active, and so saving the chunk again
+    /// does not drop them. The blocks must be there already.
+    fn copy_block_entities_from(&mut self, chunk_data: &ChunkData) {
+        let saved = chunk_data
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (kept, pending) = saved
+            .values()
+            .cloned()
+            .partition(|nbt| self.has_unknown_block(nbt));
+        self.kept_block_entities = kept;
+        self.pending_block_entities = pending;
+    }
+
+    /// Whether the block of a saved block entity is a placeholder or above the dimension.
+    fn has_unknown_block(&self, nbt: &NbtCompound) -> bool {
+        let (Some(x), Some(y), Some(z)) = (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+        else {
+            return false;
+        };
+        y >= i32::from(self.bottom_y()) + i32::from(self.height())
+            || Self::get_block_state(self, &Vector3::new(x, y, z))
+                .to_block()
+                .is_placeholder()
+    }
+
     /// The recorded block entities whose block is still there. Vanilla `WorldGenRegion.setBlock`
     /// removes the block entity when a later piece or feature replaces its block. The check runs
     /// at the end, because [`Self::pending_block_entities`] is a log that a generator plugin can
@@ -1083,6 +1106,8 @@ impl ProtoChunk {
             let id = id.strip_prefix("minecraft:").unwrap_or(id);
             id.contains(':') || block_type == Some(&id)
         });
+        let kept = std::mem::take(&mut self.kept_block_entities);
+        block_entities.extend(kept.into_iter().filter(|nbt| self.has_unknown_block(nbt)));
         block_entities
     }
 
