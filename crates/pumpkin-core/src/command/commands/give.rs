@@ -36,8 +36,7 @@ impl CommandExecutor for GiveExecutor {
 
             while remaining > 0 {
                 let take = remaining.min(max_stack);
-                let mut stack = parsed_stack.clone();
-                stack.item_count = take as u8;
+                let mut stack = parsed_stack.copy_with_count(take as u8);
                 target.inventory().insert_stack_anywhere(&mut stack);
                 if !stack.is_empty() {
                     target.drop_item(stack);

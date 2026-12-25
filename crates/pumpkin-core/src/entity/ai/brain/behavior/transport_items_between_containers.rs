@@ -837,7 +837,7 @@ impl TransportItemsBetweenContainers {
                     return false;
                 }
                 let to_add = (max_size - slot_stack.item_count).min(stack.item_count);
-                slot_stack.item_count += to_add;
+                slot_stack.increment(to_add);
                 stack.decrement(to_add);
                 emptied = stack.is_empty();
                 true

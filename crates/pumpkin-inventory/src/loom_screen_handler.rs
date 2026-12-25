@@ -230,7 +230,7 @@ impl LoomScreenHandler {
             && let Some(pattern_color) = get_dye_color(&dye_stack)
             && let Some(pattern) = pumpkin_data::banner_pattern::BannerPattern::from_name(pattern)
         {
-            banner_stack.item_count = 1;
+            banner_stack.set_count(1);
 
             let mut existing_layers = banner_stack
                 .get_data_component::<BannerPatternsImpl>()

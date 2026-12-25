@@ -256,6 +256,7 @@ impl SimulatedPlayer {
                 &server,
             );
             if in_world()
+                && !held.is_empty()
                 && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {

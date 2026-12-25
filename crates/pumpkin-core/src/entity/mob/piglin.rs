@@ -305,9 +305,7 @@ impl PiglinEntity {
         let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
             return false;
         };
-        if !stack.is_empty() {
-            stack.item_count = stack.item_count.min(stack.get_max_stack_size());
-        }
+        stack.set_count(stack.item_count.min(stack.get_max_stack_size()));
         let mut inv = self
             .inventory
             .lock()

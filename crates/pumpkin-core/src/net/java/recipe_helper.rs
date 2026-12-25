@@ -52,7 +52,7 @@ pub fn take_n_ingredient(
 
             match &mut result {
                 None => result = Some(sub_stack),
-                Some(r) => r.item_count += sub_stack.item_count,
+                Some(r) => r.increment(sub_stack.item_count),
             }
 
             if taken >= target_count {

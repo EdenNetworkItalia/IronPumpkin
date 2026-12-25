@@ -244,21 +244,18 @@ impl PlayerInventory {
             .main_inventory
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stack_count = stack.item_count;
         let self_stack = &mut inv[slot];
-
+        let moved = stack.item_count.min(
+            stack
+                .get_max_stack_size()
+                .saturating_sub(self_stack.item_count),
+        );
         if self_stack.is_empty() {
-            *self_stack = stack.copy_with_count(0);
+            *self_stack = stack.copy_with_count(moved);
+        } else {
+            self_stack.increment(moved);
         }
-
-        let count_left = self_stack.get_max_stack_size() - self_stack.item_count;
-        let count_min = stack_count.min(count_left);
-
-        if count_min != 0 {
-            stack_count -= count_min;
-            self_stack.increment(count_min);
-        }
-        stack_count as usize
+        usize::from(stack.item_count - moved)
     }
 
     /// Finds an empty slot in the inventory.

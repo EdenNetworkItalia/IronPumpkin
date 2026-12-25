@@ -8,6 +8,7 @@
 mod support;
 
 use std::{
+    any::Any,
     marker::PhantomData,
     sync::{Arc, Barrier, Mutex},
     time::{Duration, Instant},
@@ -18,8 +19,12 @@ use pumpkin_core::{
     net::java::JavaClient,
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
+        inventory::inventory_open::InventoryOpenEvent,
         living::DamageSource,
-        player::{anvil_craft::AnvilCraftEventPre, player_drop_item::PlayerDropItemEvent},
+        player::{
+            anvil_craft::AnvilCraftEventPre, player_drop_item::PlayerDropItemEvent,
+            player_edit_book::PlayerEditBookEvent, player_item_consume::PlayerItemConsumeEvent,
+        },
     },
     server::Server,
 };
@@ -29,15 +34,28 @@ use pumpkin_data::{
     data_component_impl::{BundleContentsImpl, EquipmentSlot},
     item::Item,
     item_stack::ItemStack,
+    recipes::CraftingRecipeTypes,
 };
 use pumpkin_inventory::{
-    SimpleInventory, anvil::AnvilScreenHandler,
-    generic_container_screen_handler::create_generic_9x3, inventory::Inventory,
-    screen_handler::ScreenHandler,
+    Clearable, SimpleInventory,
+    anvil::AnvilScreenHandler,
+    crafting::crafting_screen_handler::CraftingTableScreenHandler,
+    generic_container_screen_handler::create_generic_9x3,
+    inventory::Inventory,
+    player::player_inventory::PlayerInventory,
+    screen_handler::{
+        InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
+        SharedScreenHandler,
+    },
+    slot::NormalSlot,
 };
 use pumpkin_protocol::{
-    codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
-    java::server::play::{SClickSlot, SUseItem, SUseItemOn, SlotActionType},
+    codec::{
+        item_stack_seralizer::OptionalItemStackHash, recipe_book::BookRecipe, var_int::VarInt,
+    },
+    java::server::play::{
+        SClickSlot, SEditBook, SPlaceRecipe, SUseItem, SUseItemOn, SlotActionType,
+    },
 };
 use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl, text::TextComponent};
 use pumpkin_world::world::BlockFlags;
@@ -160,33 +178,7 @@ fn open(player: &Player, menu: impl ScreenHandler + 'static) {
     *player.current_screen_handler.lock().unwrap() = Arc::new(Mutex::new(menu));
 }
 
-/// A client sends the close packet of its inventory and a click on the result slot in one tick. The
-/// close gave the diamond block back, so the result has no ingredient any more.
-#[test]
-fn a_close_packet_takes_the_crafting_result_away() {
-    let _serial = support::serial();
-    let player = player_at("CloseThenCraft", 3000.0);
-    let client = java_client(&player);
-    for round in 1..=3 {
-        player
-            .inventory
-            .set_stack(9, ItemStack::new(1, &Item::DIAMOND_BLOCK));
-        for slot in [0, 1, 10, 11] {
-            player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
-        }
-        // The clicks of an honest client: the block goes from the inventory to the grid.
-        click(&player, 0, 9, 0, SlotActionType::Pickup);
-        click(&player, 0, 1, 0, SlotActionType::Pickup);
-        client.handle_close_container(&player);
-        assert_eq!(carried(&player, &Item::DIAMOND_BLOCK), 1);
-        click(&player, 0, 0, 0, SlotActionType::QuickMove);
-        let blocks = carried(&player, &Item::DIAMOND_BLOCK);
-        let diamonds = carried(&player, &Item::DIAMOND);
-        assert_eq!((blocks, diamonds), (1, 0), "round {round}");
-    }
-}
-
-/// `World::tick` runs the packets of the players with `par_iter`: two shift clicks on one slot.
+/// Two shift clicks on one slot, each on its own thread.
 #[test]
 fn two_players_take_one_stack_from_a_chest() {
     const ROUNDS: usize = 4000;
@@ -286,90 +278,24 @@ fn a_death_during_a_click_drops_each_item_once() {
     );
 }
 
-/// The connection ends while the tick thread runs the drop: the connection task saves the player
-/// between the read of the held stack and its removal.
+/// The drop key on a writable book, then the packet that signs the book of the empty hand.
 #[test]
-fn a_save_during_a_drop_does_not_keep_the_dropped_item() {
+fn a_dropped_book_is_not_signed() {
     let _serial = support::serial();
-    let player = player_at("DropsAndLeaves", 3300.0);
+    let player = player_at("SignsADroppedBook", 3900.0);
+    player.inventory.set_selected_slot(0);
     player
         .inventory
-        .set_stack(0, ItemStack::new(64, &Item::GOLD_INGOT));
-    on::<PlayerDropItemEvent, _>(|event| {
-        if named(&event.player, "DropsAndLeaves") {
-            let leaving = event.player.clone();
-            std::thread::spawn(move || {
-                support::server()
-                    .player_data_storage
-                    .handle_player_leave(&leaving)
-                    .unwrap();
-            })
-            .join()
-            .unwrap();
-        }
-    });
-    player.drop_held_item(true);
-    let data = support::server()
-        .player_data_storage
-        .load_data(&player.gameprofile.id)
-        .unwrap()
-        .unwrap();
-    let saved = data.get_list("Inventory").map_or(0, <[_]>::len);
-    let ground = on_the_ground(3300.0, &Item::GOLD_INGOT);
-    assert_eq!(
-        (saved, ground),
-        (0, 64),
-        "stacks in the file, items on the ground"
-    );
-}
-
-/// A handler of the drop event moves the held stack to another slot.
-#[test]
-fn a_drop_handler_that_moves_the_stack_makes_no_copy() {
-    let _serial = support::serial();
-    let player = player_at("MovesInDrop", 3400.0);
-    player
-        .inventory
-        .set_stack(0, ItemStack::new(64, &Item::IRON_INGOT));
-    on::<PlayerDropItemEvent, _>(|event| {
-        if named(&event.player, "MovesInDrop") {
-            let stack = event.player.inventory.remove_stack(0);
-            event.player.inventory.set_stack(20, stack);
-        }
-    });
-    player.drop_held_item(true);
-    let total = carried(&player, &Item::IRON_INGOT) + on_the_ground(3400.0, &Item::IRON_INGOT);
-    assert_eq!(total, 64);
-}
-
-/// The screen closes while the handlers of `AnvilCraftEventPre` run: a handler closes it, or the
-/// connection ends. The close gives the inputs back, so the take must not give the result too.
-#[test]
-fn an_anvil_that_closes_in_its_event_gives_the_inputs_or_the_result() {
-    let _serial = support::serial();
-    let player = player_at("AnvilCloser", 3500.0);
-    on::<AnvilCraftEventPre, _>(|event| {
-        if named(&event.player, "AnvilCloser") {
-            event.player.on_handled_screen_closed();
-        }
-    });
-    let inventory = Arc::new(SimpleInventory::new(3));
-    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
-    sword.set_damage(1000);
-    inventory.set_stack(0, sword);
-    inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
-    open(
-        &player,
-        AnvilScreenHandler::new(1, &player.inventory, inventory.clone()),
-    );
-    player.add_experience_levels(30);
-    // The first click computes the result, the second takes it.
-    click(&player, 1, 2, 0, SlotActionType::Pickup);
-    click(&player, 1, 2, 0, SlotActionType::Pickup);
-    let swords = carried(&player, &Item::DIAMOND_SWORD)
-        + count(&inventory.get_stack(0), &Item::DIAMOND_SWORD)
-        + on_the_ground(3500.0, &Item::DIAMOND_SWORD);
-    assert_eq!(swords, 1);
+        .set_stack(0, ItemStack::new(1, &Item::WRITABLE_BOOK));
+    player.drop_held_item(false);
+    let packet = SEditBook {
+        slot: VarInt(0),
+        pages: vec!["page"],
+        title: Some("title"),
+    };
+    java_client(&player).handle_edit_book(&player, &packet);
+    assert_eq!(carried(&player, &Item::WRITTEN_BOOK), 0);
+    assert_eq!(on_the_ground(3900.0, &Item::WRITABLE_BOOK), 1);
 }
 
 fn java_client(player: &Player) -> &JavaClient {

@@ -60,11 +60,11 @@ impl BlockBehaviour for ComposterBlock {
         let item_stack = &mut *args.item_stack;
         if item_stack.get_data_component::<CompostableImpl>().is_some() && level < 8 {
             if level < 7 {
-                let count = item_stack.item_count;
+                let before = item_stack.clone();
                 let new_state_id =
                     Self::insert_item(None, state_id, args.world, item_stack, args.position);
                 if args.player.has_infinite_materials() {
-                    item_stack.set_count(count);
+                    *item_stack = before.clone();
                 }
                 args.world.sync_world_event(
                     WorldEvent::ComposterFill,
@@ -73,7 +73,7 @@ impl BlockBehaviour for ComposterBlock {
                 );
                 args.player.increment_stat(
                     pumpkin_data::statistic::StatisticCategory::Used,
-                    i32::from(item_stack.item.id),
+                    i32::from(before.item.id),
                     1,
                 );
             }

@@ -168,7 +168,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        stack.item_count = count;
+        stack.set_count(count);
         Ok(())
     }
 

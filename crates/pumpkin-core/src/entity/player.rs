@@ -9439,18 +9439,12 @@ impl Player {
 
         let inventory = &self.inventory;
         let mut stack = inventory.get_slot(slot);
-        match stack.item_count {
-            2.. => {
-                stack.item_count -= 1;
-                inventory.set_slot(slot, stack);
-                true
-            }
-            1 => {
-                inventory.set_slot(slot, ItemStack::EMPTY.clone());
-                true
-            }
-            _ => false,
+        if stack.is_empty() {
+            return false;
         }
+        stack.decrement(1);
+        inventory.set_slot(slot, stack);
+        true
     }
 
     pub fn get_command_source(self: &Arc<Self>, server: &Arc<Server>) -> CommandSource {

@@ -291,10 +291,7 @@ impl DecoratedPotBlockEntity {
             if existing.is_empty() {
                 let max_stack = stack.get_max_stack_size();
                 let insert_count = count.min(stack.item_count).min(max_stack);
-                let mut inserted = stack.clone();
-                inserted.item_count = insert_count;
-                *item_guard = Some(inserted);
-                stack.item_count -= insert_count;
+                *item_guard = Some(stack.split(insert_count));
                 drop(item_guard);
                 self.mark_dirty();
                 return Some((insert_count, max_stack));
@@ -304,8 +301,8 @@ impl DecoratedPotBlockEntity {
                 let space = max_stack.saturating_sub(existing.item_count);
                 let add = count.min(space).min(stack.item_count);
                 if add > 0 {
-                    existing.item_count += add;
-                    stack.item_count -= add;
+                    existing.increment(add);
+                    stack.decrement(add);
                     let new_count = existing.item_count;
                     drop(item_guard);
                     self.mark_dirty();
@@ -316,10 +313,7 @@ impl DecoratedPotBlockEntity {
         } else {
             let max_stack = stack.get_max_stack_size();
             let insert_count = count.min(stack.item_count).min(max_stack);
-            let mut inserted = stack.clone();
-            inserted.item_count = insert_count;
-            *item_guard = Some(inserted);
-            stack.item_count -= insert_count;
+            *item_guard = Some(stack.split(insert_count));
             drop(item_guard);
             self.mark_dirty();
             Some((insert_count, max_stack))

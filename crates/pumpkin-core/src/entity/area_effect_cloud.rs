@@ -106,7 +106,7 @@ impl AreaEffectCloudEntity {
         entity.no_physics.store(true, Ordering::Relaxed);
         Self {
             entity,
-            item_stack: Mutex::new(ItemStack::new(0, &Item::GLASS_BOTTLE)),
+            item_stack: Mutex::new(ItemStack::new(1, &Item::GLASS_BOTTLE)),
             effects: Mutex::default(),
             radius: Mutex::new(Self::DEFAULT_RADIUS),
             duration: Mutex::new(Self::INFINITE_DURATION),
@@ -188,7 +188,7 @@ impl AreaEffectCloudEntity {
         (effect_duration, amplifier): (i32, u8),
     ) -> Arc<dyn EntityBase> {
         Arc::new(Self {
-            item_stack: Mutex::new(ItemStack::new(0, &Item::DRAGON_BREATH)),
+            item_stack: Mutex::new(ItemStack::new(1, &Item::DRAGON_BREATH)),
             effects: Mutex::new(vec![(
                 &StatusEffect::INSTANT_DAMAGE,
                 effect_duration,
@@ -369,7 +369,7 @@ impl EntityBase for AreaEffectCloudEntity {
                 .unwrap_or(1.0),
         );
         let mut stack = ItemStack::new(
-            0,
+            1,
             if dragon.is_some() {
                 &Item::DRAGON_BREATH
             } else {

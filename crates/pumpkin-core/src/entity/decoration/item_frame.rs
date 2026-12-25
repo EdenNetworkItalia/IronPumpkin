@@ -168,9 +168,7 @@ impl ItemFrameEntity {
     }
 
     pub fn set_item(&self, mut item_stack: ItemStack, update_neighbours: bool) {
-        if !item_stack.is_empty() {
-            item_stack.item_count = 1;
-        }
+        item_stack.set_count(1);
 
         let play_sound = !item_stack.is_empty();
         let item_serializer = ItemStackSerializer::from(item_stack.clone());
@@ -554,9 +552,7 @@ impl EntityBase for ItemFrameEntity {
             self.entity.play_sound(self.get_rotate_item_sound());
             true
         } else if has_held_item && !self.entity.removed.load(Ordering::Relaxed) {
-            let mut new_stack = item_stack.clone();
-            new_stack.item_count = 1;
-            self.set_item(new_stack, true);
+            self.set_item(item_stack.copy_with_count(1), true);
 
             if !player.is_creative() {
                 item_stack.decrement(1);

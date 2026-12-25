@@ -340,13 +340,13 @@ pub fn item_pickup_pre(player: &Player, item_entity_id: i32) -> TriState {
         .map_or(TriState::Default, |event| event.can_pickup)
 }
 
-/// Fires [`ItemEntityPickupEventPost`]. `stack` is the stack the item entity keeps, which had
-/// `count_before` items before the pickup.
+/// Fires [`ItemEntityPickupEventPost`]. `original` is the stack of the item entity before the
+/// pickup, and `left` is what it keeps.
 pub fn item_pickup_post(
     player: &Player,
     item_entity_id: i32,
-    stack: &Mutex<ItemStack>,
-    count_before: u8,
+    original: ItemStack,
+    left: ItemStack,
 ) {
     if listening::<ItemEntityPickupEventPost>(player).is_none() {
         return;
@@ -354,9 +354,8 @@ pub fn item_pickup_post(
     let Some(item) = entity(player, item_entity_id) else {
         return;
     };
-    let left = stack.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let _ = fire(player, |player| {
-        ItemEntityPickupEventPost::new(player, item, left.copy_with_count(count_before), left)
+        ItemEntityPickupEventPost::new(player, item, original, left)
     });
 }
 

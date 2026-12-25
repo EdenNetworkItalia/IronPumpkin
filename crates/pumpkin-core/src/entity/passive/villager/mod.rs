@@ -473,10 +473,7 @@ impl VillagerEntity {
                         && self.food_level.load(Ordering::Relaxed) < BREEDING_FOOD_THRESHOLD
                     {
                         self.food_level.fetch_add(points, Ordering::Relaxed);
-                        stack.item_count -= 1;
-                    }
-                    if stack.item_count == 0 {
-                        *stack = ItemStack::EMPTY.clone();
+                        stack.decrement(1);
                     }
                     if self.food_level.load(Ordering::Relaxed) >= BREEDING_FOOD_THRESHOLD {
                         break;

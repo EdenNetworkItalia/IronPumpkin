@@ -309,7 +309,8 @@ impl BedrockClient {
                                 &server,
                             );
 
-                            if should_try_block_placement(&item_result)
+                            if !stack.is_empty()
+                                && should_try_block_placement(&item_result)
                                 && Arc::ptr_eq(&world, &player.world())
                             {
                                 let item_id = stack.item.id;

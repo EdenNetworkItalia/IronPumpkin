@@ -210,7 +210,8 @@ impl JavaClient {
         // use_on_block may have moved the player, skip placement and old-world reads
         let still_in_world = Arc::ptr_eq(&player.world(), &world);
 
-        if still_in_world && should_try_block_placement(&item_result) {
+        // The use can have taken the last item, and air is a block too.
+        if still_in_world && !item.is_empty() && should_try_block_placement(&item_result) {
             // Check if the item is a block, because not every item can be placed :D
             let item_id = item.item.id;
             if let Some(block) = Block::from_item_id(item_id) {

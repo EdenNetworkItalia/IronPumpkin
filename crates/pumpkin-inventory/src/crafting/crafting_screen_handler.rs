@@ -911,7 +911,7 @@ fn recipe_matches(
                 {
                     return None;
                 }
-                slot.item_count = 1;
+                slot.set_count(1);
                 sherds[idx] = slot;
             }
             Some(RecipeResult {

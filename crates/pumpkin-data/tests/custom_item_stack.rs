@@ -173,9 +173,9 @@ fn custom_stack_is_displayed_as_its_display_item_stack() {
     // A `Real` client knows the custom item and sends it, never its display item.
     assert!(!custom.is_displayed_as(&shown, ContentIds::Real));
 
-    shown.item_count = 2;
+    shown.set_count(2);
     assert!(!custom.is_displayed_as(&shown, ContentIds::Display));
-    shown.item_count = 3;
+    shown.set_count(3);
     shown.set_custom_data("test", "charge", NbtTag::Int(2));
     assert!(!custom.is_displayed_as(&shown, ContentIds::Display));
     assert!(!custom.is_displayed_as(&ItemStack::new(3, &Item::EMERALD), ContentIds::Display));

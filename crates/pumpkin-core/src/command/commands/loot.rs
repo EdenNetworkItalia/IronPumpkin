@@ -132,8 +132,8 @@ fn distribute_to_container(inventory: &dyn Inventory, mut stack: ItemStack) -> b
             let space = max_stack_size.saturating_sub(slot_stack.item_count);
             if space > 0 {
                 let to_add = stack.item_count.min(space);
-                slot_stack.item_count += to_add;
-                stack.item_count -= to_add;
+                slot_stack.increment(to_add);
+                stack.decrement(to_add);
                 inventory.set_stack(i, slot_stack);
                 changed = true;
             }
