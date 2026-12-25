@@ -7,19 +7,27 @@
 
 mod support;
 
-use std::sync::Arc;
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Mutex};
 
 use pumpkin_core::block::entities::{BlockEntity, block_entity_from_nbt};
 use pumpkin_core::entity::item::ItemEntity;
 use pumpkin_core::entity::player::Player;
 use pumpkin_core::entity::{EntityBase, NBTStorage, r#type::from_type};
 use pumpkin_core::net::ClientPlatform;
+use pumpkin_core::plugin::api::events::entity::entity_spawn::EntitySpawnEvent;
+use pumpkin_core::plugin::api::events::inventory::inventory_creative::InventoryCreativeEvent;
+use pumpkin_core::plugin::{BoxFuture, EventHandler, EventPriority, Payload};
+use pumpkin_core::server::Server;
+use pumpkin_data::dimension::Dimension;
 use pumpkin_data::dynamic::ContentIds;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::anvil::anvil_screen_handler::AnvilScreenHandler;
+use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
 use pumpkin_inventory::inventory::SimpleInventory;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
@@ -29,6 +37,7 @@ use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::server::play::{SSetCreativeSlot, SlotActionType};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::text::TextComponent;
 
 const BACKPACK: &str = r#"id:"gone:backpack",count:3,components:{"gone:charge":5}"#;
 /// A known item with a component of an absent mod and one without a readable value.
@@ -376,7 +385,10 @@ fn click_creative(player: &Arc<Player>, slot: i16, stack: ItemStack) {
 }
 
 fn creative_player(name: &str) -> Arc<Player> {
-    let player = support::player(name);
+    in_creative_mode(support::player(name))
+}
+
+fn in_creative_mode(player: Arc<Player>) -> Arc<Player> {
     player.gamemode.store(GameMode::Creative);
     assert_eq!(player.negotiated_state().content_ids, ContentIds::Display);
     player
@@ -585,4 +597,482 @@ fn a_middle_click_copies_no_raw_part() {
         );
         assert!(hotbar(&player, 0).are_equal(&stack), "{item}");
     }
+}
+
+/// All stacks of `players`, in slots and on cursors, and of the item entities in all worlds.
+fn everywhere(players: &[&Arc<Player>]) -> Vec<ItemStack> {
+    let mut stacks = Vec::new();
+    for player in players {
+        let screen = player.player_screen_handler.lock().unwrap();
+        stacks.extend((1..=45).map(|slot| screen.get_slot(slot).get_stack()));
+        let cursor = &screen.get_behaviour().cursor_stack;
+        stacks.push(cursor.lock().unwrap().clone());
+    }
+    for world in support::server().worlds.load().iter() {
+        for entity in world.entities.load().iter() {
+            if let Some(item) = entity.get_item_entity() {
+                item.insert_into(|stack| {
+                    stacks.push(stack.clone());
+                    stack
+                });
+            }
+        }
+    }
+    stacks
+}
+
+/// The number of items like those of `stack` in `stacks`.
+fn count_in(stacks: &[ItemStack], stack: &ItemStack) -> usize {
+    let same = stacks
+        .iter()
+        .filter(|other| other.are_items_and_components_equal(stack));
+    same.map(|other| usize::from(other.item_count)).sum()
+}
+
+/// The number of items like those of `stack` that `players` and the worlds have, after each player
+/// also got back all that its connection still keeps. The slots from 9 to 26 must not matter.
+fn count_all(players: &[&Arc<Player>], stack: &ItemStack) -> usize {
+    for player in players {
+        let mut slot = 9;
+        for count in 1..=stack.item_count {
+            // Two stacks of a test at most have the same form and count.
+            for _ in 0..6 {
+                click_creative(player, slot, shown(stack).copy_with_count(count));
+                slot += 1;
+            }
+        }
+        assert!(slot <= 27);
+    }
+    count_in(&everywhere(players), stack)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Click {
+    /// Puts this many items into the hotbar slot.
+    Slot(i16, u8),
+    Drop(u8),
+}
+use Click::{Drop as Throw, Slot};
+
+fn send(player: &Arc<Player>, stack: &ItemStack, clicks: &[Click]) {
+    for click in clicks {
+        let (slot, count) = match *click {
+            Slot(index, count) => (HOTBAR + index, count),
+            Throw(count) => (-1, count),
+        };
+        let stack = if count == 0 {
+            empty()
+        } else {
+            shown(stack).copy_with_count(count)
+        };
+        click_creative(player, slot, stack);
+    }
+}
+
+/// Whatever a creative client sends, there is never a second copy of the data that it does not
+/// see, and each of these orders keeps the one that there is.
+#[test]
+fn no_order_of_creative_clicks_doubles_hidden_data() {
+    let _serial = start();
+    let whole: &[&[Click]] = &[
+        // The same echo twice: in two slots, in a slot and as a drop, and as two drops.
+        &[Slot(0, 0), Slot(1, 2), Slot(2, 2)],
+        &[Slot(0, 0), Slot(1, 2), Throw(2)],
+        &[Slot(0, 0), Throw(2), Slot(1, 2)],
+        &[Slot(0, 0), Throw(2), Throw(2)],
+        // The same with the new places first.
+        &[Slot(1, 2), Slot(2, 2), Slot(0, 0)],
+        &[Slot(1, 2), Throw(2), Slot(0, 0)],
+        &[Throw(2), Throw(2), Slot(0, 0)],
+        &[Throw(2), Slot(0, 0), Throw(2)],
+        &[Slot(1, 2), Slot(0, 0), Slot(1, 0), Slot(0, 2), Slot(1, 2)],
+        // Back into the same slot, and around.
+        &[Slot(0, 0), Slot(0, 2), Slot(0, 2), Slot(1, 2)],
+        &[Slot(0, 0), Slot(1, 2), Slot(1, 0), Slot(0, 2), Slot(1, 2)],
+    ];
+    // The count changes between the removal and the echo.
+    let parts: &[&[Click]] = &[
+        &[Slot(0, 0), Slot(1, 1), Slot(2, 2)],
+        &[Slot(0, 0), Slot(1, 64), Throw(1), Throw(2)],
+        &[Slot(0, 1), Slot(1, 2), Slot(2, 1), Slot(3, 1)],
+        &[Slot(0, 1), Throw(1), Throw(1), Slot(0, 2)],
+        &[Slot(1, 1), Slot(0, 1), Slot(0, 0), Slot(2, 1)],
+        &[Slot(0, 64), Slot(1, 2), Slot(0, 0), Slot(2, 2)],
+        &[Slot(1, 1), Slot(2, 1), Slot(0, 0), Throw(1), Throw(1)],
+    ];
+    for (index, (item, orders)) in [(BACKPACK, whole), (STONE, whole), (STONE, parts)]
+        .into_iter()
+        .enumerate()
+    {
+        let stack = read(item);
+        for (order, clicks) in orders.iter().enumerate() {
+            // The backpack is one item.
+            let clicks: Vec<_> = clicks
+                .iter()
+                .map(|click| match *click {
+                    Slot(slot, count) => Slot(slot, count.min(shown(&stack).get_max_stack_size())),
+                    Throw(count) => Throw(count.min(shown(&stack).get_max_stack_size())),
+                })
+                .collect();
+            for in_one_tick in [true, false] {
+                clear_drops();
+                let player = creative_player(&format!("clicks_{index}_{order}_{in_one_tick}"));
+                player.inventory().set_stack(0, stack.clone());
+                for click in &clicks {
+                    send(&player, &stack, &[*click]);
+                    let seen = count_in(&everywhere(&[&player]), &stack);
+                    let count = usize::from(stack.item_count);
+                    assert!(seen <= count, "{item} {clicks:?} at {click:?}: {seen}");
+                    if !in_one_tick {
+                        support::world().tick(support::server());
+                    }
+                }
+                let count = count_all(&[&player], &stack);
+                assert_eq!(count, usize::from(stack.item_count), "{item} {clicks:?}");
+                support::RUNTIME.block_on(player.remove(false));
+            }
+        }
+    }
+    clear_drops();
+}
+
+/// Two items of absent mods look the same to a client. Each comes back once, in some order.
+#[test]
+fn two_hidden_stacks_with_one_look_stay_two() {
+    let _serial = start();
+    let backpack = read(BACKPACK);
+    let pouch = read(r#"id:"gone:pouch",count:1"#);
+    assert!(shown(&backpack).are_equal(&shown(&pouch)));
+    let orders: &[&[Click]] = &[
+        &[Slot(0, 0), Slot(1, 0), Slot(2, 1), Slot(3, 1), Slot(4, 1)],
+        &[Slot(0, 0), Slot(1, 1), Slot(2, 1), Slot(1, 0), Slot(3, 1)],
+        &[Slot(2, 1), Slot(3, 1), Slot(0, 0), Slot(1, 0), Slot(4, 1)],
+        &[Slot(0, 0), Throw(1), Slot(1, 0), Throw(1), Throw(1)],
+        &[Throw(1), Slot(0, 0), Throw(1), Slot(1, 0)],
+        &[Slot(0, 1), Slot(1, 1)],
+    ];
+    for (order, clicks) in orders.iter().enumerate() {
+        clear_drops();
+        let player = creative_player(&format!("twins_{order}"));
+        player.inventory().set_stack(0, backpack.clone());
+        player.inventory().set_stack(1, pouch.clone());
+        send(&player, &backpack, clicks);
+        for stack in [&backpack, &pouch] {
+            assert_eq!(count_all(&[&player], stack), 1, "{clicks:?}");
+        }
+    }
+    clear_drops();
+}
+
+/// A blocking handler that runs a closure on the event.
+struct Blocking<E, F>(F, PhantomData<fn() -> E>);
+
+impl<E, F> EventHandler<E> for Blocking<E, F>
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync,
+{
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut E,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+fn on<E, F>(handler: F)
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync + 'static,
+{
+    support::server().plugin_manager.register_with::<E, _>(
+        Arc::new(Blocking(handler, PhantomData)),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+}
+
+/// A plugin refuses one packet of a move, so the server keeps its slot and sends it again.
+#[test]
+fn a_refused_creative_click_doubles_no_hidden_data() {
+    static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    let _serial = start();
+    on::<InventoryCreativeEvent, _>(|event| {
+        if SEEN.fetch_add(1, Ordering::Relaxed) == REFUSED.load(Ordering::Relaxed) {
+            event.cancelled = true;
+        }
+    });
+    let orders: &[&[Click]] = &[
+        &[Slot(0, 0), Slot(1, 2), Slot(0, 0), Slot(1, 2), Slot(2, 2)],
+        &[Slot(1, 2), Slot(0, 0), Slot(0, 0), Slot(2, 2)],
+        &[Slot(0, 0), Throw(2), Throw(2), Slot(1, 2)],
+        &[Throw(2), Slot(0, 0), Slot(0, 0), Slot(1, 2)],
+    ];
+    let stack = read(STONE);
+    for (order, clicks) in orders.iter().enumerate() {
+        for refused in 0..clicks.len() {
+            clear_drops();
+            let player = creative_player(&format!("refused_{order}_{refused}"));
+            player.inventory().set_stack(0, stack.clone());
+            SEEN.store(0, Ordering::Relaxed);
+            REFUSED.store(refused, Ordering::Relaxed);
+            send(&player, &stack, clicks);
+            REFUSED.store(usize::MAX, Ordering::Relaxed);
+            assert_eq!(count_all(&[&player], &stack), 2, "{clicks:?} {refused}");
+        }
+    }
+    clear_drops();
+}
+
+/// A plugin that refuses the drop of an item removes it, as each other drop. The removed entity
+/// is no place for the hidden data.
+#[test]
+fn a_refused_drop_takes_and_doubles_no_hidden_data() {
+    let _serial = start();
+    on::<EntitySpawnEvent, _>(|event| event.cancelled = true);
+    let stack = read(STONE);
+    let player = creative_player("refused_drop");
+    player.inventory().set_stack(0, stack.clone());
+    send(&player, &stack, &[Throw(2), Slot(0, 0), Slot(1, 2)]);
+    assert_eq!(count_all(&[&player], &stack), 2);
+    let player = creative_player("refused_hidden_drop");
+    player.inventory().set_stack(0, stack.clone());
+    send(&player, &stack, &[Slot(0, 0), Throw(2), Slot(1, 2)]);
+    assert_eq!(count_all(&[&player], &stack), 0);
+}
+
+type Change<'a> = &'a dyn Fn(&Arc<Player>);
+
+/// What can happen to the player between the two packets of a move.
+#[test]
+fn a_change_of_the_player_during_a_creative_move_doubles_no_hidden_data() {
+    let _serial = start();
+    let _runtime = support::RUNTIME.enter();
+    let nether = support::server().create_world("hidden_stacks".to_owned(), Dimension::THE_NETHER);
+    let game_mode = |player: &Arc<Player>| {
+        assert!(player.set_gamemode(GameMode::Survival));
+        // The server refuses the packets of a player that is not in creative mode.
+        let packet = SSetCreativeSlot::new(HOTBAR, ItemStackSerializer::from(empty()));
+        if let ClientPlatform::Java(client) = player.client.as_ref() {
+            assert!(client.handle_set_creative_slot(player, packet).is_err());
+        }
+        assert!(player.set_gamemode(GameMode::Creative));
+    };
+    let death = |player: &Arc<Player>| {
+        player.kill();
+        assert!(player.living_entity.dead.load(Ordering::Relaxed));
+        assert!(hotbar(player, 0).is_empty() && hotbar(player, 1).is_empty());
+    };
+    let dimension = |player: &Arc<Player>| {
+        let position = Vector3::new(8.0, 100.0, 8.0);
+        let teleport = player.teleport_world(nether.clone(), position, None, None);
+        support::RUNTIME.block_on(teleport);
+        assert!(Arc::ptr_eq(&player.world(), &nether));
+    };
+    let changes: [(&str, Change); 3] = [
+        ("mode", &game_mode),
+        ("death", &death),
+        ("dimension", &dimension),
+    ];
+    let orders: &[&[Click]] = &[
+        &[Slot(0, 0), Slot(1, 2), Slot(2, 2)],
+        &[Slot(1, 2), Slot(0, 0), Slot(2, 2)],
+        &[Slot(0, 0), Throw(2), Throw(2)],
+        &[Throw(2), Slot(0, 0), Slot(1, 2)],
+    ];
+    let stack = read(STONE);
+    for (name, change) in changes {
+        for (order, clicks) in orders.iter().enumerate() {
+            for at in 0..=clicks.len() {
+                clear_drops();
+                // A change of the dimension waits for the packet writer.
+                let player = support::player_with_writer(&format!("{name}_{order}_{at}"));
+                let player = in_creative_mode(player);
+                player.inventory().set_stack(0, stack.clone());
+                send(&player, &stack, &clicks[..at]);
+                change(&player);
+                send(&player, &stack, &clicks[at..]);
+                let count = count_all(&[&player], &stack);
+                assert_eq!(count, 2, "{name} before click {at} of {clicks:?}");
+                support::RUNTIME.block_on(player.remove(false));
+            }
+        }
+    }
+    clear_drops();
+}
+
+/// A player leaves, and a packet of the old connection still runs after the save. The save and the
+/// world have one stack together, and the next connection gets nothing from the old one.
+#[test]
+fn a_disconnect_during_a_creative_move_doubles_no_hidden_data() {
+    let _serial = start();
+    let stack = read(STONE);
+    let orders: &[&[Click]] = &[
+        &[Slot(0, 0), Slot(1, 2), Slot(2, 2)],
+        &[Slot(1, 2), Slot(0, 0), Slot(2, 2)],
+        &[Slot(0, 0), Throw(2), Throw(2)],
+        &[Throw(2), Slot(0, 0), Throw(2)],
+    ];
+    for (order, clicks) in orders.iter().enumerate() {
+        for at in 0..=clicks.len() {
+            clear_drops();
+            let player = creative_player(&format!("leaver_{order}_{at}"));
+            player.inventory().set_stack(0, stack.clone());
+            send(&player, &stack, &clicks[..at]);
+            // No test player watches a chunk, so the leave unloads the drops.
+            let dropped = count_in(&everywhere(&[]), &stack);
+            clear_drops();
+            support::RUNTIME.block_on(player.remove(false));
+            let mut save = NbtCompound::new();
+            player.inventory().write_nbt(&mut save);
+            send(&player, &stack, &clicks[at..]);
+
+            let again = creative_player(&format!("again_{order}_{at}"));
+            again.inventory().read_nbt_non_mut(&save);
+            let count = dropped + count_all(&[&again], &stack);
+            // The memory of a connection ends with it.
+            let is_in_memory = matches!(&clicks[..at], [Slot(0, 0)]);
+            let was_dropped = is_in_memory && matches!(clicks[at], Throw(_));
+            let expected = if is_in_memory && !was_dropped { 0 } else { 2 };
+            assert_eq!(count, expected, "{clicks:?} at {at}");
+        }
+    }
+    clear_drops();
+}
+
+/// The first hotbar slot in the screen of a chest with 27 slots.
+const CHEST_HOTBAR: i32 = 54;
+
+/// The cursor of the server and an open chest are places too.
+#[test]
+fn an_open_container_doubles_no_hidden_data() {
+    let _serial = start();
+    let stack = read(STONE);
+    for (order, at_cursor) in [("chest", false), ("cursor", true)] {
+        clear_drops();
+        let player = creative_player(&format!("container_{order}"));
+        player.inventory().set_stack(0, stack.clone());
+        player.inventory().set_stack(1, stack.clone());
+        send(&player, &stack, &[Slot(1, 0)]);
+        let chest = Arc::new(SimpleInventory::new(27));
+        let screen = Arc::new(Mutex::new(create_generic_9x3(
+            1,
+            player.inventory(),
+            chest.clone(),
+            player.as_ref(),
+        )));
+        player.open_handled_screen_direct(screen.clone(), &TextComponent::text("chest"));
+        let click = |slot, action| {
+            let mut screen = screen.lock().unwrap();
+            screen.on_slot_click(slot, 0, action, player.as_ref());
+        };
+        if at_cursor {
+            click(CHEST_HOTBAR, SlotActionType::Pickup);
+        } else {
+            click(CHEST_HOTBAR, SlotActionType::QuickMove);
+        }
+        assert!(hotbar(&player, 0).is_empty());
+        // One of the two stacks is in the memory, the other one in the chest or on the cursor.
+        send(&player, &stack, &[Slot(2, 2), Slot(3, 2), Slot(0, 2)]);
+        let count = |players: &[&Arc<Player>]| {
+            let mut stacks = everywhere(players);
+            stacks.extend((0..27).map(|slot| chest.get_stack(slot)));
+            let cursor = screen.lock().unwrap().get_behaviour().cursor_stack.clone();
+            stacks.push(cursor.lock().unwrap().clone());
+            count_in(&stacks, &stack)
+        };
+        assert_eq!(count(&[&player]), 4, "{order}");
+        player.close_handled_screen();
+        send(&player, &stack, &[Slot(4, 2), Throw(2)]);
+        assert_eq!(count(&[&player]), 4, "{order}");
+    }
+    clear_drops();
+}
+
+/// Another player takes the drop before or after the packet that joins the hidden data with it.
+#[test]
+fn a_drop_that_another_player_takes_doubles_no_hidden_data() {
+    let _serial = start();
+    for item in [BACKPACK, STONE] {
+        let stack = read(item);
+        let count = shown(&stack).item_count;
+        for (order, clicks) in [
+            [Throw(count), Slot(0, 0), Throw(count)],
+            [Slot(0, 0), Throw(count), Throw(count)],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for at in 1..=clicks.len() {
+                clear_drops();
+                let owner = creative_player(&format!("owner_{count}_{order}_{at}"));
+                let other = creative_player(&format!("other_{count}_{order}_{at}"));
+                owner.inventory().set_stack(0, stack.clone());
+                send(&owner, &stack, &clicks[..at]);
+                for entity in support::world().entities.load().iter() {
+                    if let Some(item) = entity.get_item_entity() {
+                        item.insert_into(|mut stack| {
+                            other.inventory().insert_stack_anywhere(&mut stack);
+                            stack
+                        });
+                    }
+                }
+                send(&owner, &stack, &clicks[at..]);
+                let count = count_all(&[&owner, &other], &stack);
+                let expected = usize::from(stack.item_count);
+                assert_eq!(count, expected, "{item} {clicks:?} at {at}");
+            }
+        }
+    }
+    clear_drops();
+}
+
+/// The drops of a death and a command take a stack out of its slot on another thread, while a
+/// creative packet empties the same slot.
+#[test]
+fn a_stack_that_leaves_its_slot_during_a_creative_click_stays_one() {
+    let _serial = start();
+    let player = creative_player("unread_racer");
+    let stack = read(STONE);
+    let barrier = Barrier::new(2);
+    let rounds = 1500;
+    std::thread::scope(|scope| {
+        let taker = scope.spawn(|| {
+            let mut taken = Vec::new();
+            for round in 0..rounds {
+                barrier.wait();
+                // Different moments of the click.
+                for _ in 0..(round % 50) * 200 {
+                    std::hint::spin_loop();
+                }
+                taken.push(player.inventory().remove_stack(0));
+                barrier.wait();
+                barrier.wait();
+            }
+            taken
+        });
+        let mut left = Vec::new();
+        for _ in 0..rounds {
+            player.inventory().set_stack(0, stack.clone());
+            barrier.wait();
+            send(&player, &stack, &[Slot(0, 0)]);
+            barrier.wait();
+            // Empties the memory.
+            send(&player, &stack, &[Slot(1, 2), Slot(2, 2)]);
+            left.push([0, 1, 2].map(|index| hotbar(&player, index)));
+            for index in 0..3 {
+                player.inventory().set_stack(index, empty());
+            }
+            barrier.wait();
+        }
+        for (round, taken) in taker.join().unwrap().into_iter().enumerate() {
+            let [first, second, third] = left[round].clone();
+            let count = count_in(&[taken, first, second, third], &stack);
+            assert_eq!(count, 2, "round {round}");
+        }
+    });
 }

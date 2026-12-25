@@ -112,6 +112,23 @@ pub trait Slot: Send + Sync {
         self.mark_dirty();
     }
 
+    /// Puts `new` in this slot when `is_old` holds for the stack there, in one step that no other
+    /// thread can cut in two. Returns whether it did.
+    fn exchange_stack(&self, is_old: &dyn Fn(&ItemStack) -> bool, new: &ItemStack) -> bool {
+        let update = &mut |stack: &mut ItemStack| {
+            let is_same = is_old(stack);
+            if is_same {
+                *stack = new.clone();
+            }
+            is_same
+        };
+        let changed = self.get_inventory().update_stack(self.get_index(), update);
+        if changed {
+            self.mark_dirty();
+        }
+        changed
+    }
+
     /// Marks this slot as changed.
     ///
     /// Must be implemented by concrete types.
