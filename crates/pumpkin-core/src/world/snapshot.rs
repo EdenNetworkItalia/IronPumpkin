@@ -101,7 +101,7 @@ pub struct Saves {
     queue: Mutex<Queue>,
     writer: tokio::sync::Mutex<()>,
     /// The state of each [`Periodic`] save.
-    periodic: [AtomicU8; 1],
+    periodic: [AtomicU8; 2],
     /// What the files will hold after the writes that have not ended.
     unwritten: Mutex<Vec<Weak<Contents>>>,
     /// The players whose saved ride goes live now.
@@ -115,6 +115,8 @@ pub struct Saves {
 #[derive(Clone, Copy)]
 pub enum Periodic {
     Everything,
+    /// Some changed chunks.
+    Eager,
 }
 
 /// The time in which a [`Periodic`] save runs.
@@ -278,9 +280,10 @@ impl Saves {
         if state.compare_exchange(IDLE, RUNS, acquire, relaxed).is_ok() {
             return Some(PeriodicSave(self.clone(), save));
         }
-        if state
-            .compare_exchange(RUNS, BLOCKS, acquire, relaxed)
-            .is_ok()
+        if matches!(save, Periodic::Everything)
+            && state
+                .compare_exchange(RUNS, BLOCKS, acquire, relaxed)
+                .is_ok()
         {
             warn!("The last autosave is not written yet. The next ones are skipped until it is");
         }
@@ -612,6 +615,9 @@ impl Saves {
     }
 
     fn capture(&self, request: &Request, parallel: bool) -> Snapshot {
+        if !request.chunks.is_empty() {
+            return request.terrain();
+        }
         let online = request.online();
         // Before the read: an activation that the read misses keeps its records.
         let parts = request.parts();
@@ -1018,6 +1024,8 @@ pub struct Request {
     worlds: Vec<Arc<World>>,
     /// The players whose file is written also without a ride.
     players: Vec<Arc<Player>>,
+    /// The terrain and the block entities of these chunks, and nothing else.
+    chunks: Vec<ChunkPlace>,
     /// Everything: all live entities, the changed chunks, and the data of the worlds and of the
     /// server. Else only `players`, and what moves between them and other places.
     all: bool,
@@ -1034,10 +1042,37 @@ impl Request {
             runtime: server.runtime.clone(),
             worlds: server.worlds.load().to_vec(),
             players,
+            chunks: Vec::new(),
             all: false,
             forced: false,
             closing: false,
         }
+    }
+
+    pub(crate) fn of_chunks(server: &Arc<Server>, chunks: Vec<ChunkPlace>) -> Self {
+        Self {
+            chunks,
+            ..Self::of_players(server, Vec::new())
+        }
+    }
+
+    /// The chunks of [`Self::of_chunks`], without the entities: the records of the entities that walked
+    /// between chunks would need most other chunks too. A chunk that a player touched since the choice
+    /// waits for its player.
+    fn terrain(&self) -> Snapshot {
+        let players = self
+            .server
+            .iter()
+            .flat_map(|server| server.get_all_players());
+        let touched: FxHashSet<_> = players.flat_map(|player| player.touched_chunks()).collect();
+        let mut worlds = self.parts();
+        for chunk in self.chunks.iter().filter(|chunk| !touched.contains(chunk)) {
+            if let Some(part) = worlds.get_mut(&chunk.0) {
+                part.changed.push(chunk.1);
+            }
+        }
+        worlds.retain(|_, part| !part.changed.is_empty());
+        Snapshot::new(Vec::new(), None, worlds.into_values().collect())
     }
 
     /// Everything, as `MinecraftServer.saveEverything`.
@@ -1057,6 +1092,7 @@ impl Request {
                 runtime: tokio::runtime::Handle::current(),
                 worlds: Vec::new(),
                 players: Vec::new(),
+                chunks: Vec::new(),
                 all: true,
                 forced: true,
                 closing: false,

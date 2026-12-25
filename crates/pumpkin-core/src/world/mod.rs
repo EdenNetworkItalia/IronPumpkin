@@ -1277,6 +1277,24 @@ impl World {
         self.level.queue_terrain(&chunks, parallel)
     }
 
+    /// The loaded chunks with a change since their last save, also of a block entity.
+    pub(crate) fn changed_chunks(&self) -> Vec<Vector2<i32>> {
+        let loaded = &self.level.loaded_chunks;
+        let mut changed: FxHashSet<_> = loaded
+            .iter()
+            .filter(|chunk| chunk.is_dirty())
+            .map(|chunk| *chunk.key())
+            .collect();
+        changed.extend(
+            self.block_entities
+                .iter()
+                .filter(|chunk| chunk.values().any(|entity| entity.is_dirty()))
+                .map(|chunk| *chunk.key())
+                .filter(|pos| loaded.contains_key(pos)),
+        );
+        changed.into_iter().collect()
+    }
+
     /// The copies of the files of the world that hold no chunk and no entity, and that
     /// [`Self::capture_dimension_data`] does not take.
     pub(crate) fn copy_files(self: &Arc<Self>) -> Vec<snapshot::SaveJob> {

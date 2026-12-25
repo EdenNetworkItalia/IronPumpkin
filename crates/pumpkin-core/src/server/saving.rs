@@ -1,11 +1,14 @@
-//! What starts a save: the autosave timer, `/save-all`, the unload of a world and the stop. [`snapshot`](crate::world::snapshot) takes and writes it.
+//! What starts a save: the autosave timer, the eager save of changed chunks, `/save-all`, the
+//! unload of a world and the stop. [`snapshot`](crate::world::snapshot) takes and writes it.
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use pumpkin_world::level::Level;
+use rustc_hash::FxHashMap;
 use tracing::error;
 
 use pumpkin_data::dimension::Dimension;
@@ -17,10 +20,15 @@ use crate::plugin::api::events::world::{
 };
 use crate::world::World;
 use crate::world::snapshot::{
-    Outcome, Periodic, PeriodicSave, Request, SaveJob, all_of, copied, key,
+    ChunkPlace, Outcome, Periodic, PeriodicSave, Request, SaveJob, all_of, copied, key,
 };
 
-/// The ticks between two searches for players whose chunks unloaded.
+/// Vanilla `ChunkMap.saveChunksEagerly`: the most chunks in one tick.
+const EAGER_CHUNKS_PER_TICK: usize = 20;
+/// Vanilla `ChunkMap.EAGER_CHUNK_SAVE_COOLDOWN_IN_MILLIS`: the least time between two eager saves
+/// of a chunk.
+const EAGER_COOLDOWN: Duration = Duration::from_secs(10);
+/// The ticks between two searches for changed chunks, and for players whose chunks unloaded.
 const SEARCH_TICKS: u64 = 20;
 
 /// When the ticks save.
@@ -28,6 +36,10 @@ const SEARCH_TICKS: u64 = 20;
 pub struct SaveTimer {
     ticks: u64,
     since_autosave: u64,
+    /// The changed chunks that the next ticks save.
+    changed: Vec<ChunkPlace>,
+    /// The end of the cooldown of each chunk that an eager save wrote.
+    cooldown: FxHashMap<ChunkPlace, Instant>,
 }
 
 impl Server {
@@ -50,6 +62,8 @@ impl Server {
             timer.since_autosave = 0;
             drop(timer);
             self.autosave();
+        } else {
+            self.save_chunks_eagerly(&mut timer);
         }
     }
 
@@ -64,7 +78,7 @@ impl Server {
         self.autosave_at_next_tick();
         self.tick_saves();
         while self.saves.runs_periodic() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -103,6 +117,50 @@ impl Server {
             }
             drop(running);
         });
+    }
+
+    /// Vanilla `ChunkMap.saveChunksEagerly`: the terrain and the block entities. A chunk that an
+    /// online player touched waits for the next save of this player: in vanilla, a crash after the
+    /// eager save copies a stack that the player put into a chest, or a block that it placed.
+    fn save_chunks_eagerly(self: &Arc<Self>, timer: &mut SaveTimer) {
+        let SaveTimer {
+            ticks,
+            changed,
+            cooldown,
+            ..
+        } = timer;
+        if changed.is_empty() && ticks.is_multiple_of(SEARCH_TICKS) {
+            let now = Instant::now();
+            cooldown.retain(|_, end| *end > now);
+            let players = self.get_all_players();
+            let touched: HashSet<_> = players
+                .iter()
+                .flat_map(|player| player.touched_chunks())
+                .collect();
+            for world in self.worlds.load().iter() {
+                if world.saves_on_its_own() {
+                    let chunks = world.changed_chunks().into_iter();
+                    let chunks = chunks.map(|pos| (key(world), pos));
+                    changed.extend(
+                        chunks.filter(|chunk| {
+                            !cooldown.contains_key(chunk) && !touched.contains(chunk)
+                        }),
+                    );
+                }
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        // The last one is not on the disk yet.
+        let Some(running) = self.saves.start_periodic(Periodic::Eager) else {
+            return;
+        };
+        let rest = changed.len().saturating_sub(EAGER_CHUNKS_PER_TICK);
+        let chunks = changed.split_off(rest);
+        let end = Instant::now() + EAGER_COOLDOWN;
+        cooldown.extend(chunks.iter().map(|chunk| (*chunk, end)));
+        self.save_in_background(Request::of_chunks(self, chunks), Some(running));
     }
 
     /// Vanilla `MinecraftServer.saveEverything`, with the worlds that `/save-off` holds if `forced`.
