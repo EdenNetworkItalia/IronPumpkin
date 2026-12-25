@@ -683,7 +683,7 @@ impl StructurePiece {
         let mut props = DispenserLikeProperties::default(&Block::DISPENSER);
         props.facing = facing;
         let state = BlockState::from_id(props.to_state_id(&Block::DISPENSER));
-        chunk.set_block_state(world_pos.x, world_pos.y, world_pos.z, state);
+        self.add_block(chunk, state, x, y, z, bb);
 
         let mut nbt = NbtCompound::new();
         nbt.put_string("id", "minecraft:dispenser".to_string());
