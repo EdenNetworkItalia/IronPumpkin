@@ -301,6 +301,24 @@ fn a_hive_keeps_an_unknown_bee_as_an_item() {
     assert_eq!(broken.to_nbt(), stack.to_nbt());
 }
 
+/// A Bedrock client gets item names in the actor data of a pot, and has none for an unknown item.
+#[test]
+fn a_bedrock_client_gets_the_display_item_of_an_unknown_sherd() {
+    let _serial = start();
+    let pot = block_entity_from_nbt(&parse(
+        r#"{id:"minecraft:decorated_pot",x:0,y:0,z:0,sherds:{back:{id:"gone:sherd"},left:{id:"minecraft:arms_up_pottery_sherd"}}}"#,
+    ));
+    let state = pumpkin_data::Block::DECORATED_POT.default_state.id;
+    let actor = pot.unwrap().bedrock_block_actor_data(state).unwrap();
+    let actor = to_snbt(&NbtTag::Compound(actor));
+    assert!(
+        !actor.contains("unknown_item") && !actor.contains("gone:"),
+        "{actor}"
+    );
+    assert!(actor.contains("minecraft:debug_stick"), "{actor}");
+    assert!(actor.contains("minecraft:arms_up_pottery_sherd"), "{actor}");
+}
+
 #[test]
 fn an_update_tag_has_no_raw_part() {
     let _serial = start();
