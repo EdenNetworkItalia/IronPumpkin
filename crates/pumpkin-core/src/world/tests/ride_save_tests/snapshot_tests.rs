@@ -6,6 +6,7 @@ use crate::entity::RemovalReason;
 use crate::entity::player::Player;
 use std::time::{Duration, Instant};
 
+mod duplication_tests;
 mod fault_tests;
 mod unread_copies_tests;
 
