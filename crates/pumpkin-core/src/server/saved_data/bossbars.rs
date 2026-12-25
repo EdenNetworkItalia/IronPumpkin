@@ -148,13 +148,14 @@ impl BossbarsFile {
     pub(super) fn load(file: &NbtCompound, bossbars: &mut CustomBossbars) -> Self {
         let mut entries = Entries::default();
         for (id, saved) in &file.child_tags {
+            let full = full_id(id);
             let bossbar = saved
                 .extract_compound()
-                .filter(|_| Identifier::parse(id).is_ok())
-                .and_then(|entry| parse(id, entry).map(|bossbar| (entry, bossbar)));
+                .filter(|_| Identifier::parse(id).is_ok() && !bossbars.has_bossbar(&full))
+                .and_then(|entry| parse(&full, entry).map(|bossbar| (entry, bossbar)));
             if let Some((entry, bossbar)) = bossbar {
-                entries.keep_read(id.to_string(), entry.clone(), tag(&bossbar));
-                bossbars.replace_bossbar(id.to_string(), bossbar);
+                entries.keep_read(full.clone(), entry.clone(), tag(&bossbar));
+                bossbars.replace_bossbar(full, bossbar);
             } else {
                 warn!("custom_boss_events.dat: the boss bar {id} stays unused, it does not read");
                 bossbars.inactive.keep(full_id(id), saved.clone());

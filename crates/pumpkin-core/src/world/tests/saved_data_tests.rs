@@ -1232,6 +1232,29 @@ fn a_criterion_is_read_as_vanilla_reads_it() {
     }
 }
 
+/// Vanilla reads the ids of a file as identifiers: `boss` is `minecraft:boss`.
+#[tokio::test]
+async fn an_id_without_a_namespace_is_a_minecraft_id() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let boss = NbtTag::Compound(compound(&[("Name", text("Boss"))]));
+    write_data(
+        &data_file(folder.path(), "minecraft", "custom_boss_events.dat"),
+        compound(&[("boss", boss)]),
+    )?;
+    write_data(
+        &data_file(folder.path(), "minecraft", "stopwatches.dat"),
+        compound(&[(
+            "stopwatches",
+            NbtTag::Compound(compound(&[("watch", NbtTag::Long(5))])),
+        )]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    assert_eq!(try_run(&server, "bossbar get minecraft:boss max"), Ok(100));
+    run(&server, "stopwatch query minecraft:watch");
+    server.shutdown().await;
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

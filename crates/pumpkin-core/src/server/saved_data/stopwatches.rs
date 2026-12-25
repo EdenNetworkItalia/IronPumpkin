@@ -27,8 +27,11 @@ impl StopwatchesFile {
         let mut unused = Vec::new();
         if let Some(saved) = file.get_compound(STOPWATCHES) {
             for (id, tag) in &saved.child_tags {
-                if let Some(value) = number(tag).filter(|_| Identifier::parse(id).is_ok()) {
-                    elapsed.insert(id.to_string(), value as u64);
+                let full = full_id(id);
+                let value = number(tag)
+                    .filter(|_| Identifier::parse(id).is_ok() && !elapsed.contains_key(&full));
+                if let Some(value) = value {
+                    elapsed.insert(full, value as u64);
                 } else {
                     warn!("stopwatches.dat: the stopwatch {id} stays unused, it does not read");
                     unused.push((id.to_string(), tag.clone()));
