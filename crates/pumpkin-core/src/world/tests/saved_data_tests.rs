@@ -1020,6 +1020,61 @@ async fn a_player_is_in_one_team_after_a_load() -> TestResult {
     Ok(())
 }
 
+/// An entry that the game removed is gone. A new one with its name has the defaults, also when no
+/// save lies between.
+#[tokio::test]
+async fn a_removed_entry_leaves_nothing_to_a_new_one() -> TestResult {
+    for save_between in [true, false] {
+        let folder = tempfile::tempdir()?;
+        let path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+        let bars = data_file(folder.path(), "minecraft", "custom_boss_events.dat");
+        let entry = |name: &str| {
+            NbtTag::Compound(compound(&[
+                ("Name", text(name)),
+                ("DisplayName", text(name)),
+                ("modded", NbtTag::Int(7)),
+            ]))
+        };
+        write_data(
+            &path,
+            compound(&[
+                ("Objectives", NbtTag::List(vec![entry("kills")])),
+                ("Teams", NbtTag::List(vec![entry("red")])),
+            ]),
+        )?;
+        write_data(&bars, compound(&[("mymod:boss", entry("boss"))]))?;
+        let server = test_support::server(&folder).await?;
+        for command in [
+            "scoreboard objectives remove kills",
+            "team remove red",
+            "bossbar remove mymod:boss",
+        ] {
+            run(&server, command);
+        }
+        if save_between {
+            server.save_all().await?;
+        }
+        for command in [
+            "scoreboard objectives add kills dummy",
+            "team add red",
+            "bossbar add mymod:boss \"Boss\"",
+        ] {
+            run(&server, command);
+        }
+        server.shutdown().await;
+
+        let data = read_data(&path)?;
+        for key in ["Objectives", "Teams"] {
+            let entries = list(&data, key);
+            assert!(!entries[0].has("modded"), "{key}: {entries:?}");
+        }
+        let data = read_data(&bars)?;
+        let boss = data.get_compound("mymod:boss").ok_or("no bar")?;
+        assert!(!boss.has("modded"), "{boss:?}");
+    }
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

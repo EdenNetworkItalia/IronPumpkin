@@ -1,5 +1,7 @@
 //! `custom_boss_events.dat`, vanilla `CustomBossEvents` and `CustomBossEvent.Packed`.
 
+use std::collections::BTreeSet;
+
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
 use tracing::warn;
@@ -160,8 +162,13 @@ impl BossbarsFile {
         Self(entries)
     }
 
-    /// The `data` compound for the content of `bossbars`.
-    pub(super) fn content(&mut self, bossbars: &[CustomBossbar]) -> NbtCompound {
+    /// The `data` compound for the content of `bossbars`, after `removed` went away.
+    pub(super) fn content(
+        &mut self,
+        bossbars: &[CustomBossbar],
+        removed: &BTreeSet<String>,
+    ) -> NbtCompound {
+        self.0.forget(|id| removed.contains(id));
         self.0.merge_map(
             bossbars
                 .iter()

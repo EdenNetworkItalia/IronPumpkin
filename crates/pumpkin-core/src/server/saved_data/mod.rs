@@ -13,7 +13,7 @@ mod scheduled_events;
 mod scoreboard;
 mod stopwatches;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
@@ -184,14 +184,14 @@ impl Written {
         let content = read(&path, &[], &[])?;
         let mut bossbars = CustomBossbars::new();
         let mut bossbars_file = BossbarsFile::load(&content, &mut bossbars);
-        let written = bossbars_file.content(&bossbars.get_all_bossbars());
+        let written = bossbars_file.content(&bossbars.get_all_bossbars(), &BTreeSet::new());
         let bossbars_file = (bossbars_file, DataFile { path, written });
 
         let path = file("scheduled_events.dat");
         let content = read(&scheduled_events_path(world), &["events"], &[])?;
         let scheduled_functions = ScheduledFunctionQueue::new();
         let mut events_file = EventsFile::load(content, &scheduled_functions);
-        let written = events_file.content(&scheduled_functions.events());
+        let written = events_file.content(&scheduled_functions.events(), &BTreeSet::new());
         let events_file = (events_file, DataFile { path, written });
 
         let path = file("stopwatches.dat");
@@ -255,8 +255,8 @@ impl Written {
 struct Copies {
     sequences: RandomSequencesSnapshot,
     scoreboard: Scoreboard,
-    bossbars: Vec<CustomBossbar>,
-    events: Vec<ScheduledFunctionEvent>,
+    bossbars: (Vec<CustomBossbar>, BTreeSet<String>),
+    events: (Vec<ScheduledFunctionEvent>, BTreeSet<String>),
     stopwatches: HashMap<String, u64>,
     command_storage: HashMap<String, NbtCompound>,
 }
@@ -267,9 +267,9 @@ impl Copies {
         let (kept, file) = &mut written.scoreboard;
         let scoreboard = file.write(kept.content(&self.scoreboard));
         let (kept, file) = &mut written.bossbars;
-        let bossbars = file.write(kept.content(&self.bossbars));
+        let bossbars = file.write(kept.content(&self.bossbars.0, &self.bossbars.1));
         let (kept, file) = &mut written.events;
-        let events = file.write(kept.content(&self.events));
+        let events = file.write(kept.content(&self.events.0, &self.events.1));
         let (kept, file) = &mut written.stopwatches;
         let stopwatches = file.write(kept.content(&self.stopwatches));
 
@@ -361,9 +361,9 @@ impl Server {
             // One statement for each copy: the guard of a temporary lives to the end of its
             // statement, and two locks at once can close a cycle with a command.
             let sequences = lock(&self.random_sequences).snapshot();
-            let scoreboard = lock(&self.scoreboard).clone();
-            let bossbars = lock(&self.bossbars).get_all_bossbars();
-            let events = self.scheduled_functions.events();
+            let scoreboard = lock(&self.scoreboard).save_copy();
+            let bossbars = lock(&self.bossbars).save_copy();
+            let events = self.scheduled_functions.save_copy();
             let stopwatches = lock(&self.stopwatches).pack();
             let command_storage = lock(&self.command_storage).clone();
             let copies = Copies {

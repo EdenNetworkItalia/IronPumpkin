@@ -1,6 +1,8 @@
 //! `scheduled_events.dat`, vanilla `TimerQueue` with `FunctionCallback` and
 //! `FunctionTagCallback`.
 
+use std::collections::BTreeSet;
+
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::identifier::Identifier;
 use tracing::warn;
@@ -93,8 +95,14 @@ impl EventsFile {
         Self { file, entries }
     }
 
-    /// The `data` compound for `events`, which are in the order in which they fire.
-    pub(super) fn content(&mut self, events: &[ScheduledFunctionEvent]) -> NbtCompound {
+    /// The `data` compound for `events`, which are in the order in which they fire, after the
+    /// ids of `removed` went away.
+    pub(super) fn content(
+        &mut self,
+        events: &[ScheduledFunctionEvent],
+        removed: &BTreeSet<String>,
+    ) -> NbtCompound {
+        self.entries.forget(|(_, id)| removed.contains(id));
         let list = self.entries.merge_ordered(
             events
                 .iter()

@@ -3,6 +3,7 @@ use crate::server::Server;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -58,6 +59,8 @@ impl CustomBossbar {
 
 pub struct CustomBossbars {
     pub custom_bossbars: FxHashMap<String, CustomBossbar>,
+    /// The bars removed since the last save.
+    removed: BTreeSet<String>,
 }
 
 impl Default for CustomBossbars {
@@ -71,6 +74,7 @@ impl CustomBossbars {
     pub fn new() -> Self {
         Self {
             custom_bossbars: FxHashMap::default(),
+            removed: BTreeSet::new(),
         }
     }
 
@@ -108,6 +112,11 @@ impl CustomBossbars {
         bossbars
     }
 
+    /// The bars that a save writes, and the ids removed since the last one.
+    pub(crate) fn save_copy(&mut self) -> (Vec<CustomBossbar>, BTreeSet<String>) {
+        (self.get_all_bossbars(), std::mem::take(&mut self.removed))
+    }
+
     #[must_use]
     pub fn get_bossbars_len(&self) -> usize {
         self.custom_bossbars.len()
@@ -130,6 +139,7 @@ impl CustomBossbars {
         let bossbar = self.custom_bossbars.get(&resource_location).cloned();
         if let Some(bossbar) = bossbar {
             self.custom_bossbars.remove(&resource_location);
+            self.removed.insert(resource_location);
 
             let players: Vec<Arc<Player>> = server.get_all_players();
 

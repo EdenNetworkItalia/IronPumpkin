@@ -13,8 +13,8 @@ use super::codec::{CURRENT, component, component_tag, flag, list_of, number, put
 use super::overlay::{Entries, overlay};
 use crate::command::commands::scoreboard::DISPLAY_SLOTS;
 use crate::world::scoreboard::{
-    CollisionRule, NameTagVisibility, NoTarget, Scoreboard, ScoreboardObjective, ScoreboardScore,
-    Team, is_known_criterion,
+    CollisionRule, NameTagVisibility, NoTarget, Removal, Scoreboard, ScoreboardObjective,
+    ScoreboardScore, Team, is_known_criterion,
 };
 
 const OBJECTIVES: &str = "Objectives";
@@ -391,11 +391,35 @@ impl ScoreboardFile {
                 }
             }
         }
+        scoreboard.track_removals();
         saved
+    }
+
+    /// Drops what the file holds of an entry that the game removed.
+    fn forget(&mut self, removal: &Removal) {
+        match removal {
+            Removal::Objective(name) => {
+                self.objectives.forget(|key| key == name);
+                self.scores.forget(|(_, objective)| objective == name);
+                let shows = |tag: &NbtTag| tag.extract_string() == Some(name.as_str());
+                self.slots.child_tags.retain(|_, tag| !shows(tag));
+                if let Some(NbtTag::Compound(slots)) = self.file.child_tags.get_mut(SLOTS) {
+                    slots.child_tags.retain(|_, tag| !shows(tag));
+                }
+            }
+            Removal::Score(holder, objective) => {
+                self.scores
+                    .forget(|key| key.0 == *holder && key.1 == *objective);
+            }
+            Removal::Team(name) => self.teams.forget(|key| key == name),
+        }
     }
 
     /// The `data` compound for the content of `scoreboard`.
     pub(super) fn content(&mut self, scoreboard: &Scoreboard) -> NbtCompound {
+        for removal in scoreboard.removals() {
+            self.forget(removal);
+        }
         let objectives: Vec<_> = scoreboard
             .get_objectives()
             .values()

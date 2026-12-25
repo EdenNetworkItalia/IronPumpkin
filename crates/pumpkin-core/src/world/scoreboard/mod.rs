@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use pumpkin_data::Block;
@@ -189,9 +190,45 @@ pub struct Scoreboard {
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     teams: FxHashMap<String, Team>,
+    /// What the game removed since the last save. `None`: no file holds this scoreboard.
+    removed: Option<BTreeSet<Removal>>,
+}
+
+/// An entry that the game removed. The saved file must not give its data to a new one.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Removal {
+    /// With its scores and display slots.
+    Objective(String),
+    /// The holder and the objective.
+    Score(String, String),
+    Team(String),
 }
 
 impl Scoreboard {
+    /// From now the scoreboard records what it removes, for its file.
+    pub(crate) fn track_removals(&mut self) {
+        self.removed = Some(BTreeSet::new());
+    }
+
+    /// The copy that a save writes. It takes the removals since the last one.
+    pub(crate) fn save_copy(&mut self) -> Self {
+        let copy = self.clone();
+        if let Some(removed) = &mut self.removed {
+            removed.clear();
+        }
+        copy
+    }
+
+    pub(crate) fn removals(&self) -> impl Iterator<Item = &Removal> {
+        self.removed.iter().flatten()
+    }
+
+    fn record(&mut self, removal: Removal) {
+        if let Some(removed) = &mut self.removed {
+            removed.insert(removal);
+        }
+    }
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -465,6 +502,7 @@ impl Scoreboard {
         self.objectives.remove(name);
         self.scores.remove(name);
         self.display_slots.retain(|_, obj| obj != name);
+        self.record(Removal::Objective(name.to_string()));
     }
 
     pub fn update_score(&mut self, target: &impl ScoreboardTarget, score: ScoreboardScore) {
@@ -548,8 +586,13 @@ impl Scoreboard {
             });
         }
 
-        if let Some(objective_scores) = self.scores.get_mut(objective_name) {
-            objective_scores.remove(entity_name);
+        if let Some(objective_scores) = self.scores.get_mut(objective_name)
+            && objective_scores.remove(entity_name).is_some()
+        {
+            self.record(Removal::Score(
+                entity_name.to_string(),
+                objective_name.to_string(),
+            ));
         }
     }
 
@@ -571,8 +614,14 @@ impl Scoreboard {
             });
         }
 
-        for obj_scores in self.scores.values_mut() {
-            obj_scores.remove(entity_name);
+        let mut removed = Vec::new();
+        for (objective, obj_scores) in &mut self.scores {
+            if obj_scores.remove(entity_name).is_some() {
+                removed.push(objective.clone());
+            }
+        }
+        for objective in removed {
+            self.record(Removal::Score(entity_name.to_string(), objective));
         }
     }
 
@@ -649,6 +698,7 @@ impl Scoreboard {
         });
 
         self.teams.remove(name);
+        self.record(Removal::Team(name.to_string()));
     }
 
     pub fn add_player_to_team(

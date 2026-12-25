@@ -74,6 +74,8 @@ impl<K: Eq + Hash + Ord + Clone> Entries<K> {
     ) -> Vec<NbtTag> {
         let now: Vec<_> = now.into_iter().collect();
         let keys: FxHashSet<&K> = now.iter().map(|(key, _)| key).collect();
+        // An entry that is gone gives nothing to a later one.
+        self.read.retain(|key, _| keys.contains(key));
         self.unread
             .retain(|(key, _)| key.as_ref().is_none_or(|key| !keys.contains(key)));
         now.iter()
@@ -108,6 +110,12 @@ impl<K: Eq + Hash + Ord + Clone> Entries<K> {
     pub(super) fn forget_unread(&mut self, gone: impl Fn(&K) -> bool) {
         self.unread
             .retain(|(key, _)| key.as_ref().is_none_or(|key| !gone(key)));
+    }
+
+    /// Drops all that the file holds of the entries for which `gone` is true.
+    pub(super) fn forget(&mut self, gone: impl Fn(&K) -> bool) {
+        self.read.retain(|key, _| !gone(key));
+        self.forget_unread(gone);
     }
 }
 

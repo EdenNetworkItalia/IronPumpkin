@@ -1,6 +1,6 @@
 use crate::server::Server;
 use pumpkin_data::dimension::Dimension;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard};
 
@@ -20,6 +20,20 @@ struct Queue {
     scheduled: u64,
     /// The game time whose timers run now.
     running: Option<u64>,
+    /// The ids that the game removed since the last save.
+    removed: BTreeSet<String>,
+}
+
+impl Queue {
+    fn remove(&mut self, id: &str) -> usize {
+        let before = self.events.len();
+        self.events.retain(|_, event| event.id != id);
+        let count = before - self.events.len();
+        if count > 0 {
+            self.removed.insert(id.to_string());
+        }
+        count
+    }
 }
 
 #[derive(Default)]
@@ -35,6 +49,7 @@ impl ScheduledFunctionQueue {
                 events: BTreeMap::new(),
                 scheduled: 0,
                 running: None,
+                removed: BTreeSet::new(),
             }),
         }
     }
@@ -57,7 +72,7 @@ impl ScheduledFunctionQueue {
     ) -> bool {
         let mut queue = self.lock();
         if replace {
-            queue.events.retain(|_, event| event.id != id);
+            queue.remove(&id);
         }
         if queue
             .events
@@ -81,10 +96,14 @@ impl ScheduledFunctionQueue {
     }
 
     pub fn remove(&self, id: &str) -> usize {
+        self.lock().remove(id)
+    }
+
+    /// The events that a save writes, and the ids removed since the last one.
+    pub(crate) fn save_copy(&self) -> (Vec<ScheduledFunctionEvent>, BTreeSet<String>) {
         let mut queue = self.lock();
-        let before = queue.events.len();
-        queue.events.retain(|_, event| event.id != id);
-        before - queue.events.len()
+        let events = queue.events.values().cloned().collect();
+        (events, std::mem::take(&mut queue.removed))
     }
 
     /// The events in the order in which they run.
