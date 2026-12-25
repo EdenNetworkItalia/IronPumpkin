@@ -25,6 +25,7 @@ use pumpkin_world::world_info::data_files::{
     RandomSequencesData, minecraft_data_dir, read_random_sequences, read_saved_data_at,
     scheduled_events_path, write_random_sequences, write_saved_data_at,
 };
+use pumpkin_world::world_info::old_data::prepare_saved_data;
 use pumpkin_world::world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError};
 use tokio::sync::oneshot;
 use tracing::{error, warn};
@@ -161,6 +162,7 @@ struct Written {
 
 impl Written {
     fn load(world: &Path) -> Result<(Self, Loaded), WorldInfoError> {
+        prepare_saved_data(world)?;
         let data = minecraft_data_dir(world);
         let file = |name: &str| data.join(name);
 

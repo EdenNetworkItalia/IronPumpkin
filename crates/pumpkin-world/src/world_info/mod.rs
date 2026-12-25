@@ -12,6 +12,7 @@ pub mod anvil;
 pub mod chunk_tickets;
 pub mod data_files;
 pub mod start_checks;
+pub mod old_data;
 
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
 pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
