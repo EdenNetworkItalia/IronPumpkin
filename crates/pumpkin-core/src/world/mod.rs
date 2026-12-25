@@ -522,6 +522,8 @@ pub struct World {
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     custom_data_error: Option<(std::io::ErrorKind, String)>,
+    /// One save at a time, so that older plugin data never replaces a newer file.
+    custom_data_save: std::sync::Mutex<()>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
     /// Block entities that left the world on the chunk scheduler thread.
@@ -753,6 +755,7 @@ impl World {
             unread_entities: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_data_error,
+            custom_data_save: std::sync::Mutex::default(),
             custom_block_entity_data: DashMap::default(),
             unloaded_block_entities: std::sync::Mutex::default(),
             promoting_block_entities: Default::default(),

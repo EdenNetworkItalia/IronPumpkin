@@ -119,6 +119,10 @@ impl World {
         if let Some(error) = self.custom_data_error() {
             return Err(error);
         }
+        let _save = self
+            .custom_data_save
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let path = path(&self.level);
         let data = self
             .custom_data
