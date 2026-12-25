@@ -91,7 +91,7 @@ fn team(name: &str, players: &[&str]) -> Team {
         nametag_visibility: NameTagVisibility::Always,
         collision_rule: CollisionRule::Always,
         death_message_visibility: NameTagVisibility::Always,
-        color: NamedColor::White,
+        color: None,
         player_prefix: TextComponent::empty(),
         player_suffix: TextComponent::empty(),
         players: players.iter().map(ToString::to_string).collect(),
@@ -290,7 +290,10 @@ async fn a_team_made_in_the_overworld_holds_its_player_in_the_nether() -> TestRe
         .player
         .get_team()
         .ok_or("player1 has no team in the nether")?;
-    assert_eq!((team.name.as_str(), team.color), ("red", NamedColor::Red));
+    assert_eq!(
+        (team.name.as_str(), team.color),
+        ("red", Some(NamedColor::Red))
+    );
     shutdown(&server).await;
     Ok(())
 }
