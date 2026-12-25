@@ -52,6 +52,7 @@ pub(in crate::world) fn touch_entities(world: &World, player: &Arc<Player>) {
             if !pickup_area(player).intersects(&entity.get_entity().bounding_box.load()) {
                 continue;
             }
+            player.touch_reach();
             entity.on_player_collision(player);
             if player.world().uuid != world.uuid {
                 return;
@@ -61,6 +62,7 @@ pub(in crate::world) fn touch_entities(world: &World, player: &Arc<Player>) {
     if !orbs.is_empty() {
         let orb = &orbs[rand::rng().random_range(0..orbs.len())];
         if pickup_area(player).intersects(&orb.get_entity().bounding_box.load()) {
+            player.touch_reach();
             orb.on_player_collision(player);
         }
     }

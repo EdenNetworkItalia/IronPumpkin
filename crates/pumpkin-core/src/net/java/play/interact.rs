@@ -13,6 +13,7 @@ impl JavaClient {
             return;
         }
         player.update_last_action_time();
+        player.touch_reach();
         let entity_id = interact.entity_id;
 
         let sneaking = interact.sneaking;

@@ -18,6 +18,7 @@ impl BedrockClient {
             return;
         }
         player.update_last_action_time();
+        player.touch_reach();
 
         match packet.action {
             PlayerAction::StartDestroyBlock

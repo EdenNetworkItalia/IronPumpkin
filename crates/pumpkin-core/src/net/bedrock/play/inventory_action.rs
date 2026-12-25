@@ -34,6 +34,7 @@ impl BedrockClient {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
         // The equip sound of a slot change waits for the screen handler lock.
         let _deferral = crate::plugin::player_events::Deferral::start();
+        player.touch_reach();
         let mut inventory_updated = false;
         let mut updates = Vec::new();
         let result = 0u8;

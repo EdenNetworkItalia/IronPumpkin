@@ -22,6 +22,7 @@ impl JavaClient {
             return Ok(());
         }
         player.update_last_action_time();
+        player.touch_reach();
         self.update_sequence(use_item_on.sequence.0);
 
         let position = use_item_on.position;

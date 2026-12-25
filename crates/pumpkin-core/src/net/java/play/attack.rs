@@ -7,6 +7,7 @@ impl JavaClient {
             return;
         }
         player.update_last_action_time();
+        player.touch_reach();
         let entity_id = attack.entity_id;
         let player_entity = &player.get_entity();
         let world = player_entity.world.load_full();

@@ -49,6 +49,9 @@ pub type FileRides = DashMap<Uuid, Vec<Uuid>>;
 /// Writes a copy that the snapshot took. The error names the file.
 pub type SaveJob = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
+/// A chunk of a world, which its address names.
+pub type ChunkPlace = (usize, Vector2<i32>);
+
 type Job = Box<dyn FnOnce(bool) + Send>;
 type Queue = VecDeque<(Snapshot, oneshot::Sender<Outcome>)>;
 type Slot = Arc<Mutex<Option<Job>>>;
@@ -299,6 +302,7 @@ impl Saves {
         let (saves, request) = (self.clone(), request.clone());
         let write = self
             .at_tick_point(move |parallel| {
+                let request = request.widened();
                 let snapshot = saves.capture(&request, parallel);
                 saves.write(&request.runtime, snapshot, parallel)
             })
@@ -326,6 +330,7 @@ impl Saves {
         let (mut replaced, taken) = self
             .at_tick_point(move |parallel| {
                 let id = leaving.gameprofile.id;
+                let request = request.widened();
                 let online = request.online();
                 let mut replaced = Vec::new();
                 for _ in 0..CLAIM_TRIES {
@@ -698,28 +703,44 @@ impl Saves {
         online: &[Arc<Player>],
         parallel: bool,
     ) -> Snapshot {
+        let of_request: FxHashSet<_> = worlds.keys().copied().collect();
+        let mut selection = Selection::of(request, request.players.clone(), online, &of_request);
         let mut in_chunks = forest.unwritable_player_rides();
-        let mut snapshot = self.build(request, worlds, forest, online, parallel);
-        while forest.unwritable_player_rides() != in_chunks {
+        let mut snapshot = self.build(request, &selection, worlds, forest, online, parallel);
+        loop {
             // An entity of a ride did not write, so the ride belongs to its chunk.
-            in_chunks = forest.unwritable_player_rides();
+            let rides = forest.unwritable_player_rides();
+            // A ride can add a player, which adds what it touched.
+            let written = online.iter().filter(|player| {
+                let id = player.gameprofile.id;
+                snapshot.players.iter().any(|part| part.uuid == id)
+            });
+            let added: Vec<_> = written
+                .filter(|player| !selection.has(player))
+                .cloned()
+                .collect();
+            if rides == in_chunks && added.is_empty() {
+                break;
+            }
+            in_chunks = rides;
+            if !added.is_empty() {
+                let players = selection.players.into_iter().chain(added).collect();
+                selection = Selection::of(request, players, online, &of_request);
+            }
             let worlds = std::mem::take(&mut snapshot.worlds).into_iter();
             let worlds = worlds.map(|part| (key(&part.world), part.cleared()));
-            snapshot = self.build(request, worlds.collect(), forest, online, parallel);
+            let worlds = worlds.collect();
+            snapshot = self.build(request, &selection, worlds, forest, online, parallel);
         }
         self.note_unwritable(request.all, forest);
         snapshot.unwritable = forest.unwritable_places(&request.worlds);
-        // Also a player that its ride adds to the save.
-        let written = |player: &&Arc<Player>| {
-            let id = player.gameprofile.id;
-            snapshot.players.iter().any(|part| part.uuid == id)
-        };
-        let players = request.players.iter().chain(online).filter(written);
-        let mut seen = FxHashSet::default();
-        snapshot.players_to_save = players
-            .filter(|player| seen.insert(player.gameprofile.id))
-            .cloned()
-            .collect();
+        for part in &mut snapshot.worlds {
+            let world = key(&part.world);
+            let of_world = selection.chunks.iter().filter(|(other, _)| *other == world);
+            part.changed = of_world.map(|(_, pos)| *pos).collect();
+        }
+        snapshot.players_to_save = selection.players;
+        snapshot.touched = selection.touched;
         snapshot.server = request.server.clone().filter(|_| request.all);
         snapshot
     }
@@ -743,6 +764,7 @@ impl Saves {
     fn build(
         &self,
         request: &Request,
+        selection: &Selection,
         mut worlds: FxHashMap<usize, WorldPart>,
         forest: &Forest,
         online: &[Arc<Player>],
@@ -757,7 +779,7 @@ impl Saves {
         let written = if request.all {
             self.all_places(request, forest, online, &places, &worlds)
         } else {
-            self.moved_places(request, forest, online, &places, &worlds)
+            self.moved_places(request, selection, forest, online, &places, &worlds)
         };
 
         for place in &written {
@@ -880,16 +902,23 @@ impl Saves {
     fn moved_places(
         &self,
         request: &Request,
+        selection: &Selection,
         forest: &Forest,
         online: &[Arc<Player>],
         places: &[Place],
         worlds: &FxHashMap<usize, WorldPart>,
     ) -> FxHashSet<Place> {
-        let mut written: FxHashSet<_> = request
-            .players
-            .iter()
+        let players = selection.players.iter();
+        let mut written: FxHashSet<_> = players
             .map(|player| Place::File(player.gameprofile.id))
             .collect();
+        // The records of a chunk that is not live are its stored ones.
+        let live = |(world, pos): &&ChunkPlace| {
+            let live = forest.live.get(world);
+            live.is_some_and(|live| live.contains(pos))
+        };
+        let chunks = selection.chunks.iter().filter(live);
+        written.extend(chunks.map(|&(world, pos)| Place::Chunk(world, pos)));
         let Some((_, file_rides)) = server_storage(request) else {
             return written;
         };
@@ -1040,6 +1069,31 @@ impl Request {
         request
     }
 
+    /// The save of a player becomes one of everything when a plugin changed the data of a world since
+    /// its last write: any player can have given what the data holds, or got what it no longer holds.
+    fn widened(&self) -> Self {
+        let mut request = self.clone();
+        let worlds = self.parts();
+        let mut worlds = worlds.values();
+        if let Some(server) = &self.server
+            && !self.all
+            && !self.players.is_empty()
+            && worlds.any(|part| part.world.custom_data_changed.load(Ordering::Acquire))
+        {
+            request.all = true;
+            for player in server.player_data_storage.saved_players(server) {
+                if !request
+                    .players
+                    .iter()
+                    .any(|other| Arc::ptr_eq(other, &player))
+                {
+                    request.players.push(player);
+                }
+            }
+        }
+        request
+    }
+
     pub(crate) const fn unforced(mut self) -> Self {
         self.forced = false;
         self
@@ -1082,6 +1136,71 @@ impl Request {
         let mut seen = FxHashSet::default();
         online.retain(|player| seen.insert(player_key(player)));
         online
+    }
+}
+
+/// What a save writes that does not write everything: the requested players and chunks, each chunk
+/// that such a player touched since its last write, and each player that touched such a chunk. One
+/// without the other is a copy or a loss of what the player took or gave.
+#[derive(Default)]
+struct Selection {
+    players: Vec<Arc<Player>>,
+    chunks: FxHashSet<ChunkPlace>,
+    /// The chunks that this save writes with their players.
+    touched: Vec<(Arc<Player>, Vec<ChunkPlace>)>,
+}
+
+impl Selection {
+    fn has(&self, player: &Arc<Player>) -> bool {
+        self.players.iter().any(|other| Arc::ptr_eq(other, player))
+    }
+
+    /// `players` and what goes with them and with the chunks of the request. `worlds` are the worlds
+    /// that the save writes.
+    fn of(
+        request: &Request,
+        players: Vec<Arc<Player>>,
+        online: &[Arc<Player>],
+        worlds: &FxHashSet<usize>,
+    ) -> Self {
+        let mut selection = Self {
+            players,
+            ..Self::default()
+        };
+        let mut open: Vec<_> = online
+            .iter()
+            .filter(|player| player.client.should_persist_player_data())
+            .filter_map(|player| {
+                let mut touched = player.touched_chunks();
+                touched.retain(|(world, _)| worlds.contains(world));
+                (!touched.is_empty()).then(|| (player.clone(), touched))
+            })
+            .collect();
+        if request.all {
+            selection.touched = open;
+            return selection;
+        }
+        loop {
+            let Self {
+                players, chunks, ..
+            } = &selection;
+            let joined: Vec<_> = open
+                .extract_if(.., |(player, touched)| {
+                    players.iter().any(|other| Arc::ptr_eq(other, player))
+                        || touched.iter().any(|chunk| chunks.contains(chunk))
+                })
+                .collect();
+            if joined.is_empty() {
+                return selection;
+            }
+            for (player, touched) in joined {
+                selection.chunks.extend(&touched);
+                if !selection.has(&player) {
+                    selection.players.push(player.clone());
+                }
+                selection.touched.push((player, touched));
+            }
+        }
     }
 }
 
@@ -1634,6 +1753,8 @@ struct WorldPart {
     records: EntityChunkRecords,
     unread: UnreadEntities,
     dimension: Option<DimensionData>,
+    /// The chunks whose terrain and block entities are written, if not all.
+    changed: Vec<Vector2<i32>>,
     terrain: QueuedTerrain,
     /// The plugin data, the attachments, the forced chunks and the points of interest.
     files: Vec<SaveJob>,
@@ -1649,6 +1770,7 @@ impl WorldPart {
             records: EntityChunkRecords::default(),
             unread: UnreadEntities::new(world.clone()),
             dimension: None,
+            changed: Vec::new(),
             terrain: QueuedTerrain::default(),
             files: Vec::new(),
             kind,
@@ -1672,6 +1794,7 @@ impl WorldPart {
             records,
             mut unread,
             dimension,
+            changed: _,
             terrain,
             files: _,
             kind,
@@ -1788,6 +1911,7 @@ struct Snapshot {
     /// The players whose advancements the save writes.
     players_to_save: Vec<Arc<Player>>,
     advancements: Vec<(Uuid, Result<AdvancementsCopy, String>)>,
+    touched: Vec<(Arc<Player>, Vec<ChunkPlace>)>,
     /// Set when the save writes everything.
     server: Option<Arc<Server>>,
     files: Vec<SaveJob>,
@@ -1822,6 +1946,7 @@ impl Snapshot {
             unwritable: Unwritable::default(),
             players_to_save: Vec::new(),
             advancements: Vec::new(),
+            touched: Vec::new(),
             server: None,
             files: Vec::new(),
         }
@@ -1851,9 +1976,13 @@ impl Snapshot {
         // Last: only the write of this snapshot frees these copies.
         for part in &mut self.worlds {
             part.terrain = match part.kind {
-                PartKind::All => part.world.copy_terrain(parallel),
-                PartKind::Chunks | PartKind::Unload => QueuedTerrain::default(),
+                PartKind::All => part.world.copy_terrain(None, parallel),
+                PartKind::Chunks => part.world.copy_terrain(Some(&part.changed), parallel),
+                PartKind::Unload => QueuedTerrain::default(),
             };
+        }
+        for (player, chunks) in std::mem::take(&mut self.touched) {
+            player.forget_touched_chunks(&chunks);
         }
     }
 

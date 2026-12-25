@@ -19,6 +19,8 @@ impl JavaClient {
         use pumpkin_protocol::codec::recipe_book::BookRecipe;
 
         let use_max = packet.use_max_items;
+        // The ingredients can go into a furnace.
+        player.touch_reach();
 
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),

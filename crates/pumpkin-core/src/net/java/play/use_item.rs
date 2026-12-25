@@ -9,6 +9,7 @@ impl JavaClient {
             return;
         }
         player.update_last_action_time();
+        player.touch_reach();
 
         let inventory = player.inventory();
         let Ok(hand) = Hand::from_packet_id(use_item.hand.0) else {

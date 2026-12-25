@@ -1260,10 +1260,20 @@ impl World {
         loading.send_change();
     }
 
-    /// Copies the changed chunks for their write.
-    pub(crate) fn copy_terrain(&self, parallel: bool) -> pumpkin_world::level::QueuedTerrain {
-        let loaded = self.level.loaded_chunks.iter();
-        let chunks: Vec<_> = loaded.map(|chunk| chunk.value().clone()).collect();
+    /// Copies the changed chunks, all or those of `positions`, for their write.
+    pub(crate) fn copy_terrain(
+        &self,
+        positions: Option<&[Vector2<i32>]>,
+        parallel: bool,
+    ) -> pumpkin_world::level::QueuedTerrain {
+        let loaded = &self.level.loaded_chunks;
+        let chunks: Vec<_> = match positions {
+            None => loaded.iter().map(|chunk| chunk.value().clone()).collect(),
+            Some(positions) => positions
+                .iter()
+                .filter_map(|pos| loaded.get(pos).map(|chunk| chunk.value().clone()))
+                .collect(),
+        };
         self.level.queue_terrain(&chunks, parallel)
     }
 
@@ -11560,6 +11570,15 @@ impl ChunkSaveHook for World {
         // An unload runs on the chunk scheduler thread. A handler that waits for a chunk load there
         // blocks the thread that loads chunks, so `World::tick` calls `set_removed`.
         let (removed, written) = self.collect_block_entities(chunk, unloading, changed);
+        if unloading && let Some(server) = self.server.upgrade() {
+            let place = (
+                std::ptr::from_ref(self) as usize,
+                Vector2::new(chunk.x, chunk.z),
+            );
+            for player in server.get_all_players() {
+                player.note_unload(&place);
+            }
+        }
         if !removed.is_empty() {
             self.unloaded_block_entities
                 .lock()

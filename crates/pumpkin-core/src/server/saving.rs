@@ -17,12 +17,16 @@ use crate::plugin::api::events::world::{
 };
 use crate::world::World;
 use crate::world::snapshot::{
-    Outcome, Periodic, Request, SaveJob, all_of, copied, key,
+    Outcome, Periodic, PeriodicSave, Request, SaveJob, all_of, copied, key,
 };
+
+/// The ticks between two searches for players whose chunks unloaded.
+const SEARCH_TICKS: u64 = 20;
 
 /// When the ticks save.
 #[derive(Default)]
 pub struct SaveTimer {
+    ticks: u64,
     since_autosave: u64,
 }
 
@@ -33,6 +37,10 @@ impl Server {
             .save_timer
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        timer.ticks = timer.ticks.wrapping_add(1);
+        if timer.ticks.is_multiple_of(SEARCH_TICKS) {
+            self.save_users_of_unloaded_chunks();
+        }
         let interval = self.advanced_config.world.autosave_ticks;
         if interval == 0 {
             return;
@@ -74,6 +82,24 @@ impl Server {
         self.spawn_task(async move {
             if let Err(err) = server.save_everything(false).await.result() {
                 error!("The autosave failed: {err}");
+            }
+            drop(running);
+        });
+    }
+
+    fn save_users_of_unloaded_chunks(self: &Arc<Self>) {
+        let mut players = self.player_data_storage.saved_players(self);
+        players.retain(|player| player.take_unload_note());
+        if !players.is_empty() {
+            self.save_in_background(Request::of_players(self, players), None);
+        }
+    }
+
+    fn save_in_background(self: &Arc<Self>, request: Request, running: Option<PeriodicSave>) {
+        let saves = self.saves.clone();
+        self.spawn_task(async move {
+            if let Err(err) = saves.save(request).await.result() {
+                error!("A save between two autosaves failed: {err}");
             }
             drop(running);
         });

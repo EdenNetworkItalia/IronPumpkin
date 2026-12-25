@@ -391,7 +391,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, LoadedRide, World};
+use crate::world::{BlockBreakingProgress, LoadedRide, World, snapshot::ChunkPlace};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -754,6 +754,10 @@ pub struct Player {
     pub abilities: std::sync::Mutex<Abilities>,
     /// Player statistics
     pub stats: std::sync::Mutex<statistics::Statistics>,
+    /// The chunks that the player changed since its last write, see [`Player::touch_reach`].
+    touched_chunks: std::sync::Mutex<rustc_hash::FxHashSet<ChunkPlace>>,
+    /// One of these chunks unloaded, see [`Player::note_unload`].
+    touched_chunk_unloaded: AtomicBool,
     /// The current stage of block destruction of the block the player is breaking.
     pub current_block_destroy_stage: AtomicI32,
     /// The per-tick block destruction progress last sent to Bedrock clients.
@@ -1141,6 +1145,8 @@ impl Player {
             delayed_tick_start: AtomicI32::new(0),
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
+            touched_chunks: std::sync::Mutex::default(),
+            touched_chunk_unloaded: AtomicBool::new(false),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
             camera_target_id: AtomicCell::new(None),
@@ -6750,6 +6756,63 @@ impl Player {
         self.client.try_kick(reason, message);
     }
 
+    /// Notes that the player can move an item, an entity or experience between itself and the
+    /// chunks in its reach now. The next write of the player takes these chunks along, and a save of
+    /// one of them the player: see [`snapshot`](crate::world::snapshot).
+    pub(crate) fn touch_reach(&self) {
+        /// More than the reach of a container, which can be a double chest.
+        const REACH: f64 = 9.0;
+        let world = crate::world::snapshot::key(&self.world());
+        let pos = self.position();
+        let chunks = |at: f64| {
+            let chunk = |at: f64| pumpkin_util::math::get_section_cord(at.floor() as i32);
+            chunk(at - REACH)..=chunk(at + REACH)
+        };
+        let mut touched = self
+            .touched_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for x in chunks(pos.x) {
+            touched.extend(chunks(pos.z).map(|z| (world, Vector2::new(x, z))));
+        }
+    }
+
+    pub(crate) fn touched_chunks(&self) -> Vec<ChunkPlace> {
+        self.touched_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// The unload of a chunk writes it. When the player touched the chunk, the server saves the
+    /// player within a second: a crash with its old file copies or loses what it moved there.
+    pub(crate) fn note_unload(&self, chunk: &ChunkPlace) {
+        let touched = self
+            .touched_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if touched.contains(chunk) {
+            self.touched_chunk_unloaded.store(true, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn take_unload_note(&self) -> bool {
+        self.touched_chunk_unloaded.swap(false, Ordering::AcqRel)
+    }
+
+    /// A save writes the player with these chunks.
+    pub(crate) fn forget_touched_chunks(&self, chunks: &[ChunkPlace]) {
+        let mut touched = self
+            .touched_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for chunk in chunks {
+            touched.remove(chunk);
+        }
+    }
+
     /// Updates the last action time to now. Call this on player actions like movement, chat, etc.
     pub fn update_last_action_time(&self) {
         self.last_action_time.store(std::time::Instant::now());
@@ -7730,6 +7793,7 @@ impl Player {
         item_stack: ItemStack,
         thrown_from_hand: bool,
     ) -> Option<Arc<ItemEntity>> {
+        self.touch_reach();
         if thrown_from_hand {
             self.increment_stat(
                 statistics::StatisticCategory::Dropped,
@@ -8826,6 +8890,7 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         let _deferral = crate::plugin::player_events::Deferral::start();
         self.update_last_action_time();
+        self.touch_reach();
 
         let (
             sync_id,
@@ -9232,6 +9297,8 @@ impl Player {
         {
             return;
         }
+        // The button of a lectern gives the book.
+        self.touch_reach();
 
         let (controller, book) = if packet.button_id.0
             == pumpkin_inventory::lectern_screen_handler::LecternScreenHandler::TAKE_BOOK_BUTTON_ID
