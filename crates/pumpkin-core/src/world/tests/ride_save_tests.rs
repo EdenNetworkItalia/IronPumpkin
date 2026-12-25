@@ -670,7 +670,7 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             assert!(world.spawn_entity(cow));
             total += 1;
         }
-        let mut times = [const { Vec::new() }; 5];
+        let mut times = [const { Vec::new() }; 4];
         for _ in 0..7 {
             let time = |f: &dyn Fn()| {
                 let start = std::time::Instant::now();
@@ -696,8 +696,6 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             }));
             world.level.wait_for_tasks().await;
             times[2].push(whole.elapsed());
-            // A file that the tick writes too.
-            times[4].push(time(&|| server.save_random_sequences().unwrap()));
         }
         println!(
             "{total} entities in {} chunks, load {}",
@@ -711,7 +709,6 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             "tick with the autosave",
             "whole save, off the tick",
             "snapshot at the end of the tick",
-            "random_sequences.dat alone",
         ]
         .iter()
         .zip(&mut times)

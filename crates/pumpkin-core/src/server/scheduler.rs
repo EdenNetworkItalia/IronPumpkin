@@ -1,42 +1,49 @@
 use crate::server::Server;
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use pumpkin_data::dimension::Dimension;
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledFunctionEvent {
     pub id: String,
+    /// The game time at which the function runs.
     pub trigger_tick: u64,
     pub function_name: String,
     pub is_tag: bool,
 }
 
-impl PartialOrd for ScheduledFunctionEvent {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ScheduledFunctionEvent {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other.trigger_tick.cmp(&self.trigger_tick)
-    }
+/// Vanilla `TimerQueue`: the events by their trigger time, then by the order of their scheduling.
+#[derive(Default)]
+struct Queue {
+    events: BTreeMap<(u64, u64), ScheduledFunctionEvent>,
+    scheduled: u64,
 }
 
 #[derive(Default)]
 pub struct ScheduledFunctionQueue {
-    queue: Mutex<BinaryHeap<ScheduledFunctionEvent>>,
+    queue: Mutex<Queue>,
 }
 
 impl ScheduledFunctionQueue {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            queue: Mutex::new(BinaryHeap::new()),
+            queue: Mutex::new(Queue {
+                events: BTreeMap::new(),
+                scheduled: 0,
+            }),
         }
     }
 
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `replace` drops the events of the id. An event with the id and the time of another one is
+    /// that event: it is not added.
     pub fn schedule(
         &self,
         id: String,
@@ -44,76 +51,62 @@ impl ScheduledFunctionQueue {
         function_name: String,
         is_tag: bool,
         replace: bool,
-    ) {
-        let mut queue = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ) -> bool {
+        let mut queue = self.lock();
         if replace {
-            let mut retained = Vec::new();
-            while let Some(event) = queue.pop() {
-                if event.id != id {
-                    retained.push(event);
-                }
-            }
-            for event in retained {
-                queue.push(event);
-            }
+            queue.events.retain(|_, event| event.id != id);
         }
-        queue.push(ScheduledFunctionEvent {
-            id,
-            trigger_tick,
-            function_name,
-            is_tag,
-        });
+        if queue
+            .events
+            .range((trigger_tick, 0)..=(trigger_tick, u64::MAX))
+            .any(|(_, event)| event.id == id)
+        {
+            return false;
+        }
+        let order = (trigger_tick, queue.scheduled);
+        queue.scheduled += 1;
+        queue.events.insert(
+            order,
+            ScheduledFunctionEvent {
+                id,
+                trigger_tick,
+                function_name,
+                is_tag,
+            },
+        );
+        true
     }
 
     pub fn remove(&self, id: &str) -> usize {
-        let mut queue = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut count = 0;
-        let mut retained = Vec::new();
-        while let Some(event) = queue.pop() {
-            if event.id == id {
-                count += 1;
-            } else {
-                retained.push(event);
-            }
-        }
-        for event in retained {
-            queue.push(event);
-        }
-        count
+        let mut queue = self.lock();
+        let before = queue.events.len();
+        queue.events.retain(|_, event| event.id != id);
+        before - queue.events.len()
+    }
+
+    /// The events in the order in which they run.
+    #[must_use]
+    pub fn events(&self) -> Vec<ScheduledFunctionEvent> {
+        self.lock().events.values().cloned().collect()
     }
 
     #[must_use]
     pub fn get_event_ids(&self) -> Vec<String> {
-        let queue = self
-            .queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut ids: Vec<String> = queue.iter().map(|e| e.id.clone()).collect();
+        let mut ids: Vec<String> = self.lock().events.values().map(|e| e.id.clone()).collect();
         ids.sort();
         ids.dedup();
         ids
     }
 
-    pub fn tick(&self, server: &Arc<Server>, current_tick: u64) {
+    pub fn tick(&self, server: &Arc<Server>, game_time: u64) {
         let mut to_run = Vec::new();
         {
-            let mut queue = self
-                .queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while let Some(event) = queue.peek() {
-                if event.trigger_tick > current_tick {
+            let mut queue = self.lock();
+            while let Some(event) = queue.events.first_entry() {
+                if event.key().0 > game_time {
                     break;
                 }
-                if let Some(event) = queue.pop() {
-                    to_run.push(event);
-                }
+                to_run.push(event.remove());
             }
         }
         for event in to_run {
@@ -122,5 +115,15 @@ impl ScheduledFunctionQueue {
                 &event.function_name,
             );
         }
+    }
+}
+
+impl Server {
+    /// Vanilla `Level.getGameTime`: the age of the overworld.
+    #[must_use]
+    pub fn game_time(&self) -> u64 {
+        self.get_world_from_dimension(&Dimension::OVERWORLD)
+            .get_world_age()
+            .max(0) as u64
     }
 }

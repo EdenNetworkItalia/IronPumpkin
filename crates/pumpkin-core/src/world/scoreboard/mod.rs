@@ -1,7 +1,11 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use pumpkin_data::Block;
+use pumpkin_data::entity::EntityType;
+use pumpkin_data::item::Item;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
     bedrock::client::{
@@ -132,6 +136,51 @@ impl ScoreboardTarget for crate::server::Server {
             client.try_enqueue_scoreboard_packet(be_packet);
         }
     }
+}
+
+/// Whether vanilla `ObjectiveCriteria.byName` knows `name`. A statistic criterion is
+/// `<type>:<value>` with `.` for `:` in both, such as `minecraft.mined:minecraft.stone`.
+#[must_use]
+pub fn is_known_criterion(name: &str) -> bool {
+    if let Some(color) = name
+        .strip_prefix("teamkill.")
+        .or_else(|| name.strip_prefix("killedByTeam."))
+    {
+        return NamedColor::try_from(color).is_ok_and(|parsed| parsed.name() == color);
+    }
+    let Some((category, value)) = name.split_once(':') else {
+        return matches!(
+            name,
+            "dummy"
+                | "trigger"
+                | "deathCount"
+                | "playerKillCount"
+                | "totalKillCount"
+                | "health"
+                | "food"
+                | "air"
+                | "armor"
+                | "xp"
+                | "level"
+        );
+    };
+    let category = category
+        .strip_prefix("minecraft.")
+        .and_then(StatisticCategory::from_registry_key);
+    let value = value.replacen('.', ":", 1);
+    category.is_some_and(|category| match category {
+        StatisticCategory::Mined => Block::from_name(&value).is_some(),
+        StatisticCategory::Crafted
+        | StatisticCategory::Used
+        | StatisticCategory::Broken
+        | StatisticCategory::PickedUp
+        | StatisticCategory::Dropped => Item::from_registry_key(&value).is_some(),
+        StatisticCategory::Killed | StatisticCategory::KilledBy => {
+            EntityType::from_name(&value).is_some()
+        }
+        // The server has no table of the names of the custom statistics.
+        StatisticCategory::Custom => value.starts_with("minecraft:"),
+    })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -538,7 +587,7 @@ impl Scoreboard {
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color_id(),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -557,18 +606,21 @@ impl Scoreboard {
         self.add_team(target, team);
     }
 
-    pub fn update_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
-        if !self.teams.contains_key(&team.name) {
+    /// Changes the settings of a team. Its members stay: they have their own methods, and the
+    /// update packet carries none.
+    pub fn update_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
+        let Some(old) = self.teams.get(&team.name) else {
             warn!("Tried to update Team which does not exist, {}", team.name);
             return;
-        }
+        };
+        team.players.clone_from(&old.players);
 
         let parameters = TeamParameters {
             display_name: &team.display_name,
             options: team.options,
             nametag_visibility: team.nametag_visibility.to_str(),
             collision_rule: team.collision_rule.to_str(),
-            color: team.color as i32,
+            color: team.color_id(),
             player_prefix: &team.player_prefix,
             player_suffix: &team.player_suffix,
         };
@@ -755,7 +807,7 @@ impl Scoreboard {
                 options: team.options,
                 nametag_visibility: team.nametag_visibility.to_str(),
                 collision_rule: team.collision_rule.to_str(),
-                color: team.color as i32,
+                color: team.color_id(),
                 player_prefix: &team.player_prefix,
                 player_suffix: &team.player_suffix,
             };
@@ -886,7 +938,9 @@ pub struct Team {
     pub options: i8,
     pub nametag_visibility: NameTagVisibility,
     pub collision_rule: CollisionRule,
-    pub color: NamedColor,
+    pub death_message_visibility: NameTagVisibility,
+    /// Vanilla `PlayerTeam.color`: a new team has none.
+    pub color: Option<NamedColor>,
     pub player_prefix: TextComponent,
     pub player_suffix: TextComponent,
     pub players: Vec<String>,
@@ -895,6 +949,12 @@ pub struct Team {
 impl Team {
     pub(crate) const ALLOW_FRIENDLY_FIRE: i8 = 0x01;
     pub(crate) const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
+
+    /// The team colour as `CSetPlayerTeam` takes it.
+    fn color_id(&self) -> i32 {
+        const NO_COLOR: i32 = 21;
+        self.color.map_or(NO_COLOR, |color| color as i32)
+    }
 
     #[must_use]
     pub const fn is_allow_friendly_fire(&self) -> bool {

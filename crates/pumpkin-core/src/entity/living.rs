@@ -37,7 +37,9 @@ use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::plugin::api::events::living::{DamageContainer, Reduction};
 use crate::plugin::living_events::hold_drops;
 use crate::server::Server;
+use crate::world::World;
 use crate::world::loot::{LootContextParameters, player_luck};
+use crate::world::scoreboard::NameTagVisibility;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::AttributeModifierSlot;
 use pumpkin_data::attributes::Attributes;
@@ -271,6 +273,34 @@ pub(crate) fn is_allowed_by_team_rules(
 pub struct EffectSource<'a> {
     pub direct: &'a dyn EntityBase,
     pub owner: Option<&'a dyn EntityBase>,
+}
+
+/// The players that read the death message of `victim`, as vanilla `ServerPlayer.die` picks them
+/// by the death message visibility of its team.
+pub(crate) fn death_message_audience(
+    world: &World,
+    server: &Server,
+    victim: &str,
+) -> Vec<Arc<crate::entity::player::Player>> {
+    let team = world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_entity_team(victim)
+        .map(|team| (team.death_message_visibility, team.players.clone()));
+    let mut players = server.get_all_players();
+    if let Some((visibility, members)) = team {
+        players.retain(|player| {
+            let name = &player.gameprofile.name;
+            match visibility {
+                NameTagVisibility::Always => true,
+                NameTagVisibility::Never => false,
+                NameTagVisibility::HideForOtherTeams => name != victim && members.contains(name),
+                NameTagVisibility::HideForOwnTeam => !members.contains(name),
+            }
+        });
+    }
+    players
 }
 
 impl LivingEntity {
@@ -3793,8 +3823,11 @@ impl LivingEntity {
                 });
             }
 
-            if show_death_messages && let Some(server) = world.server.upgrade() {
-                for player in server.get_all_players() {
+            if show_death_messages
+                && let Some(server) = world.server.upgrade()
+                && let Some(victim) = dyn_self.get_player()
+            {
+                for player in death_message_audience(&world, &server, &victim.gameprofile.name) {
                     player.send_system_message(&final_death_message);
                 }
             }

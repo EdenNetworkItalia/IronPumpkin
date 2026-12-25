@@ -192,6 +192,14 @@ fn read_world_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
     }
 }
 
+/// Where `scheduled_events.dat` is read: the root data folder, or Paper's overworld folder.
+#[must_use]
+pub fn scheduled_events_path(level_folder: &Path) -> PathBuf {
+    let name = "scheduled_events.dat";
+    find_overworld_data_file(level_folder, name)
+        .unwrap_or_else(|| minecraft_data_dir(level_folder).join(name))
+}
+
 /// Reads weather from the root data directory, falling back to Paper's overworld directory.
 ///
 /// Returns defaults if neither file exists or the selected file and its `_old` copy cannot be read.
@@ -896,76 +904,6 @@ pub fn write_wandering_trader(
     write_data_file(&path, root)
 }
 
-pub fn write_custom_boss_events_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("custom_boss_events.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", NbtCompound::new());
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
-/// Creates an empty root scheduled-events file only when neither supported layout has one.
-///
-/// Preserves imported events without loading or executing them. A path inspection error
-/// also prevents stub creation so potentially existing events are not shadowed.
-///
-/// # Errors
-/// Returns an error if directory creation, file creation, or NBT serialization fails.
-pub fn write_scheduled_events_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    // Until events can be loaded, do not shadow imported events with an empty root file.
-    if find_overworld_data_file(level_folder, "scheduled_events.dat").is_some() {
-        return Ok(());
-    }
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("scheduled_events.dat");
-
-    let mut inner = NbtCompound::new();
-    inner.put("events", NbtTag::List(vec![]));
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", inner);
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
-pub fn write_random_sequences_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("random_sequences.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut inner = NbtCompound::new();
-    inner.put_int("salt", 0);
-    inner.put_compound("sequences", NbtCompound::new());
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", inner);
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
 /// The content of `random_sequences.dat`, in the shape of vanilla `RandomSequences.CODEC`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RandomSequencesData {
@@ -1071,43 +1009,6 @@ pub fn write_random_sequences(
     write_data_file(&path, root)
 }
 
-pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("scoreboard.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", NbtCompound::new());
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
-pub fn write_stopwatches_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("stopwatches.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut inner = NbtCompound::new();
-    inner.put_compound("stopwatches", NbtCompound::new());
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", inner);
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
 #[derive(Clone, PartialEq, Debug)]
 pub struct RaidSaveEntry {
     pub id: i32,
@@ -1208,7 +1109,11 @@ pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let path = minecraft_data_dir(dimension_folder).join(name);
+    read_saved_data_at(minecraft_data_dir(dimension_folder).join(name))
+}
+
+/// [`read_saved_data`] for a file of any namespace.
+pub fn read_saved_data_at(path: PathBuf) -> Result<Option<NbtCompound>, WorldInfoError> {
     let root = match read_gzip_or_old(&path) {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(None),
@@ -1557,13 +1462,16 @@ pub fn write_saved_data(
     inner: NbtCompound,
 ) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(name);
+    write_saved_data_at(&directory.join(name), inner)
+}
+
+/// [`write_saved_data`] for a file of any namespace.
+pub fn write_saved_data_at(path: &Path, inner: NbtCompound) -> Result<(), WorldInfoError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-
     write_data_file(
-        &path,
+        path,
         saved_data(inner, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
     )
 }
@@ -1807,9 +1715,7 @@ mod random_sequences_tests {
             RandomSequencesData::default()
         );
 
-        // The stub of a new world has no sequence.
-        write_random_sequences_stub(dir.path(), 5023).unwrap();
-        assert!(read_random_sequences(dir.path()).sequences.is_empty());
+        fs::create_dir_all(minecraft_data_dir(dir.path())).unwrap();
 
         let mut good = NbtCompound::new();
         good.put("source", NbtTag::LongArray(vec![1, 2]));

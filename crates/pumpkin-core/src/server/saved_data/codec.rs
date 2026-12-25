@@ -1,0 +1,52 @@
+//! The reads and writes of NBT values that several saved files share.
+
+use pumpkin_data::packet::CURRENT_MC_VERSION;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_util::text::TextComponent;
+use pumpkin_util::version::JavaMinecraftVersion;
+
+pub(super) const CURRENT: JavaMinecraftVersion = CURRENT_MC_VERSION;
+
+pub(super) fn component(tag: &NbtTag) -> TextComponent {
+    TextComponent::from_saved_nbt(tag).0
+}
+
+pub(super) fn component_tag(text: &TextComponent) -> NbtTag {
+    text.to_nbt_tag_for_version(&CURRENT)
+}
+
+/// A number of any width, as vanilla `Codec.INT` and `Codec.LONG` read it.
+pub(super) fn number(tag: &NbtTag) -> Option<i64> {
+    match tag {
+        NbtTag::Byte(value) => Some(i64::from(*value)),
+        NbtTag::Short(value) => Some(i64::from(*value)),
+        NbtTag::Int(value) => Some(i64::from(*value)),
+        NbtTag::Long(value) => Some(*value),
+        _ => None,
+    }
+}
+
+/// `None`: the value of `key` is not a boolean.
+pub(super) fn flag(entry: &NbtCompound, key: &str, absent: bool) -> Option<bool> {
+    entry
+        .get(key)
+        .map_or(Some(absent), |tag| number(tag).map(|value| value != 0))
+}
+
+/// The entries of a list, empty for an absent key. `None`: the value is not a list.
+pub(super) fn list_of(tag: Option<&NbtTag>) -> Option<&[NbtTag]> {
+    match tag {
+        None => Some(&[]),
+        Some(NbtTag::List(entries)) => Some(entries),
+        Some(_) => None,
+    }
+}
+
+/// Vanilla leaves an empty collection out of a file.
+pub(super) fn put_nonempty(entry: &mut NbtCompound, key: &str, list: Vec<NbtTag>) {
+    if list.is_empty() {
+        entry.child_tags.remove(key);
+    } else {
+        entry.put_list(key, list);
+    }
+}

@@ -1,6 +1,7 @@
 mod failsafe_player_tests;
 mod late_peaceful_tests;
 mod ride_save_tests;
+mod saved_data_tests;
 mod tnt_bench;
 
 #[tokio::test]
