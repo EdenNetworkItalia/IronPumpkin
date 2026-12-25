@@ -387,18 +387,20 @@ impl Scoreboard {
         self.refresh_bedrock_objective(target, &name);
     }
 
+    /// Changes how an objective shows. Its criterion stays, as vanilla has no way to change it.
     pub fn update_objective(
         &mut self,
         target: &impl ScoreboardTarget,
-        objective: ScoreboardObjective,
+        mut objective: ScoreboardObjective,
     ) {
-        if !self.objectives.contains_key(&objective.name) {
+        let Some(old) = self.objectives.get(&objective.name) else {
             warn!(
                 "Tried to update an objective which does not exist: {}",
                 &objective.name
             );
             return;
-        }
+        };
+        objective.criterion.clone_from(&old.criterion);
 
         let je_update = CUpdateObjectives::new(
             objective.name.clone(),

@@ -589,3 +589,26 @@ async fn a_joining_client_gets_the_saved_scoreboard_and_boss_bars() -> TestResul
     shutdown(&server).await;
     Ok(())
 }
+
+/// The plugin API has no criterion in an update.
+#[test]
+fn an_objective_update_keeps_the_criterion() {
+    let mut scoreboard = Scoreboard::default();
+    let objective = |criterion: &str| {
+        ScoreboardObjective::new(
+            "lives",
+            TextComponent::text("Lives"),
+            RenderType::Integer,
+            None,
+            criterion,
+        )
+    };
+    scoreboard.add_objective(&NoTarget, objective("trigger"));
+    scoreboard.update_objective(&NoTarget, objective("dummy"));
+    assert_eq!(
+        scoreboard
+            .get_objective("lives")
+            .map(|objective| objective.criterion.as_str()),
+        Some("trigger")
+    );
+}
