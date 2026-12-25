@@ -15,6 +15,7 @@ impl BedrockClient {
         player.set_client_loaded(true);
         if let Some(server) = self.server.upgrade() {
             server.initialize_scoreboard(player);
+            server.send_custom_bossbars(player);
         }
         // Resend persisted vitals after the client is ready, even if an earlier
         // pre-spawn update already populated the server's change-tracking cache.

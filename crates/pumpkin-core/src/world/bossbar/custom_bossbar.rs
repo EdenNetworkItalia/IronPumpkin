@@ -15,6 +15,21 @@ pub enum BossbarUpdateError {
     NoChanges(&'static str, Option<&'static str>),
 }
 
+impl Server {
+    /// Sends the custom boss bars that list `player` to its client, which joins.
+    pub(crate) fn send_custom_bossbars(&self, player: &Player) {
+        let bossbars = self
+            .bossbars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_player_bars(&player.gameprofile.id)
+            .map(|bars| bars.into_iter().cloned().collect::<Vec<_>>());
+        for bossbar in bossbars.unwrap_or_default() {
+            player.send_bossbar(&bossbar);
+        }
+    }
+}
+
 /// Representing the stored custom boss bars from level.dat
 #[derive(Clone)]
 pub struct CustomBossbar {

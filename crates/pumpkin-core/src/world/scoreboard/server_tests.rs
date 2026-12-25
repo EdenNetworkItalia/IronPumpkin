@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
 use pumpkin_data::{packet::CURRENT_MC_VERSION, translation};
+use pumpkin_protocol::java::client::play::CBossEvent;
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_protocol::{ConnectionState, RawPacket, java::packet_decoder::TCPNetworkDecoder};
@@ -538,6 +539,52 @@ async fn a_team_decides_who_reads_a_death_message() -> TestResult {
                 .collect();
         names.sort_unstable();
         assert_eq!(names, readers, "{visibility}");
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// A client that joins after a restart is told the saved scoreboard and boss bars.
+#[tokio::test]
+async fn a_joining_client_gets_the_saved_scoreboard_and_boss_bars() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let first = server(&folder).await?;
+    let world = first.worlds.load()[0].clone();
+    for command in [
+        "scoreboard objectives add kills dummy",
+        "scoreboard objectives setdisplay sidebar kills",
+        "scoreboard players set player1 kills 3",
+        "team add red",
+        "team join red player1",
+        "bossbar add mymod:boss \"Boss\"",
+    ] {
+        run(&first, &world, command).map_err(|err| err.message.get_text())?;
+    }
+    {
+        let mut bossbars = first.bossbars.lock().unwrap();
+        let mut boss = bossbars.get_bossbar("mymod:boss").ok_or("no bar")?;
+        boss.players.push(Uuid::from_u128(1));
+        bossbars.replace_bossbar("mymod:boss".to_string(), boss);
+    };
+    drop(world);
+    first.shutdown().await;
+    drop(first);
+
+    let server = server(&folder).await?;
+    let world = server.worlds.load()[0].clone();
+    let mut client = Client::join(&server, &world, 1)?;
+    server.send_custom_bossbars(&client.player);
+    let packets = client.received().await?;
+    let mut board = ClientScoreboard::default();
+    board.apply(&packets)?;
+    assert!(board.objectives.contains("kills"));
+    assert!(board.teams.contains("red"));
+    for id in [
+        CDisplayObjective::to_id(CURRENT_MC_VERSION),
+        CUpdateScore::to_id(CURRENT_MC_VERSION),
+        CBossEvent::to_id(CURRENT_MC_VERSION),
+    ] {
+        assert_eq!(packets.iter().filter(|packet| packet.id == id).count(), 1);
     }
     shutdown(&server).await;
     Ok(())

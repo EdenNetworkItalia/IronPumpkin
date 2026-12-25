@@ -5590,17 +5590,7 @@ impl World {
                 .await;
         }
 
-        let player_bossbars = server
-            .bossbars
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_player_bars(&player.gameprofile.id)
-            .map(|bars| bars.into_iter().cloned().collect::<Vec<_>>());
-        if let Some(bossbars) = player_bossbars {
-            for bossbar in &bossbars {
-                player.send_bossbar(bossbar);
-            }
-        }
+        server.send_custom_bossbars(player);
 
         player.has_played_before.store(true, Ordering::Relaxed);
         player.on_screen_handler_opened(&player.player_screen_handler);
