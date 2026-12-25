@@ -898,6 +898,50 @@ fn stow(player: &Player) {
     }
 }
 
+/// A handler of the durability event moves the tool out of the hand.
+#[test]
+fn a_damage_handler_that_moves_the_tool_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesInDamage", 5100.0);
+    player.gamemode.store(pumpkin_util::GameMode::Survival);
+    player.inventory.set_selected_slot(0);
+    on::<PlayerItemDamageEvent, _>(|event| {
+        if named(&event.player, "MovesInDamage") {
+            stow(&event.player);
+        }
+    });
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND_PICKAXE));
+    player.damage_held_item(1);
+    assert_eq!(carried(&player, &Item::DIAMOND_PICKAXE), 1);
+}
+
+/// A handler of the mending event moves the tool out of the hand.
+#[test]
+fn a_mend_handler_that_moves_the_tool_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesInMend", 5200.0);
+    player.gamemode.store(pumpkin_util::GameMode::Survival);
+    player.inventory.set_selected_slot(0);
+    let events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = events.clone();
+    on::<PlayerItemMendEvent, _>(move |event| {
+        if named(&event.player, "MovesInMend")
+            && seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0
+        {
+            stow(&event.player);
+        }
+    });
+    let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+    pickaxe.enchant(&pumpkin_data::Enchantment::MENDING, 1);
+    pickaxe.set_damage(100);
+    player.inventory.set_stack(0, pickaxe);
+    player.apply_mending_from_xp(5);
+    assert!(events.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    assert_eq!(carried(&player, &Item::DIAMOND_PICKAXE), 1);
+}
+
 /// A handler of the anvil event panics while the inputs are in no slot.
 #[test]
 fn a_panic_in_the_anvil_event_loses_no_input() {
@@ -1034,6 +1078,81 @@ fn a_drink_that_leaves_the_hand_uses_up_no_other_item() {
     let found = [&Item::MILK_BUCKET, &Item::BUCKET, &Item::DIAMOND_SWORD]
         .map(|item| carried(&player, item));
     assert_eq!(found, [1, 0, 1], "milk buckets, buckets, swords");
+}
+
+/// A handler of the durability event moves the trident out of the hand while the player throws it.
+#[test]
+fn a_damage_handler_that_moves_the_trident_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesTheTrident", 5700.0);
+    player.gamemode.store(pumpkin_util::GameMode::Survival);
+    player.inventory.set_selected_slot(0);
+    on::<PlayerItemDamageEvent, _>(|event| {
+        if named(&event.player, "MovesTheTrident") {
+            stow(&event.player);
+        }
+    });
+    let trident = ItemStack::new(1, &Item::TRIDENT);
+    player.inventory.set_stack(0, trident.clone());
+    player
+        .living_entity
+        .set_active_hand(pumpkin_util::Hand::Right, trident, 72000);
+    player
+        .living_entity
+        .item_use_time
+        .store(71000, std::sync::atomic::Ordering::Relaxed);
+    player.release_using_item();
+    let thrown = support::world()
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| {
+            let entity = entity.get_entity();
+            entity.entity_type == &pumpkin_data::entity::EntityType::TRIDENT
+                && (entity.pos.load().x - 5700.0).abs() < 5.0
+        })
+        .count();
+    let kept = carried(&player, &Item::TRIDENT);
+    assert_eq!(thrown + kept as usize, 1, "thrown {thrown}, kept {kept}");
+}
+
+/// A handler of the durability event moves the stick out of the hand while it boosts the pig.
+#[test]
+fn a_damage_handler_that_moves_the_stick_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesTheStick", 5800.0);
+    player.gamemode.store(pumpkin_util::GameMode::Survival);
+    player.inventory.set_selected_slot(0);
+    on::<PlayerItemDamageEvent, _>(|event| {
+        if named(&event.player, "MovesTheStick") {
+            stow(&event.player);
+        }
+    });
+    let stick = ItemStack::new(1, &Item::CARROT_ON_A_STICK);
+    player.inventory.set_stack(0, stick.clone());
+    let world = support::world();
+    load_chunk(player.get_entity().block_pos.load());
+    let pig = from_type(
+        &EntityType::PIG,
+        player.position(),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    assert!(world.spawn_entity(pig.clone()));
+    pig.get_living_entity()
+        .unwrap()
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .put(&EquipmentSlot::SADDLE, ItemStack::new(1, &Item::SADDLE));
+    let rider: Arc<dyn EntityBase> = player.clone();
+    assert!(pig.get_entity().add_passenger_forced(pig.clone(), rider));
+    support::server()
+        .item_registry
+        .on_use(&stick, &player, pumpkin_util::Hand::Right);
+    assert!(player.inventory.get_stack(0).is_empty(), "the handler ran");
+    assert_eq!(carried(&player, &Item::CARROT_ON_A_STICK), 1);
+    world.remove_entity(pig.as_ref());
 }
 
 /// The swap key moves the milk to the other hand, and the drink stops

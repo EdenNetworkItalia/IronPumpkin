@@ -146,7 +146,8 @@ impl EnchantingTableScreenHandler {
         for &(enchant, level) in &request.enchantments {
             item_stack.add_enchantment(enchant, level as u16);
         }
-        self.inventory.set_stack(0, item_stack.clone());
+        // The payment of the levels fires an event, and a handler can have taken the item.
+        self.behaviour.slots[0].exchange_stack(&|held| held.are_equal(&request.item), &item_stack);
         item_stack
     }
 

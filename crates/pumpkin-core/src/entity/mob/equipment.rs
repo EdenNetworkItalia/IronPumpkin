@@ -964,13 +964,13 @@ pub fn equip_slot_if_possible<M: Mob + ?Sized>(
 
 pub fn equip_in_slot<M: Mob + ?Sized>(mob: &M, slot: &EquipmentSlot, to_equip: ItemStack) {
     let mob_entity = mob.get_mob_entity();
-    let current = item_in(mob_entity, slot);
     let drop_chance = mob_entity.drop_chance(slot);
+    // The old item leaves the slot before it lies on the ground.
+    let current = mob_entity.set_item_slot_and_drop_when_killed(slot, to_equip);
     if !current.is_empty() && (rand::random::<f32>() - 0.1).max(0.0) < drop_chance {
         mob_entity.living_entity.entity.spawn_at_location(current);
     }
 
-    mob_entity.set_item_slot_and_drop_when_killed(slot, to_equip);
     mob_entity
         .persistence_required
         .store(true, std::sync::atomic::Ordering::Relaxed);

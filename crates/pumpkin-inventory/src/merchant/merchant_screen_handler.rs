@@ -91,11 +91,16 @@ impl MerchantScreenHandler {
         let player_slots_end = self.get_behaviour().slots.len() as i32;
 
         for index in 0..2 {
-            let mut stack = self.inventory.get_stack(index);
-            if !stack.is_empty() && !self.insert_item(&mut stack, 3, player_slots_end, true) {
+            // The payment leaves its slot before it appears at the player.
+            let mut stack = self.inventory.remove_stack(index);
+            if stack.is_empty() {
+                continue;
+            }
+            let is_moved = self.insert_item(&mut stack, 3, player_slots_end, true);
+            self.get_behaviour().slots[index].put_in(&mut stack, u8::MAX);
+            if !is_moved {
                 return;
             }
-            self.inventory.set_stack(index, stack);
         }
 
         if !self.inventory.get_stack(0).is_empty() || !self.inventory.get_stack(1).is_empty() {
@@ -173,13 +178,10 @@ impl MerchantScreenHandler {
     }
 
     fn consume_payment(&self, slot: usize, count: u8) {
-        let mut stack = self.inventory.get_stack(slot);
-        stack.decrement(count);
-        if stack.is_empty() {
-            stack = ItemStack::EMPTY.clone();
-        }
-        self.inventory.set_stack(slot, stack);
-        self.get_behaviour().slots[slot].mark_dirty();
+        self.get_behaviour().slots[slot].update_stack(&mut |stack| {
+            stack.decrement(count);
+            true
+        });
     }
 
     fn complete_trade(&mut self, player: &dyn InventoryPlayer) -> bool {

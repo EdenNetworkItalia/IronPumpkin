@@ -569,12 +569,24 @@ impl JukeboxBlockEntity {
         self.playlist_position.store(position);
         match position {
             Some(new_position) => {
-                let record_item = container.get_stack(new_position as usize);
-                container.set_stack(new_position as usize, self.get_the_item());
-                self.set_the_item(world, record_item);
+                // Each record leaves its place before it appears in the other one.
+                let slot = new_position as usize;
+                let mut previous = self.replace_the_item(world, container.remove_stack(slot));
+                container.update_stack(slot, &mut |held| {
+                    let is_free = held.is_empty();
+                    if is_free {
+                        std::mem::swap(held, &mut previous);
+                    }
+                    is_free
+                });
+                if !previous.is_empty() {
+                    world.drop_stack(&self.position.up(), previous);
+                }
             }
             None if replay_current_song_otherwise => {
-                self.set_the_item(world, self.get_the_item());
+                // Another thread can have taken the record since the read.
+                let record = self.get_the_item();
+                self.change_the_item(world, record.clone(), |held| held.are_equal(&record));
             }
             None => {}
         }

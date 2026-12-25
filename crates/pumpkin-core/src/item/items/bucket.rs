@@ -918,10 +918,12 @@ impl ItemBehaviour for FilledBucketItem {
             self.empty_filled_bucket(item, player, yaw, pitch, hand);
             return;
         }
-        let before = player.inventory.get_stack_in_hand(hand);
+        let slot = player.hand_slot(hand);
+        let before = player.inventory.get_slot(slot);
         let capture = BlockCapture::start();
         let face = self.empty_filled_bucket(item, player, yaw, pitch, hand);
         let snapshots = capture.finish();
+        let after = player.inventory.get_slot(slot);
         let (Some(face), false) = (face, snapshots.is_empty()) else {
             return;
         };
@@ -934,7 +936,8 @@ impl ItemBehaviour for FilledBucketItem {
             face,
             &snapshots,
         ) {
-            player.inventory.set_stack_in_hand(hand, before);
+            // A handler can have moved the bucket that the use left.
+            player.replace_slot(slot, &after, before);
             player.resync_hand_slot(hand);
         }
     }

@@ -235,8 +235,9 @@ impl BedrockClient {
                                 );
                             }
                             // the Broken statistic event may change the slot
-                            if let Some(used_stack) = used() {
-                                inventory.set_stack(selected, used_stack.clone());
+                            if let Some(used_stack) =
+                                player.commit_used_slot(selected, &before_use, &held_item)
+                            {
                                 player.sync_hand_slot(selected, used_stack);
                             }
                         }
@@ -357,9 +358,7 @@ impl BedrockClient {
                                     );
                                 }
                                 // the Broken statistic event may change the slot
-                                if let Some(used_stack) = used() {
-                                    inventory.set_stack(slot_index, used_stack);
-                                }
+                                player.commit_used_slot(slot_index, &before, &stack);
                             }
                         }
                     }
@@ -485,7 +484,8 @@ impl BedrockClient {
 
                 match event.action {
                     ActionType::Interact | ActionType::InteractAt => {
-                        let mut stack = player.inventory().held_item();
+                        let slot = player.hand_slot(Hand::Right);
+                        let mut stack = player.inventory().get_slot(slot);
                         let item_id = stack.item.id;
                         let before = stack.clone();
                         let native_interaction = event.target.interact_with_hand(
@@ -521,8 +521,7 @@ impl BedrockClient {
                                 );
                             }
                         }
-                        // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
-                        player.inventory().set_held_item(stack);
+                        player.commit_used_slot(slot, &before, &stack);
                     }
                     ActionType::Attack => player.attack(&event.target),
                 }
@@ -576,5 +575,199 @@ impl BedrockClient {
                 }],
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::{dimension::Dimension, entity::EntityType, item::Item};
+    use pumpkin_protocol::bedrock::server::inventory_transaction::{
+        UseItemOnEntityTransactionData, UseItemTransactionData,
+    };
+    use pumpkin_util::math::vector3::Vector3;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::{
+        entity::{ai::test_support, r#type::from_type},
+        net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+        plugin::{
+            BoxFuture, EventHandler, EventPriority,
+            player::player_item_damage::PlayerItemDamageEvent,
+        },
+    };
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn joined_player(
+        server: &Arc<Server>,
+    ) -> Result<(Arc<BedrockClient>, Arc<Player>), Box<dyn std::error::Error>> {
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let client = test_client(server).await?;
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "Bedrock".into(),
+                properties: arc_swap::ArcSwap::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        client.set_player(player.clone());
+        assert!(server.admit_player(&world, &player));
+        player.set_client_loaded(true);
+        player.inventory().set_selected_slot(0);
+        Ok((client, player))
+    }
+
+    fn packet(transaction_type: u32, transaction_data: TransactionData) -> SInventoryTransaction {
+        SInventoryTransaction {
+            legacy_request_id: VarInt(0),
+            legacy_set_item_slots: Vec::new(),
+            has_value: false,
+            actions: Vec::new(),
+            transaction_type: VarUInt(transaction_type),
+            transaction_data,
+        }
+    }
+
+    /// `Equippable.swapWithEquipmentSlot`: one item of a stack goes on, and the old one comes back.
+    /// A head and a carved pumpkin are not swappable and stay in the hand.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_equipped_stack_keeps_its_count() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let (client, player) = joined_player(&server).await?;
+        let inventory = player.inventory();
+        let mut counts = Vec::new();
+        for (item, count) in [
+            (&Item::IRON_HELMET, 3),
+            (&Item::CARVED_PUMPKIN, 64),
+            (&Item::SKELETON_SKULL, 64),
+        ] {
+            for slot in 0..PlayerInventory::MAIN_SIZE {
+                inventory.set_stack(slot, ItemStack::EMPTY.clone());
+            }
+            inventory.set_stack(0, ItemStack::new(count, item));
+            inventory.entity_equipment.lock().unwrap().put(
+                &EquipmentSlot::HEAD,
+                ItemStack::new(1, &Item::DIAMOND_HELMET),
+            );
+            client.handle_inventory_action(
+                &player,
+                packet(
+                    2,
+                    TransactionData::UseItem(UseItemTransactionData {
+                        action_type: VarInt(1),
+                        trigger_type: 0,
+                        block_position: BlockPos::new(0, 0, 0),
+                        block_face: 0,
+                        hot_bar_slot: VarInt(0),
+                        hand: HandSlot::Mainhand,
+                        item_in_hand: NetworkItemDescriptor::default(),
+                        player_position: Vector3::default(),
+                        click_position: Vector3::default(),
+                        block_runtime_id: VarUInt(0),
+                        client_prediction: 0,
+                        client_cooldown_state: 0,
+                    }),
+                ),
+            );
+            let head = inventory
+                .entity_equipment
+                .lock()
+                .unwrap()
+                .get(&EquipmentSlot::HEAD);
+            let carried = |wanted: &Item| -> u8 {
+                (0..PlayerInventory::MAIN_SIZE)
+                    .map(|slot| inventory.get_stack(slot))
+                    .chain([head.clone()])
+                    .filter(|stack| stack.item.id == wanted.id)
+                    .map(|stack| stack.item_count)
+                    .sum()
+            };
+            counts.push((
+                head.item.id == item.id,
+                head.item_count,
+                carried(item),
+                carried(&Item::DIAMOND_HELMET),
+            ));
+        }
+        server.shutdown().await;
+        assert_eq!(
+            counts,
+            [(true, 1, 3, 1), (false, 1, 64, 1), (false, 1, 64, 1)],
+            "(new item on the head, items on the head, new items, old helmets)"
+        );
+        Ok(())
+    }
+
+    /// Moves the tool that takes the damage out of the hand.
+    struct MovesTheTool;
+
+    impl EventHandler<PlayerItemDamageEvent> for MovesTheTool {
+        fn handle_blocking<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerItemDamageEvent,
+        ) -> BoxFuture<'a, ()> {
+            let inventory = event.player.inventory();
+            let tool = inventory.remove_stack(0);
+            if !tool.is_empty() {
+                inventory.set_stack(20, tool);
+            }
+            Box::pin(async {})
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tool_that_leaves_the_hand_during_an_interaction_does_not_come_back() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let (client, player) = joined_player(&server).await?;
+        server
+            .plugin_manager
+            .register_with::<PlayerItemDamageEvent, _>(
+                Arc::new(MovesTheTool),
+                EventPriority::Normal,
+                true,
+                false,
+            );
+        let inventory = player.inventory();
+        inventory.set_stack(0, ItemStack::new(1, &Item::SHEARS));
+        let world = player.world();
+        let sheep = from_type(
+            &EntityType::SHEEP,
+            player.position(),
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.spawn_entity(sheep.clone()));
+        client.handle_inventory_action(
+            &player,
+            packet(
+                3,
+                TransactionData::UseItemOnEntity(UseItemOnEntityTransactionData {
+                    target_entity_runtime_id: VarULong(sheep.get_entity().entity_id as u64),
+                    action_type: VarInt(0),
+                    hot_bar_slot: VarInt(0),
+                    hand: HandSlot::Mainhand,
+                    item_in_hand: NetworkItemDescriptor::default(),
+                    player_position: Vector3::default(),
+                    click_position: Vector3::default(),
+                }),
+            ),
+        );
+        let counts = [0, 20].map(|slot| inventory.get_stack(slot).item_count);
+        server.shutdown().await;
+        assert_eq!(
+            counts,
+            [0, 1],
+            "shears in the hand and where the handler put them"
+        );
+        Ok(())
     }
 }

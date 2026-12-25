@@ -7990,7 +7990,6 @@ impl Player {
 
     fn tick_inventory_item_components(&self, server: &Server) {
         use pumpkin_data::data_component_impl::{LodestoneTrackerImpl, MapPostProcessingImpl};
-        use pumpkin_inventory::Inventory;
 
         let needs_tick = |stack: &ItemStack| -> bool {
             !stack.is_empty()
@@ -8033,7 +8032,8 @@ impl Player {
 
         let world = self.world();
         let mut any_changed = false;
-        for (slot_idx, mut stack) in candidates {
+        for (slot_idx, before) in candidates {
+            let mut stack = before.clone();
             let mut changed = crate::world::map::resolve_map_post_processing(&mut stack, server);
 
             if let Some(tracker) = stack.get_data_component::<LodestoneTrackerImpl>()
@@ -8053,8 +8053,8 @@ impl Player {
                 }
             }
 
-            if changed {
-                self.inventory.set_stack(slot_idx, stack);
+            // The stack can have left the slot since the read.
+            if changed && self.replace_slot(slot_idx, &before, stack) {
                 any_changed = true;
             }
         }

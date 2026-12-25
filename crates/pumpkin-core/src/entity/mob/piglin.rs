@@ -206,15 +206,18 @@ impl PiglinEntity {
             .store(true, Ordering::Relaxed);
     }
 
-    pub fn hold_in_off_hand(&self, item: ItemStack) {
+    /// Returns the stack that the off hand held before.
+    pub fn hold_in_off_hand(&self, item: ItemStack) -> ItemStack {
         let keep_loaded = !PiglinAi::is_barter_currency(&item);
-        self.mob_entity
+        let replaced = self
+            .mob_entity
             .set_item_slot_and_drop_when_killed(&EquipmentSlot::OFF_HAND, item);
         if keep_loaded {
             self.mob_entity
                 .persistence_required
                 .store(true, Ordering::Relaxed);
         }
+        replaced
     }
 
     #[must_use]

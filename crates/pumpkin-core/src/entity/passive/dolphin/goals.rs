@@ -5,7 +5,6 @@ use pumpkin_data::{
     data_component_impl::EquipmentSlot,
     effect::StatusEffect,
     entity::{EntityStatus, EntityType},
-    item_stack::ItemStack,
     potion::Effect,
     sound::Sound,
     structures::{StructureKeys, StructureSet},
@@ -531,7 +530,12 @@ fn drop_item(mob: &dyn Mob) -> bool {
     if let Some(server) = world.server.upgrade() {
         event = server.plugin_manager.fire_blocking(&server, event);
     }
-    if event.cancelled {
+    // A handler can have taken the item.
+    if event.cancelled
+        || !mob
+            .get_mob_entity()
+            .take_item_slot(&EquipmentSlot::MAIN_HAND, &stack)
+    {
         return false;
     }
     let mut rng = mob.get_random();
@@ -557,17 +561,17 @@ fn drop_item(mob: &dyn Mob) -> bool {
             Vector3::new(pos.x, entity.get_eye_y() - f64::from(0.3f32), pos.z),
             &EntityType::ITEM,
         ),
-        stack,
+        stack.clone(),
         velocity,
         40,
     );
     item.set_thrower(entity.entity_uuid);
-    if !world.spawn_entity(Arc::new(item)) {
-        return false;
+    if world.spawn_entity(Arc::new(item)) {
+        return true;
     }
     mob.get_mob_entity()
-        .set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
-    true
+        .set_item_slot(&EquipmentSlot::MAIN_HAND, stack);
+    false
 }
 
 struct MoveToItemGoal {
@@ -779,7 +783,7 @@ impl Goal for FollowPlayerRiddenEntityGoal {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::world;
-    use pumpkin_data::item::Item;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

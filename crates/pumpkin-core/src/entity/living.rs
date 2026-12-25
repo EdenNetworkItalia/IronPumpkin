@@ -4341,14 +4341,15 @@ impl LivingEntity {
             } else if durability_damage > 0 {
                 // The unbreaking read of `damage_item` fires `GetEnchantmentLevelEvent`, so no
                 // equipment lock is held while the stack takes the damage.
-                let mut shield = self
+                let shield = self
                     .entity_equipment
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .equipment
                     .get(&slot)
                     .cloned();
-                if let Some(stack) = shield.as_mut() {
+                if let Some(before) = shield {
+                    let mut stack = before.clone();
                     let break_sound = stack
                         .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
                         .map(|bs| bs.sound.clone());
@@ -4363,13 +4364,17 @@ impl LivingEntity {
                             crate::entity::equipment_break_status(&slot),
                             ActorEventID::None,
                         );
-                        *stack = ItemStack::EMPTY.clone();
+                        stack.clear();
                     }
                     if result != DamageResult::Untouched {
-                        self.entity_equipment
+                        let mut equipment = self
+                            .entity_equipment
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .put(&slot, stack.clone());
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        // A handler of that event can have taken the shield.
+                        if equipment.get(&slot).are_equal(&before) {
+                            equipment.put(&slot, stack);
+                        }
                     }
                     if broken {
                         self.clear_active_hand();
