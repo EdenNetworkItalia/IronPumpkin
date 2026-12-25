@@ -1266,6 +1266,161 @@ fn two_players_till_rooted_dirt_once() {
     assert_eq!(found, (0, 1), "(rounds with a copy, most roots)");
 }
 
+/// `Bucketable.bucketMobPickup` of a sulfur cube with an empty bucket.
+#[test]
+fn two_players_who_scoop_up_a_sulfur_cube_get_one_bucket() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_600, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        clear_ground();
+        for player in &players {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+            player
+                .inventory()
+                .set_stack(0, ItemStack::new(1, &Item::BUCKET));
+        }
+        let cube = spawn(&EntityType::SULFUR_CUBE, pos);
+        let id = cube.get_entity().entity_id;
+        race(&players, |player| interact(player, id));
+        let count = everywhere(&players, &Item::SULFUR_CUBE_BUCKET);
+        cube.get_entity().remove();
+        assert!(count >= 1, "a cube goes in the bucket");
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most buckets)");
+}
+
+/// `Allay.duplicateAllay`: one shard gives one more allay.
+#[test]
+fn two_players_duplicate_an_allay_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_700, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        for entity in support::world().entities.load().iter() {
+            if entity.get_entity().entity_type == &EntityType::ALLAY {
+                entity.get_entity().remove();
+            }
+        }
+        for player in &players {
+            player.inventory().set_selected_slot(0);
+            player
+                .inventory()
+                .set_stack(0, ItemStack::new(1, &Item::AMETHYST_SHARD));
+        }
+        let allay = spawn(&EntityType::ALLAY, pos);
+        allay
+            .cast_any()
+            .downcast_ref::<AllayEntity>()
+            .unwrap()
+            .set_dancing(true);
+        let id = allay.get_entity().entity_id;
+        race(&players, |player| interact(player, id));
+        let count = live_entities(&EntityType::ALLAY);
+        assert!(count >= 2);
+        copies += u32::from(count > 2);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 2), "(rounds with a copy, most allays)");
+}
+
+/// `PiglinAi.stopHoldingOffHandItem` after a hit: the admired item drops once.
+#[test]
+fn two_hits_on_an_admiring_piglin_drop_its_item_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_800, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        clear_ground();
+        let entity = spawn(&EntityType::PIGLIN, pos);
+        let piglin = entity.cast_any().downcast_ref::<PiglinEntity>().unwrap();
+        piglin.mob_entity.set_item_slot(
+            &EquipmentSlot::OFF_HAND,
+            ItemStack::new(1, &Item::GOLD_INGOT),
+        );
+        PiglinAi::admire_gold_item(piglin);
+        race(&players, |_| PiglinAi::cancel_admiring(piglin));
+        let count = on_ground(&Item::GOLD_INGOT);
+        entity.get_entity().remove();
+        assert!(count >= 1);
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most ingots)");
+}
+
+/// `AbstractArrow.playerTouch` and `ThrownTrident.playerTouch` pick up what is in the world.
+#[test]
+fn a_projectile_removed_during_its_pickup_is_not_picked_up() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_400, 150, 0);
+    load_chunk(pos);
+    let world = support::world();
+    let player = player_at("Archer", pos);
+    on::<PlayerPickupArrowEvent, _>(|event| {
+        if event.player.gameprofile.name == "Archer" {
+            let world = support::world();
+            world
+                .get_entity_by_id(event.arrow_id)
+                .unwrap()
+                .get_entity()
+                .remove();
+        }
+    });
+    for (kind, item) in [
+        (&EntityType::ARROW, &Item::ARROW),
+        (&EntityType::TRIDENT, &Item::TRIDENT),
+    ] {
+        let projectile = from_type(kind, player.position(), &world, Uuid::new_v4());
+        let mut nbt = NbtCompound::new();
+        nbt.put_bool("inGround", true);
+        nbt.put_byte("pickup", 1);
+        projectile.read_nbt_non_mut(&nbt);
+        assert!(world.spawn_entity(projectile.clone()));
+        projectile.on_player_collision(&player);
+        assert!(projectile.get_entity().is_removed(), "the pickup ran");
+        assert_eq!(held_by(&player, item), 0, "{}", item.registry_key);
+    }
+}
+
+/// `ArmorStand.brokenByAnything` drops the equipment.
+#[test]
+fn a_broken_armor_stand_drops_its_equipment() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_500, 150, 0);
+    load_chunk(pos);
+    let players = [player_at("Breaker", pos)];
+    let stand = spawn(&EntityType::ARMOR_STAND, pos);
+    stand
+        .get_living_entity()
+        .unwrap()
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .put(
+            &EquipmentSlot::HEAD,
+            ItemStack::new(1, &Item::DIAMOND_HELMET),
+        );
+    for _ in 0..2 {
+        hurt(&stand, 1.0, DamageType::PLAYER_ATTACK, Some(&players[0]));
+    }
+    assert!(stand.get_entity().is_removed());
+    let found = [
+        on_ground(&Item::ARMOR_STAND),
+        on_ground(&Item::DIAMOND_HELMET),
+    ];
+    assert_eq!(found, [1, 1], "[stands, helmets]");
+}
+
 /// The screen of a dead nautilus closes, like the one of a dead donkey.
 #[test]
 fn the_screen_of_a_dead_nautilus_closes() {

@@ -1,3 +1,4 @@
+use crate::entity::living::prevents_equipment_drop;
 use pumpkin_data::block_state::PistonBehavior;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
@@ -7,7 +8,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::{
     Block,
     damage::DamageType,
-    data_component_impl::{EquipmentSlot, EquipmentType},
+    data_component_impl::{CustomNameImpl, EquipmentSlot, EquipmentType},
     entity::{EntityStatus, EntityType},
     item::Item,
     sound::{Sound, SoundCategory},
@@ -208,19 +209,21 @@ impl ArmorStandEntity {
 
     fn break_and_drop_items(&self) {
         let entity = self.get_entity();
-        //let name = entity.custom_name.unwrap_or(entity.get_name());
-
-        //TODO: i am stupid! let armor_stand_item = ItemStack::new_with_component(1, &Item::ARMOR_STAND, vec![(DataComponent::CustomName, self.get_custom_name())]);
-        let armor_stand_item = ItemStack::new(1, &Item::ARMOR_STAND);
+        let mut armor_stand_item = ItemStack::new(1, &Item::ARMOR_STAND);
+        if let Some(name) = entity.custom_name.load().as_ref() {
+            armor_stand_item.set_data_component(CustomNameImpl { name: name.clone() });
+        }
         entity
             .world
             .load()
             .drop_stack(&entity.block_pos.load(), armor_stand_item);
 
-        Self::on_break(entity);
+        self.on_break();
     }
 
-    fn on_break(entity: &Entity) {
+    /// Vanilla `ArmorStand.brokenByAnything`.
+    fn on_break(&self) {
+        let entity = self.get_entity();
         let world = entity.world.load();
         world.play_sound(
             Sound::EntityArmorStandBreak,
@@ -228,7 +231,20 @@ impl ArmorStandEntity {
             &entity.pos.load(),
         );
 
-        // TODO: Implement equipment slots and make them drop all of their stored items.
+        let equipment = std::mem::take(
+            &mut self
+                .living_entity
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .equipment,
+        );
+        let above = entity.block_pos.load().up();
+        for stack in equipment.into_values() {
+            if !stack.is_empty() && !prevents_equipment_drop(&stack) {
+                world.drop_stack(&above, stack);
+            }
+        }
     }
 
     /// Spawns break particles at the armor stand's position.
@@ -394,8 +410,9 @@ impl EntityBase for ArmorStandEntity {
         }
 
         if damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_EXPLOSION) {
-            Self::on_break(entity);
-            super::kill_with_damage(self, &self.last_damage, cause);
+            if super::kill_with_damage(self, &self.last_damage, cause) {
+                self.on_break();
+            }
             return false;
         }
 
@@ -446,7 +463,8 @@ impl EntityBase for ArmorStandEntity {
                 &crate::world::game_event::GameEventContext::new(cause, None),
             );
             self.last_hit_time.store(time, Ordering::Relaxed);
-        } else {
+        } else if super::kill_with_damage(self, &self.last_damage, cause) {
+            // Of two hits at the same time, the one that removed the stand drops it.
             Self::spawn_break_particles(entity);
             world.play_sound(
                 Sound::EntityArmorStandBreak,
@@ -454,7 +472,6 @@ impl EntityBase for ArmorStandEntity {
                 &entity.block_pos.load().to_f64(),
             );
             self.break_and_drop_items();
-            super::kill_with_damage(self, &self.last_damage, cause);
         }
 
         true

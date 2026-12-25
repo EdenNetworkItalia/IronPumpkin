@@ -9,6 +9,16 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tracked_data;
 use pumpkin_protocol::codec::var_int::VarInt;
 
+/// The result of a hit on a vehicle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VehicleHit {
+    /// The vehicle is invulnerable, or a plugin cancelled the hit.
+    Refused,
+    Hurt,
+    /// This hit removed the vehicle, so it drops the item.
+    Broken,
+}
+
 pub struct VehicleEntity {
     pub entity: Entity,
     pub hurt_time: AtomicI32,
@@ -139,13 +149,17 @@ impl VehicleEntity {
         self.entity.mark_hurt();
     }
 
-    /// Vanilla `Entity.kill`: removes the vehicle and lets listeners know it died.
-    pub fn kill(&self) {
-        self.entity.kill_and_emit_die();
+    /// Vanilla `Entity.kill`: removes the vehicle and lets listeners know it died. Returns whether
+    /// this call removed it.
+    pub fn kill(&self) -> bool {
+        self.entity.kill_and_emit_die()
     }
 
-    pub fn kill_and_drop_self(&self) {
-        self.kill();
+    /// Returns whether this call removed the vehicle, which then drops its item once.
+    pub fn kill_and_drop_self(&self) -> bool {
+        if !self.kill() {
+            return false;
+        }
         let world = self.entity.world.load();
         let entity_drops = world.level_info.load().game_rules.entity_drops;
 
@@ -166,6 +180,7 @@ impl VehicleEntity {
                 }
             }
         }
+        true
     }
 
     pub fn damage_with_context(
@@ -182,23 +197,23 @@ impl VehicleEntity {
         // attacker from `source.getEntity()`.
         let cause = cause.or(source);
         if self.entity.is_invulnerable_to(damage_type, cause) {
-            return false;
+            return VehicleHit::Refused;
         }
         if !self.damage_event_allows(amount, source) {
-            return false;
+            return VehicleHit::Refused;
         }
         let destroys = self.hurt(amount, cause, false);
         if destroys || creative_attacker(cause) {
             if !self.destroy_event_allows(source) {
-                return false;
+                return VehicleHit::Refused;
             }
-            if destroys {
-                self.kill_and_drop_self();
-            } else {
+            if !destroys {
                 self.entity.remove();
+            } else if self.kill_and_drop_self() {
+                return VehicleHit::Broken;
             }
         }
-        true
+        VehicleHit::Hurt
     }
 
     /// Fires `VehicleDamageEvent`, `false` when a plugin cancelled the hit.

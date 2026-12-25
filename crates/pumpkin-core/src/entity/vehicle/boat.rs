@@ -31,7 +31,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::vehicle::vehicle::VehicleEntity;
+use crate::entity::vehicle::vehicle::{VehicleEntity, VehicleHit};
 
 const FRONT_SEAT_OFFSET: f32 = 0.2;
 const BACK_SEAT_OFFSET: f32 = -0.6;
@@ -622,14 +622,11 @@ impl EntityBase for BoatEntity {
             .or(source)
             .and_then(EntityBase::get_player)
             .is_some_and(|player| player.gamemode.load() == GameMode::Creative);
-        let will_break = self.vehicle.entity.is_alive()
-            && (creative || self.vehicle.get_damage() + amount * 10.0 > 40.0);
-
-        let damaged = self
+        let hit = self
             .vehicle
             .damage_with_context(amount, &damage_type, source, cause);
 
-        if will_break && !creative && self.vehicle.entity.is_removed() {
+        if hit == VehicleHit::Broken && !creative {
             let world = self.vehicle.entity.world.load();
             if world.level_info.load().game_rules.entity_drops {
                 let position = self.vehicle.entity.block_pos.load();
@@ -652,7 +649,7 @@ impl EntityBase for BoatEntity {
             }
         }
 
-        damaged
+        hit != VehicleHit::Refused
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {

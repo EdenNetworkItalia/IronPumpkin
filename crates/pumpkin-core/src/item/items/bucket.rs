@@ -817,13 +817,16 @@ impl ItemBehaviour for EmptyBucketItem {
         let entity_type = ent.entity_type;
         if entity_type == &EntityType::SULFUR_CUBE && ent.age.load(Ordering::Relaxed) >= 0 {
             let world = ent.world.load();
+            if !world.discard_entity(ent) {
+                player.sync_hands();
+                return true;
+            }
             world.play_sound(
                 Sound::ItemBucketFillSulfurCube,
                 SoundCategory::Neutral,
                 &ent.pos.load(),
             );
             fill_mob_bucket_stack(item, player, &Item::SULFUR_CUBE_BUCKET, entity.as_ref());
-            ent.remove();
             true
         } else {
             false
@@ -946,9 +949,12 @@ impl ItemBehaviour for FilledBucketItem {
             if let Some((mob_bucket, sound)) = result_item {
                 let ent = entity.get_entity();
                 let world = ent.world.load();
+                if !world.discard_entity(ent) {
+                    player.sync_hands();
+                    return true;
+                }
                 world.play_sound(sound, SoundCategory::Neutral, &ent.pos.load());
                 fill_mob_bucket_stack(item, player, mob_bucket, entity.as_ref());
-                ent.remove();
                 return true;
             }
         }

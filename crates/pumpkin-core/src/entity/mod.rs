@@ -4758,15 +4758,21 @@ impl Entity {
 
     /// Vanilla `Entity.kill(level)`: removes the entity, then emits `entity_die` at its position.
     /// The cause is the entity itself, which the world no longer lists after the removal.
-    pub fn kill_and_emit_die(&self) {
+    ///
+    /// Returns whether this call removed the entity: of two kills at the same time, one drops
+    /// its item.
+    pub fn kill_and_emit_die(&self) -> bool {
         let world = self.world.load();
         let owner = world.get_entity_by_id(self.entity_id);
-        self.remove();
+        if !world.discard_entity(self) {
+            return false;
+        }
         let context = owner.as_ref().map_or(
             crate::world::game_event::GameEventContext::NONE,
             crate::world::game_event::GameEventContext::of_owner,
         );
         world.emit_game_event_with_context(GameEvent::EntityDie.name(), self.pos.load(), &context);
+        true
     }
 
     /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.

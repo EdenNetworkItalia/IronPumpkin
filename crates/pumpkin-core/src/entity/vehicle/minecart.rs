@@ -465,7 +465,9 @@ impl AbstractMinecart {
         if !self.vehicle.destroy_event_allows(source) {
             return;
         }
-        self.vehicle.kill();
+        if !self.vehicle.kill() {
+            return;
+        }
         let world = entity.world.load();
         if world.level_info.load().game_rules.entity_drops {
             let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
