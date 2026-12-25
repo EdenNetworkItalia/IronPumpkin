@@ -57,7 +57,7 @@ use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::start::{self, StructureStart, pack_chunk_pos};
 use crate::generation::structure::structures::{
     HeightSampler, StructureGeneratorContext, StructureInstance, StructurePiecesCollector,
-    create_chunk_random,
+    StructurePosition, create_chunk_random,
 };
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::lighting::engine::{BlockLightProvider, SkyLightProvider, proto_light};
@@ -276,6 +276,11 @@ pub struct ProtoChunk {
     /// Vanilla `ProtoChunk.blockTicks`: the full chunk takes them.
     pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    /// The state of [`Self::take_region_random`] after its last user.
+    region_random: Option<RandomGenerator>,
+    /// Structures that this resumed chunk does not continue: their start is lost, and other
+    /// chunks can hold their blocks at a height that nobody knows.
+    pub(crate) lost_structures: Vec<StructureKeys>,
     /// Vanilla `ProtoChunk.postProcessing`: the full chunk takes the marks.
     pub post_processing: crate::chunk::post_processing::PostProcessing,
     pub sky_light_height: u32,
@@ -625,6 +630,8 @@ impl ProtoChunk {
             packed_structure_references: FxHashMap::default(),
             saved_structure_data: None,
             unread_structures: NbtCompound::new(),
+            region_random: None,
+            lost_structures: Vec::new(),
             height,
             bottom_y,
             generation_height,
@@ -2298,6 +2305,13 @@ impl ProtoChunk {
 
         let structures = &STRUCTURES_PER_STEP[step];
         for (index, &structure_key) in structures.iter().enumerate() {
+            if cache
+                .get_center_chunk()
+                .lost_structures
+                .contains(&structure_key)
+            {
+                continue;
+            }
             let mut tasks = Vec::new();
             {
                 let center_chunk = cache.get_center_chunk();
@@ -2521,18 +2535,35 @@ impl ProtoChunk {
                 MultiNoiseSampler::generate(&generator.base_router.multi_noise)
             });
             let structure = Structure::get(&entry.structure);
-            let context = StructureGeneratorContext {
-                seed: generator.random_config.seed as i64,
-                chunk_x,
-                chunk_z,
-                random: create_chunk_random(generator.random_config.seed as i64, chunk_x, chunk_z),
-                sea_level: generator.settings.sea_level,
-                min_y,
-                height,
-                height_sampler: Some(height_sampler),
-                structure_key: Some(entry.structure),
-            };
-            lazily_generate_structure(&entry.structure, structure, context, biome_supplier, mns)
+            let saved_height = generator
+                .global_structure_cache
+                .saved_height(entry.structure, Vector2::new(chunk_x, chunk_z));
+            StructurePosition::compute_at_saved_height(
+                saved_height,
+                entry.structure,
+                height_sampler,
+                |height_sampler| {
+                    let seed = generator.random_config.seed as i64;
+                    let context = StructureGeneratorContext {
+                        seed,
+                        chunk_x,
+                        chunk_z,
+                        random: create_chunk_random(seed, chunk_x, chunk_z),
+                        sea_level: generator.settings.sea_level,
+                        min_y,
+                        height,
+                        height_sampler: Some(height_sampler),
+                        structure_key: Some(entry.structure),
+                    };
+                    lazily_generate_structure(
+                        &entry.structure,
+                        structure,
+                        context,
+                        biome_supplier,
+                        mns,
+                    )
+                },
+            )
         });
 
         if let Some(pos) = position {
@@ -2663,27 +2694,38 @@ impl ProtoChunk {
                             let mns = multi_noise_sampler.get_or_insert_with(|| {
                                 MultiNoiseSampler::generate(&noise_router.multi_noise)
                             });
-                            let context = StructureGeneratorContext {
-                                seed,
-                                chunk_x: candidate_chunk_x,
-                                chunk_z: candidate_chunk_z,
-                                random: create_chunk_random(
-                                    seed,
-                                    candidate_chunk_x,
-                                    candidate_chunk_z,
-                                ),
-                                sea_level: settings.sea_level,
-                                min_y: chunk_min_y,
-                                height: chunk_height,
-                                height_sampler: Some(&mut *height_sampler),
-                                structure_key: Some(entry.structure),
-                            };
-                            lazily_generate_structure(
-                                &entry.structure,
-                                structure,
-                                context,
-                                &biome_supplier,
-                                mns,
+                            let saved_height = global_cache.saved_height(
+                                entry.structure,
+                                Vector2::new(candidate_chunk_x, candidate_chunk_z),
+                            );
+                            StructurePosition::compute_at_saved_height(
+                                saved_height,
+                                entry.structure,
+                                &mut *height_sampler,
+                                |height_sampler| {
+                                    let context = StructureGeneratorContext {
+                                        seed,
+                                        chunk_x: candidate_chunk_x,
+                                        chunk_z: candidate_chunk_z,
+                                        random: create_chunk_random(
+                                            seed,
+                                            candidate_chunk_x,
+                                            candidate_chunk_z,
+                                        ),
+                                        sea_level: settings.sea_level,
+                                        min_y: chunk_min_y,
+                                        height: chunk_height,
+                                        height_sampler: Some(height_sampler),
+                                        structure_key: Some(entry.structure),
+                                    };
+                                    lazily_generate_structure(
+                                        &entry.structure,
+                                        structure,
+                                        context,
+                                        &biome_supplier,
+                                        mns,
+                                    )
+                                },
                             )
                         },
                     );

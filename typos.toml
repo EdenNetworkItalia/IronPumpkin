@@ -4,6 +4,8 @@ extend-exclude = [
     "crates/pumpkin-data/src/generated",
     # Hex bits of floats and doubles, with the text that Java prints for them
     "crates/pumpkin-nbt/src/snbt_java_numbers.txt",
+    # One character for each block of a structure
+    "crates/pumpkin-world/src/generation/structure/structures/testdata/loot_oracle/",
 ]
 
 [default]

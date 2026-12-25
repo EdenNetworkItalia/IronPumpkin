@@ -13,7 +13,7 @@ pub(crate) mod quarantine;
 #[cfg(test)]
 mod quarantine_tests;
 
-pub(crate) use pool::{init_io_pool, run_cpu, run_io};
+pub(crate) use pool::{TaskFailed, init_io_pool, run_cpu, run_io};
 pub use quarantine::RegionGuard;
 
 /// The result of loading a chunk data.

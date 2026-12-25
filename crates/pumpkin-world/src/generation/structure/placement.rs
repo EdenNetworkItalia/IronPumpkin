@@ -30,6 +30,7 @@ type CachedStructureStart = Arc<once_cell::sync::OnceCell<Option<StructurePositi
 
 #[path = "placement_ironpumpkin.rs"]
 mod ironpumpkin;
+pub(crate) use ironpumpkin::continues_structures;
 
 /// stronghold lookup.
 pub enum StrongholdLayout<'a> {

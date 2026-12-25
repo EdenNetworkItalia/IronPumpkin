@@ -7,12 +7,11 @@ use pumpkin_data::{Block, Mirror, Rotation};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
-    random::{RandomGenerator, RandomImpl, xoroshiro128::Xoroshiro},
+    random::{RandomGenerator, RandomImpl},
 };
 
 use crate::{
     ProtoChunk,
-    generation::positions::chunk_pos::{start_block_x, start_block_z},
     generation::structure::{
         piece::StructurePieceType,
         start::{mirror_name, rotation_name},
@@ -54,10 +53,10 @@ impl StructureGenerator for MansionGenerator {
         let y = {
             let sampler = context.height_sampler.as_deref_mut()?;
             [
-                sampler.estimate_height(x, z),
-                sampler.estimate_height(x, z + offset_z),
-                sampler.estimate_height(x + offset_x, z),
-                sampler.estimate_height(x + offset_x, z + offset_z),
+                sampler.estimate_height(x, z) - 1,
+                sampler.estimate_height(x, z + offset_z) - 1,
+                sampler.estimate_height(x + offset_x, z) - 1,
+                sampler.estimate_height(x + offset_x, z + offset_z) - 1,
             ]
             .into_iter()
             .min()?
@@ -233,18 +232,6 @@ struct MansionTemplatePiece {
     mirror: TemplateMirror,
 }
 
-/// Vanilla draws the number of allays from `WorldGenRegion.getRandom`, not from the piece random.
-/// This is the first draw of that random for the chunk.
-fn allay_count(seed: i64, chunk: &ProtoChunk) -> i32 {
-    Xoroshiro::from_seed(seed as u64)
-        .next_splitter()
-        .split_string("minecraft:worldgen_region_random")
-        .next_splitter()
-        .split_pos(start_block_x(chunk.x), 0, start_block_z(chunk.z))
-        .next_bounded_i32(3)
-        + 1
-}
-
 impl MansionTemplatePiece {
     fn new(descriptor: &PieceDescriptor) -> Option<Self> {
         let template = get_template(&format!("woodland_mansion/{}", descriptor.template))?;
@@ -291,7 +278,6 @@ impl MansionTemplatePiece {
         &self,
         chunk: &mut ProtoChunk,
         random: &mut RandomGenerator,
-        seed: i64,
         chunk_box: &BlockBox,
     ) {
         let mut placed = Vec::new();
@@ -350,7 +336,7 @@ impl MansionTemplatePiece {
         crate::generation::feature::features::template::update_and_mark_shapes(chunk, &placed);
 
         for (marker, position) in markers {
-            self.handle_marker(chunk, random, seed, marker, position);
+            self.handle_marker(chunk, random, marker, position);
         }
     }
 
@@ -389,7 +375,6 @@ impl MansionTemplatePiece {
         &self,
         chunk: &mut ProtoChunk,
         random: &mut RandomGenerator,
-        seed: i64,
         marker: &str,
         position: Vector3<i32>,
     ) {
@@ -427,12 +412,22 @@ impl MansionTemplatePiece {
             return;
         }
 
-        let (entity, count) = match marker {
-            "Mage" => ("minecraft:evoker", 1),
-            "Warrior" => ("minecraft:vindicator", 1),
-            "Group of Allays" => ("minecraft:allay", allay_count(seed, chunk)),
+        // The draws of vanilla `finalizeSpawn` for each mob: two for the follow range, one for the
+        // left hand, and one for the enchantment of the axe of a vindicator.
+        let (entity, spawn_draws) = match marker {
+            "Mage" => ("minecraft:evoker", 3),
+            "Warrior" => ("minecraft:vindicator", 4),
+            "Group of Allays" => ("minecraft:allay", 3),
             _ => return,
         };
+        let mut region_random = chunk.take_region_random();
+        let count = if entity == "minecraft:allay" {
+            region_random.next_bounded_i32(3) + 1
+        } else {
+            1
+        };
+        region_random.skip(count * spawn_draws);
+        chunk.put_region_random(region_random);
         chunk.set_block_state(position.x, position.y, position.z, Block::AIR.default_state);
         for _ in 0..count {
             let mut nbt = NbtCompound::new();
@@ -481,10 +476,10 @@ impl StructurePieceBase for MansionTemplatePiece {
         chunk: &mut ProtoChunk,
         _block_registry: &dyn WorldPortalExt,
         random: &mut RandomGenerator,
-        seed: i64,
+        _seed: i64,
         chunk_box: &BlockBox,
     ) {
-        self.place_blocks(chunk, random, seed, chunk_box);
+        self.place_blocks(chunk, random, chunk_box);
     }
 }
 
@@ -687,7 +682,7 @@ mod tests {
             .unwrap();
         let x = 3 * 16 + 7;
         let z = -2 * 16 + 7;
-        assert_eq!(position.start_pos, BlockPos::new(x, 70, z));
+        assert_eq!(position.start_pos, BlockPos::new(x, 69, z));
         assert_eq!(
             sampler.calls,
             [

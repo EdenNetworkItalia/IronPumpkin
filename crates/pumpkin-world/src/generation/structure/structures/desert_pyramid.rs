@@ -6,9 +6,9 @@ use pumpkin_data::{
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::{
-    BlockDirection, HeightMap,
-    math::{block_box::BlockBox, position::BlockPos},
-    random::{RandomDeriverImpl, RandomGenerator, RandomImpl},
+    BlockDirection,
+    math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
+    random::{RandomDeriverImpl, RandomGenerator, RandomImpl, legacy_rand::LegacyRand},
 };
 
 use crate::{
@@ -62,6 +62,13 @@ impl StructureGenerator for DesertPyramidGenerator {
     }
 }
 
+/// Vanilla `RandomSource.createThreadLocalInstance(seed).forkPositional().at(pos)`.
+fn positional_random(seed: i64, pos: Vector3<i32>) -> impl RandomImpl {
+    LegacyRand::from_seed(seed as u64)
+        .next_splitter()
+        .split_pos(pos.x, pos.y, pos.z)
+}
+
 pub struct DesertPyramidPiece {
     piece: StructurePiece,
     height_adjusted: bool,
@@ -75,64 +82,26 @@ impl DesertPyramidPiece {
         BlockState::from_id(props.to_state_id(&Block::SANDSTONE_STAIRS))
     }
 
-    fn adjust_height(&mut self, chunk: &ProtoChunk, random: &mut RandomGenerator) -> bool {
-        if self.height_adjusted {
-            return true;
-        }
-
-        let ground_offset = -(random.next_bounded_i32(3));
-        let bb = self.piece.bounding_box;
-        let mut lowest = i32::MAX;
-
-        for z in bb.min.z..=bb.max.z {
-            for x in bb.min.x..=bb.max.x {
-                let y = chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
-                lowest = lowest.min(y);
-            }
-        }
-
-        if lowest == i32::MAX {
-            return false;
-        }
-
-        let shift_y = lowest - self.piece.bounding_box.min.y + ground_offset;
-        self.piece.bounding_box.move_pos(0, shift_y, 0);
-        self.height_adjusted = true;
-        true
-    }
-
-    fn place_sand(
-        &self,
-        chunk: &mut ProtoChunk,
-        bb: &BlockBox,
-        x: i32,
-        y: i32,
-        z: i32,
-        potential_positions: &mut Vec<pumpkin_util::math::vector3::Vector3<i32>>,
-    ) {
-        self.piece
-            .add_block(chunk, Block::SAND.default_state, x, y, z, bb);
-        let world_pos = self.piece.offset_pos(x, y, z);
-        potential_positions.push(world_pos);
+    /// Vanilla `placeSand`: a position that can get suspicious sand.
+    fn place_sand(&self, x: i32, y: i32, z: i32, potential_positions: &mut Vec<Vector3<i32>>) {
+        potential_positions.push(self.piece.offset_pos(x, y, z));
     }
 
     #[expect(clippy::too_many_arguments)]
     fn place_sand_box(
         &self,
-        chunk: &mut ProtoChunk,
-        bb: &BlockBox,
         x0: i32,
         y0: i32,
         z0: i32,
         x1: i32,
         y1: i32,
         z1: i32,
-        potential_positions: &mut Vec<pumpkin_util::math::vector3::Vector3<i32>>,
+        potential_positions: &mut Vec<Vector3<i32>>,
     ) {
         for y in y0..=y1 {
             for x in x0..=x1 {
                 for z in z0..=z1 {
-                    self.place_sand(chunk, bb, x, y, z, potential_positions);
+                    self.place_sand(x, y, z, potential_positions);
                 }
             }
         }
@@ -156,28 +125,29 @@ impl DesertPyramidPiece {
         self.piece.add_block(chunk, state, x, y, z, bb);
     }
 
+    /// Returns the position of the suspicious sand in the roof.
     #[expect(clippy::too_many_arguments)]
     fn place_collapsed_roof(
         &self,
         chunk: &mut ProtoChunk,
         bb: &BlockBox,
-        random: &mut RandomGenerator,
+        region_random: &mut RandomGenerator,
+        seed: i64,
         x0: i32,
         y0: i32,
         z0: i32,
         x1: i32,
         z1: i32,
-        potential_positions: &mut Vec<pumpkin_util::math::vector3::Vector3<i32>>,
-    ) {
+    ) -> Vector3<i32> {
         for x in x0..=x1 {
             for z in z0..=z1 {
-                self.place_collapsed_roof_piece(chunk, bb, random, x, y0, z);
+                self.place_collapsed_roof_piece(chunk, bb, region_random, x, y0, z);
             }
         }
-        let rx = x0 + random.next_bounded_i32(x1 - x0 + 1);
-        let rz = z0 + random.next_bounded_i32(z1 - z0 + 1);
-        let sus_pos = self.piece.offset_pos(rx, y0, rz);
-        potential_positions.push(sus_pos);
+        let mut random = positional_random(seed, self.piece.offset_pos(x0, y0, z0));
+        let roof_x = x0 + random.next_bounded_i32(x1 - x0 + 1);
+        let roof_z = z0 + random.next_bounded_i32(z1 - z0 + 1);
+        self.piece.offset_pos(roof_x, y0, roof_z)
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -208,45 +178,80 @@ impl DesertPyramidPiece {
         }
     }
 
-    fn add_cellar(&self, chunk: &mut ProtoChunk, bb: &BlockBox, random: &mut RandomGenerator) {
+    fn add_cellar(
+        &self,
+        chunk: &mut ProtoChunk,
+        bb: &BlockBox,
+        region_random: &mut RandomGenerator,
+        seed: i64,
+    ) {
         let mut potential_positions = Vec::new();
-        self.add_cellar_stairs(chunk, bb, random, &mut potential_positions);
-        self.add_cellar_room(chunk, bb, random, &mut potential_positions);
+        self.add_cellar_stairs(chunk, bb, region_random);
+        let roof_pos =
+            self.add_cellar_room(chunk, bb, region_random, seed, &mut potential_positions);
+        self.place_suspicious_sand(chunk, bb, seed, potential_positions, roof_pos);
+    }
 
-        for i in (1..potential_positions.len()).rev() {
-            let j = random.next_bounded_i32(i as i32 + 1) as usize;
-            potential_positions.swap(i, j);
+    /// Vanilla `DesertPyramidStructure.afterPlace`. The random comes from the world seed and the
+    /// center of the piece, so every chunk of the pyramid picks the same positions.
+    fn place_suspicious_sand(
+        &self,
+        chunk: &mut ProtoChunk,
+        bb: &BlockBox,
+        seed: i64,
+        mut positions: Vec<Vector3<i32>>,
+        roof_pos: Vector3<i32>,
+    ) {
+        Self::place_suspicious_sand_block(chunk, bb, roof_pos);
+
+        // Vanilla keeps them in a set sorted by `Vec3i.compareTo`.
+        positions.sort_unstable_by_key(|pos| (pos.y, pos.z, pos.x));
+        positions.dedup();
+        // `BoundingBox.getCenter`.
+        let BlockBox { min, max } = self.piece.bounding_box;
+        let center = Vector3::new(
+            min.x + (max.x - min.x + 1) / 2,
+            min.y + (max.y - min.y + 1) / 2,
+            min.z + (max.z - min.z + 1) / 2,
+        );
+        let mut random = positional_random(seed, center);
+        for i in (2..=positions.len()).rev() {
+            let swap_to = random.next_bounded_i32(i as i32) as usize;
+            positions.swap(i - 1, swap_to);
         }
-
-        let sus_count =
-            (random.next_bounded_i32(5) + 4).min(potential_positions.len() as i32) as usize;
-        for pos in potential_positions.into_iter().take(sus_count) {
-            if bb.contains_pos(&pos) {
-                chunk.set_block_state(pos.x, pos.y, pos.z, Block::SUSPICIOUS_SAND.default_state);
-                let mut nbt = NbtCompound::new();
-                nbt.put_string("id", "minecraft:brushable_block".to_string());
-                nbt.put_int("x", pos.x);
-                nbt.put_int("y", pos.y);
-                nbt.put_int("z", pos.z);
-                nbt.put_string(
-                    "LootTable",
-                    "minecraft:archaeology/desert_pyramid".to_string(),
-                );
-                nbt.put_long(
-                    "LootTableSeed",
-                    BlockPos::new(pos.x, pos.y, pos.z).as_long(),
-                );
-                chunk.add_block_entity(nbt);
+        let suspicious = 5 + random.next_bounded_i32(3) as usize;
+        for (index, pos) in positions.into_iter().enumerate() {
+            if index < suspicious {
+                Self::place_suspicious_sand_block(chunk, bb, pos);
+            } else if bb.contains_pos(&pos) {
+                chunk.set_block_state(pos.x, pos.y, pos.z, Block::SAND.default_state);
             }
         }
+    }
+
+    fn place_suspicious_sand_block(chunk: &mut ProtoChunk, bb: &BlockBox, pos: Vector3<i32>) {
+        if !bb.contains_pos(&pos) {
+            return;
+        }
+        chunk.set_block_state(pos.x, pos.y, pos.z, Block::SUSPICIOUS_SAND.default_state);
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", "minecraft:brushable_block".to_string());
+        nbt.put_int("x", pos.x);
+        nbt.put_int("y", pos.y);
+        nbt.put_int("z", pos.z);
+        nbt.put_string(
+            "LootTable",
+            "minecraft:archaeology/desert_pyramid".to_string(),
+        );
+        nbt.put_long("LootTableSeed", BlockPos(pos).as_long());
+        chunk.add_block_entity(nbt);
     }
 
     fn add_cellar_stairs(
         &self,
         chunk: &mut ProtoChunk,
         bb: &BlockBox,
-        random: &mut RandomGenerator,
-        potential_positions: &mut Vec<pumpkin_util::math::vector3::Vector3<i32>>,
+        region_random: &mut RandomGenerator,
     ) {
         let west_stairs = Self::sandstone_stairs(HorizontalFacing::West);
         self.piece.add_block(chunk, west_stairs, 13, -1, 17, bb);
@@ -256,14 +261,14 @@ impl DesertPyramidPiece {
         let sand = Block::SAND.default_state;
         let sandstone = Block::SANDSTONE.default_state;
         let (x, y, z) = (16, -4, 13);
-        let variant = random.next_bool();
+        let variant = region_random.next_bool();
 
-        self.place_sand(chunk, bb, x - 4, y + 4, z + 4, potential_positions);
-        self.place_sand(chunk, bb, x - 3, y + 4, z + 4, potential_positions);
-        self.place_sand(chunk, bb, x - 2, y + 4, z + 4, potential_positions);
-        self.place_sand(chunk, bb, x - 1, y + 4, z + 4, potential_positions);
-        self.place_sand(chunk, bb, x, y + 4, z + 4, potential_positions);
-        self.place_sand(chunk, bb, x - 2, y + 3, z + 4, potential_positions);
+        self.piece.add_block(chunk, sand, x - 4, y + 4, z + 4, bb);
+        self.piece.add_block(chunk, sand, x - 3, y + 4, z + 4, bb);
+        self.piece.add_block(chunk, sand, x - 2, y + 4, z + 4, bb);
+        self.piece.add_block(chunk, sand, x - 1, y + 4, z + 4, bb);
+        self.piece.add_block(chunk, sand, x, y + 4, z + 4, bb);
+        self.piece.add_block(chunk, sand, x - 2, y + 3, z + 4, bb);
         self.piece.add_block(
             chunk,
             if variant { sand } else { sandstone },
@@ -280,9 +285,9 @@ impl DesertPyramidPiece {
             z + 4,
             bb,
         );
-        self.place_sand(chunk, bb, x - 1, y + 2, z + 4, potential_positions);
+        self.piece.add_block(chunk, sand, x - 1, y + 2, z + 4, bb);
         self.piece.add_block(chunk, sandstone, x, y + 2, z + 4, bb);
-        self.place_sand(chunk, bb, x, y + 1, z + 4, potential_positions);
+        self.piece.add_block(chunk, sand, x, y + 1, z + 4, bb);
     }
 
     #[expect(clippy::too_many_lines)]
@@ -290,9 +295,10 @@ impl DesertPyramidPiece {
         &self,
         chunk: &mut ProtoChunk,
         bb: &BlockBox,
-        random: &mut RandomGenerator,
-        potential_positions: &mut Vec<pumpkin_util::math::vector3::Vector3<i32>>,
-    ) {
+        region_random: &mut RandomGenerator,
+        seed: i64,
+        potential_positions: &mut Vec<Vector3<i32>>,
+    ) -> Vector3<i32> {
         let (x, y, z) = (16, -4, 13);
         let cut = Block::CUT_SANDSTONE.default_state;
         let chiseled = Block::CHISELED_SANDSTONE.default_state;
@@ -456,8 +462,6 @@ impl DesertPyramidPiece {
         );
 
         self.place_sand_box(
-            chunk,
-            bb,
             x - 2,
             y + 1,
             z - 2,
@@ -466,16 +470,16 @@ impl DesertPyramidPiece {
             z + 2,
             potential_positions,
         );
-        self.place_collapsed_roof(
+        let roof_pos = self.place_collapsed_roof(
             chunk,
             bb,
-            random,
+            region_random,
+            seed,
             x - 2,
             y + 4,
             z - 2,
             x + 2,
             z + 2,
-            potential_positions,
         );
         self.piece.add_block(chunk, blue, x, y, z, bb);
         self.piece.add_block(chunk, orange, x + 1, y, z - 1, bb);
@@ -488,26 +492,27 @@ impl DesertPyramidPiece {
         self.piece.add_block(chunk, orange, x, y, z - 2, bb);
 
         self.piece.add_block(chunk, orange, x + 3, y, z, bb);
-        self.place_sand(chunk, bb, x + 3, y + 1, z, potential_positions);
-        self.place_sand(chunk, bb, x + 3, y + 2, z, potential_positions);
+        self.place_sand(x + 3, y + 1, z, potential_positions);
+        self.place_sand(x + 3, y + 2, z, potential_positions);
         self.piece.add_block(chunk, cut, x + 4, y + 1, z, bb);
         self.piece.add_block(chunk, chiseled, x + 4, y + 2, z, bb);
 
         self.piece.add_block(chunk, orange, x - 3, y, z, bb);
-        self.place_sand(chunk, bb, x - 3, y + 1, z, potential_positions);
-        self.place_sand(chunk, bb, x - 3, y + 2, z, potential_positions);
+        self.place_sand(x - 3, y + 1, z, potential_positions);
+        self.place_sand(x - 3, y + 2, z, potential_positions);
         self.piece.add_block(chunk, cut, x - 4, y + 1, z, bb);
         self.piece.add_block(chunk, chiseled, x - 4, y + 2, z, bb);
 
         self.piece.add_block(chunk, orange, x, y, z + 3, bb);
-        self.place_sand(chunk, bb, x, y + 1, z + 3, potential_positions);
-        self.place_sand(chunk, bb, x, y + 2, z + 3, potential_positions);
+        self.place_sand(x, y + 1, z + 3, potential_positions);
+        self.place_sand(x, y + 2, z + 3, potential_positions);
 
         self.piece.add_block(chunk, orange, x, y, z - 3, bb);
-        self.place_sand(chunk, bb, x, y + 1, z - 3, potential_positions);
-        self.place_sand(chunk, bb, x, y + 2, z - 3, potential_positions);
+        self.place_sand(x, y + 1, z - 3, potential_positions);
+        self.place_sand(x, y + 2, z - 3, potential_positions);
         self.piece.add_block(chunk, cut, x, y + 1, z - 4, bb);
         self.piece.add_block(chunk, chiseled, x, -2, z - 4, bb);
+        roof_pos
     }
 }
 
@@ -523,6 +528,29 @@ impl StructurePieceBase for DesertPyramidPiece {
         &mut self.piece
     }
 
+    /// Vanilla `ScatteredFeaturePiece.updateHeightPositionToLowestGroundHeight`.
+    fn adjust_to_ground(&mut self, top_y: &dyn Fn(i32, i32) -> i32, random: &mut RandomGenerator) {
+        // Vanilla draws the offset in every chunk, also when the piece has its height.
+        let offset = -random.next_bounded_i32(3);
+        if self.height_adjusted {
+            return;
+        }
+        let BlockBox { min, max } = self.piece.bounding_box;
+        let lowest = (min.x..=max.x)
+            .flat_map(|x| (min.z..=max.z).map(move |z| (x, z)))
+            .map(|(x, z)| top_y(x, z))
+            .min();
+        if let Some(lowest) = lowest {
+            self.restore_height(lowest + offset);
+        }
+    }
+
+    fn restore_height(&mut self, min_y: i32) {
+        let bb = &mut self.piece.bounding_box;
+        bb.move_pos(0, min_y - bb.min.y, 0);
+        self.height_adjusted = true;
+    }
+
     #[expect(clippy::too_many_lines)]
     fn place(
         &mut self,
@@ -532,17 +560,6 @@ impl StructurePieceBase for DesertPyramidPiece {
         seed: i64,
         chunk_box: &BlockBox,
     ) {
-        use pumpkin_util::random::xoroshiro128::Xoroshiro;
-
-        if !self.adjust_height(chunk, random) {
-            return;
-        }
-
-        let origin = self.piece.bounding_box.min;
-        let mut level_random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed as u64));
-        let splitter = level_random.next_splitter();
-        let mut level_random = splitter.split_pos(origin.x, origin.y, origin.z);
-
         let bb = chunk_box;
         let ss = Block::SANDSTONE.default_state;
         let air = Block::AIR.default_state;
@@ -858,6 +875,8 @@ impl StructurePieceBase for DesertPyramidPiece {
             self.try_place_chest(chunk, bb, random, index, x, -11, z);
         }
 
-        self.add_cellar(chunk, bb, &mut level_random);
+        let mut region_random = chunk.take_region_random();
+        self.add_cellar(chunk, bb, &mut region_random, seed);
+        chunk.put_region_random(region_random);
     }
 }

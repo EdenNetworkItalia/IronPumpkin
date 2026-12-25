@@ -95,19 +95,35 @@ rotation is a name of the vanilla `Rotation` enum:
 tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle ocean-ruin minecraft:underwater_ruin/warm_3 warm 0.8 clockwise_180 7 -5,51,9
 ```
 
-## Loot of whole structures
+## Whole structures
 
-The `structure-loot` mode runs `Structure.generate` in a flat world, then
+The `structure-loot` mode runs `Structure.generate` in a world without noise, then
 `StructureStart.placeInChunk` for each chunk of the start (x, then z) with the random of
 `ChunkGenerator.applyBiomeDecoration`. It prints one JSON line per seed: every block entity and chest
-minecart with a loot table, as `[x, y, z, table, loot seed]`. One missing or extra draw of a piece
-changes every later seed of that chunk. `ocean` and `beach` (stone up to y 60, sand up to y 63) are
-the worlds that `loot_oracle_tests.rs` knows. The generator reports min y -64, as a noise world.
+minecart with a loot table, as `[x, y, z, table, loot seed]`, and the number of allays of each marker
+of a mansion. One missing or extra draw of a piece changes every later seed of that chunk. The
+`structure-blocks` mode adds every block that differs from the start world: a box, a palette of
+vanilla block state ids, and one character per cell by y, then z, then x (a dot is an unchanged
+block). It fails for a structure with more than 92 states.
 
-Each line of `structure/structures/testdata/loot_oracle/*.jsonl` holds its own arguments:
+`ocean`, `beach` (stone up to y 60, sand up to y 63) and `hills` (the ground of `beach` with an uneven
+top, where every second chunk is higher) are the worlds that `loot_oracle_tests.rs` knows. The
+generator reports min y -64, as a noise world.
+
+Each line of `structure/structures/testdata/loot_oracle/*.jsonl` holds its own arguments, and needs
+`structure-blocks` when it has `blocks`:
 
 ```bash
 tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle structure-loot minecraft:igloo beach 5,5 5 6 7
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle structure-blocks minecraft:jungle_pyramid hills 5,5 1
+```
+
+The `noise-starts` mode prints the box of every start of a structure on the noise terrain of the
+overworld, before the placement, for the placement regions `-n` to `n` on both axes.
+`structure/structures/testdata/mansion_starts.jsonl` holds some lines of:
+
+```bash
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle noise-starts minecraft:mansion 1782124772053846960 12
 ```
 
 ## Structure starts
