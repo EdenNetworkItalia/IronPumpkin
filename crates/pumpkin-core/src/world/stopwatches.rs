@@ -45,6 +45,7 @@ impl Stopwatch {
 
 /// Persistent manager for all server stopwatches.
 #[derive(Debug, Clone, Default)]
+#[expect(clippy::struct_field_names, reason = "the upstream name of the map")]
 pub struct Stopwatches {
     stopwatches: HashMap<String, Stopwatch>,
     dirty: bool,

@@ -290,20 +290,27 @@ impl ScoreboardFile {
             file,
             ..Self::default()
         };
-        let entries = |key| list_of(saved.file.get(key)).unwrap_or_default().to_vec();
-        let (objectives, scores, teams) = (entries(OBJECTIVES), entries(SCORES), entries(TEAMS));
+        saved.load_objectives(scoreboard);
+        saved.load_scores(scoreboard);
+        saved.load_slots(scoreboard);
+        saved.load_teams(scoreboard);
+        scoreboard.track_removals();
+        saved
+    }
 
-        let mut inactive_objectives = Inactive::default();
-        let mut inactive_teams = Inactive::default();
+    fn entries(&self, key: &str) -> Vec<NbtTag> {
+        list_of(self.file.get(key)).unwrap_or_default().to_vec()
+    }
 
-        for tag in objectives {
+    fn load_objectives(&mut self, scoreboard: &mut Scoreboard) {
+        let mut inactive = Inactive::default();
+        for tag in self.entries(OBJECTIVES) {
             let entry = tag.extract_compound();
             match entry.and_then(parse_objective) {
                 Some((objective, true)) if scoreboard.get_objective(&objective.name).is_none() => {
                     let name = objective.name.clone();
                     if let Some(entry) = entry {
-                        saved
-                            .objectives
+                        self.objectives
                             .keep_read(name, entry.clone(), objective_tag(&objective));
                     }
                     scoreboard.add_objective(&NoTarget, objective);
@@ -322,14 +329,18 @@ impl ScoreboardFile {
                         name.as_deref().unwrap_or("without a name")
                     );
                     if let Some(name) = &name {
-                        inactive_objectives.keep(name.clone(), tag.clone());
+                        inactive.keep(name.clone(), tag.clone());
                     }
-                    saved.objectives.keep_unread(name, tag);
+                    self.objectives.keep_unread(name, tag);
                 }
             }
         }
+        scoreboard.inactive_objectives = inactive;
+    }
 
-        for tag in scores {
+    /// After the objectives: a score of an absent one stays in the file.
+    fn load_scores(&mut self, scoreboard: &mut Scoreboard) {
+        for tag in self.entries(SCORES) {
             let entry = tag.extract_compound();
             let key = entry.and_then(|entry| {
                 Some((
@@ -345,9 +356,7 @@ impl ScoreboardFile {
                             .is_none() =>
                 {
                     if let (Some(key), Some(entry)) = (key, entry) {
-                        saved
-                            .scores
-                            .keep_read(key, entry.clone(), score_tag(&score));
+                        self.scores.keep_read(key, entry.clone(), score_tag(&score));
                     }
                     scoreboard.update_score(&NoTarget, score);
                 }
@@ -357,14 +366,18 @@ impl ScoreboardFile {
                     if let Some((_, objective)) = &key
                         && scoreboard.get_objective(objective).is_none()
                     {
-                        inactive_objectives.keep(objective.clone(), tag.clone());
+                        scoreboard
+                            .inactive_objectives
+                            .keep(objective.clone(), tag.clone());
                     }
-                    saved.scores.keep_unread(key, tag);
+                    self.scores.keep_unread(key, tag);
                 }
             }
         }
+    }
 
-        if let Some(slots) = saved.file.get_compound(SLOTS) {
+    fn load_slots(&mut self, scoreboard: &mut Scoreboard) {
+        if let Some(slots) = self.file.get_compound(SLOTS) {
             for (name, objective) in &slots.child_tags {
                 let (Some(slot), Some(shown)) = (slot_by_name(name), objective.extract_string())
                 else {
@@ -375,19 +388,23 @@ impl ScoreboardFile {
                 if scoreboard.get_objective(shown).is_some() {
                     scoreboard.set_display_objective(&NoTarget, slot, Some(shown));
                 } else {
-                    inactive_objectives.keep(shown.to_string(), objective.clone());
+                    scoreboard
+                        .inactive_objectives
+                        .keep(shown.to_string(), objective.clone());
                 }
             }
         }
-        saved.slots = slots_tag(scoreboard);
+        self.slots = slots_tag(scoreboard);
+    }
 
-        for tag in teams {
+    fn load_teams(&mut self, scoreboard: &mut Scoreboard) {
+        let mut inactive = Inactive::default();
+        for tag in self.entries(TEAMS) {
             let entry = tag.extract_compound();
             match entry.and_then(parse_team) {
                 Some(team) if scoreboard.get_team(&team.name).is_none() => {
                     if let Some(entry) = entry {
-                        saved
-                            .teams
+                        self.teams
                             .keep_read(team.name.clone(), entry.clone(), team_tag(&team));
                     }
                     // Vanilla loads with `addPlayerToTeam`: the last team of a player wins.
@@ -408,16 +425,13 @@ impl ScoreboardFile {
                         name.as_deref().unwrap_or("without a name")
                     );
                     if let Some(name) = &name {
-                        inactive_teams.keep(name.clone(), tag.clone());
+                        inactive.keep(name.clone(), tag.clone());
                     }
-                    saved.teams.keep_unread(name, tag);
+                    self.teams.keep_unread(name, tag);
                 }
             }
         }
-        scoreboard.inactive_objectives = inactive_objectives;
-        scoreboard.inactive_teams = inactive_teams;
-        scoreboard.track_removals();
-        saved
+        scoreboard.inactive_teams = inactive;
     }
 
     /// Drops what the file holds of an entry that the game removed.

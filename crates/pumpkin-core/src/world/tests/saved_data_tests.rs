@@ -138,7 +138,7 @@ fn try_run(server: &Arc<Server>, command: &str) -> Result<i32, String> {
         .command_dispatcher
         .load()
         .execute_input(command, &source)
-        .map_err(|err| err.message.get_text().to_string())
+        .map_err(|err| err.message.get_text())
 }
 
 fn run(server: &Arc<Server>, command: &str) {
@@ -782,7 +782,7 @@ async fn the_dot_namespaces_stay_inside_the_data_folder() -> TestResult {
         let storage = server.command_storage.lock().unwrap();
         let value = |id: &str| storage.get(id).and_then(|value| value.get_int("a"));
         assert_eq!((value(".:vanilla"), value(".:x")), (Some(1), Some(2)));
-    }
+    };
     server.shutdown().await;
     assert!(!folder.path().join("command_storage.dat").exists());
     Ok(())
@@ -808,7 +808,7 @@ async fn a_namespace_with_the_name_of_a_file_stops_nothing() -> TestResult {
         let storage = server.command_storage.lock().unwrap();
         assert!(storage.contains_key("command_storage.dat:x"));
         assert!(storage.contains_key("scoreboard.dat:x"));
-    }
+    };
     server.shutdown().await;
     Ok(())
 }
@@ -865,7 +865,7 @@ async fn an_old_scoreboard_file_is_converted_and_kept() -> TestResult {
         assert_eq!(team.player_prefix, TextComponent::text("[R]"));
         let score = scoreboard.get_score("alice", "kills").ok_or("no score")?;
         assert_eq!(score.display_name, Some(TextComponent::text("Alice")));
-    }
+    };
     run(&server, "scoreboard players set alice kills 4");
     server.shutdown().await;
 
@@ -873,7 +873,10 @@ async fn an_old_scoreboard_file_is_converted_and_kept() -> TestResult {
     assert_eq!(std::fs::read(kept)?, original);
     let data = read_data(&path)?;
     let objective = named(&list(&data, "Objectives"), "kills").clone();
-    assert!(objective.get_string("DisplayName") != Some(r#"{"text":"Kills"}"#));
+    assert_ne!(
+        objective.get_string("DisplayName"),
+        Some(r#"{"text":"Kills"}"#)
+    );
     Ok(())
 }
 
@@ -887,14 +890,13 @@ async fn an_unreadable_old_copy_is_kept() -> TestResult {
     for data in [Some(wrong_type), None] {
         let folder = tempfile::tempdir()?;
         let old = data_file(folder.path(), "minecraft", "scoreboard.dat_old");
-        match data {
-            Some(data) => write_data(&old, data)?,
-            None => {
-                std::fs::create_dir_all(old.parent().ok_or("no folder")?)?;
-                let bytes =
-                    pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(no_data.clone())?;
-                std::fs::write(&old, bytes)?;
-            }
+        if let Some(data) = data {
+            write_data(&old, data)?;
+        } else {
+            std::fs::create_dir_all(old.parent().ok_or("no folder")?)?;
+            let bytes =
+                pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(no_data.clone())?;
+            std::fs::write(&old, bytes)?;
         }
         let original = std::fs::read(&old)?;
         let server = test_support::server(&folder).await?;
@@ -1255,7 +1257,7 @@ async fn the_deepest_storage_survives() -> TestResult {
         storage.insert("deep:other".to_string(), nested(1));
         // No command gets this in.
         storage.insert("deep:hidden".to_string(), nested(509));
-    }
+    };
     server.save_all().await?;
     let server = restart(&folder, server).await?;
     {
@@ -1263,7 +1265,7 @@ async fn the_deepest_storage_survives() -> TestResult {
         assert!(storage.contains_key("deep:x"));
         assert!(storage.contains_key("deep:other"));
         assert!(!storage.contains_key("deep:hidden"));
-    }
+    };
     server.shutdown().await;
     Ok(())
 }
@@ -1408,17 +1410,10 @@ async fn an_objective_of_a_mod_block_works_when_the_block_returns() -> TestResul
             ),
         ]),
     )?;
-    let server = test_support::server(&folder).await?;
-    assert!(
-        server
-            .scoreboard
-            .lock()
-            .unwrap()
-            .get_objective("ore")
-            .is_none()
-    );
-    server.shutdown().await;
-    drop(server);
+    // Without a server: its start freezes the registry.
+    let (_, loaded) = crate::server::saved_data::load(folder.path())?;
+    assert!(loaded.scoreboard.get_objective("ore").is_none());
+    assert!(loaded.scoreboard.holds_inactive_objective("ore"));
 
     pumpkin_data::dynamic::register_block(BlockDefinition {
         name: "mymod:ore".to_string(),
@@ -1437,7 +1432,7 @@ async fn an_objective_of_a_mod_block_works_when_the_block_returns() -> TestResul
             scoreboard.get_display_objective(ScoreboardDisplaySlot::Sidebar),
             Some("ore")
         );
-    }
+    };
     server.shutdown().await;
     Ok(())
 }
@@ -1469,7 +1464,7 @@ async fn a_scoreboard_that_vanilla_1_20_1_wrote_is_converted() -> TestResult {
         let team = scoreboard.get_team("red").ok_or("no team")?;
         assert_eq!(team.player_prefix, TextComponent::text("[R]"));
         assert_eq!(team.players, ["alice"]);
-    }
+    };
     run(&server, "scoreboard players set alice kills 8");
     server.shutdown().await;
     let kept = path.with_file_name("scoreboard.dat_original");
