@@ -541,6 +541,12 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 let mut scoreboard = world.scoreboard.lock_ignore_poison();
                 if let Some(old) = scoreboard.get_team(&team.name) {
                     team.death_message_visibility = old.death_message_visibility;
+                    // A team without a colour reads as white, so white keeps it without one.
+                    if old.color.is_none()
+                        && team.color == Some(pumpkin_util::text::color::NamedColor::White)
+                    {
+                        team.color = None;
+                    }
                 }
                 scoreboard.update_team(world.as_ref(), team);
             }

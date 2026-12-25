@@ -1,5 +1,7 @@
 //! `custom_boss_events.dat`, vanilla `CustomBossEvents` and `CustomBossEvent.Packed`.
 
+use std::collections::BTreeSet;
+
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
 use tracing::warn;
@@ -7,6 +9,7 @@ use uuid::Uuid;
 
 use super::codec::{component, component_tag, flag, list_of, number, put_nonempty};
 use super::overlay::{Entries, MapEntries};
+use crate::server::inactive::full_id;
 use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags};
 
@@ -145,23 +148,30 @@ impl BossbarsFile {
     pub(super) fn load(file: &NbtCompound, bossbars: &mut CustomBossbars) -> Self {
         let mut entries = Entries::default();
         for (id, saved) in &file.child_tags {
+            let full = full_id(id);
             let bossbar = saved
                 .extract_compound()
-                .filter(|_| Identifier::parse(id).is_ok())
-                .and_then(|entry| parse(id, entry).map(|bossbar| (entry, bossbar)));
+                .filter(|_| Identifier::parse(id).is_ok() && !bossbars.has_bossbar(&full))
+                .and_then(|entry| parse(&full, entry).map(|bossbar| (entry, bossbar)));
             if let Some((entry, bossbar)) = bossbar {
-                entries.keep_read(id.to_string(), entry.clone(), tag(&bossbar));
-                bossbars.replace_bossbar(id.to_string(), bossbar);
+                entries.keep_read(full.clone(), entry.clone(), tag(&bossbar));
+                bossbars.replace_bossbar(full, bossbar);
             } else {
                 warn!("custom_boss_events.dat: the boss bar {id} stays unused, it does not read");
+                bossbars.inactive.keep(full_id(id), saved.clone());
                 entries.keep_unread(Some(id.to_string()), saved.clone());
             }
         }
         Self(entries)
     }
 
-    /// The `data` compound for the content of `bossbars`.
-    pub(super) fn content(&mut self, bossbars: &[CustomBossbar]) -> NbtCompound {
+    /// The `data` compound for the content of `bossbars`, after `removed` went away.
+    pub(super) fn content(
+        &mut self,
+        bossbars: &[CustomBossbar],
+        removed: &BTreeSet<String>,
+    ) -> NbtCompound {
+        self.0.forget(|id| removed.contains(&full_id(id)));
         self.0.merge_map(
             bossbars
                 .iter()

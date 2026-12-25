@@ -1,12 +1,15 @@
 //! `scheduled_events.dat`, vanilla `TimerQueue` with `FunctionCallback` and
 //! `FunctionTagCallback`.
 
+use std::collections::BTreeSet;
+
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::identifier::Identifier;
 use tracing::warn;
 
 use super::codec::{list_of, number};
 use super::overlay::Entries;
+use crate::server::inactive::Inactive;
 use crate::server::scheduler::{ScheduledFunctionEvent, ScheduledFunctionQueue};
 
 const EVENTS: &str = "events";
@@ -19,8 +22,13 @@ pub(super) struct EventsFile {
     entries: Entries<(u64, String)>,
 }
 
+/// The trigger time of an entry. Vanilla compares signed values: a negative one is in the past.
+fn trigger_time(entry: &NbtCompound) -> Option<u64> {
+    number(entry.get("trigger_time")?).map(|time| u64::try_from(time).unwrap_or(0))
+}
+
 fn parse(entry: &NbtCompound) -> Option<(u64, String, String, bool)> {
-    let time = number(entry.get("trigger_time")?)? as u64;
+    let time = trigger_time(entry)?;
     let id = entry.get_string("id")?.to_string();
     let callback = entry.get_compound("callback")?;
     let function = Identifier::parse(callback.get_string("id")?).ok()?;
@@ -61,12 +69,12 @@ impl EventsFile {
     /// Schedules the timers of the file, in its order.
     pub(super) fn load(file: NbtCompound, queue: &ScheduledFunctionQueue) -> Self {
         let mut entries = Entries::default();
+        let mut inactive = Inactive::default();
         for saved in list_of(file.get(EVENTS)).unwrap_or_default() {
             let entry = saved.extract_compound();
             let parsed = entry.and_then(parse);
             let key = entry.and_then(|entry| {
-                let time = number(entry.get("trigger_time")?)? as u64;
-                Some((time, entry.get_string("id")?.to_string()))
+                Some((trigger_time(entry)?, entry.get_string("id")?.to_string()))
             });
             match (entry, parsed) {
                 (Some(entry), Some((time, id, function, is_tag)))
@@ -82,15 +90,25 @@ impl EventsFile {
                 }
                 _ => {
                     warn!("scheduled_events.dat: a timer {key:?} stays unused");
+                    if let Some((_, id)) = &key {
+                        inactive.keep(id.clone(), saved.clone());
+                    }
                     entries.keep_unread(key, saved.clone());
                 }
             }
         }
+        queue.set_inactive(inactive);
         Self { file, entries }
     }
 
-    /// The `data` compound for `events`, which are in the order in which they fire.
-    pub(super) fn content(&mut self, events: &[ScheduledFunctionEvent]) -> NbtCompound {
+    /// The `data` compound for `events`, which are in the order in which they fire, after the
+    /// ids of `removed` went away.
+    pub(super) fn content(
+        &mut self,
+        events: &[ScheduledFunctionEvent],
+        removed: &BTreeSet<String>,
+    ) -> NbtCompound {
+        self.entries.forget(|(_, id)| removed.contains(id));
         let list = self.entries.merge_ordered(
             events
                 .iter()

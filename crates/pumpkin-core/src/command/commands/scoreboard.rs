@@ -5,7 +5,7 @@ use crate::command::argument_types::client_parsed::{ClientParsed, WordArgumentTy
 use crate::command::argument_types::component::ComponentArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
-use crate::command::argument_types::objective::ObjectiveArgumentType;
+use crate::command::argument_types::objective::{OBJECTIVE_NOT_FOUND_ERROR, ObjectiveArgumentType};
 use crate::command::argument_types::operation::{OperationArgumentType, ScoreboardOperation};
 use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
 use crate::command::context::command_context::CommandContext;
@@ -15,8 +15,9 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::server::inactive::name_is_inactive;
 use crate::world::scoreboard::{
-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, is_known_criterion,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, canonical_criterion,
 };
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_data::translation;
@@ -213,10 +214,10 @@ impl CommandExecutor for ObjectivesAddExecutor {
         let criterion_owned = criterion.to_string();
         let display_name_clone = display_name;
 
-        if !is_known_criterion(&criterion_owned) {
+        let Some(criterion_owned) = canonical_criterion(&criterion_owned) else {
             return Err(UNKNOWN_CRITERION_ERROR
                 .create_without_context(TextComponent::text(criterion_owned)));
-        }
+        };
 
         let mut scoreboard = world
             .scoreboard
@@ -228,6 +229,13 @@ impl CommandExecutor for ObjectivesAddExecutor {
             .contains_key(&objective_name_owned)
         {
             return Err(DUPLICATE_OBJECTIVE_ERROR.create_without_context());
+        }
+        if scoreboard.holds_inactive_objective(&objective_name_owned) {
+            return Err(name_is_inactive(
+                "objective",
+                &objective_name_owned,
+                "scoreboard objectives remove",
+            ));
         }
 
         let new_objective = ScoreboardObjective::new(
@@ -357,12 +365,22 @@ impl CommandExecutor for ObjectivesRemoveExecutor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let display_name =
-            ObjectiveArgumentType::objective_or_error(&scoreboard, &objective_name_owned)?
-                .display_name
-                .clone();
-
-        scoreboard.remove_objective(&world, &objective_name_owned);
+        let live = scoreboard
+            .get_objective(&objective_name_owned)
+            .map(|objective| objective.display_name.clone());
+        let display_name = match live {
+            Some(display_name) => {
+                scoreboard.remove_objective(&world, &objective_name_owned);
+                display_name
+            }
+            None if scoreboard.release_objective(&objective_name_owned) => {
+                TextComponent::text(objective_name_owned)
+            }
+            None => {
+                return Err(OBJECTIVE_NOT_FOUND_ERROR
+                    .create_without_context(TextComponent::text(objective_name_owned)));
+            }
+        };
 
         context.source.send_feedback(
             TextComponent::translate_cross(

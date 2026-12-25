@@ -1,6 +1,7 @@
 use crate::server::Server;
+use crate::server::inactive::Inactive;
 use pumpkin_data::dimension::Dimension;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard};
 
@@ -18,6 +19,24 @@ pub struct ScheduledFunctionEvent {
 struct Queue {
     events: BTreeMap<(u64, u64), ScheduledFunctionEvent>,
     scheduled: u64,
+    /// The game time whose timers run now.
+    running: Option<u64>,
+    /// The ids that the game removed since the last save.
+    removed: BTreeSet<String>,
+    /// The timers of the file that the server cannot run.
+    inactive: Inactive,
+}
+
+impl Queue {
+    fn remove(&mut self, id: &str) -> usize {
+        let before = self.events.len();
+        self.events.retain(|_, event| event.id != id);
+        let count = before - self.events.len();
+        if count > 0 {
+            self.removed.insert(id.to_string());
+        }
+        count
+    }
 }
 
 #[derive(Default)]
@@ -32,6 +51,9 @@ impl ScheduledFunctionQueue {
             queue: Mutex::new(Queue {
                 events: BTreeMap::new(),
                 scheduled: 0,
+                running: None,
+                removed: BTreeSet::new(),
+                inactive: Inactive::new(),
             }),
         }
     }
@@ -53,8 +75,11 @@ impl ScheduledFunctionQueue {
         replace: bool,
     ) -> bool {
         let mut queue = self.lock();
+        if queue.inactive.holds(&id) {
+            return false;
+        }
         if replace {
-            queue.events.retain(|_, event| event.id != id);
+            queue.remove(&id);
         }
         if queue
             .events
@@ -78,10 +103,33 @@ impl ScheduledFunctionQueue {
     }
 
     pub fn remove(&self, id: &str) -> usize {
+        self.lock().remove(id)
+    }
+
+    #[must_use]
+    pub fn holds_inactive(&self, id: &str) -> bool {
+        self.lock().inactive.holds(id)
+    }
+
+    pub(crate) fn set_inactive(&self, inactive: Inactive) {
+        self.lock().inactive = inactive;
+    }
+
+    /// For `/schedule clear`: drops the inactive timers of this id. Returns how many.
+    pub(crate) fn release(&self, id: &str) -> usize {
         let mut queue = self.lock();
-        let before = queue.events.len();
-        queue.events.retain(|_, event| event.id != id);
-        before - queue.events.len()
+        let released = queue.inactive.release("timer", id);
+        if released > 0 {
+            queue.removed.insert(id.to_string());
+        }
+        released
+    }
+
+    /// The events that a save writes, and the ids removed since the last one.
+    pub(crate) fn save_copy(&self) -> (Vec<ScheduledFunctionEvent>, BTreeSet<String>) {
+        let mut queue = self.lock();
+        let events = queue.events.values().cloned().collect();
+        (events, std::mem::take(&mut queue.removed))
     }
 
     /// The events in the order in which they run.
@@ -98,23 +146,31 @@ impl ScheduledFunctionQueue {
         ids
     }
 
+    /// Vanilla `TimerQueue.tick`: one timer at a time, so a function can clear another timer of
+    /// its tick.
     pub fn tick(&self, server: &Arc<Server>, game_time: u64) {
-        let mut to_run = Vec::new();
-        {
-            let mut queue = self.lock();
-            while let Some(event) = queue.events.first_entry() {
-                if event.key().0 > game_time {
-                    break;
+        self.lock().running = Some(game_time);
+        loop {
+            let event = {
+                let mut queue = self.lock();
+                match queue.events.first_entry() {
+                    Some(event) if event.key().0 <= game_time => event.remove(),
+                    _ => break,
                 }
-                to_run.push(event.remove());
-            }
-        }
-        for event in to_run {
+            };
             let _ = crate::data::datapack::DatapackManager::execute_function_from_console(
                 server,
                 &event.function_name,
             );
         }
+        self.lock().running = None;
+    }
+
+    /// The game time from which a new timer counts. A function that a timer runs counts from the
+    /// tick of that timer, which the worlds have not reached yet, so its timer never runs at once.
+    #[must_use]
+    pub fn now(&self, game_time: u64) -> u64 {
+        self.lock().running.unwrap_or(game_time)
     }
 }
 

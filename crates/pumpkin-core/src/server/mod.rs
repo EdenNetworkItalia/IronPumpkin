@@ -72,6 +72,7 @@ pub mod builtin_test_functions;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
+pub mod inactive;
 mod ironpumpkin;
 mod key_store;
 pub mod online_profiles;

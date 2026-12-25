@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::data::safe_file::{
-    ReadError, keep_unreadable, read_gzip_or_old, try_exists_with_old, write_replacing,
+    ReadError, keep_original, keep_unreadable, read_gzip_or_old, read_gzip_or_old_from,
+    try_exists_with_old, write_replacing,
 };
 use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
@@ -933,9 +934,10 @@ impl Default for RandomSequencesData {
 pub fn read_random_sequences(level_folder: &Path) -> RandomSequencesData {
     let path = minecraft_data_dir(level_folder).join("random_sequences.dat");
     // The read logs a failure and keeps a copy of the unreadable file.
-    let Ok(Some(compound)) = read_gzip_or_old(&path) else {
+    let Ok(Some((mut compound, read_from))) = read_gzip_or_old_from(&path) else {
         return RandomSequencesData::default();
     };
+    upgrade_saved_data(&path, &read_from, &mut compound);
     let data_compound = compound.get_compound("data");
     let c = data_compound.as_ref().map_or(&compound, |v| v);
     let mut data = RandomSequencesData {
@@ -978,7 +980,11 @@ pub fn write_random_sequences(
         sequences.put_compound(id, entry);
     }
     let path = dir.join("random_sequences.dat");
-    if let Some(saved) = read_world_file(&path)?
+    let mut saved = read_world_file(&path)?;
+    if let Some(saved) = &mut saved {
+        upgrade_saved_data(&path, &path, saved);
+    }
+    if let Some(saved) = saved
         && let Some(saved) = saved
             .get_compound("data")
             .unwrap_or(&saved)
@@ -1109,24 +1115,40 @@ pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    read_saved_data_at(minecraft_data_dir(dimension_folder).join(name))
+    let found = read_saved_data_at(minecraft_data_dir(dimension_folder).join(name))?;
+    Ok(found.map(|(data, _)| data))
 }
 
-/// [`read_saved_data`] for a file of any namespace.
-pub fn read_saved_data_at(path: PathBuf) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let root = match read_gzip_or_old(&path) {
-        Ok(Some(root)) => root,
+/// [`read_saved_data`] for a file of any namespace, with the file that was read: `path` or its
+/// `_old` copy.
+pub fn read_saved_data_at(path: PathBuf) -> Result<Option<(NbtCompound, PathBuf)>, WorldInfoError> {
+    let (mut root, read_from) = match read_gzip_or_old_from(&path) {
+        Ok(Some(found)) => found,
         Ok(None) => return Ok(None),
         Err(ReadError::Io(cause)) => return Err(WorldInfoError::Unreadable { path, cause }),
         Err(error) => return Err(WorldInfoError::DeserializationError(error.to_string())),
     };
-    let Some(data) = root.get_compound("data") else {
-        keep_unreadable(&path, &"missing 'data' compound");
+    upgrade_saved_data(&path, &read_from, &mut root);
+    let Some(NbtTag::Compound(data)) = root.child_tags.remove("data") else {
+        keep_unreadable(&read_from, &"missing 'data' compound");
         return Err(WorldInfoError::DeserializationError(
             "missing 'data' compound".into(),
         ));
     };
-    Ok(Some(data.clone()))
+    Ok(Some((data, read_from)))
+}
+
+/// Vanilla `SavedDataStorage.readTagFromDisk`: changes the format of the file from the data
+/// version that it has. A file of an old format is copied first.
+fn upgrade_saved_data(path: &Path, read_from: &Path, root: &mut NbtCompound) {
+    // Vanilla reads a file without a version as 1343.
+    let version = root.get_int("DataVersion").unwrap_or(1343);
+    if version < pumpkin_datafix::saved_data::current_format_since(path) {
+        keep_original(read_from);
+    }
+    if let Some(NbtTag::Compound(data)) = root.child_tags.get_mut("data") {
+        pumpkin_datafix::saved_data::update_saved_data(path, data, version);
+    }
 }
 
 /// The saved `data` compound whose unread entries a write keeps. A broken file has none: its copy

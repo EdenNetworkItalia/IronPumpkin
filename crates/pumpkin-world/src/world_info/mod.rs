@@ -11,6 +11,7 @@ use tracing::warn;
 pub mod anvil;
 pub mod chunk_tickets;
 pub mod data_files;
+pub mod old_data;
 pub mod start_checks;
 
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_datafix::MINIMUM_FIXABLE_DATA_VERSION;
