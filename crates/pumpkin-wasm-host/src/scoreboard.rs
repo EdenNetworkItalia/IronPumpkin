@@ -535,13 +535,20 @@ impl scoreboard::HostScoreboard for PluginHostState {
         settings: TeamSettings,
     ) -> wasmtime::Result<()> {
         let provider = self.get(&res)?.clone();
-        let team = map_team_settings(name, settings, self)?;
+        let mut team = map_team_settings(name, settings, self)?;
         match provider {
             ScoreboardProvider::World(world) => {
-                world
-                    .scoreboard
-                    .lock_ignore_poison()
-                    .update_team(world.as_ref(), team);
+                let mut scoreboard = world.scoreboard.lock_ignore_poison();
+                if let Some(old) = scoreboard.get_team(&team.name) {
+                    team.death_message_visibility = old.death_message_visibility;
+                    // A team without a colour reads as white, so white keeps it without one.
+                    if old.color.is_none()
+                        && team.color == Some(pumpkin_util::text::color::NamedColor::White)
+                    {
+                        team.color = None;
+                    }
+                }
+                scoreboard.update_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
                 let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
@@ -832,7 +839,9 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
             }
         },
-        color: map_named_color(settings.color),
+        // The plugin API has no setting for it.
+        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
+        color: Some(map_named_color(settings.color)),
         player_prefix,
         player_suffix,
         players: Vec::new(),
@@ -909,7 +918,11 @@ fn map_team_to_settings(
         pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam => CollisionRule::PushOwnTeam,
     };
 
-    let color = map_named_color_rev(team.color);
+    // The plugin API has no value for a team without a colour.
+    let color = map_named_color_rev(
+        team.color
+            .unwrap_or(pumpkin_util::text::color::NamedColor::White),
+    );
 
     Ok(TeamSettings {
         display_name,

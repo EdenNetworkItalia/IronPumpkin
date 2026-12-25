@@ -1,5 +1,4 @@
-use std::sync::atomic::Ordering;
-
+use crate::server::inactive::name_is_inactive;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -79,7 +78,10 @@ fn execute_schedule(context: &CommandContext, replace: bool) -> Result<i32, Comm
     }
 
     let server = context.server();
-    let current_tick = server.tick_count.load(Ordering::Relaxed) as u64;
+    if server.scheduled_functions.holds_inactive(&function_name) {
+        return Err(name_is_inactive("timer", &function_name, "schedule clear"));
+    }
+    let current_tick = server.scheduled_functions.now(server.game_time());
     let tick_time = current_tick + (time as u64);
     let is_tag = function_name.starts_with('#');
 
@@ -138,7 +140,8 @@ impl CommandExecutor for ClearExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let function_name = StringArgumentType::get(context, "function")?;
         let server = context.server();
-        let count = server.scheduled_functions.remove(function_name);
+        let queue = &server.scheduled_functions;
+        let count = queue.remove(function_name) + queue.release(function_name);
 
         if count == 0 {
             return Err(ERROR_CANT_REMOVE

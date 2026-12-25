@@ -1,8 +1,10 @@
 use crate::entity::player::Player;
 use crate::server::Server;
+use crate::server::inactive::Inactive;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -13,6 +15,21 @@ pub enum BossbarUpdateError {
     InvalidResourceLocation(String),
     #[error("No changes")]
     NoChanges(&'static str, Option<&'static str>),
+}
+
+impl Server {
+    /// Sends the custom boss bars that list `player` to its client, which joins.
+    pub(crate) fn send_custom_bossbars(&self, player: &Player) {
+        let bossbars = self
+            .bossbars
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_player_bars(&player.gameprofile.id)
+            .map(|bars| bars.into_iter().cloned().collect::<Vec<_>>());
+        for bossbar in bossbars.unwrap_or_default() {
+            player.send_bossbar(&bossbar);
+        }
+    }
 }
 
 /// Representing the stored custom boss bars from level.dat
@@ -43,6 +60,10 @@ impl CustomBossbar {
 
 pub struct CustomBossbars {
     pub custom_bossbars: FxHashMap<String, CustomBossbar>,
+    /// The bars removed since the last save.
+    removed: BTreeSet<String>,
+    /// The bars of the file that the server cannot use.
+    pub(crate) inactive: Inactive,
 }
 
 impl Default for CustomBossbars {
@@ -56,6 +77,8 @@ impl CustomBossbars {
     pub fn new() -> Self {
         Self {
             custom_bossbars: FxHashMap::default(),
+            removed: BTreeSet::new(),
+            inactive: Inactive::new(),
         }
     }
 
@@ -74,6 +97,9 @@ impl CustomBossbars {
     }
 
     pub fn create_bossbar(&mut self, namespace: String, bossbar_data: Bossbar) {
+        if self.inactive.holds(&namespace) {
+            return;
+        }
         self.custom_bossbars.insert(
             namespace.clone(),
             CustomBossbar::new(namespace, bossbar_data),
@@ -91,6 +117,20 @@ impl CustomBossbars {
             bossbars.push(bossbar.1);
         }
         bossbars
+    }
+
+    /// For the remove command of an operator: drops the inactive bar of this id.
+    pub(crate) fn release(&mut self, id: &str) -> bool {
+        let released = self.inactive.release("boss bar", id) > 0;
+        if released {
+            self.removed.insert(id.to_string());
+        }
+        released
+    }
+
+    /// The bars that a save writes, and the ids removed since the last one.
+    pub(crate) fn save_copy(&mut self) -> (Vec<CustomBossbar>, BTreeSet<String>) {
+        (self.get_all_bossbars(), std::mem::take(&mut self.removed))
     }
 
     #[must_use]
@@ -115,6 +155,7 @@ impl CustomBossbars {
         let bossbar = self.custom_bossbars.get(&resource_location).cloned();
         if let Some(bossbar) = bossbar {
             self.custom_bossbars.remove(&resource_location);
+            self.removed.insert(resource_location);
 
             let players: Vec<Arc<Player>> = server.get_all_players();
 

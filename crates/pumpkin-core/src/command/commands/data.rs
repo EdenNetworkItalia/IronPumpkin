@@ -11,6 +11,7 @@
     clippy::redundant_closure_for_method_calls
 )]
 
+use crate::server::saved_data::command_storage::FILE_DEPTH;
 use std::sync::Arc;
 
 use pumpkin_data::translation;
@@ -380,6 +381,10 @@ impl StorageDataAccessor {
 
 impl DataAccessor for StorageDataAccessor {
     fn set_data(&self, tag: &NbtCompound) -> Result<(), CommandSyntaxError> {
+        // A value that its file cannot hold fails here: the levels of the file count.
+        if is_too_deep(&NbtTag::Compound(tag.clone()), FILE_DEPTH) {
+            return Err(ERROR_DATA_TOO_DEEP.create_without_context());
+        }
         let mut storage = self
             .server
             .command_storage

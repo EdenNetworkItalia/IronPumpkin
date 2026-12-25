@@ -107,8 +107,10 @@ impl LevelTime {
     #[must_use]
     pub fn for_dimension(dimension: &Dimension, level_data: &LevelData) -> Self {
         let mut level_time = Self::new();
+        // Every dimension has the game time of the world.
+        level_time.world_age = level_data.game_time;
         if *dimension == Dimension::OVERWORLD {
-            level_time.load_from(level_data.day_time, 0);
+            level_time.load_from(level_data.day_time, level_data.game_time);
         }
         level_time
     }

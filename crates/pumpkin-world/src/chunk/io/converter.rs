@@ -598,10 +598,15 @@ pub fn force_upgrade_world(
 
     match AnvilLevelInfo.read_world_info(root_folder) {
         Ok(level_data) => {
-            pumpkin_datafix::file_fixes::upgrade_world_layout(
+            for kept in pumpkin_datafix::file_fixes::upgrade_world_layout(
                 root_folder,
                 level_data.world_version.id,
-            )?;
+            )? {
+                tracing::warn!(
+                    "An old data file replaces a newer one, which is kept as {}",
+                    kept.display()
+                );
+            }
             AnvilLevelInfo
                 .write_world_info(&level_data, root_folder)
                 .map_err(|err| ChunkConversionError::Io(std::io::Error::other(err.to_string())))?;
