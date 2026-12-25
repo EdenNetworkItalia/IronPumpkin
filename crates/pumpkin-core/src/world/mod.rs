@@ -4832,7 +4832,9 @@ impl World {
             (weather.rain_level, weather.thunder_level)
         };
         let runtime_id = player.entity_id() as u64;
-        let (position, yaw, pitch) = if player.joins_at_saved_position() {
+        let joins_at_saved_position =
+            player.joins_at_saved_position() && !self.leaves_place_below(&player).await;
+        let (position, yaw, pitch) = if joins_at_saved_position {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -5396,7 +5398,13 @@ impl World {
             client.send_packet(&packet).await;
         }
 
-        let (position, yaw, pitch) = if player.joins_at_saved_position() {
+        let joins_at_saved_position = player.joins_at_saved_position()
+            && !tokio::select! {
+                biased;
+                () = client.await_close_interrupt() => return false,
+                leaves = self.leaves_place_below(player) => leaves,
+            };
+        let (position, yaw, pitch) = if joins_at_saved_position {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -6574,6 +6582,7 @@ impl World {
             // These entities are in the world, or they left it since the save that added them.
             let snapshot = chunk.take_snapshot(&mut data);
             let mut entity_nbts = crate::content::take_spawnable_records(&mut data);
+            let below = self.take_records_below(pos, &mut entity_nbts);
             if listens {
                 let mut matched = vec![false; fired.len()];
                 let unfired: Vec<NbtCompound> = entity_nbts
@@ -6583,6 +6592,7 @@ impl World {
                     .collect();
                 if !unfired.is_empty() {
                     data.extend(entity_nbts);
+                    data.extend(below);
                     chunk.mark_snapshot(snapshot.iter().filter_map(|nbt| nbt.get_uuid("UUID")));
                     data.extend(snapshot);
                     chunk.activation.store(claim.id, Ordering::Release);
@@ -6613,6 +6623,7 @@ impl World {
             }
             ironpumpkin::replace_records(&mut entity_nbts, &unread);
             data.extend(unread);
+            self.add_unread_records(pos, below, true, &mut data);
 
             let entities: Vec<_> = loaded
                 .into_iter()

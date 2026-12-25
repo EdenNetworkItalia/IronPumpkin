@@ -1,0 +1,288 @@
+//! A saved entity below the bottom of its dimension, after the dimension lost depth.
+
+use super::*;
+use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
+use pumpkin_data::Block;
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::chunk::{ChunkSections, io::FileIO};
+use std::time::{Duration, Instant};
+
+const DEEP: i32 = -128;
+/// The chunk with the lost part, away from the world spawn.
+const FAR: Vector2<i32> = Vector2::new(40, 40);
+const CART: Vector3<f64> = Vector3::new(644.5, -100.0, 645.5);
+const UNDER_CART: BlockPos = BlockPos::new(644, -101, 645);
+const ON_TOP: BlockPos = BlockPos::new(644, 90, 645);
+
+fn dimension(min_y: i32) -> Dimension {
+    let mut dimension = Dimension::OVERWORLD;
+    dimension.height += dimension.min_y - min_y;
+    dimension.min_y = min_y;
+    dimension
+}
+
+/// A world of its own with its bottom at `min_y`.
+async fn open(
+    folder: &tempfile::TempDir,
+    format: &ChunkConfig,
+    min_y: i32,
+) -> Result<(Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
+    let server =
+        test_support::server_with(folder, |config| config.world.chunk = format.clone()).await?;
+    let world = server.create_world("arena".to_owned(), dimension(min_y));
+    assert_eq!(world.min_y, min_y);
+    Ok((server, world))
+}
+
+/// Saves a finished chunk that reaches down to [`DEEP`].
+async fn save_deep_terrain(world: &Arc<World>) -> TestResult {
+    let mut chunk = ChunkData::empty(FAR.x, FAR.y);
+    chunk.section = ChunkSections::new(28, DEEP);
+    let stone = Block::STONE.default_state.id;
+    chunk.set_block_absolute_y(4, UNDER_CART.0.y, 5, stone);
+    chunk.light_populated.store(true, SeqCst);
+    chunk.mark_dirty(true);
+    let level = &world.level;
+    let chunks = vec![(FAR, Arc::new(chunk))];
+    let saved = level.chunk_saver.save_chunks(&level.level_folder, chunks);
+    saved.await?;
+    level.chunk_saver.flush_all().await;
+    Ok(())
+}
+
+async fn activate(world: &Arc<World>) {
+    let chunk = world.level.get_entity_chunk(FAR).await;
+    world.activate_entity_chunk(&chunk);
+    assert!(chunk.live.load(SeqCst));
+}
+
+/// Loads the terrain and the entities of [`FAR`] from the disk.
+async fn load(world: &Arc<World>) {
+    world.set_chunk_forced(FAR, true);
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while !world.level.is_chunk_loaded(&FAR) {
+        assert!(Instant::now() < deadline, "the forced chunk did not load");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    activate(world).await;
+}
+
+fn cart_record(uuid: Uuid) -> NbtCompound {
+    let mut item = NbtCompound::new();
+    item.put_string("id", "minecraft:diamond".to_owned());
+    item.put_int("count", 64);
+    item.put_byte("Slot", 0);
+    let mut cart = record("minecraft:chest_minecart", uuid);
+    cart.put_list("Pos", [CART.x, CART.y, CART.z].map(NbtTag::Double).to_vec());
+    cart.put_list("Items", vec![NbtTag::Compound(item)]);
+    cart
+}
+
+fn count(records: &[NbtCompound], uuid: Uuid) -> usize {
+    let mut uuids = Vec::new();
+    for record in records {
+        entity_record_uuids(record, &mut uuids);
+    }
+    uuids.iter().filter(|other| **other == uuid).count()
+}
+
+async fn in_chunk(world: &Arc<World>, uuid: Uuid) -> usize {
+    let chunk = world.level.get_entity_chunk(FAR).await;
+    let data = chunk.data.lock().unwrap();
+    count(&data, uuid)
+}
+
+/// The copies in the arena after a crash now.
+async fn in_arena(
+    folder: &tempfile::TempDir,
+    format: &ChunkConfig,
+    uuid: Uuid,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let image = tempfile::tempdir()?;
+    copy_files(folder.path(), image.path())?;
+    let (server, world) = open(&image, format, -64).await?;
+    let copies = in_chunk(&world, uuid).await;
+    server.shutdown().await;
+    Ok(copies)
+}
+
+/// The depth goes, and comes back after two saves, an unload and two loads.
+async fn a_cart_waits_for_the_depth(format: ChunkConfig, listens: bool) -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let uuid = Uuid::new_v4();
+    let (server, world) = open(&folder, &format, DEEP).await?;
+    save_deep_terrain(&world).await?;
+    load(&world).await;
+    let cart = load_entity_from_nbt(&cart_record(uuid), CART, &world).ok_or("no cart")?;
+    assert!(world.spawn_entity(cart));
+    server.save_all().await?;
+    server.shutdown().await;
+    let mut seen = vec![in_arena(&folder, &format, uuid).await?];
+
+    let (server, world) = open(&folder, &format, -64).await?;
+    if listens {
+        // With a handler, the activation takes the records in two steps.
+        cancel_spawns(&server, &EntityType::COW);
+    }
+    load(&world).await;
+    let mut live = vec![live_copies(&world, uuid)];
+    for _ in 0..2 {
+        world.set_block_state(
+            &ON_TOP,
+            Block::STONE.default_state.id,
+            pumpkin_world::world::BlockFlags::empty(),
+        );
+        server.save_all().await?;
+        seen.push(in_arena(&folder, &format, uuid).await?);
+    }
+    let chunks = std::iter::once(FAR).collect();
+    server.saves.unload(&world, chunks).await;
+    server.save_all().await?;
+    seen.push(in_arena(&folder, &format, uuid).await?);
+    activate(&world).await;
+    live.push(live_copies(&world, uuid));
+    server.save_all().await?;
+    seen.push(in_arena(&folder, &format, uuid).await?);
+    server.shutdown().await;
+
+    let (server, world) = open(&folder, &format, -64).await?;
+    load(&world).await;
+    live.push(live_copies(&world, uuid));
+    server.shutdown().await;
+    seen.push(in_arena(&folder, &format, uuid).await?);
+    assert_eq!(live, [0; 3], "live without the depth");
+    assert_eq!(seen, [1; 6], "saved without the depth");
+
+    let (server, world) = open(&folder, &format, DEEP).await?;
+    load(&world).await;
+    let stone = Block::STONE.id;
+    let blocks = [UNDER_CART, ON_TOP].map(|pos| world.get_block(&pos).id);
+    assert_eq!(blocks, [stone; 2], "the terrain with the depth back");
+    assert_eq!(live_copies(&world, uuid), 1);
+    let cart = live_entity(&world, uuid).ok_or("the cart did not come back")?;
+    assert_eq!(cart.get_entity().pos.load(), CART);
+    let mut nbt = NbtCompound::new();
+    EntityBase::write_nbt(cart.as_ref(), &mut nbt);
+    let items = nbt.get_list("Items").ok_or("no items")?;
+    let item = items[0].extract_compound().ok_or("no item")?;
+    assert_eq!((items.len(), item.get_int("count")), (1, Some(64)));
+    server.save_all().await?;
+    server.shutdown().await;
+    assert_eq!(in_arena(&folder, &format, uuid).await?, 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cart_below_the_dimension_waits_in_anvil() -> TestResult {
+    a_cart_waits_for_the_depth(ChunkConfig::Anvil(AnvilChunkConfig::default()), false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cart_below_the_dimension_waits_in_linear() -> TestResult {
+    a_cart_waits_for_the_depth(ChunkConfig::Linear, true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cart_below_the_dimension_waits_in_pump() -> TestResult {
+    a_cart_waits_for_the_depth(ChunkConfig::Pump, false).await
+}
+
+/// An entity that falls out of the world while it is live follows vanilla: only a record of the
+/// lost part waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entity_below_a_chunk_without_a_lost_part_goes_live() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let format = ChunkConfig::default();
+    let uuid = Uuid::new_v4();
+    let (server, world) = open(&folder, &format, -64).await?;
+    load(&world).await;
+    let chunk = world.level.get_entity_chunk(FAR).await;
+    server
+        .saves
+        .unload(&world, std::iter::once(FAR).collect())
+        .await;
+    chunk.data.lock().unwrap().push(cart_record(uuid));
+    activate(&world).await;
+    let live = live_copies(&world, uuid);
+    server.shutdown().await;
+    assert_eq!(live, 1);
+    Ok(())
+}
+
+/// The player joins at the world spawn once, and its ride is a record of its chunk from then on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rider_below_the_dimension_joins_without_its_ride() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    save_deep_terrain(&world).await?;
+    server.shutdown().await;
+
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (old, mut peer) = test_support::java_sound_recipient(&server, &world, "Miner")?;
+    tokio::spawn(async move { tokio::io::copy(&mut peer, &mut tokio::io::sink()).await });
+    let (id, uuid) = (old.gameprofile.id, Uuid::new_v4());
+    old.has_played_before.store(true, SeqCst);
+    old.remove(true).await;
+    old.save_on_disconnect(&server).await;
+    let storage = &server.player_data_storage;
+    let mut data = storage.load_data(&id)?.ok_or("no player file")?;
+    data.put_list("Pos", [CART.x, CART.y, CART.z].map(NbtTag::Double).to_vec());
+    let mut root_vehicle = NbtCompound::new();
+    root_vehicle.put_uuid("Attach", uuid);
+    root_vehicle.put_compound("Entity", cart_record(uuid));
+    data.put_compound("RootVehicle", root_vehicle);
+    PlayerDataStorage::new(storage.data_path(), true).save_player_data(&id, data)?;
+
+    let copies = async || -> Result<[usize; 2], Box<dyn std::error::Error>> {
+        let (_image, server, world) = after_a_crash(&folder).await?;
+        let file = server.player_data_storage.load_data(&id)?;
+        let ride = file.as_ref().and_then(saved_ride);
+        let in_file = ride.map_or(0, |ride| count(std::slice::from_ref(ride), uuid));
+        let copies = [in_file, in_chunk(&world, uuid).await];
+        server.shutdown().await;
+        Ok(copies)
+    };
+    // The generation of these chunks can take longer than the join below waits.
+    let level = server.level_info.load();
+    let spawn = Vector2::new(level.spawn_x >> 4, level.spawn_z >> 4);
+    for pos in [FAR, spawn] {
+        world.level.get_or_fetch_chunk(pos, |_| ()).await;
+    }
+    let (joined, _, _) = server
+        .add_player(old.client.clone(), old.gameprofile.clone(), None)
+        .ok_or("the player did not join")?;
+    let join = world.spawn_java_player(&server.basic_config, &joined, &server);
+    // The client does not answer.
+    let _ = tokio::time::timeout(Duration::from_secs(10), join).await;
+    joined.load_and_spawn_parent_vehicle();
+
+    let position = joined.get_entity().pos.load();
+    assert!(position.y >= -64.0, "joined at {position:?}");
+    assert!(joined.get_entity().get_vehicle().is_none());
+    let mut seen = vec![copies().await?];
+    let mut live = vec![live_copies(&world, uuid)];
+    for _ in 0..2 {
+        server.save_all().await?;
+        seen.push(copies().await?);
+    }
+    load(&world).await;
+    live.push(live_copies(&world, uuid));
+    server.save_all().await?;
+    seen.push(copies().await?);
+
+    joined.remove(true).await;
+    joined.save_on_disconnect(&server).await;
+    let file = server.player_data_storage.load_data(&id)?;
+    let file = file.ok_or("no player file")?;
+    server.shutdown().await;
+    seen.push(copies().await?);
+    assert_eq!(live, [0; 2]);
+    // `[player file, chunk]`: the file holds the ride until the first save.
+    assert_eq!(seen, [[1, 0], [0, 1], [0, 1], [0, 1], [0, 1]]);
+    assert!(!file.has("RootVehicle"));
+    let saved = file.get_list("Pos").ok_or("no position")?;
+    assert_eq!(saved[1].extract_double(), Some(position.y));
+    Ok(())
+}

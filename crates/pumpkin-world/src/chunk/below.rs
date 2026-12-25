@@ -243,6 +243,15 @@ impl ChunkPart {
 }
 
 impl ChunkData {
+    /// Whether the save has the block height `y` of this chunk below the dimension.
+    #[must_use]
+    pub fn is_below_dimension(&self, y: i32) -> bool {
+        self.section.below.as_ref().is_some_and(|lower| {
+            let depth = (lower.blocks.len() * BlockPalette::SIZE) as i32;
+            (self.section.min_y - depth..self.section.min_y).contains(&y)
+        })
+    }
+
     /// This chunk with exactly the lower end of `dimension` and at least its height, or `None` if it
     /// has that already. The saved sections below the dimension go to [`ChunkSections::below`].
     pub(crate) fn fitted(&self, dimension: &Dimension) -> Option<Self> {
