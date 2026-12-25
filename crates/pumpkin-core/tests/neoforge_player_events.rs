@@ -97,9 +97,7 @@ use pumpkin_protocol::{
         var_int::VarInt,
     },
     java::{
-        client::play::{
-            CAcknowledgeBlockChange, CBlockUpdate, CSetPlayerInventory, CSwingArm, MerchantOffer,
-        },
+        client::play::{CAcknowledgeBlockChange, CBlockUpdate, CSetPlayerInventory, MerchantOffer},
         packet_decoder::TCPNetworkDecoder,
         server::play::{
             SClickSlot, SClientInformationPlay, SPlayerAction, SSetHeldItem, SUseItem, SUseItemOn,
@@ -1428,34 +1426,13 @@ fn cancel_use_item_on_block_event_ends_its_phase() {
     );
 }
 
-/// Reads the packets of `peer` until it saw `count` arm swings of the entity `entity_id`.
-fn wait_for_swings(peer: &mut Peer, entity_id: i32, count: usize) {
-    support::RUNTIME.block_on(async {
-        let mut swings = 0;
-        while swings < count {
-            let packet = tokio::time::timeout(Duration::from_secs(10), peer.get_raw_packet())
-                .await
-                .unwrap()
-                .unwrap();
-            let mut body = &packet.payload[..];
-            if packet.id == CSwingArm::to_id(CURRENT_MC_VERSION)
-                && body.get_var_int().unwrap().0 == entity_id
-            {
-                swings += 1;
-            }
-        }
-    });
-}
-
 /// A cancel of `RightClickBlock` or `RightClickItem` with the cancellation result `Success`
-/// skips the use and swings the arm for the other players, as `handleUseItemOn` and
-/// `handleUseItem` do with the result that `CommonHooks` returns.
+/// skips the use and swings the arm, as `handleUseItemOn` and `handleUseItem` do with the result
+/// that `CommonHooks` returns.
 #[test]
 fn a_success_cancellation_result_swings_the_arm_without_the_action() {
     let _serial = support::serial();
     let player = stone_holder("Swinger");
-    let (_watcher, peer) = support::player_with_peer("SwingWatcher", NegotiatedState::default());
-    let mut peer = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
     let target = near_feet(&player, Vector3::new(4, -1, 0));
     let above = near_feet(&player, Vector3::new(4, 0, 0));
     stone_at(target);
@@ -1476,7 +1453,11 @@ fn a_success_cancellation_result_swings_the_arm_without_the_action() {
         }
     });
 
+    // A swing that starts resets the attack strength. `tests/swing.rs` checks who sees it.
+    let swung = || player.last_attacked_ticks.swap(30, Ordering::Relaxed) == 0;
+    player.last_attacked_ticks.store(30, Ordering::Relaxed);
     use_item_on(&player, &use_on_top(target, 1));
+    assert!(swung(), "the click on the block");
     let use_item = SUseItem {
         hand: VarInt(0),
         sequence: VarInt(2),
@@ -1484,11 +1465,11 @@ fn a_success_cancellation_result_swings_the_arm_without_the_action() {
         pitch: 0.0,
     };
     java_client(&player).handle_use_item(&player, &use_item, support::server());
+    assert!(swung(), "the click in the air");
 
     assert_eq!(entries(&seen), ["Right", "Right"], "no phase runs");
     assert!(!is_stone(above), "a cancelled click placed the stone");
     assert_eq!(player.inventory().held_item().item_count, 64);
-    wait_for_swings(&mut peer, player.entity_id(), 2);
 }
 
 /// A swing for the result of a use resets the attack strength, as `swingAndResetAttackStrength`

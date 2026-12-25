@@ -303,7 +303,8 @@ use pumpkin_data::damage::DamageScaling;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{EnchantmentsImpl, Operation};
 use pumpkin_data::data_component_impl::{
-    EquipmentSlot, EquippableImpl, GliderImpl, ToolImpl, WeaponImpl,
+    EquipmentSlot, EquippableImpl, GliderImpl, InteractAnimationImpl, SwingAnimationImpl, ToolImpl,
+    WeaponImpl,
 };
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType, MovementEmission};
@@ -375,6 +376,7 @@ use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
+use crate::entity::swing::swing_packets;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
@@ -9364,36 +9366,43 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
-    /// Swing the hand of the player
-    pub fn swing_hand(&self, hand: Hand, all: bool) {
-        let world = self.world();
-        let entity_id = self.entity_id();
-
-        let je_packet = pumpkin_protocol::java::client::play::CSwingArm::new(
-            VarInt(entity_id),
-            hand == Hand::Left,
-        );
-
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
-            data: 0.0,
-            swing_source: None,
-            hand: u8::from(hand == Hand::Left),
-        };
-
-        if all {
-            world.broadcast_editioned(&je_packet, &be_packet);
-        } else {
-            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
+    /// Vanilla `LivingEntity.swing` of a player: the tracking players see the swing, and the player
+    /// itself when `send_to_self` is set, for a swing that its client did not predict. Returns
+    /// whether the swing started.
+    pub fn swing(&self, hand: Hand, animation: SwingAnimationImpl, send_to_self: bool) -> bool {
+        let started = self.living_entity.swing(hand, animation);
+        if started && send_to_self {
+            let (je_packet, be_packet) = swing_packets(self.entity_id(), hand, animation);
+            self.try_enqueue_packet_editioned(&je_packet, &be_packet);
         }
+        started
     }
 
-    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which also
-    /// restarts the attack cooldown. Pumpkin keeps no swing state, so the swing always starts.
-    pub fn swing_and_reset_attack_strength(&self, hand: Hand, all: bool) {
-        self.swing_hand(hand, all);
-        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    /// A swing with the attack animation of the held item, as `handlePunch` does.
+    pub fn swing_hand(&self, hand: Hand, send_to_self: bool) {
+        let animation = self
+            .inventory()
+            .get_stack_in_hand(hand)
+            .get_data_component::<SwingAnimationImpl>()
+            .copied()
+            .unwrap_or_default();
+        self.swing(hand, animation, send_to_self);
+    }
+
+    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which restarts the
+    /// attack cooldown when it starts.
+    pub fn swing_and_reset_attack_strength(&self, hand: Hand, send_to_self: bool) {
+        let animation = self
+            .inventory()
+            .get_stack_in_hand(hand)
+            .get_data_component::<InteractAnimationImpl>()
+            .map_or(SwingAnimationImpl::DEFAULT, |interact| SwingAnimationImpl {
+                animation_type: interact.animation_type,
+                duration: interact.duration,
+            });
+        if self.swing(hand, animation, send_to_self) {
+            self.last_attacked_ticks.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Start using an item (e.g. drawing a bow)
