@@ -189,16 +189,8 @@ impl BedrockClient {
 
                 if data.action_type.0 == 0 {
                     // Click block
-                    let client_stack = descriptor_to_stack(&data.item_in_hand);
-
-                    // TODO: don't use the client's stack; it can name an item the player doesn't
-                    // hold. `used_hand_stack` keeps it out of the slot, but uses still run with it.
+                    // The client can name an item that the player does not hold.
                     let mut held_item = player.inventory().held_item();
-                    if !client_stack.is_empty()
-                        && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
-                    {
-                        held_item = client_stack;
-                    }
 
                     let before_use = held_item.clone();
                     let result = server.block_registry.use_with_item(
@@ -367,20 +359,11 @@ impl BedrockClient {
                     }
                 } else if data.action_type.0 == 1 {
                     // Click air / Use item
-                    let client_stack = descriptor_to_stack(&data.item_in_hand);
-
                     let hand = match data.hand {
                         HandSlot::Mainhand => Hand::Right,
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if trust_client_items
-                        && !client_stack.is_empty()
-                        && (held.is_empty() || held.item.id != client_stack.item.id)
-                    {
-                        held = client_stack;
-                        player.inventory().set_stack_in_hand(hand, held.clone());
-                    }
                     if !held.is_empty() {
                         crate::item::record_item_use(player, held.item);
                     }

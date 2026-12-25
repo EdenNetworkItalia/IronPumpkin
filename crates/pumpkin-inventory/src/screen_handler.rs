@@ -1621,11 +1621,15 @@ impl ScreenHandlerBehaviour {
         }
     }
 
-    const fn can_put_in_slot(&self, index: usize) -> bool {
+    /// Whether players can put items into the slot `index` of this screen.
+    #[must_use]
+    pub const fn can_put_in_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_put_items
     }
 
-    const fn can_grab_from_slot(&self, index: usize) -> bool {
+    /// Whether players can take items out of the slot `index` of this screen.
+    #[must_use]
+    pub const fn can_grab_from_slot(&self, index: usize) -> bool {
         index >= self.container_slots || self.allow_grab_items
     }
 
