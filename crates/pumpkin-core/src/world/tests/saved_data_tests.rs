@@ -148,8 +148,12 @@ fn data_file(folder: &Path, namespace: &str, name: &str) -> PathBuf {
 }
 
 fn write_data(path: &Path, data: NbtCompound) -> TestResult {
+    write_data_of(path, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, data)
+}
+
+fn write_data_of(path: &Path, version: i32, data: NbtCompound) -> TestResult {
     let mut root = NbtCompound::new();
-    root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+    root.put_int("DataVersion", version);
     root.put_compound("data", data);
     std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
     let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)?;
@@ -743,6 +747,70 @@ async fn a_namespace_with_the_name_of_a_file_stops_nothing() -> TestResult {
         assert!(storage.contains_key("scoreboard.dat:x"));
     }
     server.shutdown().await;
+    Ok(())
+}
+
+/// Vanilla writes only what changes: a scoreboard of 1.20.1 can stay in a world of the current
+/// version.
+#[tokio::test]
+async fn an_old_scoreboard_file_is_converted_and_kept() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    let json = |value: &str| text(&format!("{{\"text\":\"{value}\"}}"));
+    let objective = compound(&[
+        ("Name", text("kills")),
+        ("CriteriaName", text("dummy")),
+        ("DisplayName", json("Kills")),
+        ("RenderType", text("integer")),
+    ]);
+    let team = compound(&[
+        ("Name", text("red")),
+        ("DisplayName", json("Red")),
+        ("MemberNamePrefix", json("[R]")),
+    ]);
+    let score = compound(&[
+        ("Name", text("alice")),
+        ("Objective", text("kills")),
+        ("Score", NbtTag::Int(3)),
+        ("display", json("Alice")),
+    ]);
+    let entries = |entry: NbtCompound| NbtTag::List(vec![NbtTag::Compound(entry)]);
+    write_data_of(
+        &path,
+        3465,
+        compound(&[
+            ("Objectives", entries(objective)),
+            ("Teams", entries(team)),
+            ("PlayerScores", entries(score)),
+            (
+                "DisplaySlots",
+                NbtTag::Compound(compound(&[("slot_1", text("kills"))])),
+            ),
+        ]),
+    )?;
+    let original = std::fs::read(&path)?;
+    let server = test_support::server(&folder).await?;
+    {
+        let scoreboard = server.scoreboard.lock().unwrap();
+        let kills = scoreboard.get_objective("kills").ok_or("no objective")?;
+        assert_eq!(kills.display_name, TextComponent::text("Kills"));
+        assert_eq!(
+            scoreboard.get_display_objective(ScoreboardDisplaySlot::Sidebar),
+            Some("kills")
+        );
+        let team = scoreboard.get_team("red").ok_or("no team")?;
+        assert_eq!(team.player_prefix, TextComponent::text("[R]"));
+        let score = scoreboard.get_score("alice", "kills").ok_or("no score")?;
+        assert_eq!(score.display_name, Some(TextComponent::text("Alice")));
+    }
+    run(&server, "scoreboard players set alice kills 4");
+    server.shutdown().await;
+
+    let kept = path.with_file_name("scoreboard.dat_original");
+    assert_eq!(std::fs::read(kept)?, original);
+    let data = read_data(&path)?;
+    let objective = named(&list(&data, "Objectives"), "kills").clone();
+    assert!(objective.get_string("DisplayName") != Some(r#"{"text":"Kills"}"#));
     Ok(())
 }
 

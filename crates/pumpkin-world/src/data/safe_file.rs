@@ -278,6 +278,43 @@ pub fn keep_unreadable(path: &Path, cause: &impl Display) {
     }
 }
 
+/// Keeps a file that the server can read and will save in a newer format, as `<name>_original`.
+/// As [`keep_unreadable`], a file without a copy is not saved.
+pub fn keep_original(path: &Path) {
+    if let Err(cause) = copy_original(path) {
+        error!(
+            "Failed to copy {} before it gets a newer format: {cause}. The server does not save \
+             this file.",
+            path.display()
+        );
+        lock(&ONLY_COPIES).insert(path.to_path_buf());
+    }
+}
+
+/// Copies `path` to `<name>_original`, with a number when another content has that name.
+fn copy_original(path: &Path) -> io::Result<()> {
+    let bytes = fs::read(path)?;
+    let mut number = 0u32;
+    loop {
+        let mut name = path.as_os_str().to_owned();
+        name.push("_original");
+        if number > 0 {
+            name.push(format!("_{number}"));
+        }
+        let kept = PathBuf::from(name);
+        match fs::read(&kept) {
+            Ok(earlier) if earlier == bytes => return Ok(()),
+            Ok(_) => number += 1,
+            Err(missing) if missing.kind() == ErrorKind::NotFound => {
+                write_atomic(&kept, &bytes)?;
+                warn!("The old format of {} is kept as {}", path.display(), kept.display());
+                return Ok(());
+            }
+            Err(cause) => return Err(cause),
+        }
+    }
+}
+
 /// Allows the saves of a file again, after a read that worked.
 pub fn mark_readable(path: &Path) {
     lock(&ONLY_COPIES).remove(path);
@@ -346,11 +383,16 @@ fn read_existing(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
 /// A broken file is logged with its path and error. A copy of it stays under a `_corrupted_` name,
 /// so a later save, which moves the file to `_old`, destroys nothing.
 pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
+    Ok(read_gzip_or_old_from(path)?.map(|(compound, _)| compound))
+}
+
+/// [`read_gzip_or_old`], with the file that was read: `path` or its `_old` copy.
+pub fn read_gzip_or_old_from(path: &Path) -> Result<Option<(NbtCompound, PathBuf)>, ReadError> {
     let mut failure = None;
     match read_existing(path) {
         Ok(Some(compound)) => {
             mark_readable(path);
-            return Ok(Some(compound));
+            return Ok(Some((compound, path.to_path_buf())));
         }
         Ok(None) => {}
         Err(ReadError::Io(cause)) => return Err(stop_saves(path, path, cause)),
@@ -371,7 +413,7 @@ pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
             }
             match (found, failure) {
                 (None, Some(failure)) => Err(failure),
-                (found, _) => Ok(found),
+                (found, _) => Ok(found.map(|compound| (compound, old))),
             }
         }
         Err(ReadError::Io(cause)) => Err(stop_saves(path, &old, cause)),

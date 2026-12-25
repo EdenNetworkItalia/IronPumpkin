@@ -88,7 +88,7 @@ impl DataFile {
 /// makes the file broken: a copy keeps its bytes and the server starts without it.
 fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, WorldInfoError> {
     let data = match read_saved_data_at(path.to_path_buf()) {
-        Ok(Some(data)) => data,
+        Ok(Some((data, _))) => data,
         Err(error @ WorldInfoError::Unreadable { .. }) => return Err(error),
         // A broken file has its copy now.
         Ok(None) | Err(_) => return Ok(NbtCompound::new()),

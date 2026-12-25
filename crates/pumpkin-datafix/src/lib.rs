@@ -9,6 +9,7 @@ use pumpkin_nbt::compound::NbtCompound;
 
 pub mod file_fixes;
 mod fixes;
+pub mod saved_data;
 
 /// Lowest Minecraft world data version supported by this fixer chain (Minecraft 1.21.11).
 pub const MINIMUM_FIXABLE_DATA_VERSION: i32 = 4671;
