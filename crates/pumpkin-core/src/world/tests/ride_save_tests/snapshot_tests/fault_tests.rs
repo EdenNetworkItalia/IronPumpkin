@@ -58,7 +58,7 @@ fn viewer(
 /// The entity whose attachment a mod cannot write.
 static BROKEN: Mutex<Option<Uuid>> = Mutex::new(None);
 
-fn break_entity(uuid: Option<Uuid>) {
+pub(super) fn break_entity(uuid: Option<Uuid>) {
     let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
     *BROKEN.lock().unwrap_or_else(PoisonError::into_inner) = uuid;
 }
