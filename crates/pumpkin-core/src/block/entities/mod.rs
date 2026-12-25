@@ -8,7 +8,7 @@ use pumpkin_util::math::position::BlockPos;
 
 use crate::world::World;
 use pumpkin_data::BlockStateId;
-use pumpkin_inventory::Inventory;
+use pumpkin_inventory::{Inventory, UnreadSlots};
 
 pub mod barrel;
 pub mod beacon;
@@ -276,6 +276,7 @@ fn block_entity_type_ids() -> &'static rustc_hash::FxHashMap<&'static str, u16> 
 pub struct ContainerMetadata {
     pub custom_name: std::sync::Mutex<Option<pumpkin_util::text::TextComponent>>,
     pub lock: std::sync::Mutex<Option<pumpkin_data::data_component_impl::LockImpl>>,
+    pub unread_slots: UnreadSlots,
 }
 
 impl ContainerMetadata {
@@ -293,11 +294,14 @@ impl ContainerMetadata {
         Self {
             custom_name: std::sync::Mutex::new(custom_name),
             lock: std::sync::Mutex::new(lock),
+            unread_slots: UnreadSlots::default(),
         }
     }
 
+    /// Writes the fields. Call it after the items: it adds the entries without a slot to them.
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
+        self.unread_slots.write_into(nbt, "Items");
         if let Some(name) = self
             .custom_name
             .lock()
@@ -373,7 +377,13 @@ impl ContainerMetadata {
     }
 }
 
-pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]) -> bool {
+/// Puts the `container` component of a placed item into the slots of its block. An item without a
+/// slot goes into `unread_slots`.
+pub fn apply_container_items_to_slice(
+    stack: &ItemStack,
+    items: &mut [ItemStack],
+    unread_slots: &UnreadSlots,
+) -> bool {
     let Some(container) =
         stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
     else {
@@ -382,6 +392,8 @@ pub fn apply_container_items_to_slice(stack: &ItemStack, items: &mut [ItemStack]
     for (slot, item) in &container.items {
         if let Some(target) = items.get_mut(*slot as usize) {
             *target = item.clone().create();
+        } else {
+            unread_slots.keep(*slot, item);
         }
     }
     true

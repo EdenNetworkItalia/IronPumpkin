@@ -2,7 +2,7 @@ use crate::block::entities::BlockEntity;
 use crate::world::World;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_inventory::{Clearable, Inventory, sync_write_items_to_nbt};
+use pumpkin_inventory::{Clearable, Inventory, UnreadSlots, sync_write_items_to_nbt};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -16,6 +16,7 @@ pub struct ShelfBlockEntity {
     pub align_items_to_bottom: AtomicBool,
     pub dirty: AtomicBool,
     pub comparator_dirty: AtomicBool,
+    pub unread_slots: UnreadSlots,
     world: OnceLock<Weak<World>>,
 }
 
@@ -26,6 +27,7 @@ impl BlockEntity for ShelfBlockEntity {
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
+        self.unread_slots.write_into(nbt, "Items");
         if self.align_items_to_bottom.load(Ordering::Relaxed) {
             nbt.put_bool("align_items_to_bottom", true);
         }
@@ -42,16 +44,18 @@ impl BlockEntity for ShelfBlockEntity {
             align_items_to_bottom: AtomicBool::new(align_items_to_bottom),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            unread_slots: UnreadSlots::default(),
             world: OnceLock::new(),
         };
 
-        pumpkin_inventory::sync_read_items_from_nbt(
+        let unread = pumpkin_inventory::sync_read_items_from_nbt(
             nbt,
             shelf
                 .items
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        shelf.unread_slots.set(unread);
 
         shelf
     }
@@ -115,22 +119,15 @@ impl BlockEntity for ShelfBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let Some(container) =
-            stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
-        else {
+        if !stack.has_data_component(pumpkin_data::data_component::DataComponent::Container) {
             return;
-        };
+        }
         let mut items = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.fill_with(|| ItemStack::EMPTY.clone());
-        for (slot, item) in &container.items {
-            let idx = usize::from(*slot);
-            if idx < Self::INVENTORY_SIZE {
-                items[idx] = item.clone().create();
-            }
-        }
+        super::apply_container_items_to_slice(stack, &mut *items, &self.unread_slots);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -150,6 +147,7 @@ impl ShelfBlockEntity {
             align_items_to_bottom: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
+            unread_slots: UnreadSlots::default(),
             world: OnceLock::new(),
         }
     }

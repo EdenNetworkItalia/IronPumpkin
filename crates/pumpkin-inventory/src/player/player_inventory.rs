@@ -42,6 +42,7 @@ pub struct PlayerInventory {
     ///
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
+    pub unread_slots: crate::UnreadSlots,
 }
 
 impl PlayerInventory {
@@ -67,6 +68,7 @@ impl PlayerInventory {
             equipment_slots,
             selected_slot: AtomicU8::new(0),
             entity_equipment,
+            unread_slots: crate::UnreadSlots::default(),
         }
     }
 
