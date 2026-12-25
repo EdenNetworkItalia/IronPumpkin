@@ -895,6 +895,102 @@ async fn the_timers_and_bars_of_an_old_level_dat_are_loaded() -> TestResult {
     Ok(())
 }
 
+/// A data pack with the functions `t:<name>`.
+fn write_pack(folder: &Path, functions: &[(&str, &str)]) -> TestResult {
+    let pack = folder.join("datapacks/test");
+    std::fs::create_dir_all(pack.join("data/t/function"))?;
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"","min_format":1,"max_format":1000}}"#,
+    )?;
+    for (name, body) in functions {
+        std::fs::write(
+            pack.join(format!("data/t/function/{name}.mcfunction")),
+            body,
+        )?;
+    }
+    Ok(())
+}
+
+/// Vanilla `TimerQueue.tick` takes one timer at a time: a function can clear one of its tick.
+#[tokio::test]
+async fn a_function_clears_a_timer_of_the_same_tick() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    write_pack(
+        folder.path(),
+        &[
+            (
+                "a",
+                "data modify storage t:o a set value 1\nschedule clear t:b",
+            ),
+            ("b", "data modify storage t:o b set value 1"),
+        ],
+    )?;
+    let server = test_support::server(&folder).await?;
+    run(&server, "schedule function t:a 1t");
+    run(&server, "schedule function t:b 1t");
+    server.tick();
+    let ran = server
+        .command_storage
+        .lock()
+        .unwrap()
+        .get("t:o")
+        .cloned()
+        .unwrap_or_default();
+    server.shutdown().await;
+    assert!(ran.has("a"), "the pack is not loaded: {ran:?}");
+    assert!(!ran.has("b"), "the cleared timer ran");
+    Ok(())
+}
+
+/// A function that schedules itself runs once in each tick.
+#[tokio::test]
+async fn a_function_that_schedules_itself_runs_once_a_tick() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    write_pack(
+        folder.path(),
+        &[(
+            "again",
+            "data modify storage t:o runs append value 1\nschedule function t:again 1t",
+        )],
+    )?;
+    let server = test_support::server(&folder).await?;
+    run(&server, "schedule function t:again 1t");
+    for ticks in 1..=3 {
+        server.tick();
+        let runs = server
+            .command_storage
+            .lock()
+            .unwrap()
+            .get("t:o")
+            .and_then(|value| value.get_list("runs").map(<[NbtTag]>::len));
+        assert_eq!(runs, Some(ticks));
+    }
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_timer_with_a_negative_time_fires() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let callback = compound(&[("type", text("minecraft:function")), ("id", text("t:f"))]);
+    let event = compound(&[
+        ("trigger_time", NbtTag::Long(-5)),
+        ("id", text("t:f")),
+        ("callback", NbtTag::Compound(callback)),
+    ]);
+    write_data(
+        &data_file(folder.path(), "minecraft", "scheduled_events.dat"),
+        compound(&[("events", NbtTag::List(vec![NbtTag::Compound(event)]))]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    server.tick();
+    let left = server.scheduled_functions.get_event_ids();
+    server.shutdown().await;
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

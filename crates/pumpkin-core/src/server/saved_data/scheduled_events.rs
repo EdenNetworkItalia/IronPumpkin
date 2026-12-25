@@ -19,8 +19,13 @@ pub(super) struct EventsFile {
     entries: Entries<(u64, String)>,
 }
 
+/// The trigger time of an entry. Vanilla compares signed values: a negative one is in the past.
+fn trigger_time(entry: &NbtCompound) -> Option<u64> {
+    number(entry.get("trigger_time")?).map(|time| u64::try_from(time).unwrap_or(0))
+}
+
 fn parse(entry: &NbtCompound) -> Option<(u64, String, String, bool)> {
-    let time = number(entry.get("trigger_time")?)? as u64;
+    let time = trigger_time(entry)?;
     let id = entry.get_string("id")?.to_string();
     let callback = entry.get_compound("callback")?;
     let function = Identifier::parse(callback.get_string("id")?).ok()?;
@@ -65,8 +70,7 @@ impl EventsFile {
             let entry = saved.extract_compound();
             let parsed = entry.and_then(parse);
             let key = entry.and_then(|entry| {
-                let time = number(entry.get("trigger_time")?)? as u64;
-                Some((time, entry.get_string("id")?.to_string()))
+                Some((trigger_time(entry)?, entry.get_string("id")?.to_string()))
             });
             match (entry, parsed) {
                 (Some(entry), Some((time, id, function, is_tag)))

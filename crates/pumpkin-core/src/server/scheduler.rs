@@ -18,6 +18,8 @@ pub struct ScheduledFunctionEvent {
 struct Queue {
     events: BTreeMap<(u64, u64), ScheduledFunctionEvent>,
     scheduled: u64,
+    /// The game time whose timers run now.
+    running: Option<u64>,
 }
 
 #[derive(Default)]
@@ -32,6 +34,7 @@ impl ScheduledFunctionQueue {
             queue: Mutex::new(Queue {
                 events: BTreeMap::new(),
                 scheduled: 0,
+                running: None,
             }),
         }
     }
@@ -98,23 +101,31 @@ impl ScheduledFunctionQueue {
         ids
     }
 
+    /// Vanilla `TimerQueue.tick`: one timer at a time, so a function can clear another timer of
+    /// its tick.
     pub fn tick(&self, server: &Arc<Server>, game_time: u64) {
-        let mut to_run = Vec::new();
-        {
-            let mut queue = self.lock();
-            while let Some(event) = queue.events.first_entry() {
-                if event.key().0 > game_time {
-                    break;
+        self.lock().running = Some(game_time);
+        loop {
+            let event = {
+                let mut queue = self.lock();
+                match queue.events.first_entry() {
+                    Some(event) if event.key().0 <= game_time => event.remove(),
+                    _ => break,
                 }
-                to_run.push(event.remove());
-            }
-        }
-        for event in to_run {
+            };
             let _ = crate::data::datapack::DatapackManager::execute_function_from_console(
                 server,
                 &event.function_name,
             );
         }
+        self.lock().running = None;
+    }
+
+    /// The game time from which a new timer counts. A function that a timer runs counts from the
+    /// tick of that timer, which the worlds have not reached yet, so its timer never runs at once.
+    #[must_use]
+    pub fn now(&self, game_time: u64) -> u64 {
+        self.lock().running.unwrap_or(game_time)
     }
 }
 
