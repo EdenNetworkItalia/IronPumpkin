@@ -151,120 +151,59 @@ impl ScreenHandler for PlayerScreenHandler {
     /// - Hotbar (36-44) -> Main inventory
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();
-
-        if slot.has_stack() && slot.can_take_items(player) {
-            let mut slot_stack = slot.get_stack();
-            let stack_prev = slot_stack.clone();
-
-            let equipment_slot = slot_stack
-                .get_data_component::<EquippableImpl>()
-                .map_or(&EquipmentSlot::MAIN_HAND, |equippable| equippable.slot);
-
-            // Quick move logic based on source slot
-            let success = if slot_index == 0 {
-                // From crafting result slot (0) -> Player Inventory (9-45, from end)
-                self.insert_item(&mut slot_stack, 9, 45, true)
-            } else if (1..5).contains(&slot_index) {
-                // From craft ingredient slots (1-4) -> Player Inventory (9-45, from start)
-                self.insert_item(&mut slot_stack, 9, 45, false)
-            } else if (5..9).contains(&slot_index) {
-                // From armour slots (5-8) -> Player Inventory (9-45, from start)
-                let result = self.insert_item(&mut slot_stack, 9, 45, false);
-
-                if result {
-                    player.enqueue_equipment_change(equipment_slot, ItemStack::EMPTY);
-                }
-                result
-            } else if equipment_slot.slot_type() == EquipmentType::HumanoidArmor
-                && self
-                    .get_slot((8 - equipment_slot.get_entity_slot_id()) as usize)
-                    .get_cloned_stack()
-                    .is_empty()
-                && self
-                    .get_slot((8 - equipment_slot.get_entity_slot_id()) as usize)
-                    .can_insert(&slot_stack)
-            {
-                // Into empty armour slots (5-8)
-                let index = 8 - equipment_slot.get_entity_slot_id();
-                let result = self.insert_item(&mut slot_stack, index, index + 1, false);
-
-                if result {
-                    let equipped = self.get_slot(index as usize).get_cloned_stack();
-                    player.enqueue_equipment_change(equipment_slot, &equipped);
-                }
-                result
-            } else if matches!(equipment_slot, EquipmentSlot::OffHand(_))
-                && slot_index != 45
-                && self.get_slot(45).get_cloned_stack().is_empty()
-            {
-                // Into empty offhand slot (45)
-                let index = 45;
-                let result = self.insert_item(&mut slot_stack, index, index + 1, false);
-
-                if result {
-                    player.enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &stack_prev);
-                }
-                result
-            } else if slot_index == 45 {
-                // From offhand (45) -> Player Inventory (9-44)
-                let result = self.insert_item(&mut slot_stack, 9, 45, false);
-
-                if result {
-                    // The remainder stays in the offhand, an empty one clears it
-                    let remaining = if slot_stack.is_empty() {
-                        ItemStack::EMPTY
-                    } else {
-                        &slot_stack
-                    };
-                    player.enqueue_equipment_change(&EquipmentSlot::OFF_HAND, remaining);
-                }
-                result
-            } else if (9..36).contains(&slot_index) {
-                // From main inventory (9-35) -> Hotbar (36-44)
-                self.insert_item(&mut slot_stack, 36, 45, false)
-            } else if (36..45).contains(&slot_index) {
-                // From hotbar (36-44) -> Main inventory (9-35)
-                self.insert_item(&mut slot_stack, 9, 36, false)
-            } else {
-                // Fallback to moving into the player inventory area
-                self.insert_item(&mut slot_stack, 9, 45, false)
-            };
-
-            if !success {
-                return ItemStack::EMPTY.clone();
-            }
-
-            let stack = slot_stack.clone();
-
-            if stack.is_empty() {
-                slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
-            } else {
-                slot.set_stack(stack.clone());
-            }
-
-            if stack.item_count == stack_prev.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            let mut taken_stack = stack_prev.clone();
-            taken_stack.set_count(stack_prev.item_count - stack.item_count);
-            slot.on_take_item(player, &taken_stack);
-
-            if slot_index == 0 {
-                // From crafting result slot (0)
-                // Notify the result slot to refill
-                slot.on_quick_move_crafted(stack.clone(), stack_prev.clone());
-                // For crafting result slot, drop any remaining items
-                if !stack.is_empty() {
-                    player.drop_item(stack, false);
-                }
-            }
-
-            return stack_prev;
+        let stack = slot.get_stack();
+        if stack.is_empty() || !slot.can_take_items(player) {
+            return ItemStack::EMPTY.clone();
+        }
+        if slot_index == 0 {
+            return self.move_result(player, slot_index, 9, 45, true);
         }
 
-        // Nothing changed
-        ItemStack::EMPTY.clone()
+        let equipment_slot = stack
+            .get_data_component::<EquippableImpl>()
+            .map_or(&EquipmentSlot::MAIN_HAND, |equippable| equippable.slot);
+        let armor_index = (slot_index > 8
+            && equipment_slot.slot_type() == EquipmentType::HumanoidArmor)
+            .then(|| 8 - equipment_slot.get_entity_slot_id())
+            .filter(|&index| {
+                let armor = self.get_slot(index as usize);
+                !armor.has_stack() && armor.can_insert(&stack)
+            });
+        if let Some(index) = armor_index {
+            let moved = self.move_items(player, slot_index, index, index + 1, false);
+            if !moved.is_empty() {
+                let equipped = self.get_slot(index as usize).get_cloned_stack();
+                player.enqueue_equipment_change(equipment_slot, &equipped);
+            }
+            return moved;
+        }
+        if matches!(equipment_slot, EquipmentSlot::OffHand(_))
+            && (9..45).contains(&slot_index)
+            && !self.get_slot(45).has_stack()
+        {
+            let moved = self.move_items(player, slot_index, 45, 46, false);
+            if !moved.is_empty() {
+                player.enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &moved);
+            }
+            return moved;
+        }
+        let (start, end) = match slot_index {
+            9..36 => (36, 45),
+            36..45 => (9, 36),
+            _ => (9, 45),
+        };
+        let moved = self.move_items(player, slot_index, start, end, false);
+        if !moved.is_empty() {
+            match slot_index {
+                5..9 => player.enqueue_equipment_change(equipment_slot, ItemStack::EMPTY),
+                45 => {
+                    // The rest stays in the offhand.
+                    player.enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &slot.get_stack());
+                }
+                _ => {}
+            }
+        }
+        moved
     }
 }
 

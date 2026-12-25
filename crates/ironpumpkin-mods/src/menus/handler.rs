@@ -87,6 +87,14 @@ impl Inventory for MenuContainer {
         self.changed();
     }
 
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        let changed = self.items.update_stack(slot, update);
+        if changed {
+            self.changed();
+        }
+        changed
+    }
+
     fn mark_dirty(&self) {
         self.changed();
     }
@@ -774,28 +782,22 @@ impl<'a> MenuAccess<'a> {
         if !source.has_stack() {
             return ItemStack::EMPTY.clone();
         }
-        let mut stack = source.get_stack();
-        let clicked = stack.clone();
-        let moved = if slot < size {
-            self.move_item_stack_to(&mut stack, size, self.slot_count(), true)
-        } else {
-            self.move_item_stack_to(&mut stack, 0, size, false)
-        };
-        if !moved {
+        let (Ok(size), Ok(slot), Ok(count)) = (
+            i32::try_from(size),
+            i32::try_from(slot),
+            i32::try_from(self.slot_count()),
+        ) else {
             return ItemStack::EMPTY.clone();
-        }
-        source.set_stack(if stack.is_empty() {
-            ItemStack::EMPTY.clone()
+        };
+        let moved = if slot < size {
+            self.menu.move_items(player, slot, size, count, true)
         } else {
-            stack.clone()
-        });
-        if dispenser {
-            if stack.item_count == clicked.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-            source.on_take_item(player, &stack);
+            self.menu.move_items(player, slot, 0, size, false)
+        };
+        if dispenser && !moved.is_empty() {
+            source.on_take_item(player, &moved);
         }
-        clicked
+        moved
     }
 
     /// Runs `action` with the root transaction of this click, button, close or [`Menu::with`]

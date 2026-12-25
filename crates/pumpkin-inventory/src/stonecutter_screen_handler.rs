@@ -241,69 +241,22 @@ impl ScreenHandler for StonecutterScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
-            return ItemStack::EMPTY.clone();
-        }
-
-        let mut stack = slot.get_cloned_stack();
-        let clicked = stack.clone();
-        if slot_index == Self::RESULT_SLOT {
-            player.on_crafted_post_process(&mut stack);
-            if !self.insert_item(
-                &mut stack,
-                Self::INV_SLOT_START,
-                Self::USE_ROW_SLOT_END,
-                true,
-            ) {
-                return ItemStack::EMPTY.clone();
-            }
-            slot.on_quick_move_crafted(stack.clone(), clicked.clone());
+        let (inventory, hotbar) = (Self::INV_SLOT_START, Self::USE_ROW_SLOT_START);
+        let end = Self::USE_ROW_SLOT_END;
+        let moved = if slot_index == Self::RESULT_SLOT {
+            self.move_result(player, slot_index, inventory, end, true)
         } else if slot_index == Self::INPUT_SLOT {
-            if !self.insert_item(
-                &mut stack,
-                Self::INV_SLOT_START,
-                Self::USE_ROW_SLOT_END,
-                false,
-            ) {
-                return ItemStack::EMPTY.clone();
-            }
-        } else if self.accepts_input(&stack) {
-            if !self.insert_item(&mut stack, Self::INPUT_SLOT, Self::RESULT_SLOT, false) {
-                return ItemStack::EMPTY.clone();
-            }
-        } else if (Self::INV_SLOT_START..Self::INV_SLOT_END).contains(&slot_index) {
-            if !self.insert_item(
-                &mut stack,
-                Self::USE_ROW_SLOT_START,
-                Self::USE_ROW_SLOT_END,
-                false,
-            ) {
-                return ItemStack::EMPTY.clone();
-            }
-        } else if (Self::USE_ROW_SLOT_START..Self::USE_ROW_SLOT_END).contains(&slot_index)
-            && !self.insert_item(&mut stack, Self::INV_SLOT_START, Self::INV_SLOT_END, false)
-        {
-            return ItemStack::EMPTY.clone();
-        }
-
-        slot.set_stack(if stack.is_empty() {
-            ItemStack::EMPTY.clone()
+            self.move_items(player, slot_index, inventory, end, false)
+        } else if self.accepts_input(&slot.get_stack()) {
+            let (input, result) = (Self::INPUT_SLOT, Self::RESULT_SLOT);
+            self.move_items(player, slot_index, input, result, false)
+        } else if slot_index < hotbar {
+            self.move_items(player, slot_index, hotbar, end, false)
         } else {
-            stack.clone()
-        });
-        slot.mark_dirty();
+            self.move_items(player, slot_index, inventory, Self::INV_SLOT_END, false)
+        };
         self.state.slots_changed();
-
-        if stack.item_count == clicked.item_count {
-            return ItemStack::EMPTY.clone();
-        }
-
-        slot.on_take_item(player, &stack);
-        if slot_index == Self::RESULT_SLOT && !stack.is_empty() {
-            player.drop_item(stack, false);
-        }
-
-        clicked
+        moved
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {

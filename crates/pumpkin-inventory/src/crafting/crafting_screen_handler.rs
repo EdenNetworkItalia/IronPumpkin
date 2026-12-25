@@ -1284,55 +1284,18 @@ impl ScreenHandler for CraftingTableScreenHandler {
         self.drop_inventory(player, self.crafting_inventory.clone());
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            let stack_prev = slot_stack.clone();
-            if slot_index == 0 {
-                if !self.insert_item(&mut slot_stack, 10, 46, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if (1..=9).contains(&slot_index) {
-                if !self.insert_item(&mut slot_stack, 10, 46, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if (10..46).contains(&slot_index) {
-                if !self.insert_item(&mut slot_stack, 1, 10, false) {
-                    if slot_index < 37 {
-                        if !self.insert_item(&mut slot_stack, 37, 46, false) {
-                            return ItemStack::EMPTY.clone();
-                        }
-                    } else if !self.insert_item(&mut slot_stack, 10, 37, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                }
-            } else if !self.insert_item(&mut slot_stack, 10, 46, false) {
-                return ItemStack::EMPTY.clone();
-            }
-            let stack = slot_stack.clone();
-            drop(slot_stack);
-            if stack.is_empty() {
-                slot.set_stack_prev(ItemStack::EMPTY.clone(), stack_prev.clone());
-            } else {
-                slot.set_stack(stack.clone());
-            }
-            if stack.item_count == stack_prev.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            let mut taken_stack = stack_prev.clone();
-            taken_stack.set_count(stack_prev.item_count - stack.item_count);
-            slot.on_take_item(player, &taken_stack);
-
-            if slot_index == 0 {
-                slot.on_quick_move_crafted(stack.clone(), stack_prev.clone());
-                if !stack.is_empty() {
-                    player.drop_item(stack, false);
-                }
-            }
-            return stack_prev;
+        if slot_index == 0 {
+            return self.move_result(player, slot_index, 10, 46, true);
         }
-        ItemStack::EMPTY.clone()
+        if slot_index < 10 {
+            return self.move_items(player, slot_index, 10, 46, false);
+        }
+        let moved = self.move_items(player, slot_index, 1, 10, false);
+        if !moved.is_empty() {
+            return moved;
+        }
+        let (start, end) = if slot_index < 37 { (37, 46) } else { (10, 37) };
+        self.move_items(player, slot_index, start, end, false)
     }
 }
 

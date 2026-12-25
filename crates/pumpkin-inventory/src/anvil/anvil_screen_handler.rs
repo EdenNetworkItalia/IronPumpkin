@@ -574,54 +574,17 @@ impl ScreenHandler for AnvilScreenHandler {
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut stack_left = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            stack_left = slot_stack.clone();
-
-            match slot_index.cmp(&2) {
-                std::cmp::Ordering::Equal => {
-                    // Result slot: from anvil to player
-                    if !slot.can_take_items(player) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                    if !self.insert_item(&mut slot_stack, 3, 39, true) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                    slot.on_quick_move_crafted(slot_stack.clone(), stack_left.clone());
-                    slot.on_take_item(player, &stack_left);
-                    self.update_result(player);
-                    self.send_content_updates();
-                    return stack_left;
-                }
-                std::cmp::Ordering::Less => {
-                    // Input slots (0, 1): from anvil to player
-                    if !self.insert_item(&mut slot_stack, 3, 39, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                }
-                std::cmp::Ordering::Greater => {
-                    // From player to anvil input slots (0..2)
-                    if !self.insert_item(&mut slot_stack, 0, 2, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                }
-            }
-
-            if slot_stack.item_count == stack_left.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            slot.set_stack_prev(slot_stack.clone(), stack_left.clone());
-            slot.on_take_item(player, &slot_stack);
-            slot.mark_dirty();
+        let moved = match slot_index {
+            2 if !self.get_behaviour().slots[2].can_take_items(player) => ItemStack::EMPTY.clone(),
+            2 => self.move_result(player, slot_index, 3, 39, true),
+            0..2 => self.move_items(player, slot_index, 3, 39, false),
+            _ => self.move_items(player, slot_index, 0, 2, false),
+        };
+        if !moved.is_empty() {
             self.update_result(player);
             self.send_content_updates();
         }
-
-        stack_left
+        moved
     }
 
     fn on_slot_click(

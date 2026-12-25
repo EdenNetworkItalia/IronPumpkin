@@ -297,64 +297,18 @@ impl ScreenHandler for LoomScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
-            return ItemStack::EMPTY.clone();
-        }
-
-        let mut stack = slot.get_cloned_stack();
-        let clicked = stack.clone();
-        match slot_index.cmp(&3) {
-            std::cmp::Ordering::Equal => {
-                if !self.insert_item(&mut stack, 4, 40, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-                slot.on_quick_move_crafted(stack.clone(), clicked.clone());
-            }
-            std::cmp::Ordering::Less => {
-                if !self.insert_item(&mut stack, 4, 40, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            }
-            std::cmp::Ordering::Greater => {
-                if is_banner_item(stack.item) {
-                    if !self.insert_item(&mut stack, 0, 1, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if is_dye_item(&stack) {
-                    if !self.insert_item(&mut stack, 1, 2, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if is_pattern_item(&stack) {
-                    if !self.insert_item(&mut stack, 2, 3, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (4..31).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, 31, 40, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (31..40).contains(&slot_index)
-                    && !self.insert_item(&mut stack, 4, 31, false)
-                {
-                    return ItemStack::EMPTY.clone();
-                }
-            }
-        }
-
-        slot.set_stack(if stack.is_empty() {
-            ItemStack::EMPTY.clone()
-        } else {
-            stack.clone()
-        });
-        slot.mark_dirty();
+        let stack = slot.get_stack();
+        let moved = match slot_index {
+            3 => self.move_result(player, slot_index, 4, 40, true),
+            0..3 => self.move_items(player, slot_index, 4, 40, false),
+            _ if is_banner_item(stack.item) => self.move_items(player, slot_index, 0, 1, false),
+            _ if is_dye_item(&stack) => self.move_items(player, slot_index, 1, 2, false),
+            _ if is_pattern_item(&stack) => self.move_items(player, slot_index, 2, 3, false),
+            4..31 => self.move_items(player, slot_index, 31, 40, false),
+            _ => self.move_items(player, slot_index, 4, 31, false),
+        };
         self.slots_changed();
-
-        if stack.item_count == clicked.item_count {
-            return ItemStack::EMPTY.clone();
-        }
-
-        slot.on_take_item(player, &stack);
-        self.slots_changed();
-        clicked
+        moved
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {

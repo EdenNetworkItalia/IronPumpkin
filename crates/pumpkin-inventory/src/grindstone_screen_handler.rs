@@ -456,90 +456,26 @@ impl ScreenHandler for GrindstoneScreenHandler {
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut stack_left = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots.get(slot_index as usize).cloned();
-
-        if let Some(slot) = slot
-            && slot.has_stack()
-        {
-            let mut slot_stack = slot.get_stack();
-            stack_left = slot_stack.clone();
-
-            let input = self.inventory.get_stack(Self::INPUT_SLOT);
-            let additional = self.inventory.get_stack(Self::ADDITIONAL_SLOT);
-
-            if slot_index as usize == Self::RESULT_SLOT {
-                if !self.insert_item(
-                    &mut slot_stack,
-                    Self::INV_SLOT_START,
-                    Self::USE_ROW_SLOT_END,
-                    true,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-
-                slot.on_quick_move_crafted(slot_stack.clone(), stack_left.clone());
-                slot.on_take_item(player, &stack_left);
-                self.update_result();
-                self.send_content_updates();
-                return stack_left;
-            } else if slot_index < Self::INV_SLOT_START {
-                // Input slots (0, 1): from grindstone to player inventory (3..39, reversed = false)
-                if !self.insert_item(
-                    &mut slot_stack,
-                    Self::INV_SLOT_START,
-                    Self::USE_ROW_SLOT_END,
-                    false,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else {
-                // Player inventory (3..39)
-                if !input.is_empty() && !additional.is_empty() {
-                    if slot_index < Self::USE_ROW_SLOT_START {
-                        if !self.insert_item(
-                            &mut slot_stack,
-                            Self::USE_ROW_SLOT_START,
-                            Self::USE_ROW_SLOT_END,
-                            false,
-                        ) {
-                            return ItemStack::EMPTY.clone();
-                        }
-                    } else if !self.insert_item(
-                        &mut slot_stack,
-                        Self::INV_SLOT_START,
-                        Self::INV_SLOT_END,
-                        false,
-                    ) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if !self.insert_item(
-                    &mut slot_stack,
-                    Self::INPUT_SLOT as i32,
-                    Self::RESULT_SLOT as i32,
-                    false,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-            }
-
-            if slot_stack.item_count == stack_left.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-
-            if slot_stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(slot_stack.clone());
-            }
-
-            slot.on_take_item(player, &slot_stack);
-            slot.mark_dirty();
+        let has_inputs = !self.inventory.get_stack(Self::INPUT_SLOT).is_empty()
+            && !self.inventory.get_stack(Self::ADDITIONAL_SLOT).is_empty();
+        let (inventory, hotbar) = (Self::INV_SLOT_START, Self::USE_ROW_SLOT_START);
+        let end = Self::USE_ROW_SLOT_END;
+        let moved = if slot_index == Self::RESULT_SLOT as i32 {
+            self.move_result(player, slot_index, inventory, end, true)
+        } else if slot_index < inventory {
+            self.move_items(player, slot_index, inventory, end, false)
+        } else if !has_inputs {
+            self.move_items(player, slot_index, 0, Self::RESULT_SLOT as i32, false)
+        } else if slot_index < hotbar {
+            self.move_items(player, slot_index, hotbar, end, false)
+        } else {
+            self.move_items(player, slot_index, inventory, Self::INV_SLOT_END, false)
+        };
+        if !moved.is_empty() {
             self.update_result();
             self.send_content_updates();
         }
-
-        stack_left
+        moved
     }
 
     fn on_slot_click(

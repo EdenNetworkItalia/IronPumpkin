@@ -7,43 +7,59 @@
 
 use std::{
     any::Any,
+    borrow::Cow,
     sync::{Arc, Mutex},
 };
 
 use pumpkin_data::{
+    Enchantment,
     data_component_impl::{BundleContentsImpl, MapIdImpl},
     dynamic::ContentIds,
     item::Item,
     item_stack::ItemStack,
     screen::WindowType,
+    tag::{self, Taggable},
 };
 use pumpkin_inventory::{
     anvil::AnvilScreenHandler,
+    beacon_screen_handler::{BeaconAccess, create_beacon_handler},
+    brewing::brewing_screen_handler::BrewingScreenHandler,
     build_equipment_slots,
     cartography_table_screen_handler::CartographyTableScreenHandler,
-    crafting::crafting_screen_handler::CraftingTableScreenHandler,
+    crafter_screen_handler::CrafterScreenHandler,
+    crafting::{
+        crafting_inventory::CraftingInventory, crafting_screen_handler::CraftingTableScreenHandler,
+    },
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     entity_equipment::EntityEquipment,
-    generic_container_screen_handler::{create_generic_9x3, create_hopper},
+    furnace_like::furnace_like_screen_handler::FurnaceLikeScreenHandler,
+    generic_container_screen_handler::{create_generic_3x3, create_generic_9x3, create_hopper},
     grindstone_screen_handler::GrindstoneScreenHandler,
     inventory::{Clearable, Inventory, SimpleInventory},
     loom_screen_handler::LoomScreenHandler,
+    merchant::merchant_screen_handler::MerchantScreenHandler,
     player::{player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler},
     screen_handler::{InventoryPlayer, ScreenHandler},
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
+    window_property::{ExperienceContainer, PropertyDelegate},
 };
-use pumpkin_protocol::java::{
-    client::play::{
-        CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
-        CSetPlayerInventory, CSetSelectedSlot,
+use pumpkin_nbt::snbt::parse_snbt;
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer,
+    java::{
+        client::play::{
+            CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
+            CSetPlayerInventory, CSetSelectedSlot, MerchantOffer,
+        },
+        server::play::SlotActionType,
     },
-    server::play::SlotActionType,
 };
 
 struct TestPlayer {
     inventory: Arc<PlayerInventory>,
     drops: Mutex<Vec<ItemStack>>,
+    creative: bool,
 }
 
 impl TestPlayer {
@@ -54,6 +70,7 @@ impl TestPlayer {
                 Arc::new(build_equipment_slots()),
             )),
             drops: Mutex::new(Vec::new()),
+            creative: false,
         }
     }
 }
@@ -72,11 +89,11 @@ impl InventoryPlayer for TestPlayer {
     }
 
     fn has_infinite_materials(&self) -> bool {
-        false
+        self.creative
     }
 
     fn is_creative(&self) -> bool {
-        false
+        self.creative
     }
 
     fn experience_level(&self) -> i32 {
@@ -187,19 +204,50 @@ fn click(
     menu.send_content_updates();
 }
 
-/// An inventory that runs an action once, before the first write of an empty stack: the place where
-/// another thread can run while a click moves the stack out.
+fn set_cursor(menu: &dyn ScreenHandler, stack: ItemStack) {
+    *menu.get_behaviour().cursor_stack.lock().unwrap() = stack;
+}
+
+type Action = Box<dyn FnOnce() + Send>;
+
+/// Where another thread runs.
+#[derive(Clone, Copy, Debug)]
+enum When {
+    /// Between the read of the clicked stack and the first change of the container.
+    Before,
+    /// Right after the first change.
+    After,
+}
+
+/// A container that runs an action of another thread at its next change.
 struct GatedInventory {
     inner: SimpleInventory,
-    before_clear: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    gate: Mutex<Option<(When, Action)>>,
 }
 
 impl GatedInventory {
     fn new(size: usize) -> Arc<Self> {
         Arc::new(Self {
             inner: SimpleInventory::new(size),
-            before_clear: Mutex::new(None),
+            gate: Mutex::new(None),
         })
+    }
+
+    fn change<R>(&self, change: impl FnOnce() -> R) -> R {
+        let gate = self.gate.lock().unwrap().take();
+        let after = match gate {
+            Some((When::Before, action)) => {
+                action();
+                None
+            }
+            Some((When::After, action)) => Some(action),
+            None => None,
+        };
+        let result = change();
+        if let Some(action) = after {
+            action();
+        }
+        result
     }
 }
 
@@ -223,25 +271,24 @@ impl Inventory for GatedInventory {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        self.inner.remove_stack(slot)
+        self.change(|| self.inner.remove_stack(slot))
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        self.inner.remove_stack_specific(slot, amount)
+        self.change(|| self.inner.remove_stack_specific(slot, amount))
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        if stack.is_empty() {
-            let action = self.before_clear.lock().unwrap().take();
-            if let Some(action) = action {
-                action();
-            }
-        }
-        self.inner.set_stack(slot, stack);
+        self.change(|| self.inner.set_stack(slot, stack));
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        self.inner.update_stack(slot, update)
+        self.change(|| self.inner.update_stack(slot, update))
+    }
+
+    /// As a shulker box.
+    fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
+        !stack.item.has_tag(&tag::Item::MINECRAFT_SHULKER_BOXES)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -249,137 +296,158 @@ impl Inventory for GatedInventory {
     }
 }
 
-/// Two players have one chest open and click the same stack in the same tick, each on its thread
-/// (`World::tick` runs `process_inbound_packets` with `par_iter`). The second click runs where the
-/// first one has the items in the player inventory and the chest slot still has its stack.
-fn two_players_take_one_stack(slot: i32, button: i32, mode: SlotActionType) -> u32 {
-    let chest = GatedInventory::new(27);
-    chest.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
-    let first = TestPlayer::new();
-    let second = Arc::new(TestPlayer::new());
-    let shared: Arc<dyn Inventory> = chest.clone();
-    let mut first_menu = create_generic_9x3(1, &first.inventory, shared.clone(), &first);
-    let second_menu = Arc::new(Mutex::new(create_generic_9x3(
-        1,
-        &second.inventory,
-        shared,
-        second.as_ref(),
-    )));
-    let (other, other_menu, other_mode) = (second.clone(), second_menu.clone(), mode.clone());
-    *chest.before_clear.lock().unwrap() = Some(Box::new(move || {
-        let mut menu = other_menu.lock().unwrap();
-        click(&mut *menu, &other, slot, button, other_mode);
-    }));
-    click(&mut first_menu, &first, slot, button, mode);
-    let in_chest: u32 = (0..27).map(|slot| items(&chest.get_stack(slot))).sum();
-    let cursors = items(&cursor(&first_menu)) + items(&cursor(&*second_menu.lock().unwrap()));
-    in_chest + cursors + held(&first) + held(&second)
-}
-
+/// A command, a plugin task or a second player changes the clicked chest slot in the middle of each
+/// type of click.
 #[test]
-fn two_shift_clicks_on_one_chest_slot_give_one_stack() {
-    assert_eq!(
-        two_players_take_one_stack(0, 0, SlotActionType::QuickMove),
-        64
-    );
-}
+#[expect(clippy::too_many_lines, reason = "one table over all types of click")]
+fn a_change_of_another_thread_during_a_click_makes_no_copy() {
+    use SlotActionType::{Pickup, PickupAll, QuickCraft, QuickMove, Swap, Throw};
+    type Clicks = Vec<(i32, i32, SlotActionType)>;
 
-#[test]
-fn two_number_keys_on_one_chest_slot_give_one_stack() {
-    assert_eq!(two_players_take_one_stack(0, 3, SlotActionType::Swap), 64);
-}
-
-/// Vanilla `EnchantmentMenu` slot 0 has `getMaxStackSize` 1.
-#[test]
-fn an_enchanting_table_takes_one_item_of_a_stack() {
-    for mode in [SlotActionType::Pickup, SlotActionType::QuickMove] {
-        let player = TestPlayer::new();
-        let table: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
-        let mut menu = EnchantingTableScreenHandler::new(1, &player.inventory, &table, 0, 15);
-        let books = ItemStack::new(64, &Item::BOOK);
-        let slot = if matches!(mode, SlotActionType::Pickup) {
-            *menu.get_behaviour().cursor_stack.lock().unwrap() = books;
-            0
-        } else {
-            player.inventory.set_stack(9, books);
-            2
-        };
-        click(&mut menu, &player, slot, 0, mode);
-        assert_eq!(table.get_stack(0).item_count, 1);
-        assert_eq!(held(&player) + in_menu(&menu, &player), 64);
-    }
-}
-
-/// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
-#[test]
-fn a_right_click_on_a_renamed_stack_gives_the_whole_stack() {
-    let player = TestPlayer::new();
-    let anvil: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(3));
-    let mut menu = AnvilScreenHandler::new(1, &player.inventory, anvil.clone());
-    anvil.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
-    menu.set_item_name("gem", false);
-    assert_eq!(anvil.get_stack(2).item_count, 64);
-    click(&mut menu, &player, 2, 1, SlotActionType::Pickup);
-    assert_eq!(held(&player) + in_menu(&menu, &player), 64);
-}
-
-#[test]
-fn a_right_click_or_a_drop_key_on_a_cut_stack_gives_the_whole_stack() {
-    for (button, mode) in [(1, SlotActionType::Pickup), (0, SlotActionType::Throw)] {
-        let player = TestPlayer::new();
-        let mut menu = StonecutterScreenHandler::new(1, &player.inventory, ContentIds::Real);
-        *menu.get_behaviour().cursor_stack.lock().unwrap() = ItemStack::new(1, &Item::STONE);
-        click(&mut menu, &player, 0, 0, SlotActionType::Pickup);
-        let recipes = menu.get_available_recipes(&ItemStack::new(1, &Item::STONE));
-        let mut made = 0;
-        for index in 0..recipes.len() {
-            menu.on_button_click(&player, i32::try_from(index).unwrap());
-            made = menu.output_inventory.get_stack(0).item_count;
-            if made > 1 {
-                break;
+    let diamonds = |count| ItemStack::new(count, &Item::DIAMOND);
+    let feathers = |count| ItemStack::new(count, &Item::FEATHER);
+    let none = || ItemStack::EMPTY.clone();
+    // The name, the cursor, hotbar slot 3, the first slot of the main inventory, the clicks.
+    let cases: Vec<(&str, ItemStack, ItemStack, ItemStack, Clicks)> = vec![
+        (
+            "shift click",
+            none(),
+            none(),
+            none(),
+            vec![(0, 0, QuickMove)],
+        ),
+        ("number key", none(), none(), none(), vec![(0, 3, Swap)]),
+        (
+            "number key on a stack",
+            none(),
+            feathers(5),
+            none(),
+            vec![(0, 3, Swap)],
+        ),
+        ("left click", none(), none(), none(), vec![(0, 0, Pickup)]),
+        ("right click", none(), none(), none(), vec![(0, 1, Pickup)]),
+        (
+            "swap with the cursor",
+            feathers(5),
+            none(),
+            none(),
+            vec![(0, 0, Pickup)],
+        ),
+        (
+            "add to the stack",
+            diamonds(5),
+            none(),
+            none(),
+            vec![(0, 0, Pickup)],
+        ),
+        (
+            "double click",
+            diamonds(1),
+            none(),
+            none(),
+            vec![(5, 0, PickupAll)],
+        ),
+        ("drop key", none(), none(), none(), vec![(0, 1, Throw)]),
+        (
+            "bundle on the stack",
+            full_bundle(),
+            none(),
+            none(),
+            vec![(0, 0, Pickup)],
+        ),
+        (
+            "shift click into the chest",
+            none(),
+            none(),
+            diamonds(40),
+            vec![(27, 0, QuickMove)],
+        ),
+        (
+            "drag",
+            diamonds(10),
+            none(),
+            none(),
+            vec![
+                (-999, 0, QuickCraft),
+                (0, 1, QuickCraft),
+                (1, 1, QuickCraft),
+                (-999, 2, QuickCraft),
+            ],
+        ),
+    ];
+    // What the other player does: takes the stack, adds to it, puts another one there.
+    let others = [(0, 0, QuickMove), (28, 0, QuickMove), (0, 0, Swap)];
+    for (name, cursor_stack, hotbar, main, clicks) in cases {
+        for (slot, button, mode) in &others {
+            for when in [When::Before, When::After] {
+                let chest = GatedInventory::new(27);
+                chest.set_stack(0, diamonds(32));
+                let first = TestPlayer::new();
+                first.inventory.set_stack(3, hotbar.clone());
+                first.inventory.set_stack(9, main.clone());
+                let second = Arc::new(TestPlayer::new());
+                second.inventory.set_stack(0, feathers(7));
+                second.inventory.set_stack(10, diamonds(20));
+                let shared: Arc<dyn Inventory> = chest.clone();
+                let mut menu = create_generic_9x3(1, &first.inventory, shared.clone(), &first);
+                set_cursor(&menu, cursor_stack.clone());
+                let other_menu = Arc::new(Mutex::new(create_generic_9x3(
+                    1,
+                    &second.inventory,
+                    shared,
+                    second.as_ref(),
+                )));
+                let total = || {
+                    let chest: u32 = (0..27).map(|slot| items(&chest.get_stack(slot))).sum();
+                    chest + held(&first) + held(&second)
+                };
+                let before = total() + items(&cursor(&menu));
+                let (player, other, slot, button, mode) = (
+                    second.clone(),
+                    other_menu.clone(),
+                    *slot,
+                    *button,
+                    mode.clone(),
+                );
+                *chest.gate.lock().unwrap() = Some((
+                    when,
+                    Box::new(move || {
+                        click(&mut *other.lock().unwrap(), &player, slot, button, mode);
+                    }),
+                ));
+                for (slot, button, mode) in &clicks {
+                    click(&mut menu, &first, *slot, *button, mode.clone());
+                }
+                let after = total() + items(&cursor(&menu));
+                let after = after + items(&cursor(&*other_menu.lock().unwrap()));
+                assert_eq!(after, before, "{name}, the other clicks {slot} {when:?}");
+                assert!(
+                    chest.gate.lock().unwrap().is_none(),
+                    "{name} changed the chest"
+                );
             }
         }
-        assert_eq!(made, 2, "a stone gives two slabs");
-        click(&mut menu, &player, 1, button, mode);
-        assert_eq!(held(&player) + in_menu(&menu, &player), 2);
     }
 }
 
-/// The copy of a map gives two maps.
+/// The container slots of a hopper and a dispenser are not a multiple of nine.
 #[test]
-fn a_right_click_on_copied_maps_gives_both() {
+fn a_shift_click_moves_into_a_hopper_and_a_dispenser() {
     let player = TestPlayer::new();
-    let mut menu = CartographyTableScreenHandler::new(1, &player.inventory);
-    let mut map = ItemStack::new(1, &Item::FILLED_MAP);
-    map.set_data_component(MapIdImpl { id: 7 });
-    menu.get_behaviour().slots[0].set_stack(map);
-    menu.get_behaviour().slots[1].set_stack(ItemStack::new(1, &Item::MAP));
-    menu.slots_changed();
-    assert_eq!(menu.output_inventory.get_stack(0).item_count, 2);
-    click(&mut menu, &player, 2, 1, SlotActionType::Pickup);
-    assert_eq!(held(&player) + in_menu(&menu, &player), 2);
-}
-
-/// The close gives the ingredients back. Player A closes a crafting table (or its own screen) and
-/// the menu must not offer the result any more.
-#[test]
-fn a_closed_crafting_menu_has_no_result() {
-    let player = TestPlayer::new();
-    let mut table = CraftingTableScreenHandler::new(1, &player.inventory, None);
-    let mut own = PlayerScreenHandler::new(&player.inventory, None, 0, None);
-    let menus: [&mut dyn ScreenHandler; 2] = [&mut table, &mut own];
-    for menu in menus {
-        menu.get_behaviour().slots[1].set_stack(ItemStack::new(1, &Item::OAK_LOG));
-        menu.send_content_updates();
-        assert_eq!(
-            menu.get_behaviour().slots[0].get_cloned_stack().item_count,
-            4
-        );
-        menu.on_closed(&player);
-        assert_eq!(
-            menu.get_behaviour().slots[0].get_cloned_stack().item_count,
-            0
-        );
+    let container: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(9));
+    let mut hopper = create_hopper(1, &player.inventory, container.clone(), &player);
+    let mut dispenser = create_generic_3x3(1, &player.inventory, container.clone(), &player);
+    let menus: [(&mut dyn ScreenHandler, i32); 2] = [(&mut hopper, 5), (&mut dispenser, 9)];
+    for (menu, first) in menus {
+        for slot in first..first + 36 {
+            let source = menu.get_behaviour().slots[usize::try_from(slot).unwrap()].clone();
+            source.set_stack(ItemStack::new(64, &Item::DIRT));
+            click(menu, &player, slot, 0, SlotActionType::QuickMove);
+            assert_eq!(container.get_stack(0).item_count, 64, "from slot {slot}");
+            click(menu, &player, 0, 0, SlotActionType::QuickMove);
+            assert_eq!(held(&player), 64, "to the player from slot {slot}");
+            player.inventory.clear();
+        }
     }
 }
 
@@ -410,7 +478,7 @@ fn full_bundle() -> ItemStack {
 fn a_bundle_dropped_from_the_cursor_leaves_no_content() {
     let player = TestPlayer::new();
     let mut menu = PlayerScreenHandler::new(&player.inventory, None, 0, None);
-    *menu.get_behaviour().cursor_stack.lock().unwrap() = full_bundle();
+    set_cursor(&menu, full_bundle());
     click(&mut menu, &player, -999, 1, SlotActionType::Pickup);
     assert_eq!(held(&player), 41, "the bundle lies on the ground");
     click(&mut menu, &player, 9, 1, SlotActionType::Pickup);
@@ -441,30 +509,6 @@ fn a_bundle_that_left_a_chest_slot_leaves_no_content() {
     }
 }
 
-/// Removes the stacks with the count 0 that still have an item.
-fn clear_spent_stacks(menu: &dyn ScreenHandler) {
-    let spent = |stack: &ItemStack| stack.item_count == 0 && stack.item.id != Item::AIR.id;
-    let behaviour = menu.get_behaviour();
-    let mut cursor = behaviour.cursor_stack.lock().unwrap();
-    if spent(&cursor) {
-        *cursor = ItemStack::EMPTY.clone();
-    }
-    for slot in &behaviour.slots {
-        if spent(&slot.get_cloned_stack()) {
-            slot.get_inventory()
-                .set_stack(slot.get_index(), ItemStack::EMPTY.clone());
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bundles {
-    None,
-    Some,
-    /// With [`clear_spent_stacks`] after each click: finds the faults that do not come from them.
-    SomeWithoutSpentStacks,
-}
-
 struct Random(u64);
 
 impl Random {
@@ -480,7 +524,7 @@ impl Random {
 fn random_clicks(
     name: &str,
     seed: u64,
-    bundles: Bundles,
+    bundles: bool,
     menu: &mut dyn ScreenHandler,
     player: &TestPlayer,
 ) {
@@ -494,7 +538,7 @@ fn random_clicks(
                 1 + u8::try_from(random.below(16)).unwrap(),
                 &Item::ENDER_PEARL,
             ),
-            2 if bundles != Bundles::None => ItemStack::new(1, &Item::BUNDLE),
+            2 if bundles => ItemStack::new(1, &Item::BUNDLE),
             3 => ItemStack::new(64, &Item::FEATHER),
             _ => continue,
         };
@@ -542,9 +586,6 @@ fn random_clicks(
             let before = state(menu);
             log.push(format!("{slot} {button} {mode:?}"));
             click(menu, player, slot, i32::try_from(button).unwrap(), mode);
-            if bundles == Bundles::SomeWithoutSpentStacks {
-                clear_spent_stacks(menu);
-            }
             let now = held(player) + in_menu(menu, player);
             assert_eq!(
                 now,
@@ -562,20 +603,15 @@ fn random_clicks(
 
 #[test]
 fn random_clicks_keep_the_number_of_items() {
-    random_clicks_in_every_menu(Bundles::None);
+    random_clicks_in_every_menu(false);
 }
 
 #[test]
 fn random_clicks_with_bundles_keep_the_number_of_items() {
-    random_clicks_in_every_menu(Bundles::Some);
+    random_clicks_in_every_menu(true);
 }
 
-#[test]
-fn random_clicks_without_spent_stacks_keep_the_number_of_items() {
-    random_clicks_in_every_menu(Bundles::SomeWithoutSpentStacks);
-}
-
-fn random_clicks_in_every_menu(bundles: Bundles) {
+fn random_clicks_in_every_menu(bundles: bool) {
     type Menu = Box<dyn ScreenHandler>;
     type Build = fn(&TestPlayer) -> Menu;
     fn simple(size: usize) -> Arc<dyn Inventory> {

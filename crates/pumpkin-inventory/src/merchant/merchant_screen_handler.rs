@@ -259,37 +259,28 @@ impl MerchantScreenHandler {
     }
 
     fn move_from_inventory_to_payment_slot(&self, payment_slot: usize, cost: &ItemStack) {
-        let mut payment = self.inventory.get_stack(payment_slot);
-
-        for slot in &self.get_behaviour().slots[3..] {
-            let mut source = slot.get_stack();
+        let slots = &self.get_behaviour().slots;
+        let payment = &slots[payment_slot];
+        for slot in &slots[3..] {
+            let source = slot.get_stack();
             if source.is_empty()
                 || source.item.id != cost.item.id
                 || !cost.are_items_and_components_equal(&source)
-                || (!payment.is_empty()
-                    && (!source.are_items_and_components_equal(&payment)
-                        || !payment.are_items_and_components_equal(&source)))
             {
                 continue;
             }
-
-            if payment.is_empty() {
-                payment = source.copy_with_count(0);
+            let held = payment.get_stack();
+            if !held.is_empty() && !source.are_items_and_components_equal(&held) {
+                continue;
             }
-            let moved = source
-                .item_count
-                .min(source.get_max_stack_size() - payment.item_count);
-            payment.increment(moved);
-            source.decrement(moved);
-            if source.is_empty() {
-                source = ItemStack::EMPTY.clone();
-            }
-            slot.set_stack(source);
-            if payment.item_count == payment.get_max_stack_size() {
+            let room = source.get_max_stack_size().saturating_sub(held.item_count);
+            if room == 0 {
                 break;
             }
+            let mut moving = slot.take_matching(&source, room);
+            payment.put_in(&mut moving, u8::MAX);
+            slot.put_in(&mut moving, u8::MAX);
         }
-        self.inventory.set_stack(payment_slot, payment);
     }
 
     pub fn update_result_slot(&mut self) {
@@ -363,62 +354,30 @@ impl ScreenHandler for MerchantScreenHandler {
         const PLAYER_INVENTORY_START: i32 = 3;
         const PLAYER_HOTBAR_START: i32 = 30;
 
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-        let mut stack = slot.get_cloned_stack();
-        if stack.is_empty() {
-            return ItemStack::EMPTY.clone();
-        }
-        let original = stack.clone();
-        let player_slots_end = self.get_behaviour().slots.len() as i32;
-
+        let end = self.get_behaviour().slots.len() as i32;
         if slot_index == 2 {
-            if !self.can_fully_insert(
-                &stack,
-                PLAYER_INVENTORY_START as usize,
-                player_slots_end as usize,
-            ) || !self.insert_item(&mut stack, PLAYER_INVENTORY_START, player_slots_end, true)
+            let result = self.inventory.get_stack(2);
+            // The payment leaves before the player gets the result.
+            if result.is_empty()
+                || !self.can_fully_insert(&result, PLAYER_INVENTORY_START as usize, end as usize)
+                || !self.complete_trade(player)
             {
                 return ItemStack::EMPTY.clone();
             }
-        } else if slot_index < PLAYER_INVENTORY_START {
-            if !self.insert_item(&mut stack, PLAYER_INVENTORY_START, player_slots_end, false) {
-                return ItemStack::EMPTY.clone();
-            }
-        } else if slot_index < PLAYER_HOTBAR_START {
-            if !self.insert_item(&mut stack, PLAYER_HOTBAR_START, player_slots_end, false) {
-                return ItemStack::EMPTY.clone();
-            }
-        } else if !self.insert_item(
-            &mut stack,
-            PLAYER_INVENTORY_START,
-            PLAYER_HOTBAR_START,
-            false,
-        ) {
-            return ItemStack::EMPTY.clone();
-        }
-
-        if stack.item_count == original.item_count {
-            return ItemStack::EMPTY.clone();
-        }
-        if stack.is_empty() {
-            slot.set_stack(ItemStack::EMPTY.clone());
-        } else {
-            slot.set_stack(stack.clone());
-        }
-
-        let mut taken = original.clone();
-        taken.set_count(original.item_count - stack.item_count);
-        slot.on_take_item(player, &taken);
-        if slot_index == 2 {
-            slot.on_quick_move_crafted(stack, original.clone());
-            self.result_taken.store(false, Ordering::Relaxed);
-            if !self.complete_trade(player) {
-                return ItemStack::EMPTY.clone();
+            let mut rest = self.inventory.remove_stack(2);
+            self.insert_item(&mut rest, PLAYER_INVENTORY_START, end, true);
+            if !rest.is_empty() {
+                player.drop_item(rest, false);
             }
             self.update_result_slot();
+            return result;
         }
-
-        original
+        let (start, end) = match slot_index {
+            ..PLAYER_INVENTORY_START => (PLAYER_INVENTORY_START, end),
+            PLAYER_INVENTORY_START..PLAYER_HOTBAR_START => (PLAYER_HOTBAR_START, end),
+            _ => (PLAYER_INVENTORY_START, PLAYER_HOTBAR_START),
+        };
+        self.move_items(player, slot_index, start, end, false)
     }
 
     fn on_slot_click(
