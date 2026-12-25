@@ -9,6 +9,7 @@ use tracing::warn;
 
 use super::codec::{list_of, number};
 use super::overlay::Entries;
+use crate::server::inactive::Inactive;
 use crate::server::scheduler::{ScheduledFunctionEvent, ScheduledFunctionQueue};
 
 const EVENTS: &str = "events";
