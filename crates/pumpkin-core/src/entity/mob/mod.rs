@@ -2468,7 +2468,7 @@ pub trait Mob: EntityBase + Send + Sync {
                 hand: hand.packet_id(),
                 cancelled: false,
             };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             if event.cancelled {
                 return Some(false);
             }
@@ -3524,7 +3524,7 @@ pub trait Mob: EntityBase + Send + Sync {
             mob.living_entity.entity.entity_id,
             player.clone(),
         );
-        event = server.plugin_manager.fire_blocking(&server, event);
+        event = server.plugin_manager.fire_action(&server, player, event);
         !event.cancelled
     }
 

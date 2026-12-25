@@ -1164,7 +1164,7 @@ impl Mob for SulfurCubeEntity {
                         hand: 0,
                         cancelled: false,
                     };
-                    event = server.plugin_manager.fire_blocking(&server, event);
+                    event = server.plugin_manager.fire_action(&server, player, event);
                     if event.cancelled {
                         return false;
                     }

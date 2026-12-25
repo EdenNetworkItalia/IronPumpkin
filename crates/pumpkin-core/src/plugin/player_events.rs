@@ -317,7 +317,7 @@ pub fn arrow_loose(player: &Player, bow: &ItemStack, charge: i32) -> Option<i32>
         ArrowLooseEvent::new(shared, bow.clone(), player.world(), charge, true)
     }) {
         None => Some(charge),
-        Some(event) if event.cancelled => None,
+        Some(event) if event.cancelled || player.is_leaving() => None,
         Some(event) => Some(event.charge),
     }
 }

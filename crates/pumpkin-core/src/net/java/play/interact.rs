@@ -53,7 +53,7 @@ impl JavaClient {
                 );
 
                 'after: {
-                    if event.target.get_entity().is_removed() {
+                    if player.is_leaving() || event.target.get_entity().is_removed() {
                         return;
                     }
                     match event.action {
@@ -99,7 +99,7 @@ impl JavaClient {
                                     pos.z,
                                     u8::from(interact.hand.map_or(0, |h| h.0) != 0),
                                 );
-                                at_event = server.plugin_manager.fire_blocking(server, at_event);
+                                at_event = server.plugin_manager.fire_action(server, player, at_event);
                                 if at_event.cancelled {
                                     return;
                                 }

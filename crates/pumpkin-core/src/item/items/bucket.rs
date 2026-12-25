@@ -480,7 +480,7 @@ fn allow_player_bucket_empty(
         pos,
         item.registry_key.to_string(),
     );
-    event = server.plugin_manager.fire_blocking(&server, event);
+    event = server.plugin_manager.fire_action(&server, player, event);
     !event.cancelled
 }
 
@@ -796,8 +796,8 @@ impl ItemBehaviour for EmptyBucketItem {
                     block_pos,
                     filled_item.registry_key.to_string(),
                 );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled || !Arc::ptr_eq(&player.world(), &world) {
+            event = server.plugin_manager.fire_action(&server, player, event);
+            if event.cancelled || !player.can_act_in(&world) {
                 resync_bucket_hand(player, hand);
                 return;
             }
@@ -935,6 +935,7 @@ impl ItemBehaviour for FilledBucketItem {
             &player_arc,
             face,
             &snapshots,
+            true,
         ) {
             // A handler can have moved the bucket that the use left.
             player.replace_slot(slot, &after, before);

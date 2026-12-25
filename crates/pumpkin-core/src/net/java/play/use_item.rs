@@ -44,13 +44,15 @@ impl JavaClient {
                 player.clone(),
                 item_in_hand.item.registry_key.to_string(),
             );
-        consume_event = server.plugin_manager.fire_blocking(server, consume_event);
+        consume_event = server
+            .plugin_manager
+            .fire_action(server, player, consume_event);
         if consume_event.cancelled {
             return;
         }
-        // A handler can have moved the stack, and the saved data of a player that left holds it.
+        // A handler can have moved the stack.
         item_in_hand = inventory.get_stack_in_hand(hand);
-        if item_in_hand.is_empty() || player.is_leaving() {
+        if item_in_hand.is_empty() {
             return;
         }
 

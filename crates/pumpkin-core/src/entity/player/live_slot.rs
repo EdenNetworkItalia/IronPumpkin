@@ -25,6 +25,9 @@ impl Player {
 
     /// Runs `update` on the live stack of a slot and keeps its change when it returns `true`.
     /// `update` runs under the lock of the inventory: it must not use the inventory or fire events.
+    ///
+    /// The slots of a player that left stay as they are, because its save has them. The save reads
+    /// them under the same lock.
     pub(crate) fn update_slot(
         &self,
         slot: usize,
@@ -36,6 +39,9 @@ impl Player {
                 .main_inventory
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
+            if self.action_gate.has_left() {
+                return false;
+            }
             let mut stack = main[slot].clone();
             let changed = update(&mut stack);
             if changed {
@@ -51,6 +57,9 @@ impl Player {
             .entity_equipment
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if self.action_gate.has_left() {
+            return false;
+        }
         let mut stack = equipment.get(equipment_slot);
         let changed = update(&mut stack);
         if changed {
@@ -117,6 +126,11 @@ impl Player {
     /// Undoes [`Self::take_from_slot`]: into the slot, else the inventory, else on the ground.
     pub(crate) fn give_back(&self, slot: usize, stack: ItemStack) {
         let mut rest = stack;
+        if self.action_gate.has_left() {
+            // The save does not see the inventory any more.
+            self.drop_item(rest);
+            return;
+        }
         self.update_slot(slot, |current| {
             if current.is_empty() {
                 *current = std::mem::replace(&mut rest, ItemStack::EMPTY.clone());

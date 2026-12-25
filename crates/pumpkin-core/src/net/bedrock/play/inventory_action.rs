@@ -245,7 +245,7 @@ impl BedrockClient {
                     }
 
                     if matches!(result, BlockActionResult::PassToDefaultBlockAction) {
-                        if !Arc::ptr_eq(&player.world(), &world) {
+                        if !player.can_act_in(&world) {
                             return;
                         }
                         let result = server.block_registry.on_use(
@@ -270,7 +270,7 @@ impl BedrockClient {
                         && server_held.item.has_tag(&tag::Item::MINECRAFT_BOATS)
                     {
                         // Bedrock sends ClickBlock (not ClickAir) when placing a boat on a block.
-                        if Arc::ptr_eq(&world, &player.world()) {
+                        if player.can_act_in(&world) {
                             server
                                 .item_registry
                                 .on_use(&server_held, player, Hand::Right);
@@ -287,7 +287,7 @@ impl BedrockClient {
                             stack = player.inventory().held_item();
                         }
                         // A statistic handler may have moved the player to another world.
-                        if !stack.is_empty() && Arc::ptr_eq(&world, &player.world()) {
+                        if !stack.is_empty() && player.can_act_in(&world) {
                             let item_id = stack.item.id;
                             let mut before = stack.clone();
                             let slot_index = player.inventory().get_selected_slot() as usize;
@@ -306,7 +306,7 @@ impl BedrockClient {
 
                             if !stack.is_empty()
                                 && should_try_block_placement(&item_result)
-                                && Arc::ptr_eq(&world, &player.world())
+                                && player.can_act_in(&world)
                             {
                                 let item_id = stack.item.id;
                                 if let Some(placed_block) =
@@ -477,7 +477,7 @@ impl BedrockClient {
                     None,
                     player.get_entity().is_sneaking(),
                 );
-                event = server.plugin_manager.fire_blocking(&server, event);
+                event = server.plugin_manager.fire_action(&server, player, event);
                 if event.cancelled || event.target.get_entity().is_removed() {
                     return;
                 }

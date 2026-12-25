@@ -2669,6 +2669,21 @@ impl PluginManager {
         result.expect("blocking dispatch returned the event")
     }
 
+    /// [`Self::fire_blocking`] for an event that fires before an action of `player`. A player that
+    /// leaves the server during the event does nothing more, so the event counts as cancelled.
+    pub(crate) fn fire_action<E: Payload + Cancellable + 'static>(
+        &self,
+        server: &Arc<Server>,
+        player: &crate::entity::player::Player,
+        event: E,
+    ) -> E {
+        let mut event = self.fire_blocking(server, event);
+        if player.is_leaving() {
+            event.set_cancelled(true);
+        }
+        event
+    }
+
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
         // Every blocking handler, native or Wasm, runs on this thread inside `block_on`.
         let _suspended = crate::world::suspend_item_drop_capture();

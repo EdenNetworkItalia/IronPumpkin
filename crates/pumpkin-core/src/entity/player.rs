@@ -1,4 +1,5 @@
 use crate::world::portal::TeleportTransition;
+mod action_gate;
 pub mod advancement;
 pub mod client_move;
 pub mod client_push;
@@ -884,6 +885,8 @@ pub struct Player {
     pub inbound_packets: SegQueue<RawPacket>,
     /// Held while a thread handles the packets of this player.
     packet_guard: Mutex<()>,
+    /// A leave waits here for the action that runs.
+    action_gate: action_gate::ActionGate,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1241,6 +1244,7 @@ impl Player {
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
             packet_guard: Mutex::new(()),
+            action_gate: action_gate::ActionGate::default(),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -1721,6 +1725,11 @@ impl Player {
     /// [`PlayerLeaveEvent`](crate::plugin::player::player_leave::PlayerLeaveEvent).
     pub async fn remove(self: &Arc<Self>, fire_event: bool) {
         self.drop_synced_tasks();
+        let root_vehicle = self.root_vehicle();
+        self.leaving.store(true, Ordering::SeqCst);
+        drop(root_vehicle);
+        // The action that runs ends first, so the save has all of its steps or none.
+        self.action_gate.wait_until_idle().await;
         if !self
             .current_screen_handler
             .lock()
@@ -1733,9 +1742,6 @@ impl Player {
             self.on_handled_screen_closed();
         }
 
-        let root_vehicle = self.root_vehicle();
-        self.leaving.store(true, Ordering::Release);
-        drop(root_vehicle);
         // A creative packet changes slots under this lock, and only of a player that does not leave.
         // So one that still runs ends before the save, and a later one changes nothing.
         drop(
@@ -2168,6 +2174,9 @@ impl Player {
         let attack_type = AttackType::new(self, attack_cooldown_progress as f32);
         let (effect_type, hit) =
             crate::plugin::player_events::attack_hit(self, victim, attack_type);
+        if !self.can_act_in(&world) {
+            return;
+        }
 
         let is_mace_smash = item_stack.item.id == pumpkin_data::item::Item::MACE.id
             && can_smash_attack(&self.living_entity);
@@ -3469,7 +3478,7 @@ impl Player {
                 is_front_text,
             );
             let event = if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, event)
+                server.plugin_manager.fire_action(&server, self, event)
             } else {
                 event
             };
@@ -3703,8 +3712,9 @@ impl Player {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return,
         };
-        let in_world = || std::ptr::eq(Arc::as_ptr(&self.world()), world);
-        if !in_world() {
+        let _action = self.action_gate.enter();
+        let can_go_on = || !self.is_leaving() && std::ptr::eq(Arc::as_ptr(&self.world()), world);
+        if !can_go_on() {
             return;
         }
 
@@ -3733,7 +3743,7 @@ impl Player {
 
         let mut count = 0;
 
-        while in_world()
+        while can_go_on()
             && let Some(mut packet) = self.inbound_packets.pop()
         {
             if self.client.closed() {
@@ -3781,7 +3791,9 @@ impl Player {
                             packet.id,
                             packet.payload.clone(),
                         );
-                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
+                        event = server_arc
+                            .plugin_manager
+                            .fire_action(&server_arc, self, event);
                         if !event.cancelled {
                             packet = RawPacket {
                                 id: event.packet_id,
@@ -3830,6 +3842,10 @@ impl Player {
     /// Vanilla `ServerPlayerGameMode.tick`, the first step of the player tick. It breaks blocks,
     /// so the world runs it for one player after another, before the parallel player ticks.
     pub fn tick_game_mode(&self) {
+        let _action = self.action_gate.enter();
+        if self.is_leaving() {
+            return;
+        }
         self.tick_counter.fetch_add(1, Ordering::Relaxed);
         if self.living_entity.health.load() <= 0.0 {
             self.reset_mining();
@@ -3884,6 +3900,10 @@ impl Player {
         server: &'a Server,
         tick_events: TickEventHandlers,
     ) {
+        let _action = self.action_gate.enter();
+        if self.is_leaving() {
+            return;
+        }
         crate::plugin::level_events::player_tick_pre(self, tick_events);
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
@@ -6745,7 +6765,7 @@ impl Player {
         {
             return None;
         }
-        if !Arc::ptr_eq(&self.world(), world) {
+        if !self.can_act_in(world) {
             return None;
         }
         world.mine_block(pos, self, flags, held)
@@ -7774,7 +7794,13 @@ impl Player {
 
     /// Whether the player is on its way out of the server, so its save can already be done.
     pub(crate) fn is_leaving(&self) -> bool {
-        self.leaving.load(Ordering::Acquire)
+        self.leaving.load(Ordering::SeqCst)
+    }
+
+    /// Whether an action of the player in `world` can go on. Ask it after each event: a handler can
+    /// move the player to another world, and the player can leave the server meanwhile.
+    pub(crate) fn can_act_in(&self, world: &Arc<World>) -> bool {
+        !self.is_leaving() && Arc::ptr_eq(&self.world(), world)
     }
 
     /// Drops the stack. `None` when the item did not enter the world, as after a cancel of its
@@ -7912,7 +7938,7 @@ impl Player {
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
             let mut event = crate::plugin::api::events::player::player_swap_hands::PlayerSwapHandItemsEvent::new(player_arc);
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, self, event);
             if event.cancelled {
                 return;
             }

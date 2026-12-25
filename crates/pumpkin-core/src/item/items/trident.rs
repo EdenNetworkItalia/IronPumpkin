@@ -241,7 +241,7 @@ impl ItemBehaviour for TridentItem {
                     item_name: "trident".to_string(),
                     cancelled: false,
                 };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             if event.cancelled {
                 player.living_entity.clear_active_hand();
                 return;

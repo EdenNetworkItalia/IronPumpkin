@@ -66,7 +66,9 @@ impl JavaClient {
         }
 
         let world = player.world();
-        if crate::plugin::level_events::finish_item_use_capture(&world, player, face, &snapshots) {
+        if crate::plugin::level_events::finish_item_use_capture(
+            &world, player, face, &snapshots, false,
+        ) {
             return result;
         }
         *item = before.clone();

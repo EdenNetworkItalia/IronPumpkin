@@ -848,6 +848,36 @@ fn a_use_handler_that_moves_the_chestplate_makes_no_copy() {
     assert_eq!(carried(&player, &Item::IRON_CHESTPLATE), 1);
 }
 
+fn load_chunk(pos: BlockPos) {
+    let world = support::world();
+    let chunk = pos.chunk_position();
+    {
+        let mut loading = world.level.chunk_loading.lock().unwrap();
+        loading.add_force_ticket(chunk);
+        loading.send_change();
+    };
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A right click on the top of the block at `pos`.
+fn use_on_top_of(player: &Arc<Player>, pos: BlockPos) {
+    let packet = SUseItemOn {
+        hand: VarInt(0),
+        position: pos,
+        face: VarInt(1),
+        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        inside_block: false,
+        is_against_world_border: false,
+        sequence: VarInt(1),
+    };
+    let used = java_client(player).handle_use_item_on(player, &packet, support::server());
+    assert!(used.is_ok());
+}
+
 /// The drop key on a lava bucket, then a right click with the empty hand on a cauldron: a vanilla
 /// client sends the use packet of a block for an empty hand too.
 #[test]
@@ -869,32 +899,9 @@ fn a_lava_bucket_dropped_from_the_hand_fills_no_cauldron() {
         .block_pos
         .load()
         .offset(Vector3::new(-3, 0, 0));
-    let chunk = pos.chunk_position();
-    {
-        let mut loading = world.level.chunk_loading.lock().unwrap();
-        loading.add_force_ticket(chunk);
-        loading.send_change();
-    };
-    let deadline = Instant::now() + support::SLOW_RUNNER;
-    while !world.level.is_chunk_loaded(&chunk) {
-        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    load_chunk(pos);
     world.set_block_state(&pos, Block::CAULDRON.default_state.id, BlockFlags::empty());
-    let packet = SUseItemOn {
-        hand: VarInt(0),
-        position: pos,
-        face: VarInt(1),
-        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
-        inside_block: false,
-        is_against_world_border: false,
-        sequence: VarInt(1),
-    };
-    assert!(
-        java_client(&player)
-            .handle_use_item_on(&player, &packet, support::server())
-            .is_ok()
-    );
+    use_on_top_of(&player, pos);
     assert_eq!(world.get_block(&pos).id, Block::CAULDRON.id);
     assert_eq!(carried(&player, &Item::BUCKET), 0);
 }
@@ -1270,4 +1277,105 @@ fn a_signed_book_keeps_its_name() {
     assert_eq!(signed.item, &Item::WRITTEN_BOOK);
     assert!(signed.has_custom_name());
     assert!(!signed.has_data_component(DataComponent::WritableBookContent));
+}
+
+/// The connection ends while a handler of the click or of the placement runs. The file holds the
+/// block of the hand then, so the world does not get it.
+#[test]
+fn a_player_that_leaves_during_a_click_on_a_block_places_nothing() {
+    const NAMES: [&str; 3] = ["PlacesAndStays", "ClicksAndLeaves", "PlacesAndLeaves"];
+    let _serial = support::serial();
+    on::<PlayerInteractEvent, _>(|event| {
+        if named(&event.player, NAMES[1]) {
+            leave(&event.player);
+        }
+    });
+    on::<BlockPlaceEvent, _>(|event| {
+        if named(&event.player, NAMES[2]) {
+            leave(&event.player);
+        }
+    });
+    let world = support::world();
+    for (name, placed) in [(NAMES[0], true), (NAMES[1], false), (NAMES[2], false)] {
+        let player = support::player(name);
+        player.set_client_loaded(true);
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.gamemode.store(pumpkin_util::GameMode::Survival);
+        player.inventory.set_selected_slot(0);
+        player
+            .inventory
+            .set_stack(0, ItemStack::new(1, &Item::DIAMOND_BLOCK));
+        let clicked = player
+            .get_entity()
+            .block_pos
+            .load()
+            .offset(Vector3::new(-3, 0, 0));
+        load_chunk(clicked);
+        let air = Block::AIR.default_state.id;
+        let stone = Block::STONE.default_state.id;
+        world.set_block_state(&clicked, stone, BlockFlags::empty());
+        world.set_block_state(&clicked.up(), air, BlockFlags::empty());
+
+        use_on_top_of(&player, clicked);
+
+        let in_world = world.get_block(&clicked.up()).id == Block::DIAMOND_BLOCK.id;
+        assert_eq!(in_world, placed, "{name}");
+        if !placed {
+            assert_eq!(saved(&player, &Item::DIAMOND_BLOCK), 1, "{name}");
+        }
+        assert_eq!(
+            carried(&player, &Item::DIAMOND_BLOCK),
+            u32::from(!placed),
+            "{name}"
+        );
+    }
+}
+
+/// The connection ends while a handler of the click on an entity runs. The file holds the item of
+/// the hand then, so the allay does not get it.
+#[test]
+fn a_player_that_leaves_during_a_click_on_an_entity_gives_it_nothing() {
+    const NAMES: [&str; 2] = ["GivesAndStays", "GivesAndLeaves"];
+    let _serial = support::serial();
+    on::<PlayerInteractEntityEvent, _>(|event| {
+        if named(&event.player, NAMES[1]) {
+            leave(&event.player);
+        }
+    });
+    let world = support::world();
+    for (name, given) in [(NAMES[0], 1), (NAMES[1], 0)] {
+        let player = support::player(name);
+        player.set_client_loaded(true);
+        player.gamemode.store(pumpkin_util::GameMode::Survival);
+        player.inventory.set_selected_slot(0);
+        player
+            .inventory
+            .set_stack(0, ItemStack::new(1, &Item::EMERALD));
+        let pos = player.get_entity().pos.load();
+        load_chunk(player.get_entity().block_pos.load());
+        let allay = from_type(&EntityType::ALLAY, pos, &world, uuid::Uuid::new_v4());
+        assert!(world.spawn_entity(allay.clone()));
+        let packet = SInteract {
+            entity_id: VarInt(allay.get_entity().entity_id),
+            r#type: VarInt(0),
+            target_position: None,
+            hand: Some(VarInt(0)),
+            sneaking: false,
+        };
+        java_client(&player).handle_interact(&player, &packet, support::server());
+
+        let held = allay
+            .get_living_entity()
+            .unwrap()
+            .entity_equipment
+            .lock()
+            .unwrap()
+            .get(&EquipmentSlot::MAIN_HAND);
+        assert_eq!(count(&held, &Item::EMERALD), given, "{name}");
+        if given == 0 {
+            assert_eq!(saved(&player, &Item::EMERALD), 1, "{name}");
+        }
+        assert_eq!(carried(&player, &Item::EMERALD), 1 - given, "{name}");
+        world.remove_entity(allay.as_ref());
+    }
 }
