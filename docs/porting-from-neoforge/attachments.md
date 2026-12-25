@@ -131,7 +131,7 @@ fn mark_visited(
 
 ## Saving
 
-A type with a serializer is saved with its holder under the `neoforge:attachments` key, one compound per type name, as on NeoForge. An entity saves it in its NBT, a player in its player data, a block entity in its NBT inside the chunk, and a chunk at the top level of the chunk NBT. A level saves to `data/neoforge/data_attachments.dat` in its dimension folder, the file of `LevelAttachmentsSavedData`. A type without a serializer does not survive a save. A serializer that returns `false` from `write` saves nothing for the value.
+A type with a serializer is saved with its holder under the `neoforge:attachments` key, one compound per type name, as on NeoForge. An entity saves it in its NBT, a player in its player data, a block entity in its NBT inside the chunk, and a chunk at the top level of the chunk NBT. A level saves to `data/neoforge/data_attachments.dat` in its dimension folder, the file of `LevelAttachmentsSavedData`. A type without a serializer does not survive a save. [Saved data and crashes](./saved-data.md) says how to store items. A serializer that returns `false` from `write` saves nothing for the value.
 
 A holder without attachments allocates nothing and writes no key.
 
