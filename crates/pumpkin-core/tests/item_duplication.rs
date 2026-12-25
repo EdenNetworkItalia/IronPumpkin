@@ -403,6 +403,45 @@ fn a_dropped_book_is_not_signed() {
     assert_eq!(on_the_ground(3900.0, &Item::WRITABLE_BOOK), 1);
 }
 
+struct Chest(Arc<SimpleInventory>);
+
+impl ScreenHandlerFactory for Chest {
+    fn create_screen_handler(
+        &self,
+        sync_id: u8,
+        player_inventory: &Arc<PlayerInventory>,
+        player: &dyn InventoryPlayer,
+    ) -> Option<SharedScreenHandler> {
+        let menu = create_generic_9x3(sync_id, player_inventory, self.0.clone(), player);
+        Some(Arc::new(Mutex::new(menu)))
+    }
+
+    fn get_display_name(&self) -> TextComponent {
+        TextComponent::text("chest")
+    }
+}
+
+/// A handler of the open event opens a crafting table with an item in its grid. The chest replaces
+/// it, and the close of the crafting table gives the item back.
+#[test]
+fn a_screen_that_another_one_replaces_gives_its_items_back() {
+    let _serial = support::serial();
+    let player = player_at("OpensTwoScreens", 4000.0);
+    on::<InventoryOpenEvent, _>(|event| {
+        if named(&event.player, "OpensTwoScreens") {
+            let table = CraftingTableScreenHandler::new(90, &event.player.inventory, None);
+            table.get_behaviour().slots[1].set_stack(ItemStack::new(5, &Item::QUARTZ));
+            let title = TextComponent::text("table");
+            event
+                .player
+                .open_handled_screen_direct(Arc::new(Mutex::new(table)), &title);
+        }
+    });
+    let opened = player.open_handled_screen(&Chest(Arc::new(SimpleInventory::new(27))), None);
+    assert!(opened.is_some());
+    assert_eq!(carried(&player, &Item::QUARTZ), 5);
+}
+
 /// The recipe book button of a stick recipe (or another one with planks) in a crafting grid.
 fn place_recipe(player: &Arc<Player>, container_id: i8) {
     let index = pumpkin_inventory::recipe_index::current();

@@ -8450,6 +8450,24 @@ impl Player {
         self.on_handled_screen_closed();
     }
 
+    /// Closes the open screen, unless it is the own screen of the player. A screen that another one
+    /// replaces without a close keeps its items.
+    fn close_container_screen(&self) {
+        let current = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let is_container = !current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .is::<PlayerScreenHandler>();
+        if is_container {
+            self.close_handled_screen();
+        }
+    }
+
     pub fn on_handled_screen_closed(&self) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
@@ -8578,17 +8596,7 @@ impl Player {
             return None;
         }
 
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        self.close_container_screen();
 
         let world = self.world();
 
@@ -8628,6 +8636,8 @@ impl Player {
                         .on_closed(self);
                     return None;
                 }
+                // A handler can open a screen of its own.
+                self.close_container_screen();
             }
 
             let java_packet =
@@ -8721,17 +8731,7 @@ impl Player {
         bedrock_slots: NbtCompound,
         create_handler: impl FnOnce(u8, &Arc<PlayerInventory>) -> SharedScreenHandler,
     ) -> bool {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        self.close_container_screen();
 
         let world = self.world();
         if let Some(server) = world.server.upgrade()
@@ -8748,6 +8748,8 @@ impl Player {
             if event.cancelled {
                 return false;
             }
+            // A handler can open a screen of its own.
+            self.close_container_screen();
         }
 
         self.increment_screen_handler_sync_id();
@@ -8787,17 +8789,7 @@ impl Player {
         screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>>,
         title: &TextComponent,
     ) {
-        if !self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_any()
-            .is::<PlayerScreenHandler>()
-        {
-            self.close_handled_screen();
-        }
+        self.close_container_screen();
 
         let screen_handler_temp = screen_handler
             .lock()
