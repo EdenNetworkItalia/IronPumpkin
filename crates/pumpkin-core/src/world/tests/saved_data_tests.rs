@@ -567,6 +567,40 @@ async fn stopwatches_are_saved() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn command_storage_is_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    for command in [
+        "data modify storage mymod:config speed set value 3",
+        "data modify storage mymod:state on set value 1b",
+        "data modify storage other:state on set value 1b",
+        "data remove storage mymod:state on",
+    ] {
+        run(&server, command);
+    }
+    let server = restart(&folder, server).await?;
+    {
+        let storage = server.command_storage.lock().unwrap();
+        assert_eq!(
+            storage
+                .get("mymod:config")
+                .and_then(|value| value.get_int("speed")),
+            Some(3)
+        );
+        assert!(!storage.contains_key("mymod:state"));
+        assert!(storage.contains_key("other:state"));
+    };
+    server.shutdown().await;
+
+    let path = data_file(folder.path(), "mymod", "command_storage.dat");
+    let data = read_data(&path)?;
+    let contents = data.get_compound("contents").ok_or("no contents")?;
+    assert!(contents.has("config"));
+    assert!(!contents.has("state"));
+    Ok(())
+}
+
 /// The copy takes one lock at a time, so it cannot close a lock cycle with a command.
 #[tokio::test]
 async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {
@@ -610,6 +644,16 @@ async fn a_saved_data_file_of_the_wrong_shape_is_copied() -> TestResult {
     Ok(())
 }
 
+/// An IO error is not corruption: the start stops and nothing is written over the file.
+#[tokio::test]
+async fn an_unreadable_saved_data_file_stops_the_start() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    // A folder cannot be read as a file.
+    std::fs::create_dir_all(data_file(folder.path(), "mymod", "command_storage.dat"))?;
+    assert!(test_support::server(&folder).await.is_err());
+    Ok(())
+}
+
 #[expect(clippy::print_stdout, reason = "the measurement is the output")]
 async fn measure_autosave_tick(world: &Arc<World>, load: &str) {
     let mut times = [const { Vec::new() }; 2];
@@ -641,6 +685,7 @@ async fn measure_autosave_tick(world: &Arc<World>, load: &str) {
 async fn saved_data_autosave_cost() -> TestResult {
     const SEQUENCES: usize = 200;
     const SCORES: usize = 2000;
+    const STORAGE: usize = 200;
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -661,7 +706,11 @@ async fn saved_data_autosave_cost() -> TestResult {
             &format!("scoreboard players set holder{index} kills 1"),
         );
     }
-    measure_autosave_tick(&world, "sequences and scores").await;
+    for index in 0..STORAGE {
+        let command = format!("data modify storage mymod:s{index} value set value [1, 2, 3, 4]");
+        run(&server, &command);
+    }
+    measure_autosave_tick(&world, "sequences, scores and storage").await;
     server.shutdown().await;
     Ok(())
 }

@@ -7,26 +7,30 @@
 
 mod bossbars;
 mod codec;
+mod command_storage;
 mod overlay;
 mod scheduled_events;
 mod scoreboard;
 mod stopwatches;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
 
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-use pumpkin_world::data::safe_file::keep_unreadable;
+use pumpkin_util::identifier::Identifier;
+use pumpkin_world::data::safe_file::{keep_unreadable, try_exists_with_old};
 use pumpkin_world::world_info::data_files::{
     RandomSequencesData, minecraft_data_dir, read_random_sequences, read_saved_data_at,
     scheduled_events_path, write_random_sequences, write_saved_data_at,
 };
 use pumpkin_world::world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError};
 use tokio::sync::oneshot;
-use tracing::error;
+use tracing::{error, warn};
 
 use self::bossbars::BossbarsFile;
+use self::command_storage::StorageFiles;
 use self::scheduled_events::EventsFile;
 use self::scoreboard::ScoreboardFile;
 use self::stopwatches::StopwatchesFile;
@@ -36,6 +40,8 @@ use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::random_sequences::{RandomSequences, RandomSequencesSnapshot};
 use crate::world::scoreboard::Scoreboard;
 use crate::world::stopwatches::Stopwatches;
+
+const STORAGE_FILE: &str = "command_storage.dat";
 
 /// The files that a write could not save.
 pub type SaveResult = Result<(), String>;
@@ -52,6 +58,7 @@ pub struct Loaded {
     pub bossbars: CustomBossbars,
     pub scheduled_functions: ScheduledFunctionQueue,
     pub stopwatches: Stopwatches,
+    pub command_storage: HashMap<String, NbtCompound>,
 }
 
 /// A saved data file and the `data` compound that it holds. It is written only for new content.
@@ -94,6 +101,29 @@ fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, 
     Ok(NbtCompound::new())
 }
 
+/// The namespaces whose folder in `data` has a command storage file.
+fn storage_namespaces(data: &Path) -> std::io::Result<Vec<String>> {
+    let folders = match std::fs::read_dir(data) {
+        Ok(folders) => folders,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut namespaces = Vec::new();
+    for folder in folders {
+        let folder = folder?;
+        if try_exists_with_old(&folder.path().join(STORAGE_FILE))? {
+            match folder.file_name().into_string() {
+                Ok(name) if Identifier::new(name.clone(), "a".to_string()).is_ok() => {
+                    namespaces.push(name);
+                }
+                _ => warn!("{} is no namespace folder", folder.path().display()),
+            }
+        }
+    }
+    namespaces.sort_unstable();
+    Ok(namespaces)
+}
+
 /// What the files hold.
 struct Written {
     world: PathBuf,
@@ -102,6 +132,8 @@ struct Written {
     bossbars: (BossbarsFile, DataFile),
     events: (EventsFile, DataFile),
     stopwatches: (StopwatchesFile, DataFile),
+    storage: StorageFiles,
+    storage_files: BTreeMap<String, DataFile>,
 }
 
 impl Written {
@@ -142,6 +174,23 @@ impl Written {
         let written = stopwatches_file.content(&stopwatches.pack());
         let stopwatches_file = (stopwatches_file, DataFile { path, written });
 
+        let mut storage = StorageFiles::default();
+        let mut command_storage = HashMap::new();
+        let mut storage_files = BTreeMap::new();
+        let data = world.join("data");
+        for namespace in storage_namespaces(&data).map_err(WorldInfoError::IoError)? {
+            let path = data.join(&namespace).join(STORAGE_FILE);
+            let content = read(&path, &[], &["contents"])?;
+            storage.load(&namespace, content, &mut command_storage);
+            let written = NbtCompound::new();
+            storage_files.insert(namespace, DataFile { path, written });
+        }
+        for (namespace, content) in storage.content(command_storage.clone()) {
+            if let Some(file) = storage_files.get_mut(&namespace) {
+                file.written = content;
+            }
+        }
+
         let written = Self {
             world: world.to_path_buf(),
             sequences: sequences
@@ -151,6 +200,8 @@ impl Written {
             bossbars: bossbars_file,
             events: events_file,
             stopwatches: stopwatches_file,
+            storage,
+            storage_files,
         };
         let loaded = Loaded {
             sequences,
@@ -158,6 +209,7 @@ impl Written {
             bossbars,
             scheduled_functions,
             stopwatches,
+            command_storage,
         };
         Ok((written, loaded))
     }
@@ -180,6 +232,7 @@ struct Copies {
     bossbars: Vec<CustomBossbar>,
     events: Vec<ScheduledFunctionEvent>,
     stopwatches: HashMap<String, u64>,
+    command_storage: HashMap<String, NbtCompound>,
 }
 
 impl Copies {
@@ -194,7 +247,7 @@ impl Copies {
         let (kept, file) = &mut written.stopwatches;
         let stopwatches = file.write(kept.content(&self.stopwatches));
 
-        let results = vec![
+        let mut results = vec![
             written.write_sequences(
                 self.sequences
                     .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
@@ -204,6 +257,20 @@ impl Copies {
             events,
             stopwatches,
         ];
+        for (namespace, data) in written.storage.content(self.command_storage) {
+            let file = written
+                .storage_files
+                .entry(namespace)
+                .or_insert_with_key(|namespace| DataFile {
+                    path: written
+                        .world
+                        .join("data")
+                        .join(namespace)
+                        .join(STORAGE_FILE),
+                    written: NbtCompound::new(),
+                });
+            results.push(file.write(data));
+        }
         let failed: Vec<_> = results.into_iter().filter_map(Result::err).collect();
         if failed.is_empty() {
             Ok(())
@@ -272,12 +339,14 @@ impl Server {
             let bossbars = lock(&self.bossbars).get_all_bossbars();
             let events = self.scheduled_functions.events();
             let stopwatches = lock(&self.stopwatches).pack();
+            let command_storage = lock(&self.command_storage).clone();
             let copies = Copies {
                 sequences,
                 scoreboard,
                 bossbars,
                 events,
                 stopwatches,
+                command_storage,
             };
             move |written: &mut Written| copies.write(written)
         })
