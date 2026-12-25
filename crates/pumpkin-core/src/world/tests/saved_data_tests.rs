@@ -1,5 +1,6 @@
 //! The saved data that `data/minecraft` holds.
 
+use crate::command::commands::data::{DataAccessor, StorageDataAccessor};
 use crate::command::{CommandSender, CommandSource};
 use crate::entity::ai::test_support;
 use crate::server::Server;
@@ -1163,6 +1164,40 @@ async fn a_new_entry_takes_no_inactive_name() -> TestResult {
     server.shutdown().await;
     let data = read_data(&scoreboard)?;
     assert!(!list(&data, "Teams")[0].has("CollisionRule"));
+    Ok(())
+}
+
+/// The deepest value that a command accepts reads again after a restart. A value that is deeper,
+/// however it got there, costs the other storages of its namespace nothing.
+#[tokio::test]
+async fn the_deepest_storage_survives() -> TestResult {
+    let nested = |levels: usize| {
+        let mut value = compound(&[("end", NbtTag::Int(1))]);
+        for _ in 0..levels {
+            value = compound(&[("a", NbtTag::Compound(value))]);
+        }
+        value
+    };
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let accessor = |id: &str| StorageDataAccessor::new(id.to_string(), server.clone());
+    assert!(accessor("deep:x").set_data(&nested(508)).is_err());
+    assert!(accessor("deep:x").set_data(&nested(507)).is_ok());
+    {
+        let mut storage = server.command_storage.lock().unwrap();
+        storage.insert("deep:other".to_string(), nested(1));
+        // No command gets this in.
+        storage.insert("deep:hidden".to_string(), nested(509));
+    }
+    server.save_all().await?;
+    let server = restart(&folder, server).await?;
+    {
+        let storage = server.command_storage.lock().unwrap();
+        assert!(storage.contains_key("deep:x"));
+        assert!(storage.contains_key("deep:other"));
+        assert!(!storage.contains_key("deep:hidden"));
+    }
+    server.shutdown().await;
     Ok(())
 }
 

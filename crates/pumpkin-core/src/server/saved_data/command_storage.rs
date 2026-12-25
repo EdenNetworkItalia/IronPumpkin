@@ -2,19 +2,24 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use pumpkin_command::argument_types::nbt_path::is_too_deep;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
-use tracing::warn;
+use tracing::{error, warn};
 
 use super::overlay::MapEntries;
 
 const CONTENTS: &str = "contents";
+/// The compounds around a value in its file: the root, `data` and `contents`.
+pub(crate) const FILE_DEPTH: usize = 3;
 
 /// What one namespace file holds beside the live command storage.
 #[derive(Default)]
 struct Namespace {
     file: NbtCompound,
     entries: MapEntries,
+    /// The contents of the last write.
+    saved: NbtCompound,
 }
 
 /// What the `command_storage.dat` files hold, by namespace.
@@ -41,8 +46,13 @@ impl StorageFiles {
                 }
             }
         }
-        self.0
-            .insert(namespace.to_string(), Namespace { file, entries });
+        let saved = file.get_compound(CONTENTS).cloned().unwrap_or_default();
+        let kept = Namespace {
+            file,
+            entries,
+            saved,
+        };
+        self.0.insert(namespace.to_string(), kept);
     }
 
     /// The `data` compound of each namespace file for the content of `storage`.
@@ -60,16 +70,27 @@ impl StorageFiles {
             if value.is_empty() {
                 continue;
             }
-            if let Some((namespace, path)) = id.split_once(':') {
-                now.entry(namespace.to_string())
-                    .or_default()
-                    .put_compound(path, value);
+            let Some((namespace, path)) = id.split_once(':') else {
+                continue;
+            };
+            let contents = now.entry(namespace.to_string()).or_default();
+            let value = NbtTag::Compound(value);
+            if !is_too_deep(&value, FILE_DEPTH) {
+                contents.put(path, value);
+                continue;
+            }
+            // The file would not read again, and it holds the other storages of the namespace.
+            error!("The storage {id} is too deep for its file: this value is not saved");
+            let last = self.0.get(namespace);
+            if let Some(last) = last.and_then(|namespace| namespace.saved.get(path)) {
+                contents.put(path, last.clone());
             }
         }
         now.into_iter()
             .map(|(name, mut contents)| {
                 let namespace = self.0.entry(name.clone()).or_default();
                 namespace.entries.write_unused(&mut contents);
+                namespace.saved.clone_from(&contents);
                 let mut data = namespace.file.clone();
                 data.put_compound(CONTENTS, contents);
                 (name, data)

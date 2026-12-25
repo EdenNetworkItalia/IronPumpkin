@@ -76,7 +76,7 @@ mod key_store;
 pub mod online_profiles;
 pub mod perf_profiler;
 pub mod recipe;
-mod saved_data;
+pub(crate) mod saved_data;
 pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;

@@ -7,7 +7,7 @@
 
 mod bossbars;
 mod codec;
-mod command_storage;
+pub(crate) mod command_storage;
 mod overlay;
 mod scheduled_events;
 mod scoreboard;
