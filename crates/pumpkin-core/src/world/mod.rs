@@ -1582,7 +1582,7 @@ impl World {
         &self,
         chunk: &ChunkData,
         block_entities: &[impl std::borrow::Borrow<Arc<dyn BlockEntity>>],
-    ) {
+    ) -> bool {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         loop {
             let revision = chunk.block_entity_snapshot_revision.load(Ordering::Acquire);
@@ -1607,21 +1607,20 @@ impl World {
                 continue;
             }
             let Some(live) = self.block_entities.get(&chunk_pos) else {
-                return;
+                return false;
             };
             serialized.retain(|(pos, entity, _)| {
                 live.get(pos)
                     .is_some_and(|current| std::ptr::addr_eq(current.as_ref(), *entity))
             });
             if serialized.is_empty() {
-                return;
+                return false;
             }
             pending.extend(serialized.into_iter().map(|(pos, _, nbt)| (pos, nbt)));
             chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
-            chunk.mark_dirty(true);
-            break;
+            return true;
         }
     }
 
@@ -1633,18 +1632,35 @@ impl World {
         chunk: &ChunkData,
         remove_from_world: bool,
     ) -> Vec<Arc<dyn BlockEntity>> {
+        let (removed, written) =
+            self.collect_block_entities(chunk, remove_from_world, chunk.is_dirty());
+        if written {
+            chunk.mark_dirty(true);
+        }
+        removed
+    }
+
+    /// [`Self::sync_block_entities_to_chunk`] without the dirty mark: the second result is whether
+    /// it wrote one. `changed` is whether the chunk had the mark, which is all that a changed
+    /// attachment leaves.
+    fn collect_block_entities(
+        &self,
+        chunk: &ChunkData,
+        remove_from_world: bool,
+        changed: bool,
+    ) -> (Vec<Arc<dyn BlockEntity>>, bool) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = {
             let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
-                return Vec::new();
+                return (Vec::new(), false);
             };
             chunk_block_entities.values().cloned().collect()
         };
         if block_entities.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
 
-        let needs_sync = chunk.is_dirty() || {
+        let needs_sync = changed || {
             let pending = chunk
                 .pending_block_entities
                 .lock()
@@ -1663,9 +1679,7 @@ impl World {
                 })
             })
         };
-        if needs_sync {
-            self.write_block_entities_to_chunk(chunk, &block_entities);
-        }
+        let written = needs_sync && self.write_block_entities_to_chunk(chunk, &block_entities);
         if remove_from_world {
             if let Some(mut live) = self.block_entities.get_mut(&chunk_pos) {
                 // A clean unload also makes saved listeners eligible for promotion again.
@@ -1691,9 +1705,9 @@ impl World {
             }
             self.block_entities
                 .remove_if(&chunk_pos, |_, entities| entities.is_empty());
-            return block_entities;
+            return (block_entities, written);
         }
-        Vec::new()
+        (Vec::new(), written)
     }
 
     /// Calls `set_removed` of the block entities that the chunk scheduler unloaded.
@@ -9606,7 +9620,9 @@ impl World {
         {
             let chunk_pos = group[0].get_position().chunk_position();
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                self.write_block_entities_to_chunk(chunk, group);
+                if self.write_block_entities_to_chunk(chunk, group) {
+                    chunk.mark_dirty(true);
+                }
             });
         }
     }
@@ -10379,7 +10395,9 @@ impl World {
         }
         // Mod attachment writers run in the write: not under the shard guard of `loaded_chunks`.
         if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
-            self.write_block_entities_to_chunk(&chunk, &[block_entity]);
+            if self.write_block_entities_to_chunk(&chunk, &[block_entity]) {
+                chunk.mark_dirty(true);
+            }
         }
 
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
@@ -11600,16 +11618,18 @@ impl Drop for PromotionClaim<'_> {
 }
 
 impl ChunkSaveHook for World {
-    fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) {
-        // This runs on the chunk scheduler thread. A handler that waits for a chunk load there
+    fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) -> bool {
+        let changed = chunk.take_dirty();
+        // An unload runs on the chunk scheduler thread. A handler that waits for a chunk load there
         // blocks the thread that loads chunks, so `World::tick` calls `set_removed`.
-        let removed = self.sync_block_entities_to_chunk(chunk, unloading);
+        let (removed, written) = self.collect_block_entities(chunk, unloading, changed);
         if !removed.is_empty() {
             self.unloaded_block_entities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .extend(removed);
         }
+        changed || written
     }
 }
 

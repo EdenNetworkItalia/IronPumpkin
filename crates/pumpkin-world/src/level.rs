@@ -34,7 +34,6 @@ use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, flui
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
@@ -48,6 +47,9 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, trace, warn};
 use uuid::Uuid;
+
+mod saves;
+pub use saves::QueuedTerrain;
 // use tokio::runtime::Handle;
 use tokio::{
     select,
@@ -65,7 +67,9 @@ pub type SyncEntityChunk = Arc<ChunkEntityData>;
 /// Flushes world-owned chunk state (such as live block entities) into `chunk`
 /// immediately before it is persisted or unloaded.
 pub trait ChunkSaveHook: Send + Sync {
-    fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
+    /// Takes the dirty mark of the chunk before it reads anything, so that a change meanwhile marks
+    /// the chunk again. Returns whether the chunk has something to save.
+    fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool) -> bool;
 }
 
 #[derive(Clone)]
@@ -158,12 +162,14 @@ pub struct Level {
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
+    /// Number of ticks between autosave checks. If 0, autosave is disabled.
+    pub autosave_ticks: u64,
+    /// Held while a save copies chunks and queues the copies.
+    terrain_copies: Mutex<()>,
     pub should_unload: AtomicBool,
     /// Whether periodic autosaving is enabled. Toggled by `/save-off` and `/save-on`;
     /// a manual `/save-all` still saves while this is `false`.
     pub save_enabled: AtomicBool,
-    /// Number of ticks between autosave checks. If 0, autosave is disabled.
-    pub autosave_ticks: u64,
 
     pending_entity_generations: Arc<DashMap<Vector2<i32>, Vec<oneshot::Sender<SyncEntityChunk>>>>,
     /// The entity chunks that a disk read fetches now, with the fetches that wait for it: one
@@ -496,9 +502,10 @@ impl Level {
             cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
+            autosave_ticks: level_config.autosave_ticks,
+            terrain_copies: Mutex::default(),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),
-            autosave_ticks: level_config.autosave_ticks,
             pending_entity_generations,
             pending_entity_loads: Arc::new(DashMap::new()),
             level_channel: level_channel.clone(),
@@ -1559,7 +1566,6 @@ impl Level {
         &self,
         positions: &[Vector2<i32>],
     ) -> Result<(), crate::chunk::ChunkWritingError> {
-        let hook = self.chunk_save_hook();
         let mut terrain = Vec::new();
         let mut entities = Vec::new();
         for &pos in positions {
@@ -1568,10 +1574,7 @@ impl Level {
                 .get(&pos)
                 .map(|entry| entry.value().clone())
             {
-                if let Some(hook) = &hook {
-                    hook.before_chunk_save(&chunk, false);
-                }
-                terrain.push((pos, chunk));
+                terrain.push(chunk);
             } else if self
                 .io_lock
                 .0
@@ -1591,12 +1594,14 @@ impl Level {
                 entities.push((pos, chunk));
             }
         }
-        self.save_terrain(terrain).await?;
-        self.chunk_saver.sync_regions(positions).await?;
+        let terrain = self.queue_terrain(&terrain, false);
+        self.write_terrain(terrain, false).await?;
+        // An unload can have staged an arena chunk.
+        self.chunk_saver.sync_regions(positions, false).await?;
         self.entity_saver
             .save_chunks(&self.level_folder, entities)
             .await?;
-        self.entity_saver.sync_regions(positions).await
+        self.entity_saver.sync_regions(positions, false).await
     }
 
     /// The loaded entity chunks with records of entities that are in the world, see
@@ -1651,7 +1656,7 @@ impl Level {
         self.entity_saver
             .save_chunks(&self.level_folder, chunks)
             .await?;
-        self.entity_saver.sync_regions(positions).await
+        self.entity_saver.sync_regions(positions, false).await
     }
 
     /// Writes the changed entity chunks to their region files. With `sync`, the region files of all
@@ -1671,46 +1676,9 @@ impl Level {
             .save_chunks(&self.level_folder, chunks)
             .await?;
         if sync {
-            self.entity_saver.sync_regions(&positions).await?;
+            self.entity_saver.sync_regions(&positions, true).await?;
         }
         Ok(())
-    }
-
-    /// Every save of terrain goes through here, because a full chunk needs its neighbours to
-    /// compute the block biomes that the Anvil layout stores. The chunks saved with it may have
-    /// left `loaded_chunks` already. Generation computes them, so here they are only missing in a
-    /// chunk from an older layout, from the pump format, or generated next to a chunk that failed.
-    /// If a neighbour is missing, the file asks for them (`retrogen`) and nothing wrong is stored.
-    pub(crate) async fn save_terrain(
-        &self,
-        chunks: Vec<(Vector2<i32>, SyncChunk)>,
-    ) -> Result<(), crate::chunk::ChunkWritingError> {
-        if !matches!(*self.chunk_saver, ChunkSaver::Pump(_)) {
-            let saving: FxHashMap<_, _> = chunks.iter().cloned().collect();
-            let loaded_chunks = self.loaded_chunks.clone();
-            let biome_zoom_seed = self.biome_zoom_seed;
-            let filled = run_cpu(move || {
-                let neighbour = |pos| {
-                    saving
-                        .get(&pos)
-                        .cloned()
-                        .or_else(|| loaded_chunks.get(&pos).map(|entry| entry.value().clone()))
-                };
-                saving
-                    .par_iter()
-                    .filter(|(_, chunk)| chunk.status == ChunkStatus::Full)
-                    .for_each(|(_, chunk)| {
-                        chunk.ensure_exact_block_biomes(neighbour, biome_zoom_seed);
-                    });
-            })
-            .await;
-            if let Err(err) = filled {
-                error!("Failed to compute the block biomes of saved chunks: {err}");
-            }
-        }
-        self.chunk_saver
-            .save_chunks(&self.level_folder, chunks)
-            .await
     }
 
     pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {

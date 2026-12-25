@@ -8,8 +8,8 @@ use super::{
     ChunkLevel, ChunkListener, ChunkLoading, ChunkPos, HashMapType, HashSetType, IOLock,
     LevelChannel,
 };
-use crate::chunk::io::Dirtiable;
-use crate::level::{Level, LoadedChunkChange, SyncChunk};
+use crate::chunk::{ChunkData, io::Dirtiable};
+use crate::level::{ChunkSaveHook, Level, LoadedChunkChange, SyncChunk};
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
@@ -135,6 +135,19 @@ pub struct GenerationSchedule {
     lighting_config: LightingEngineConfig,
     last_unload: std::time::Instant,
     generation_pool: Arc<rayon::ThreadPool>,
+}
+
+/// Puts the live state of a chunk into it for its last save. Returns whether there is something to
+/// save, and marks the chunk then: the writer looks for the mark.
+fn prepare_save(hook: Option<&dyn ChunkSaveHook>, chunk: &ChunkData, unloading: bool) -> bool {
+    let changed = hook.map_or_else(
+        || chunk.take_dirty(),
+        |hook| hook.before_chunk_save(chunk, unloading),
+    );
+    if changed {
+        chunk.mark_dirty(true);
+    }
+    changed
 }
 
 impl GenerationSchedule {
@@ -1071,12 +1084,7 @@ impl GenerationSchedule {
 
             if let Some(chunk) = holder.chunk {
                 let dirty = match &chunk {
-                    Chunk::Level(chunk) => {
-                        if let Some(hook) = hook.as_ref() {
-                            hook.before_chunk_save(chunk, true);
-                        }
-                        chunk.is_dirty()
-                    }
+                    Chunk::Level(chunk) => prepare_save(hook.as_deref(), chunk, true),
                     Chunk::Proto(proto) => {
                         !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
                     }
@@ -1106,26 +1114,18 @@ impl GenerationSchedule {
         }
     }
 
+    /// Saves the chunks that changed since the last save of the world.
     fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
         let hook = level.chunk_save_hook();
 
         for (pos, holder) in &mut self.chunk_map {
             if let Some(chunk) = &holder.chunk {
-                if let Chunk::Level(sync_chunk) = chunk
-                    && let Some(hook) = hook.as_ref()
-                {
-                    hook.before_chunk_save(sync_chunk, false);
-                }
                 let should_save = match chunk {
-                    Chunk::Level(sync_chunk) => sync_chunk.is_dirty(),
+                    Chunk::Level(chunk) => prepare_save(hook.as_deref(), chunk, false),
                     Chunk::Proto(proto) => {
                         save_proto_chunk
-                            && !matches!(
-                                proto.stage,
-                                crate::chunk_system::chunk_state::StagedChunkEnum::Empty
-                                    | crate::chunk_system::chunk_state::StagedChunkEnum::None
-                            )
+                            && !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
                     }
                 };
 
