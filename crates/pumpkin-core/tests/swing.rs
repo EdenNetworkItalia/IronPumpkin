@@ -124,14 +124,12 @@ fn punch(player: &Arc<Player>) {
     );
 }
 
-#[test]
-fn a_swing_goes_once_to_the_players_who_track_the_player() {
-    let _serial = support::serial();
-    let pos = BlockPos::new(8, 150, 8);
-    let puncher = Watcher::join("Puncher", pos, None);
+/// A player, a player who tracks it and one who is too far away.
+fn watched(name: &str, pos: BlockPos) -> [Watcher; 3] {
+    let puncher = Watcher::join(name, pos, None);
     let id = puncher.player.entity_id();
-    let near = Watcher::join("Near", pos.add(3, 0, 0), Some(id));
-    let far = Watcher::join("Far", pos.add(3_000, 0, 0), Some(id));
+    let near = Watcher::join(&format!("{name}Near"), pos.add(3, 0, 0), Some(id));
+    let far = Watcher::join(&format!("{name}Far"), pos.add(3_000, 0, 0), Some(id));
     let world = support::world();
     wait_until("the near player sees the puncher", || {
         // The test clients confirm no chunks. Only the distance must tell them apart.
@@ -146,6 +144,15 @@ fn a_swing_goes_once_to_the_players_who_track_the_player() {
         world.tick(support::server());
         world.entity_tracker.is_tracked_by_any_player(id)
     });
+    [puncher, near, far]
+}
+
+#[test]
+fn a_swing_goes_once_to_the_players_who_track_the_player() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8, 150, 8);
+    let [puncher, near, far] = watched("Puncher", pos);
+    let world = support::world();
     let all = [&puncher, &near, &far];
     assert_eq!(all.map(Watcher::swings), [0; 3], "no swing yet");
 
@@ -192,4 +199,22 @@ fn a_refused_swing_keeps_the_attack_strength() {
     assert_eq!(strength(30), 0);
     user.tick(support::server());
     assert_eq!(strength(30), 30);
+}
+
+/// `ServerGamePacketListenerImpl.handlePunch` resets the attack strength also when the swing is
+/// refused.
+#[test]
+fn a_punch_always_resets_the_attack_strength() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8, 150, 8);
+    let user = Watcher::join("Boxer", pos, None).player;
+    let strength = || {
+        user.last_attacked_ticks.store(30, Ordering::Relaxed);
+        punch(&user);
+        user.last_attacked_ticks.load(Ordering::Relaxed)
+    };
+
+    assert_eq!(strength(), 0, "a swing that starts");
+    user.tick(support::server());
+    assert_eq!(strength(), 0, "a swing that is refused");
 }

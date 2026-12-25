@@ -51,11 +51,11 @@ impl JavaClient {
                 &server;
                 event;
                 'after: {
-                    player.swing_hand(hand, false);
+                    player.punch(hand);
                 }
             }}
         } else {
-            player.swing_hand(hand, false);
+            player.punch(hand);
         }
     }
 }

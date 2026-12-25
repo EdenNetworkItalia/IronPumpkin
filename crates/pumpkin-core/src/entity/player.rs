@@ -9394,6 +9394,13 @@ impl Player {
         self.swing(hand, animation, send_to_self);
     }
 
+    /// Vanilla `ServerGamePacketListenerImpl.handlePunch`: the attack strength starts again, also
+    /// when the swing does not.
+    pub fn punch(&self, hand: Hand) {
+        self.swing_hand(hand, false);
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    }
+
     /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which restarts the
     /// attack cooldown when it starts.
     pub fn swing_and_reset_attack_strength(&self, hand: Hand, send_to_self: bool) {
