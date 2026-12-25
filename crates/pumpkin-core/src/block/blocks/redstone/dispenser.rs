@@ -285,15 +285,14 @@ impl BlockBehaviour for DispenserBlock {
                 return;
             };
 
-            if let Some((slot_index, mut item)) = dispenser.get_random_slot() {
+            if let Some((slot_index, item)) = dispenser.get_random_slot() {
                 let props = DispenserLikeProperties::from_state_id(state.id);
                 let ctx = DispenseContext {
                     world: args.world,
                     position: args.position,
                     facing: props.facing,
                 };
-                Self::dispense(&ctx, dispenser, &mut item);
-                dispenser.set_stack(slot_index, item);
+                Self::dispense(&ctx, dispenser, slot_index, item);
             } else {
                 args.world
                     .sync_world_event(WorldEvent::SoundDispenserFail, *args.position, 0);
@@ -332,7 +331,13 @@ impl From<bool> for DispenseResult {
 }
 
 impl DispenserBlock {
-    fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
+    /// Dispenses one item of the stack `item` that the slot `slot` held.
+    fn dispense(
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        slot: usize,
+        mut item: ItemStack,
+    ) {
         let mut event = crate::plugin::api::events::block::block_dispense::BlockDispenseEvent::new(
             *ctx.position,
             item.item.registry_key.to_string(),
@@ -346,7 +351,25 @@ impl DispenserBlock {
             return;
         }
 
-        Self::run_behaviors(ctx, dispenser, item);
+        // The item leaves the slot before a behavior uses it. A handler can have taken it.
+        let count = item.item_count;
+        let Some(one) = HopperBlockEntity::take_one(dispenser, slot, &item) else {
+            return;
+        };
+        Self::run_behaviors(ctx, dispenser, &mut item);
+        let unused = if count == 1 {
+            // The item itself, or what the behavior left of it: a bucket, a damaged tool.
+            item
+        } else if item.item_count == count {
+            one
+        } else {
+            ItemStack::EMPTY.clone()
+        };
+        if !unused.is_empty()
+            && let Some(rest) = HopperBlockEntity::put_back(dispenser, slot, unused)
+        {
+            Self::eject_item(ctx, rest);
+        }
     }
 
     fn run_behaviors(
@@ -1690,14 +1713,13 @@ mod tests {
     ) -> ItemStack {
         let dispenser = DispenserBlockEntity::new(pos);
         dispenser.set_stack(0, stack);
-        let mut dispensed = dispenser.get_stack(0);
+        let dispensed = dispenser.get_stack(0);
         let ctx = DispenseContext {
             world,
             position: &pos,
             facing,
         };
-        DispenserBlock::dispense(&ctx, &dispenser, &mut dispensed);
-        dispenser.set_stack(0, dispensed);
+        DispenserBlock::dispense(&ctx, &dispenser, 0, dispensed);
         dispenser.get_stack(0)
     }
 

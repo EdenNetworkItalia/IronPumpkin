@@ -1452,6 +1452,69 @@ fn a_bucket_moved_during_a_pickup_does_not_come_back() {
     assert!(!axolotl.get_entity().is_removed(), "the axolotl stays");
 }
 
+/// `CrafterBlock.dispenseFrom`: a grid that a handler emptied crafts nothing.
+#[test]
+fn a_crafter_whose_grid_was_emptied_makes_nothing() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_200, 150, 0);
+    load_chunk(pos);
+    set(pos, Block::CRAFTER.default_state.id);
+    let world = support::world();
+    let grid = world
+        .get_block_entity(&pos)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    grid.set_stack(0, ItemStack::new(1, &Item::OAK_LOG));
+    let (source, taken) = (grid.clone(), Arc::new(Mutex::new(0)));
+    let total = taken.clone();
+    on::<CrafterCraftEvent, _>(move |event| {
+        if event.block_pos == pos {
+            *total.lock().unwrap() += u32::from(source.remove_stack(0).item_count);
+        }
+    });
+
+    CrafterBlock.on_scheduled_tick(OnScheduledTickArgs {
+        world: &world,
+        block: &Block::CRAFTER,
+        state_id: world.get_block_state_id(&pos),
+        position: &pos,
+    });
+
+    assert_eq!(*taken.lock().unwrap(), 1, "the crafter found its recipe");
+    assert_eq!(on_ground(&Item::OAK_PLANKS), 0);
+}
+
+/// `CampfireBlockEntity.cookTick`: a campfire that a handler broke dropped the raw item already.
+#[test]
+fn a_campfire_that_breaks_during_the_cooking_drops_one_item() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_300, 150, 0);
+    load_chunk(pos);
+    set(pos, Block::CAMPFIRE.default_state.id);
+    let world = support::world();
+    let player = player_at("Cook", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::BEEF));
+    use_block(&player, pos);
+    assert_eq!(everywhere(&[player], &Item::BEEF), 0, "the beef cooks");
+    on::<BlockCookEvent, _>(move |event| {
+        if event.block_pos == pos {
+            set(pos, Block::AIR.default_state.id);
+        }
+    });
+
+    let campfire = world.get_block_entity(&pos).unwrap();
+    for _ in 0..700 {
+        campfire.tick(&world);
+    }
+
+    let found = [on_ground(&Item::BEEF), on_ground(&Item::COOKED_BEEF)];
+    assert_eq!(found, [1, 0], "[raw, cooked]");
+}
+
 /// `AbstractArrow.playerTouch` and `ThrownTrident.playerTouch` pick up what is in the world.
 #[test]
 fn a_projectile_removed_during_its_pickup_is_not_picked_up() {
