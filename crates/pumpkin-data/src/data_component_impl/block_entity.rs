@@ -1,5 +1,6 @@
 use crate::data_component_impl::client_data::{client_data, is_known_entity};
-use crate::data_component_impl::{DataComponentImpl, hash_ops};
+use crate::data_component_impl::{CustomDataImpl, DataComponentImpl, hash_ops};
+use crate::dynamic::namespaced_name;
 use crate::item_stack::partial::{entries, field, left_out};
 use crate::item_stack::{for_client, is_for_client};
 use pumpkin_nbt::compound::NbtCompound;
@@ -20,13 +21,14 @@ impl BlockEntityDataImpl {
             .position(|&name| name == id)
     }
 
+    /// `TypedEntityData.codec`: a value needs a known type, and its id has the namespace.
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let data = Self {
-            nbt: tag.extract_compound()?.clone(),
+        let mut data = Self {
+            nbt: CustomDataImpl::read_data(tag)?.data,
         };
-        if data.block_entity_type().is_none() {
-            left_out(|| "the data has no known block entity type".to_owned());
-        }
+        let name = crate::block_properties::BLOCK_ENTITY_TYPES[data.block_entity_type()?];
+        data.nbt
+            .put_string("id", namespaced_name(name).into_owned());
         Some(data)
     }
 }
@@ -81,13 +83,10 @@ impl EntityDataImpl {
     }
 
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let NbtTag::Compound(c) = tag else {
-            return None;
-        };
-        let id = c.get_string("id")?;
+        let mut nbt = CustomDataImpl::read_data(tag)?.data;
+        let id = nbt.get_string("id")?;
         let entity_type =
             crate::entity_type::EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id))?;
-        let mut nbt = c.clone();
         nbt.child_tags.remove("id");
         Some(Self {
             entity_type: Some(entity_type),

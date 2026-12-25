@@ -173,8 +173,8 @@ fn an_item_that_does_not_load_in_full_keeps_what_vanilla_keeps() {
 
 #[test]
 fn typed_components_in_a_predicate_have_the_hash_of_vanilla_and_can_be_sent() {
-    // The fork does not hold the whole value of these components.
-    const DIFFERENT: [&str; 3] = ["bent", "iname_t", "iname_s"];
+    // The fork does not hold the whole value of this component.
+    const DIFFERENT: [&str; 2] = ["iname_t", "iname_s"];
     let mut failures = Vec::new();
     for f in lines("encw") {
         if f[3].starts_with("ERROR") || DIFFERENT.contains(&f[1]) {
