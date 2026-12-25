@@ -947,12 +947,12 @@ async fn import(words: &[&str]) -> Result<String, String> {
             let player = player(name)?;
             player.remove_effect(StatusEffectType::Speed);
             player.clear_effects();
-            player
-                .as_entity()
-                .as_living()
-                .ok_or("not living")?
-                .reset_all_attributes();
         }
+        ["reset-attributes", name] => player(name)?
+            .as_entity()
+            .as_living()
+            .ok_or("not living")?
+            .reset_all_attributes(),
         _ => return Err(format!("not an import: {words:?}")),
     }
     Ok(String::new())

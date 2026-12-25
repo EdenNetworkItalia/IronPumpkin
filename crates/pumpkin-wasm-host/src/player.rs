@@ -3010,7 +3010,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
 
     fn clear_respawn_location(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        *player.respawn_point.lock_ignore_poison() = None;
+        player.clear_respawn_point();
         player.respawn_location.store(None);
         Ok(())
     }

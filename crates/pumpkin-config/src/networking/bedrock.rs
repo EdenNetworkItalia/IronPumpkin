@@ -198,7 +198,9 @@ impl Default for BedrockConfig {
         let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         Self {
-            enabled: true,
+            // Upstream starts this listener by default. Bedrock is no target of IronPumpkin, so no
+            // review covers its handlers.
+            enabled: false,
             online_mode: true,
             max_players: 1000,
             view_distance,

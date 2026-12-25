@@ -431,8 +431,7 @@ async fn new_entities_replace_a_broken_record_after_its_copy() {
         chunk.mark_dirty(true);
         level.write_entity_chunks(vec![(pos, chunk.clone())]).await;
         assert!(!chunk.stored.is_empty());
-        let saved = std::iter::once(uuid::Uuid::from_u128(7)).collect();
-        assert!(chunk.stored.holds_any(&saved));
+        assert!(chunk.stored.uuids().contains(&uuid::Uuid::from_u128(7)));
     }
     assert!(kept_records(&region) == copy, "the copy changed");
     drop(chunk);
@@ -442,6 +441,33 @@ async fn new_entities_replace_a_broken_record_after_its_copy() {
     let chunk = level.load_entity_chunk(pos).await.unwrap();
     assert_eq!(*chunk.data.lock().unwrap(), [dog]);
     assert!(kept_records(&region) == copy, "the copy changed");
+    level.shutdown().await;
+}
+
+/// The reader of refused entities waits as long as their chunk is watched, and a world that closes
+/// waits for its tasks.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_close_does_not_wait_for_refused_entities() {
+    let pos = Vector2::new(0, 0);
+    let (folder, entities) = saved_entities(pos, pos).await;
+    let level = open(folder.path());
+    let denied = Denied::new(&entities.join("r.0.0.mca"), 0o000);
+    if denied.is_none() {
+        return;
+    }
+    level.mark_chunks_as_newly_watched(&[pos]);
+    let mut receiver = level.receive_entity_chunks(vec![pos]);
+    let reader = level.clone();
+    level.spawn_task(async move {
+        while receiver.recv().await.is_some() {}
+        drop(reader);
+    });
+    // The first read is over, and the retry waits.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    timeout(Duration::from_secs(5), level.wait_for_tasks())
+        .await
+        .expect("the retry of the refused entities goes on");
     level.shutdown().await;
 }
 

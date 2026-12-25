@@ -2581,6 +2581,12 @@ impl PluginManager {
         )
     }
 
+    /// Whether a handler of any event is registered.
+    #[must_use]
+    pub fn has_any_handler(&self) -> bool {
+        self.handlers.load().values().any(|list| !list.is_empty())
+    }
+
     /// Whether a Wasm plugin handles `E` or one of its parents. See [`guest_call`].
     #[must_use]
     pub fn has_wasm_handlers<E: Payload + 'static>(&self) -> bool {
@@ -2666,6 +2672,7 @@ impl PluginManager {
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
         // Every blocking handler, native or Wasm, runs on this thread inside `block_on`.
         let _suspended = crate::world::suspend_item_drop_capture();
+        let _tick_waits = server.tick_waits_for_plugin();
         let dispatch = || server.runtime.block_on(dispatch);
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(dispatch);

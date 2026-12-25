@@ -20,6 +20,7 @@ use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
 use crate::world::scoreboard::Scoreboard;
+use crate::world::snapshot::Request;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -32,6 +33,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::translation;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
+use pumpkin_world::data::player_data::PlayerDataError;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
@@ -177,6 +179,7 @@ pub struct Server {
     pub defaultgamemode: std::sync::Mutex<DefaultGamemode>,
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
+    pub(crate) saves: Arc<crate::world::snapshot::Saves>,
     /// Command storage for `/data` command
     pub command_storage:
         std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
@@ -451,6 +454,7 @@ impl Server {
             )),
             defaultgamemode,
             player_data_storage,
+            saves: Arc::default(),
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
@@ -611,6 +615,9 @@ impl Server {
                 block_registry.clone(),
                 Arc::downgrade(&server),
             ));
+            if let Some(error) = world.custom_data_error() {
+                return Err(WorldInfoError::IoError(error));
+            }
             crate::plugin::attachments::load_level(&world);
             world.load_forced_chunks();
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
@@ -1167,6 +1174,18 @@ impl Server {
         DatapackManager::is_feature_enabled(self, feature)
     }
 
+    /// Call it before a thread that can be part of the tick blocks on a plugin, and drop the result
+    /// after: a save that the plugin starts meanwhile does not wait for the end of the tick.
+    #[must_use]
+    pub fn tick_waits_for_plugin(&self) -> impl Drop + use<> {
+        self.saves.tick_waits()
+    }
+
+    /// This server as the worlds hold it.
+    fn shared(&self) -> Option<Arc<Self>> {
+        self.worlds.load().first()?.server.upgrade()
+    }
+
     pub async fn save_all(&self) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
 
@@ -1189,9 +1208,24 @@ impl Server {
             }
         }
 
-        if let Err(err) = self.player_data_storage.save_all_players(self) {
-            error!("Failed to save player data: {err}");
-            result = result.and(Err(format!("Failed to save player data: {err}")));
+        let players = self.player_data_storage.saved_players(self);
+        let mut snapshot = match self.shared() {
+            Some(server) => {
+                let request = Request::of_server(&server, players.clone());
+                self.saves.save(request).await
+            }
+            None => return Err("No world is loaded".to_owned()),
+        };
+        match snapshot.players() {
+            Ok(()) => {
+                for player in &players {
+                    self.player_data_storage.fire_save_to_file(player);
+                }
+            }
+            Err(err) => {
+                error!("Failed to save player data: {err}");
+                result = result.and(Err(format!("Failed to save player data: {err}")));
+            }
         }
 
         if let Err(err) = self
@@ -1204,7 +1238,8 @@ impl Server {
         }
 
         for world in self.worlds.load().iter() {
-            if let Err(err) = world.save().await {
+            let entities = snapshot.world(world);
+            if let Err(err) = world.save_after_snapshot(entities).await {
                 error!("{err}");
                 result = result.and(Err(err));
             }
@@ -1246,22 +1281,13 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
-    ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
-        if self.worlds.load().is_empty() {
-            return None;
-        }
-        let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
-            return Some((respawn_world, None));
-        };
-        let Some(dimension_key) = data.get_string("Dimension") else {
-            return Some((respawn_world, Some(data)));
-        };
-        let Some(dimension) = Dimension::from_name(dimension_key) else {
-            warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((respawn_world, Some(data)));
-        };
-        Some((self.get_world_from_dimension(dimension), Some(data)))
+    ) -> Result<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>), PlayerDataError> {
+        let data = self.player_data_storage.load_data(id)?;
+        let world = data
+            .as_ref()
+            .and_then(|data| self.world_of_saved_dimension(data.get_string("Dimension")?))
+            .unwrap_or_else(|| self.find_respawn_dimension());
+        Ok((world, data))
     }
 
     pub fn add_player(
@@ -1286,7 +1312,20 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        if self.worlds.load().is_empty() {
+            return None;
+        }
+        let (world, nbt) = match self.load_player_world(&profile.id) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                warn!("Refused the join of {}: {error}", profile.name);
+                client.try_kick(
+                    DisconnectReason::Unknown,
+                    &unreadable_player_message(&error),
+                );
+                return None;
+            }
+        };
 
         let mut player = Player::new(
             client,
@@ -1491,7 +1530,7 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    if let Some(mut data) = server.player_data_storage.load_data(&id)? {
                         player.read_nbt(&mut data);
                     }
                     let mut advancements = player
@@ -1502,9 +1541,11 @@ impl Server {
                         warn!("Error loading player {id}: {error}");
                     }
                     drop(advancements);
-                    player
+                    Ok::<_, PlayerDataError>(player)
                 })
                 .await
+                .map_err(|error| error.to_string())
+                .and_then(|loaded| loaded.map_err(|error| error.to_string()))
                 .map_err(|error| format!("Failed to load simulated player: {error}"))?;
         }
         if self.get_player_by_name(name).is_some() {
@@ -1649,10 +1690,22 @@ impl Server {
         debug!("Done awaiting tasks for server");
 
         info!("Starting worlds");
-        for world in self.worlds.load().iter() {
-            if let Err(err) = world.shutdown().await {
-                error!("Failed to save dimension during shutdown: {err}");
+        let worlds = self.worlds.load_full();
+        for world in worlds.iter() {
+            world.prepare_to_close().await;
+        }
+        // One snapshot of all worlds, then the storages close.
+        if let Some(server) = self.shared() {
+            let request = Request::of_server(&server, Vec::new()).before_close();
+            let snapshot = self.saves.save(request).await;
+            for world in worlds.iter() {
+                if let Err(err) = snapshot.world(world) {
+                    error!("Failed to save dimension during shutdown: {err}");
+                }
             }
+        }
+        for world in worlds.iter() {
+            world.close_storage().await;
         }
         let map_manager = self.map_manager.clone();
         match tokio::task::spawn_blocking(move || map_manager.save_all()).await {
@@ -2113,6 +2166,7 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
+            self.saves.serve();
             Self::resume_player_flushes(&suspended);
         });
     }
@@ -2310,6 +2364,19 @@ impl Server {
 
 /// Vanilla `ServerLoginPacketListenerImpl.MAX_TICKS_BEFORE_LOGIN`.
 const MAX_TICKS_BEFORE_LOGIN: u64 = 600;
+
+/// What a player sees when its saved data does not read.
+fn unreadable_player_message(error: &PlayerDataError) -> TextComponent {
+    TextComponent::text(match error {
+        PlayerDataError::Io(_) => {
+            "The server cannot read your player data at the moment. Try again in a few minutes."
+        }
+        _ => {
+            "Your player data on this server is damaged. Nothing was changed. Contact an \
+             administrator of the server."
+        }
+    })
+}
 
 /// Vanilla `PlayerList.DUPLICATE_LOGIN_DISCONNECT_MESSAGE`.
 #[must_use]

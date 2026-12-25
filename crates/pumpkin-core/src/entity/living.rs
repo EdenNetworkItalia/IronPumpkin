@@ -20,7 +20,6 @@ use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicU8,
     Ordering::{Relaxed, SeqCst},
 };
-use tracing::warn;
 use uuid::Uuid;
 
 use super::experience_orb::ExperienceOrbEntity;
@@ -112,6 +111,7 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
+    pub(super) unread: std::sync::Mutex<super::unread::UnreadLivingData>,
     // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
     pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
     pub active_location_effects: std::sync::Mutex<ActiveLocationEffects>,
@@ -549,6 +549,7 @@ impl LivingEntity {
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
+            unread: std::sync::Mutex::default(),
             pairing_effects: std::sync::Mutex::default(),
             active_location_effects: std::sync::Mutex::new(FxHashMap::default()),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
@@ -682,7 +683,7 @@ impl LivingEntity {
             .copied()
             .collect();
 
-        let mut succeeded = false;
+        let mut succeeded = self.clear_unread_effects();
         for effect in effects {
             if self.remove_effect(effect) {
                 succeeded = true;
@@ -1841,6 +1842,64 @@ impl LivingEntity {
 
         for effect_type in effects_to_remove {
             self.remove_effect(effect_type);
+        }
+        self.clear_unread_effects();
+    }
+
+    /// Gives every attribute the base value of a new entity of this type and removes its modifiers.
+    /// The effects and the equipment stay, and so do their modifiers.
+    pub fn reset_attributes(&self) {
+        let mut kept: Vec<(u8, String)> = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        for effect in self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+        {
+            let modifiers = effect.attribute_modifiers.iter();
+            kept.extend(modifiers.map(|m| (m.attribute.id, m.id.to_string())));
+        }
+        self.clear_unread_attributes();
+
+        let defaults = crate::content::attributes::default_attributes(self.entity.entity_type);
+        let mut attributes = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (attribute, base) in defaults {
+            attributes
+                .entry(attribute.id)
+                .or_insert_with(|| AttributeInstance::new(*base));
+        }
+        let mut reset = Vec::with_capacity(attributes.len());
+        for (id, instance) in attributes.iter_mut() {
+            let default = defaults.iter().find(|(attribute, _)| attribute.id == *id);
+            let base = default
+                .map(|(_, base)| *base)
+                .or_else(|| attributes_by_id(*id).map(|attribute| attribute.default_value));
+            if let Some(base) = base {
+                instance.base_value = base;
+            }
+            let is_kept = |modifier: &str| kept.iter().any(|(a, m)| a == id && m == modifier);
+            instance.modifiers.retain(|modifier| is_kept(&modifier.id));
+            instance
+                .permanent_modifiers
+                .retain(|modifier| is_kept(modifier));
+            instance.mark_dirty();
+            reset.extend(attributes_by_id(*id).cloned());
+        }
+        drop(attributes);
+        crate::entity::attributes::send_attribute_updates_for_living(self, reset);
+        let max_health = self.get_max_health();
+        if self.health.load() > max_health {
+            self.set_health(max_health);
         }
     }
 
@@ -4579,6 +4638,7 @@ impl LivingEntity {
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
         self.reset_effects_and_attributes();
+        self.clear_unread_attribute_modifiers();
         crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
         self.last_block_pos.store(None);
 
@@ -4742,16 +4802,15 @@ impl LivingEntity {
     }
 
     fn read_effects_nbt(&self, nbt: &NbtCompound) {
+        self.read_unread_effects(nbt, |id| StatusEffect::from_minecraft_name(id).is_some());
         let mut read_effects = Vec::new();
         for effect in nbt.get_list("active_effects").unwrap_or_default() {
-            if let NbtTag::Compound(effect_nbt) = effect {
-                if let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone()) {
-                    let hidden =
-                        crate::entity::effect::read_hidden_effects(effect.effect_type, effect_nbt);
-                    read_effects.push((effect, hidden));
-                } else {
-                    warn!("Unable to read effect from nbt");
-                }
+            if let NbtTag::Compound(effect_nbt) = effect
+                && let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone())
+            {
+                let hidden =
+                    crate::entity::effect::read_hidden_effects(effect.effect_type, effect_nbt);
+                read_effects.push((effect, hidden));
             }
         }
         let mut active_effects = self
@@ -4797,6 +4856,14 @@ impl LivingEntity {
         if let Some(packed) = nbt.get_list("attributes") {
             apply_attributes(self, packed);
         }
+        self.read_unread_attributes(nbt, |id| {
+            Attributes::from_name(id).is_some_and(|attribute| {
+                self.attributes
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&attribute.id)
+            })
+        });
 
         self.read_effects_nbt(nbt);
 
@@ -7691,6 +7758,66 @@ mod fall_damage_tests {
             assert_eq!(living.entity.fall_distance.load(), 0.0);
         }
         world.level.shutdown().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod attribute_reset_tests {
+    use pumpkin_data::{attributes::Attributes, effect::StatusEffect, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    use super::{Effect, LivingEntity};
+    use crate::entity::{
+        Entity,
+        ai::test_support::world,
+        attributes::{Modifier, ModifierOperation},
+    };
+
+    #[tokio::test]
+    async fn a_reset_of_all_attributes_leaves_the_effects_and_their_modifiers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let living = LivingEntity::new(Entity::new(world, Vector3::default(), &EntityType::COW));
+        let speed = living.get_attribute_value(&Attributes::MOVEMENT_SPEED);
+        living.add_effect(Effect {
+            effect_type: &StatusEffect::SPEED,
+            duration: 200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        });
+        let fast = living.get_attribute_value(&Attributes::MOVEMENT_SPEED);
+        assert!(fast > speed);
+        living.set_attribute_base(&Attributes::MAX_HEALTH, 34.0);
+        living.update_attribute(&Attributes::MOVEMENT_SPEED, |instance| {
+            instance.add_or_replace_permanent_modifier(Modifier {
+                id: "plugin:slow".to_owned(),
+                amount: -0.1,
+                operation: ModifierOperation::Add,
+            });
+        });
+
+        living.reset_attributes();
+
+        assert!(living.has_effect(&StatusEffect::SPEED));
+        let close = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
+        assert!(close(
+            living.get_attribute_value(&Attributes::MOVEMENT_SPEED),
+            fast
+        ));
+        assert!(close(
+            living.get_attribute_value(&Attributes::MAX_HEALTH),
+            10.0
+        ));
+        living.remove_effect(&StatusEffect::SPEED);
+        assert!(close(
+            living.get_attribute_value(&Attributes::MOVEMENT_SPEED),
+            speed
+        ));
         Ok(())
     }
 }

@@ -611,9 +611,8 @@ interface %world {
         remove-attribute-modifier: func(attr: attribute, id: string);
         get-attribute-modifiers: func(attr: attribute) -> list<attribute-modifier>;
         reset-attribute: func(attr: attribute);
-        /// The reset applies after the guest call returns, so that a handler of
-        /// `effect-particle-modification-event` can run. A read in the same guest call may see the
-        /// old or the new value: work that reaches no Wasm handler runs at once.
+        /// Gives every attribute the base value of a new entity of this type and removes its
+        /// modifiers. The effects and the equipment stay, and so do their modifiers.
         reset-all-attributes: func();
 
         // Equipment

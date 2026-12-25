@@ -52,7 +52,12 @@ pub fn convert_to(
     // vanilla `Mob.convertTo` with `ConversionParams.single`, while the source is still in the world.
     crate::plugin::living_events::conversion_post(from_entity, &converted);
     let leash_holder = from_entity.get_leash_holder();
-    world.spawn_entity(converted.clone());
+    // The passengers of a mob that did not spawn stay on `from`, whose removal keeps them.
+    if world.spawn_entity(converted.clone()) && from_entity.has_unread_passengers() {
+        world
+            .saves()
+            .between_passes(|| from_entity.move_unread_passengers(converted.get_entity()));
+    }
     if let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }
@@ -170,6 +175,7 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     for effect in effects {
         to_living.add_effect(effect);
     }
+    to_living.copy_unread_effects(from_living);
 
     if from_living.is_baby() {
         to.spawn_as_baby();

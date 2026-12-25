@@ -286,6 +286,7 @@ impl CustomWasmGoal {
             }
         };
 
+        let _tick_waits = server.tick_waits_for_plugin();
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(|| server.runtime.block_on(run));
         } else {

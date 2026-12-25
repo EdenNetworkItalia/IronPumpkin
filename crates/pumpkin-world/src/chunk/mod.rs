@@ -264,6 +264,20 @@ pub fn entity_record_uuids(record: &NbtCompound, uuids: &mut Vec<Uuid>) {
     }
 }
 
+/// The record of an entity among `records` and their passengers.
+#[must_use]
+pub fn entity_record(records: &[NbtCompound], uuid: Uuid) -> Option<&NbtCompound> {
+    records.iter().find_map(|record| {
+        if record.get_uuid("UUID") == Some(uuid) {
+            return Some(record);
+        }
+        let passengers = record.get_list("Passengers").into_iter().flatten();
+        passengers
+            .filter_map(NbtTag::extract_compound)
+            .find_map(|passenger| entity_record(std::slice::from_ref(passenger), uuid))
+    })
+}
+
 #[derive(Default)]
 struct StoredRecords {
     count: usize,
@@ -309,16 +323,16 @@ impl StoredEntities {
         state.file.count == 0 && state.writing.as_ref().is_none_or(|new| new.count == 0)
     }
 
-    /// Whether the file holds one of these entities, or can hold it after a write that has not
+    /// The entities that the file holds, and the ones that it can hold after a write that has not
     /// ended.
     #[must_use]
-    pub fn holds_any(&self, uuids: &FxHashSet<Uuid>) -> bool {
+    pub fn uuids(&self) -> Vec<Uuid> {
         let state = self.lock();
-        state
-            .writing
-            .iter()
-            .chain([&state.file])
-            .any(|records| records.uuids.iter().any(|uuid| uuids.contains(uuid)))
+        let records = state.writing.iter().chain([&state.file]);
+        records
+            .flat_map(|records| &records.uuids)
+            .copied()
+            .collect()
     }
 
     #[must_use]
