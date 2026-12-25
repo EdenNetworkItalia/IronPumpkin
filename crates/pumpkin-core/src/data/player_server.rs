@@ -74,6 +74,11 @@ impl ServerPlayerData {
     /// asks for each.
     pub(crate) fn saved_players(server: &Server) -> Vec<Arc<Player>> {
         let mut players = server.get_all_players();
+        for leaving in server.leaving_players() {
+            if !players.iter().any(|player| Arc::ptr_eq(player, &leaving)) {
+                players.push(leaving);
+            }
+        }
         players.retain(|player| player.client.should_persist_player_data());
         players
     }

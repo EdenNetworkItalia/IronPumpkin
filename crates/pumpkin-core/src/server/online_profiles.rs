@@ -52,6 +52,13 @@ impl<P> OnlineProfiles<P> {
         })
     }
 
+    /// The players of all sessions, also those that left their world and are not saved yet.
+    pub(crate) fn players(&self) -> Vec<Arc<P>> {
+        let profiles = self.profiles.lock().unwrap_or_else(PoisonError::into_inner);
+        let players = profiles.values().map(|state| state.player.upgrade());
+        players.flatten().collect()
+    }
+
     /// Vanilla `disconnectAllPlayersWithProfile` and the login state `WAITING_FOR_DUPE_DISCONNECT`:
     /// marks the online session of the profile as replaced, passes its player to `kick` and waits
     /// until the session is released. `false` when that takes longer than `max_wait`.

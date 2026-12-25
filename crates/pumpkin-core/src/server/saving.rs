@@ -15,6 +15,7 @@ use pumpkin_data::dimension::Dimension;
 
 use super::{Server, same_folder};
 use crate::data::player_server::ServerPlayerData;
+use crate::entity::player::Player;
 use crate::plugin::api::events::world::{
     world_load::{WorldLoadEvent, WorldUnloadEvent},
     world_save::WorldSaveEvent,
@@ -290,6 +291,14 @@ impl Server {
             return Err(format!("the world at {} still closes", path.display()));
         }
         Ok(())
+    }
+
+    /// The players that leave and whose last save has not run. They are in no world any more, and
+    /// the chunks that they touched must not reach the disk without their files.
+    pub(crate) fn leaving_players(&self) -> Vec<Arc<Player>> {
+        let mut players = self.online_profiles.players();
+        players.retain(|player| player.is_leaving() && !player.touched_chunks().is_empty());
+        players
     }
 
     /// Fires the unload of each world, as `NeoForge` does in `MinecraftServer.stopServer`. The last

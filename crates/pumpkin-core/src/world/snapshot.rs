@@ -55,7 +55,8 @@ pub type ChunkPlace = (usize, Vector2<i32>);
 
 type Job = Box<dyn FnOnce(bool) + Send>;
 type Queue = VecDeque<(Snapshot, oneshot::Sender<Outcome>)>;
-type Slot = Arc<Mutex<Option<Job>>>;
+
+ype Slot = Arc<Mutex<Option<Job>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1061,10 +1062,10 @@ impl Request {
     /// between chunks would need most other chunks too. A chunk that a player touched since the choice
     /// waits for its player.
     fn terrain(&self) -> Snapshot {
-        let players = self
-            .server
-            .iter()
-            .flat_map(|server| server.get_all_players());
+        let players = self.server.iter().flat_map(|server| {
+            let players = server.get_all_players().into_iter();
+            players.chain(server.leaving_players())
+        });
         let touched: FxHashSet<_> = players.flat_map(|player| player.touched_chunks()).collect();
         let mut worlds = self.parts();
         for chunk in self.chunks.iter().filter(|chunk| !touched.contains(chunk)) {
@@ -1169,6 +1170,7 @@ impl Request {
                 .iter()
                 .filter(|player| !player.client.closed() && !player.get_entity().is_removed());
             online.extend(active.cloned());
+            online.extend(server.leaving_players());
         }
         let mut seen = FxHashSet::default();
         online.retain(|player| seen.insert(player_key(player)));
