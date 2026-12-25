@@ -456,11 +456,15 @@ impl BlockBehaviour for DoorBlock {
         if other_block.id == args.block.id {
             let other_props = DoorProperties::from_state_id(other_state.id);
             if other_props.half != door_props.half {
-                args.world.break_block(
-                    &other_half_pos,
-                    None,
-                    BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
+                // `DoorBlock.updateShape` breaks the other half with its drops. The lower half
+                // holds the loot, so the door drops once, whichever half goes first.
+                let mut flags = BlockFlags::NOTIFY_ALL;
+                flags.set(
+                    BlockFlags::SKIP_DROPS,
+                    door_props.half == DoubleBlockHalf::Lower
+                        || args.flags.contains(BlockFlags::SKIP_DROPS),
                 );
+                args.world.break_block(&other_half_pos, None, flags);
             }
         }
     }
