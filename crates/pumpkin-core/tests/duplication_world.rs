@@ -33,10 +33,11 @@ use pumpkin_core::{
         },
     },
     entity::{
-        EntityBase,
+        Entity, EntityBase,
+        ai::goal::{Goal, pick_up_block::PickUpBlockGoal, place_block::PlaceBlockGoal},
         experience_orb::ExperienceOrbEntity,
         item::ItemEntity,
-        mob::{piglin::PiglinEntity, piglin_ai::PiglinAi},
+        mob::{enderman::EndermanEntity, piglin::PiglinEntity, piglin_ai::PiglinAi},
         passive::allay::AllayEntity,
         player::Player,
         r#type::from_type,
@@ -49,7 +50,11 @@ use pumpkin_core::{
             block_drop_item::BlockDropItemEvent, block_place::BlockPlaceEvent,
             crafter_craft::CrafterCraftEvent,
         },
-        entity::{entity_resurrect::EntityResurrectEvent, entity_spawn::EntitySpawnEvent},
+        entity::{
+            entity_change_block::EntityChangeBlockEvent, entity_resurrect::EntityResurrectEvent,
+            entity_spawn::EntitySpawnEvent,
+        },
+        level::block::BlockEventEntityPlaceEvent,
         player::{
             player_bucket_entity::PlayerBucketEntityEvent, player_drop_item::PlayerDropItemEvent,
             player_item_damage::PlayerItemDamageEvent, player_item_mend::PlayerItemMendEvent,
@@ -2304,4 +2309,121 @@ fn a_dispenser_and_a_player_who_place_one_block_keep_the_count() {
     }
     assert!(boxes > 0, "no round placed the box");
     assert!(wrong.is_empty(), "[boxes, cobblestones] of 1: {wrong:?}");
+}
+
+/// An enderman above a floor of stone, and the blocks around it.
+fn enderman_at(pos: BlockPos) -> (Arc<EndermanEntity>, Vec<BlockPos>) {
+    let world = support::world();
+    let enderman = EndermanEntity::new(Entity::new(
+        world.clone(),
+        pos.to_centered_f64(),
+        &EntityType::ENDERMAN,
+    ));
+    assert!(world.spawn_entity(enderman.clone()));
+    let around: Vec<_> = (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| pos.add(x, 0, z)))
+        .collect();
+    for ground in &around {
+        load_chunk(*ground);
+        set(ground.down(), Block::STONE.default_state.id);
+    }
+    (enderman, around)
+}
+
+/// Runs a goal, which picks a random block on each tick, until its event has run `handled`.
+fn run_goal(mut goal: impl Goal, enderman: &Arc<EndermanEntity>, handled: &AtomicBool) {
+    for _ in 0..20_000 {
+        if handled.load(Ordering::Relaxed) {
+            return;
+        }
+        goal.tick(enderman.as_ref());
+    }
+    assert!(handled.load(Ordering::Relaxed), "the goal fired no event");
+}
+
+/// `EnderMan.EndermanTakeBlockGoal.tick` removes the block and carries it. A handler of the event
+/// can break the block or kill the enderman first.
+#[test]
+fn an_enderman_carries_only_a_block_that_it_removed() {
+    let _serial = support::serial();
+    for (x, kills) in [(9_100, false), (9_132, true)] {
+        let pos = BlockPos::new(x, 150, 8);
+        load_chunk(pos);
+        clear_ground();
+        let (enderman, around) = enderman_at(pos);
+        for block in &around {
+            set(*block, Block::DIRT.default_state.id);
+        }
+        let handled = Arc::new(AtomicBool::new(false));
+        let (first, victim) = (handled.clone(), enderman.clone());
+        on::<EntityChangeBlockEvent, _>(move |event| {
+            if event.entity_id != victim.get_entity().entity_id
+                || first.swap(true, Ordering::Relaxed)
+            {
+                return;
+            }
+            if kills {
+                let victim: Arc<dyn EntityBase> = victim.clone();
+                hurt(&victim, 10_000.0, DamageType::GENERIC_KILL, None);
+            } else {
+                support::world().break_block(&event.block_pos, None, BlockFlags::NOTIFY_ALL);
+            }
+        });
+
+        let goal = PickUpBlockGoal::new(Arc::downgrade(&enderman));
+        run_goal(goal, &enderman, &handled);
+
+        let left = around
+            .iter()
+            .filter(|pos| support::world().get_block(pos) == &Block::DIRT)
+            .count() as u32;
+        assert_eq!(enderman.get_carried_block(), None, "kills: {kills}");
+        assert_eq!(left + on_ground(&Item::DIRT), 25, "kills: {kills}");
+    }
+}
+
+/// `EnderMan.EndermanLeaveBlockGoal.tick` places the block. A handler of the event can put its own
+/// block there or kill the enderman, which drops its block then.
+#[test]
+fn an_enderman_places_its_block_once_and_over_nothing() {
+    let _serial = support::serial();
+    for (x, kills) in [(9_164, false), (9_196, true)] {
+        let pos = BlockPos::new(x, 150, 8);
+        load_chunk(pos);
+        clear_ground();
+        let (enderman, around) = enderman_at(pos);
+        enderman.set_carried_block(Some(Block::DIRT.default_state.id));
+        let handled = Arc::new(AtomicBool::new(false));
+        let (first, victim) = (handled.clone(), enderman.clone());
+        on::<BlockEventEntityPlaceEvent, _>(move |event| {
+            if event.entity.get_entity().entity_id != victim.get_entity().entity_id
+                || first.swap(true, Ordering::Relaxed)
+            {
+                return;
+            }
+            if kills {
+                let victim: Arc<dyn EntityBase> = victim.clone();
+                hurt(&victim, 10_000.0, DamageType::GENERIC_KILL, None);
+            } else {
+                set(event.pos, Block::GOLD_BLOCK.default_state.id);
+            }
+        });
+
+        let goal = PlaceBlockGoal::new(Arc::downgrade(&enderman));
+        run_goal(goal, &enderman, &handled);
+
+        let placed = |block: &Block| {
+            around
+                .iter()
+                .filter(|pos| support::world().get_block(pos) == block)
+                .count() as u32
+        };
+        let carried = u32::from(enderman.get_carried_block().is_some());
+        assert_eq!(
+            carried + placed(&Block::DIRT) + on_ground(&Item::DIRT),
+            1,
+            "kills: {kills}"
+        );
+        assert_eq!(placed(&Block::GOLD_BLOCK), u32::from(!kills));
+    }
 }

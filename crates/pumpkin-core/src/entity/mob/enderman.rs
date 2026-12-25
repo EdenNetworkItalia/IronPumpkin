@@ -359,6 +359,19 @@ impl EndermanEntity {
             .set_synced_data(pumpkin_data::tracked_data::enderman::CARRY_STATE, value);
     }
 
+    /// Takes the carried block if it is still `expected`: a placement and a death at the same
+    /// time give one block.
+    pub(crate) fn take_carried_block(&self, expected: BlockStateId) -> bool {
+        let taken = self
+            .carried_block
+            .compare_exchange(Some(expected), None)
+            .is_ok();
+        if taken {
+            self.set_carried_block(None);
+        }
+        taken
+    }
+
     pub fn get_carried_block(&self) -> Option<BlockStateId> {
         self.carried_block.load()
     }
@@ -480,7 +493,8 @@ impl Mob for EndermanEntity {
         };
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
-        if !world.level_info.load().game_rules.mob_drops {
+        if !world.level_info.load().game_rules.mob_drops || !self.take_carried_block(block_state_id)
+        {
             return;
         }
 

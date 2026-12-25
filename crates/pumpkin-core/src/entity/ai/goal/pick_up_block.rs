@@ -64,7 +64,7 @@ impl Goal for PickUpBlockGoal {
         let world = entity.world.load_full();
         let target_pos = BlockPos::new(bx, by, bz);
 
-        let block = world.get_block(&target_pos);
+        let (block, old_state) = world.get_block_and_state_id(&target_pos);
 
         if !block.has_tag(&tag::Block::MINECRAFT_ENDERMAN_HOLDABLE) {
             return;
@@ -96,18 +96,27 @@ impl Goal for PickUpBlockGoal {
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        // A handler can kill the enderman or change the block, and only the one that removes the
+        // block carries it.
+        if event.cancelled
+            || !enderman.is_entity_alive()
+            || world
+                .set_block_state_if(
+                    &target_pos,
+                    BlockStateId::AIR,
+                    BlockFlags::NOTIFY_ALL,
+                    |id| id == old_state,
+                )
+                .is_none()
+        {
             return;
         }
-
-        let old_state = world.get_block_state_id(&target_pos);
-        world.set_block_state(&target_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+        enderman.set_carried_block(Some(block.default_state.id));
         let source: &dyn EntityBase = enderman.as_ref();
         world.emit_game_event_with_context(
             GameEvent::BlockDestroy.name(),
             target_pos.to_centered_f64(),
             &GameEventContext::of_entity_state(Some(source), old_state),
         );
-        enderman.set_carried_block(Some(block.default_state.id));
     }
 }

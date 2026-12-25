@@ -71,10 +71,10 @@ impl Goal for PlaceBlockGoal {
         let target_state_id = world.get_block_state_id(&target_pos);
         let below_pos = target_pos.down();
         let (below_block, below_state) = world.get_block_and_state(&below_pos);
-        let Some(carried) = enderman.get_carried_block() else {
+        let Some(held) = enderman.get_carried_block() else {
             return;
         };
-        let carried = world.update_from_neighbor_shapes(carried, &target_pos);
+        let carried = world.update_from_neighbor_shapes(held, &target_pos);
         if !self.can_place_block(
             &world,
             &target_pos,
@@ -91,14 +91,25 @@ impl Goal for PlaceBlockGoal {
             return;
         }
 
-        world.set_block_state(&target_pos, carried, BlockFlags::NOTIFY_ALL);
+        // A handler can kill the enderman, whose death drops the block, or put a block here.
+        if !enderman.take_carried_block(held) {
+            return;
+        }
+        if world
+            .set_block_state_if(&target_pos, carried, BlockFlags::NOTIFY_ALL, |id| {
+                id == target_state_id
+            })
+            .is_none()
+        {
+            enderman.set_carried_block(Some(held));
+            return;
+        }
         let source: &dyn EntityBase = enderman.as_ref();
         world.emit_game_event_with_context(
             GameEvent::BlockPlace.name(),
             target_pos.to_centered_f64(),
             &GameEventContext::of_entity_state(Some(source), carried),
         );
-        enderman.set_carried_block(None);
     }
 }
 
