@@ -5,7 +5,6 @@ use crate::item::{ItemBehaviour, ItemMetadata};
 use pumpkin_data::data_component_impl::{CustomDataImpl, RecipesImpl};
 use pumpkin_data::item::Item;
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::recipe::DynamicRecipe;
 use pumpkin_util::Hand;
@@ -43,7 +42,7 @@ impl ItemBehaviour for KnowledgeBookItem {
         _pitch: f32,
         hand: Hand,
     ) {
-        let mut held = player.inventory().get_stack_in_hand(hand);
+        let held = player.inventory().get_stack_in_hand(hand);
         if held.is_empty() || held.item.id != Item::KNOWLEDGE_BOOK.id {
             return;
         }
@@ -67,13 +66,10 @@ impl ItemBehaviour for KnowledgeBookItem {
             }
         }
 
-        held.decrement_unless_creative(player.gamemode.load(), 1);
-        player.inventory().set_stack_in_hand(hand, held.clone());
-        let slot_index = match hand {
-            Hand::Right => player.inventory().get_selected_slot() as usize,
-            Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-        };
-        player.sync_hand_slot(slot_index, held);
+        if !player.use_item_for(hand, &held, || true) {
+            return;
+        }
+        player.resync_hand_slot(hand);
 
         if recipe_ids.is_empty() {
             return;

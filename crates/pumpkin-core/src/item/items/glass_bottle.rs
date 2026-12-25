@@ -1,3 +1,4 @@
+use pumpkin_util::GameMode;
 use std::any::Any;
 
 use crate::block::registry::BlockActionResult;
@@ -57,12 +58,15 @@ impl GlassBottleItem {
     fn turn_bottle_into_item(
         player: &Player,
         hand: pumpkin_util::Hand,
-        mut held: ItemStack,
+        held: &ItemStack,
         stack_to_give: ItemStack,
     ) {
         player.increment_stat(StatisticCategory::Used, i32::from(Item::GLASS_BOTTLE.id), 1);
-        create_filled_result(&mut held, player, stack_to_give, true);
-        player.inventory().set_stack_in_hand(hand, held);
+        if player.gamemode.load() == GameMode::Creative {
+            create_filled_result(&mut held.clone(), player, stack_to_give, true);
+        } else {
+            player.exchange_used_item(player.hand_slot(hand), held, stack_to_give);
+        }
     }
 }
 
@@ -96,7 +100,7 @@ impl ItemBehaviour for GlassBottleItem {
             .expand(2.0, 2.0, 2.0);
         for candidate in world.get_entities_at_box(&search_box) {
             if let Some(cloud) = candidate.cast_any().downcast_ref::<AreaEffectCloudEntity>()
-                && cloud.entity.is_alive()
+                && !cloud.entity.is_removed()
                 && cloud
                     .owner
                     .get(&world)
@@ -115,7 +119,7 @@ impl ItemBehaviour for GlassBottleItem {
                 Self::turn_bottle_into_item(
                     player,
                     hand,
-                    held,
+                    &held,
                     ItemStack::new(1, &Item::DRAGON_BREATH),
                 );
                 return;
@@ -144,7 +148,7 @@ impl ItemBehaviour for GlassBottleItem {
                     hit_pos.to_f64(),
                     &player.living_entity.entity,
                 );
-                Self::turn_bottle_into_item(player, hand, held, water_bottle());
+                Self::turn_bottle_into_item(player, hand, &held, water_bottle());
             }
         }
     }

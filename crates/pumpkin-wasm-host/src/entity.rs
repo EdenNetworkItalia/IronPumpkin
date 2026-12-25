@@ -499,7 +499,7 @@ impl HostEntity for PluginHostState {
 
     fn is_valid(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
         let entity = self.get(&entity)?;
-        Ok(entity.get_entity().is_alive()
+        Ok(!entity.get_entity().is_removed()
             && entity
                 .get_living_entity()
                 .is_none_or(|l| !l.dead.load(std::sync::atomic::Ordering::Relaxed)))

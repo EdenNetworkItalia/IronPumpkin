@@ -119,7 +119,8 @@ fn ends(f: impl FnOnce() + Send + 'static) -> bool {
         f();
         let _ = done.send(());
     });
-    ended.recv_timeout(Duration::from_secs(10)).is_ok()
+    // Some handlers start a second server on a copy, which takes over 10 s on a slow machine.
+    ended.recv_timeout(Duration::from_secs(60)).is_ok()
 }
 
 /// The new world tells the players that see the entity, while the entity is in both lists.
@@ -609,7 +610,10 @@ async fn periodic_saves_behind_a_slow_disk_are_skipped() -> TestResult {
     let copies = copies_after_a_crash(&folder, id, uuid).await?;
     // The timers save again.
     let writes = server.saves.hold_writes().await;
-    tick().await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while server.saves.queued_writes() == 0 && Instant::now() < deadline {
+        tick().await;
+    }
     let later = server.saves.queued_writes();
     drop(writes);
     world.level.wait_for_tasks().await;

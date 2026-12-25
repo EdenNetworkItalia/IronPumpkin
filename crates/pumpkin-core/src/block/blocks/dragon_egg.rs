@@ -4,7 +4,10 @@ use crate::block::{
     AttackArgs, BlockBehaviour, GetStateForNeighborUpdateArgs, NormalUseArgs, OnScheduledTickArgs,
     PathComputationType, PlacedArgs,
 };
+use crate::entity::player::Player;
 use crate::world::World;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{BlockState, BlockStateId};
 use pumpkin_macros::pumpkin_block;
@@ -21,7 +24,7 @@ impl DragonEggBlock {
     const TELEPORT_RADIUS_XZ: i32 = 16;
     const TELEPORT_RADIUS_Y: i32 = 8;
 
-    fn teleport(world: &Arc<World>, pos: &BlockPos) {
+    fn teleport(world: &Arc<World>, pos: &BlockPos, player: Option<&Player>) {
         for _ in 0..1000 {
             let test_pos = pos.add(
                 rng().random_range(0..Self::TELEPORT_RADIUS_XZ)
@@ -41,18 +44,38 @@ impl DragonEggBlock {
                     Self::TELEPORT_RADIUS_Y,
                     Self::TELEPORT_RADIUS_XZ,
                 );
-                world.sync_world_event(WorldEvent::ParticlesDragonEggTeleport, *pos, packed_diff);
-                let current_state = world.get_block_state(pos);
-                world.set_block_state(
-                    &test_pos,
-                    current_state.id,
-                    pumpkin_world::world::BlockFlags::NOTIFY_ALL,
-                );
-                world.set_block_state(
+                // The egg leaves its place before it appears at the new one.
+                let egg = pumpkin_data::Block::DRAGON_EGG.default_state.id;
+                let air = pumpkin_data::Block::AIR.default_state.id;
+                let flags = pumpkin_world::world::BlockFlags::NOTIFY_ALL;
+                if !world.change_used_block(
+                    player,
+                    &pumpkin_data::Block::DRAGON_EGG,
                     pos,
-                    pumpkin_data::Block::AIR.default_state.id,
-                    pumpkin_world::world::BlockFlags::NOTIFY_ALL,
-                );
+                    egg,
+                    air,
+                    flags,
+                ) {
+                    return;
+                }
+                if world
+                    .set_block_state_if(&test_pos, egg, flags, |id| id.to_state().is_air())
+                    .is_some()
+                {
+                    world.sync_world_event(
+                        WorldEvent::ParticlesDragonEggTeleport,
+                        *pos,
+                        packed_diff,
+                    );
+                    return;
+                }
+                // Another block took the new place. The egg goes back, or drops.
+                if world
+                    .set_block_state_if(pos, egg, flags, |id| id == air)
+                    .is_none()
+                {
+                    world.drop_stack(pos, ItemStack::new(1, &Item::DRAGON_EGG));
+                }
                 return;
             }
         }
@@ -72,12 +95,12 @@ impl BlockBehaviour for DragonEggBlock {
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
-        Self::teleport(args.world, args.position);
+        Self::teleport(args.world, args.position, Some(args.player));
         BlockActionResult::Success
     }
 
     fn attack(&self, args: AttackArgs<'_>) {
-        Self::teleport(args.world, args.position);
+        Self::teleport(args.world, args.position, Some(args.player));
     }
 
     fn on_scheduled_tick(&self, args: OnScheduledTickArgs<'_>) {

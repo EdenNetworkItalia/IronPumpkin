@@ -128,5 +128,9 @@ harness = false
 name = "chunk_tick"
 harness = false
 
+[[bench]]
+name = "player_packets"
+harness = false
+
 [lints]
 workspace = true

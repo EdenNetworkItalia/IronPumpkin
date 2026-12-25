@@ -385,25 +385,20 @@ fn neoforge_client_gets_the_spawn_data_between_the_spawn_packet_and_the_entity_d
     );
     assert_eq!(data_len as usize, SPAWN_DATA.len());
 
-    // The packet of the entity is the `add_entity` packet with the same id.
-    let spawn = play
+    // Another thread can queue a packet between two packets of the pairing, so only the packets of
+    // this entity count.
+    let of_entity: Vec<&str> = play
         .iter()
-        .position(|entry| {
-            entry.packet == "add_entity"
-                && var_int(&hex::decode(&entry.data).unwrap()).0 == entity_id
+        .enumerate()
+        .filter(|(index, entry)| {
+            *index == payloads[0]
+                || entry.packet.contains("entity")
+                    && var_int(&hex::decode(&entry.data).unwrap()).0 == entity_id
         })
-        .unwrap_or_else(|| panic!("an add_entity packet for the entity"));
-    assert_eq!(
-        payloads[0],
-        spawn + 1,
-        "the spawn data follows the spawn packet"
+        .map(|(_, entry)| entry.channel.as_deref().unwrap_or(&entry.packet))
+        .collect();
+    assert!(
+        of_entity.starts_with(&["add_entity", CHANNEL, "set_entity_data"]),
+        "{of_entity:?}"
     );
-    let data = play[payloads[0] + 1..]
-        .iter()
-        .position(|entry| {
-            entry.packet == "set_entity_data"
-                && var_int(&hex::decode(&entry.data).unwrap()).0 == entity_id
-        })
-        .unwrap_or_else(|| panic!("a set_entity_data packet for the entity after the spawn data"));
-    assert_eq!(data, 0, "the entity data follows the spawn data");
 }

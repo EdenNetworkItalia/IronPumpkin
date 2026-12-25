@@ -81,7 +81,7 @@ fn an_unknown_item_is_a_placeholder_with_its_record() {
     let mut source = stack;
     let mut moved = source.split(1);
     assert!(source.is_empty() && source.to_nbt().is_none());
-    moved.item_count = 7;
+    moved.set_count(7);
     assert_eq!(moved.to_nbt(), Some(compound(BACKPACK)));
 
     // The slot number belongs to the list of the holder.

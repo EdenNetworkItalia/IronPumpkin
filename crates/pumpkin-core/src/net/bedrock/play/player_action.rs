@@ -62,7 +62,7 @@ impl BedrockClient {
                             .block_registry
                             .attack(&world, block, state, &location, player);
                         // the attack callback may have moved the player
-                        if !Arc::ptr_eq(&player.world(), &world) {
+                        if !player.can_act_in(&world) {
                             return;
                         }
                     }

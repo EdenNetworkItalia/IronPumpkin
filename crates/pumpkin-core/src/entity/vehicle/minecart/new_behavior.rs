@@ -249,7 +249,7 @@ impl AbstractMinecart {
             has_halted: false,
             has_boosted: false,
         };
-        while iteration.should_iterate() && entity.is_alive() {
+        while iteration.should_iterate() && !entity.is_removed() {
             let initial = entity.velocity.load();
             let (pos, rail) = self.current_rail(world);
             if self.on_rails.load(Ordering::Relaxed) != rail.is_some() {

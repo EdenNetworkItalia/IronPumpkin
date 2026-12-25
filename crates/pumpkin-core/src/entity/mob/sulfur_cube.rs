@@ -561,16 +561,17 @@ impl SulfurCubeEntity {
         if AgeableMob::is_baby(self) || self.is_primed() {
             return false;
         }
-        if self.has_body_item() {
-            let swallowed_item = self.body_item();
-            if held_item.item.id == swallowed_item.item.id {
-                return false;
-            }
-            self.spawn_at_attachment(swallowed_item);
+        if self.has_body_item() && held_item.item.id == self.body_item().item.id {
+            return false;
         }
 
-        self.mob_entity
+        // The old item leaves the slot before it appears in the world.
+        let swallowed_item = self
+            .mob_entity
             .set_item_slot_and_drop_when_killed(&EquipmentSlot::BODY, held_item.copy_with_count(1));
+        if !swallowed_item.is_empty() {
+            self.spawn_at_attachment(swallowed_item);
+        }
         self.detect_body_item_change();
         self.play_sound(Sound::EntitySulfurCubeAbsorb);
         true
@@ -951,7 +952,7 @@ impl Mob for SulfurCubeEntity {
 
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
         if slot == &EquipmentSlot::BODY {
-            self.get_entity().is_alive() && !AgeableMob::is_baby(self)
+            self.is_entity_alive() && !AgeableMob::is_baby(self)
         } else {
             true
         }
@@ -1163,7 +1164,7 @@ impl Mob for SulfurCubeEntity {
                         hand: 0,
                         cancelled: false,
                     };
-                    event = server.plugin_manager.fire_blocking(&server, event);
+                    event = server.plugin_manager.fire_action(&server, player, event);
                     if event.cancelled {
                         return false;
                     }
@@ -1455,7 +1456,7 @@ impl Goal for SulfurCubeSearchForItemsGoal {
                 let Some(item) = candidate.get_item_entity() else {
                     return false;
                 };
-                if item.get_pickup_delay() != 0 || !candidate.get_entity().is_alive() {
+                if item.get_pickup_delay() != 0 || !candidate.is_entity_alive() {
                     return false;
                 }
                 let stack = item

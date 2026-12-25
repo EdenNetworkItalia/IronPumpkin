@@ -68,14 +68,9 @@ impl CandleCakeBlock {
         location: &BlockPos,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        let result = CakeBlock::consume_if_hungry(
-            world,
-            player,
-            &Block::CAKE,
-            location,
-            Block::CAKE.default_state.id,
-        );
-        if result.consumes_action() {
+        let state_id = world.get_block_state_id(location);
+        let result = CakeBlock::consume_if_hungry(world, player, block, location, state_id);
+        if matches!(result, BlockActionResult::Success) {
             let candle_item = candle_from_cake(block);
             world.drop_stack(location, ItemStack::new(1, candle_item));
         }
@@ -93,11 +88,13 @@ impl BlockBehaviour for CandleCakeBlock {
         let mut properties = CandleCakeProperties::from_state_id(state_id);
         if args.hit.cursor_pos.y > 0.5 && args.item_stack.is_empty() && properties.lit {
             properties.lit = false;
-            args.world.set_block_state(
-                args.position,
+            if !args.change_block(
+                state_id,
                 properties.to_state_id(args.block),
                 BlockFlags::NOTIFY_ALL,
-            );
+            ) {
+                return BlockActionResult::Consume;
+            }
             args.world.play_sound(
                 Sound::BlockCandleExtinguish,
                 SoundCategory::Blocks,

@@ -206,15 +206,18 @@ impl PiglinEntity {
             .store(true, Ordering::Relaxed);
     }
 
-    pub fn hold_in_off_hand(&self, item: ItemStack) {
+    /// Returns the stack that the off hand held before.
+    pub fn hold_in_off_hand(&self, item: ItemStack) -> ItemStack {
         let keep_loaded = !PiglinAi::is_barter_currency(&item);
-        self.mob_entity
+        let replaced = self
+            .mob_entity
             .set_item_slot_and_drop_when_killed(&EquipmentSlot::OFF_HAND, item);
         if keep_loaded {
             self.mob_entity
                 .persistence_required
                 .store(true, Ordering::Relaxed);
         }
+        replaced
     }
 
     #[must_use]
@@ -305,9 +308,7 @@ impl PiglinEntity {
         let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
             return false;
         };
-        if !stack.is_empty() {
-            stack.item_count = stack.item_count.min(stack.get_max_stack_size());
-        }
+        stack.set_count(stack.item_count.min(stack.get_max_stack_size()));
         let mut inv = self
             .inventory
             .lock()
@@ -933,7 +934,7 @@ mod tests {
             converting.time_in_overworld(),
             PiglinEntity::CONVERSION_TIME
         );
-        assert!(converting.get_entity().is_alive());
+        assert!(converting.is_entity_alive());
 
         // Tick 301: converts into ZombifiedPiglin with Nausea 200 ticks and drops inventory even
         // when `mob_drops` is disabled.

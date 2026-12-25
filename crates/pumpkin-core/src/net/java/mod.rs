@@ -1486,7 +1486,7 @@ impl JavaClient {
                 packet.id,
                 packet.payload.clone(),
             );
-            event = server.plugin_manager.fire_blocking(server, event);
+            event = server.plugin_manager.fire_action(server, player, event);
             if event.cancelled {
                 return Ok(());
             }
@@ -1519,7 +1519,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write, run them in the tick
+                // The task waits for the end of the tick, see `Server::run_between_ticks`.
                 server.spawn_task(async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };
@@ -1542,7 +1542,7 @@ impl JavaClient {
                 let client_platform = player.client.clone();
                 let player_c = player.clone();
                 let server_c = server.clone();
-                // TODO: commands write the world off-tick, racing tick read-then-write; run them in the tick
+                // The task waits for the end of the tick, see `Server::run_between_ticks`.
                 server.spawn_task(async move {
                     if let ClientPlatform::Java(client) = client_platform.as_ref() {
                         let packet = SChatCommand { command: &cmd };

@@ -170,7 +170,7 @@ impl Goal for MeleeAttackGoal {
         let Some(target) = mob_entity.get_target() else {
             return false;
         };
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
         let target_pos = target.get_entity().pos.load();
@@ -188,7 +188,7 @@ impl Goal for MeleeAttackGoal {
         let Some(target) = mob_entity.get_target() else {
             return false;
         };
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
 
@@ -239,8 +239,8 @@ impl Goal for MeleeAttackGoal {
         }
         let mob_entity = mob.get_mob_entity();
         // Only clear target if they switched to creative/spectator
-        let should_clear = mob_entity.get_target().as_deref().is_some_and(|entity| {
-            !EntityPredicate::ExceptCreativeOrSpectator.test(entity.get_entity())
+        let should_clear = mob_entity.stored_target().is_some_and(|entity| {
+            !EntityPredicate::ExceptCreativeOrSpectator.test(entity.as_ref())
         });
         if should_clear {
             mob.set_mob_target(None, TargetReason::ForgotTarget);

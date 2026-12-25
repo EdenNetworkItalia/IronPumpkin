@@ -38,7 +38,7 @@ pub trait AbstractSchoolingFish: AbstractFish {
 
     fn is_follower(&self) -> bool {
         self.leader().is_some_and(|leader| {
-            leader.get_entity().is_alive()
+            leader.is_entity_alive()
                 && leader
                     .get_living_entity()
                     .is_some_and(|living| !living.is_dead_or_dying())

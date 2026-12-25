@@ -227,11 +227,18 @@ impl RepeaterBlock {
         block_pos: BlockPos,
         block: &Block,
     ) {
+        let old_state = props.to_state_id(block);
         let mut props = props;
         props.delay = if props.delay == 4 { 1 } else { props.delay + 1 };
         let state = props.to_state_id(block);
-        world.set_block_state(&block_pos, state, BlockFlags::NOTIFY_ALL);
-        RedstoneGateBlock::update_target(self, world, block_pos, state, block);
+        if world
+            .set_block_state_if(&block_pos, state, BlockFlags::NOTIFY_ALL, |id| {
+                id == old_state
+            })
+            .is_some()
+        {
+            RedstoneGateBlock::update_target(self, world, block_pos, state, block);
+        }
     }
 
     fn is_locked(

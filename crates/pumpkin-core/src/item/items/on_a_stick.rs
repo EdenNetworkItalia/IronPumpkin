@@ -32,12 +32,15 @@ fn boost_vehicle(
         && let Some(steerable) = vehicle.get_item_steerable()
         && steerable.boost()
     {
-        let mut stack = player.inventory.get_stack_in_hand(hand);
+        let slot = player.hand_slot(hand);
+        let before = player.inventory.get_slot(slot);
+        let mut stack = before.clone();
         if !stack.is_empty() {
             if player.damage_held_stack(&mut stack, damage, hand) == DamageResult::Broken {
                 stack = ItemStack::new(1, &Item::FISHING_ROD);
             }
-            player.inventory.set_stack_in_hand(hand, stack);
+            // A handler of the durability event can have moved the stack.
+            player.replace_slot(slot, &before, stack);
         }
         return;
     }

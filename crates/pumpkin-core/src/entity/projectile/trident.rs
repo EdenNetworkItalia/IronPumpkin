@@ -302,7 +302,7 @@ impl TridentEntity {
             return true;
         };
         let owner_entity = owner.get_entity();
-        if !owner_entity.is_alive() || owner.is_spectator() {
+        if !owner.is_entity_alive() || owner.is_spectator() {
             if self.pickup.load() == ArrowPickup::Allowed {
                 entity.spawn_at_location(self.item());
             }
@@ -713,7 +713,8 @@ impl EntityBase for TridentEntity {
                 return;
             }
         }
-        if self.try_pickup(player) {
+        // A handler can have removed the trident.
+        if !self.entity.is_removed() && self.try_pickup(player) {
             let stack = self.item();
             player.increment_stat(StatisticCategory::PickedUp, i32::from(stack.item.id), 1);
             player.living_entity.pickup(&self.entity, 1);

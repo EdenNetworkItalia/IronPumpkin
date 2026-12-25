@@ -232,7 +232,7 @@ pub fn tick<A: AbstractArrow + ?Sized>(arrow: &A, caller: &dyn EntityBase, serve
             arrow.tick_despawn();
         }
         flight.in_ground_time.fetch_add(1, Ordering::Relaxed);
-        if entity.is_alive() {
+        if !entity.is_removed() {
             entity.apply_effects_from_blocks(caller);
         }
         // A stuck arrow skips the base tick, so it keeps burning until it is picked up.
@@ -295,7 +295,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
 ) {
     let entity = arrow.get_entity();
     let world = entity.world.load();
-    while entity.is_alive() {
+    while !entity.is_removed() {
         let initial = entity.pos.load();
         let mut hits = arrow.find_hit_entities(initial, block_hit.location);
         hits.sort_by(|(a, _), (b, _)| {
@@ -310,7 +310,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
         entity.apply_effects_from_blocks(caller);
 
         if hits.is_empty() {
-            if entity.is_alive() && block_hit.is_hit() {
+            if !entity.is_removed() && block_hit.is_hit() {
                 let hit = ProjectileHit::Block {
                     pos: block_hit.block_pos,
                     face: block_hit.direction,
@@ -330,7 +330,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
             }
             break;
         }
-        if !entity.is_alive() || entity.no_physics.load(Ordering::Relaxed) {
+        if entity.is_removed() || entity.no_physics.load(Ordering::Relaxed) {
             break;
         }
         if let Some((target, location)) = hits.first()
@@ -353,7 +353,7 @@ fn step_move_and_hit<A: AbstractArrow + ?Sized>(
                 deflected = true;
                 break;
             }
-            if !entity.is_alive() {
+            if entity.is_removed() {
                 break;
             }
         }

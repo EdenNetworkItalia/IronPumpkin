@@ -78,10 +78,11 @@ pub fn toggle_fence_gate(
         &player.living_entity.entity,
     );
 
-    world.set_block_state(
+    world.set_block_state_if(
         block_pos,
         fence_gate_props.to_state_id(block),
         BlockFlags::NOTIFY_LISTENERS,
+        |id| id == state,
     );
     fence_gate_props.to_state_id(block)
 }

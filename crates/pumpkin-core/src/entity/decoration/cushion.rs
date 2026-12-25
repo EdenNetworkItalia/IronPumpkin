@@ -131,7 +131,7 @@ impl CushionEntity {
 
     pub fn destroy_if_in_fire(&self) {
         let entity = &self.entity;
-        if !entity.is_alive() {
+        if entity.is_removed() {
             return;
         }
         let bounds = entity.bounding_box.load().next_deflated();
@@ -215,7 +215,7 @@ impl EntityBase for CushionEntity {
     }
 
     fn can_hit(&self) -> bool {
-        self.entity.is_alive()
+        !self.entity.is_removed()
     }
 
     fn is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
@@ -387,7 +387,7 @@ mod tests {
             ));
             world.spawn_entity(inside.clone());
             world.spawn_entity(touching.clone());
-            assert!(inside.entity.is_alive());
+            assert!(!inside.entity.is_removed());
 
             world.set_block_state(
                 &pos,
@@ -398,11 +398,11 @@ mod tests {
                 inside.tick(inside.as_ref(), &server);
                 touching.tick(touching.as_ref(), &server);
             }
-            assert!(inside.entity.is_alive());
+            assert!(!inside.entity.is_removed());
             inside.tick(inside.as_ref(), &server);
             touching.tick(touching.as_ref(), &server);
             assert!(inside.entity.is_removed());
-            assert!(touching.entity.is_alive());
+            assert!(!touching.entity.is_removed());
             touching.entity.remove();
 
             let placed_in_fire = Arc::new(CushionEntity::new(
@@ -415,16 +415,16 @@ mod tests {
             ));
             world.spawn_entity(placed_in_fire.clone());
             placed_in_fire.tick(placed_in_fire.as_ref(), &server);
-            assert!(placed_in_fire.entity.is_alive());
+            assert!(!placed_in_fire.entity.is_removed());
             placed_in_fire.entity.set_invulnerable(true);
             placed_in_fire.destroy_if_in_fire();
-            assert!(placed_in_fire.entity.is_alive());
+            assert!(!placed_in_fire.entity.is_removed());
             placed_in_fire.entity.set_invulnerable(false);
             placed_in_fire
                 .entity
                 .set_damage_immunity(DamageType::IN_FIRE, true);
             placed_in_fire.destroy_if_in_fire();
-            assert!(placed_in_fire.entity.is_alive());
+            assert!(!placed_in_fire.entity.is_removed());
             placed_in_fire
                 .entity
                 .set_damage_immunity(DamageType::IN_FIRE, false);

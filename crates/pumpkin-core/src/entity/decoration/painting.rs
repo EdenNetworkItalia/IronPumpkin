@@ -355,7 +355,7 @@ impl EntityBase for PaintingEntity {
     }
 
     fn can_hit(&self) -> bool {
-        self.entity.is_alive()
+        !self.entity.is_removed()
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

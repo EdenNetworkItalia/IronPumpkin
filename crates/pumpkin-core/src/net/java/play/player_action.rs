@@ -56,14 +56,16 @@ impl JavaClient {
                                 position,
                                 false,
                             );
-                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
+                        event = server_arc
+                            .plugin_manager
+                            .fire_action(&server_arc, player, event);
                         if event.cancelled {
                             self.update_sequence(player_action.sequence.0);
                             return;
                         }
                     }
                     // interact and damage events may move the player or change it
-                    if !Arc::ptr_eq(&player.world(), &world) {
+                    if !player.can_act_in(&world) {
                         player.stop_mining_in(&world);
                         self.update_sequence(player_action.sequence.0);
                         return;
@@ -95,7 +97,7 @@ impl JavaClient {
                                 .block_registry
                                 .attack(&world, block, state, &position, player);
                             // the attack callback may have moved the player
-                            if !Arc::ptr_eq(&player.world(), &world) {
+                            if !player.can_act_in(&world) {
                                 self.update_sequence(player_action.sequence.0);
                                 return;
                             }

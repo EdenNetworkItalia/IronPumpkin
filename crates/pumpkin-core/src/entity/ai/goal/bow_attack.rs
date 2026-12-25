@@ -503,7 +503,7 @@ mod tests {
             (cow, health)
         });
         shot.tick(shot.as_ref(), &server);
-        assert!(shot.get_entity().is_alive());
+        assert!(shot.is_entity_alive());
         for (cow, health) in &victims[..3] {
             assert_eq!(
                 cow.get_mob_entity().living_entity.health.load(),

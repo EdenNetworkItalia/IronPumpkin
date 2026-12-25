@@ -120,18 +120,20 @@ impl BlockBehaviour for CampfireBlock {
             .has_tag(&tag::Item::MINECRAFT_DOUSES_CAMPFIRES)
             && props.lit
         {
+            props.lit = false;
+            if !args.change_block(
+                state.id,
+                props.to_state_id(args.block),
+                BlockFlags::NOTIFY_ALL,
+            ) {
+                return BlockActionResult::Consume;
+            }
             args.world
                 .sync_world_event(WorldEvent::SoundExtinguishFire, *args.position, 0);
             args.world.emit_game_event_by(
                 GameEvent::BlockChange.name(),
                 args.position.to_centered_f64(),
                 &args.player.living_entity.entity,
-            );
-            props.lit = false;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_ALL,
             );
             args.player.damage_item_in_slot(args.equipment_slot, 1);
             return BlockActionResult::Success;

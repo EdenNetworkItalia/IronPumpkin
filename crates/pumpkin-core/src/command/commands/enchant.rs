@@ -48,7 +48,9 @@ fn enchant_target(
         return Err(ERROR_FAILED.create_without_context());
     };
 
-    let mut item = player.inventory().held_item();
+    let slot = player.hand_slot(pumpkin_util::Hand::Right);
+    let before = player.inventory().get_slot(slot);
+    let mut item = before.clone();
 
     if item.is_empty() {
         return Err(ERROR_FAILED_ITEMLESS.create_without_context(target.get_display_name()));
@@ -65,10 +67,11 @@ fn enchant_target(
     }
 
     item.enchant(enchantment, level);
-    let inventory = player.inventory();
-    inventory.set_held_item(item.clone());
+    if !player.replace_slot(slot, &before, item.clone()) {
+        return Err(ERROR_FAILED.create_without_context());
+    }
 
-    player.sync_hand_slot(inventory.get_selected_slot() as usize, item);
+    player.sync_hand_slot(slot, item);
 
     Ok(())
 }

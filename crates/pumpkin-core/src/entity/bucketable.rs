@@ -83,10 +83,7 @@ pub fn bucket_mob_pickup(
     mob: &dyn Bucketable,
 ) -> Option<bool> {
     let entity = mob.get_entity();
-    if stack.item != &Item::WATER_BUCKET
-        || !entity.is_alive()
-        || mob.get_mob_entity().living_entity.is_dead_or_dying()
-    {
+    if stack.item != &Item::WATER_BUCKET || !mob.is_entity_alive() {
         return None;
     }
     let world = entity.world.load();
@@ -98,12 +95,25 @@ pub fn bucket_mob_pickup(
                 bucket_item: mob.bucket_item().registry_key.to_string(),
                 cancelled: false,
             };
-        event = server.plugin_manager.fire_blocking(&server, event);
+        event = server.plugin_manager.fire_action(&server, player, event);
         if event.cancelled {
             return Some(true);
         }
     }
+    // A handler can have moved the bucket out of the hand.
+    if !pumpkin_util::Hand::all()
+        .into_iter()
+        .any(|hand| player.inventory().get_stack_in_hand(hand).are_equal(stack))
+    {
+        player.sync_hands();
+        return Some(true);
+    }
     if entity.has_leash_data() && !entity.drop_leash() {
+        return Some(true);
+    }
+    // The mob leaves the world before its bucket appears.
+    if !world.discard_entity(entity) {
+        player.sync_hands();
         return Some(true);
     }
     if !entity.is_silent() {
@@ -116,7 +126,6 @@ pub fn bucket_mob_pickup(
     let mut bucket = ItemStack::new(1, mob.bucket_item());
     mob.save_to_bucket_tag(&mut bucket);
     crate::item::items::bucket::give_filled_mob_bucket(stack, player, bucket);
-    entity.remove();
     Some(true)
 }
 

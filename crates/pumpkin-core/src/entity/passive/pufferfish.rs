@@ -140,7 +140,7 @@ impl Mob for PufferfishEntity {
     crate::fish_mob_hooks!();
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        if !self.get_entity().is_alive()
+        if self.get_entity().is_removed()
             || self.mob_entity.living_entity.is_dead_or_dying()
             || self.mob_entity.is_no_ai()
         {
@@ -171,7 +171,7 @@ impl Mob for PufferfishEntity {
 
     fn mob_ai_step(&self) {
         let entity = self.get_entity();
-        if !entity.is_alive()
+        if entity.is_removed()
             || self.mob_entity.living_entity.is_dead_or_dying()
             || self.get_puff_state() <= STATE_SMALL
         {

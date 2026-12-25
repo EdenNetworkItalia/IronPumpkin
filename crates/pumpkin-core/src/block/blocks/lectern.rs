@@ -267,8 +267,18 @@ impl BlockBehaviour for LecternBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         };
 
-        let book = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
-        lectern.set_stack(0, book);
+        let book = item_stack.copy_with_count(1);
+        if !lectern.update_stack(0, &mut |held| {
+            if !held.is_empty() {
+                return false;
+            }
+            *held = book.clone();
+            true
+        }) {
+            args.player.sync_refused_use(args.world, *args.position);
+            return BlockActionResult::Consume;
+        }
+        item_stack.decrement_unless_creative(args.player.gamemode.load(), 1);
 
         Self::set_has_book(
             args.world,

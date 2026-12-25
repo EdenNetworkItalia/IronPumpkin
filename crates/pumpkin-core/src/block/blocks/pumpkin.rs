@@ -29,15 +29,17 @@ impl crate::block::BlockBehaviour for PumpkinBlock {
                 .get_horizontal_facing()
                 .opposite()
         });
+        if !args.change_block(
+            old_state.id,
+            props.to_state_id(&Block::CARVED_PUMPKIN),
+            BlockFlags::NOTIFY_ALL,
+        ) {
+            return BlockActionResult::Consume;
+        }
         args.world.play_sound(
             pumpkin_data::sound::Sound::BlockPumpkinCarve,
             pumpkin_data::sound::SoundCategory::Blocks,
             &args.position.to_f64(),
-        );
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(&Block::CARVED_PUMPKIN),
-            BlockFlags::NOTIFY_ALL,
         );
         let drop_pos = args.position.to_centered_f64();
         let drops = args

@@ -120,20 +120,39 @@ macro_rules! player_event {
     };
 }
 
-player_event!(
-    AnvilCraftEventPre,
-    AnvilCraftEventPreData,
-    |this, state| AnvilCraftEventPreData {
-        player: add(state, this.player.clone()),
-        left: add_item_stack(state, &this.left),
-        right: add_item_stack(state, &this.right),
-        output: add_item_stack(state, &this.output),
-        cancelled: this.cancelled,
-    },
-    |target, data| {
-        target.cancelled = data.cancelled;
+impl ToFromWasmEvent for AnvilCraftEventPre {
+    type Wit = AnvilCraftEventPreData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> AnvilCraftEventPreData {
+        AnvilCraftEventPreData {
+            player: add(state, self.player.clone()),
+            left: add_item_stack(state, &self.left),
+            right: add_item_stack(state, &self.right),
+            output: add_item_stack(state, &self.output),
+            new_left: add_item_stack(state, &self.new_left),
+            new_right: add_item_stack(state, &self.new_right),
+            cancelled: self.cancelled,
+        }
     }
-);
+
+    fn apply_wasm_event(&mut self, data: AnvilCraftEventPreData, state: &mut PluginHostState) {
+        discard(state, &data.player);
+        discard(state, &data.left);
+        discard(state, &data.right);
+        discard(state, &data.output);
+        if let Some(stack) = take_item_stack(state, data.new_left) {
+            self.new_left = stack;
+        }
+        if let Some(stack) = take_item_stack(state, data.new_right) {
+            self.new_right = stack;
+        }
+        self.cancelled = data.cancelled;
+    }
+
+    fn from_wasm_event(_data: AnvilCraftEventPreData, _state: &mut PluginHostState) -> Self {
+        panic!("Cannot construct AnvilCraftEventPre from WASM")
+    }
+}
 
 player_event!(
     AnvilCraftEventPost,
@@ -532,7 +551,9 @@ neoforge_cleanup!(AnvilCraftEventPreData {
     player,
     left,
     right,
-    output
+    output,
+    new_left,
+    new_right
 });
 neoforge_cleanup!(AnvilCraftEventPostData {
     player,

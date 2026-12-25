@@ -465,7 +465,9 @@ impl AbstractMinecart {
         if !self.vehicle.destroy_event_allows(source) {
             return;
         }
-        self.vehicle.kill();
+        if !self.vehicle.kill() {
+            return;
+        }
         let world = entity.world.load();
         if world.level_info.load().game_rules.entity_drops {
             let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
@@ -643,6 +645,12 @@ impl EntityBase for AbstractMinecart {
         self.container().is_some()
     }
 
+    fn close_container(&self) {
+        if let Some(container) = self.container() {
+            container.leave_world();
+        }
+    }
+
     fn get_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
         let container = self.container()?;
         self.unpack_container_loot(container);
@@ -735,7 +743,7 @@ impl EntityBase for AbstractMinecart {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         let entity = &self.vehicle.entity;
-        if !entity.is_alive() {
+        if entity.is_removed() {
             return true;
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.

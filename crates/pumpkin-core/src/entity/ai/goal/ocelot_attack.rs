@@ -34,7 +34,7 @@ impl Goal for OcelotAttackGoal {
             return false;
         };
 
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
 
@@ -47,7 +47,7 @@ impl Goal for OcelotAttackGoal {
             return false;
         };
 
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
 

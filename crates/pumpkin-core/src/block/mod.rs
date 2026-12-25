@@ -5,7 +5,6 @@ use pumpkin_data::BlockStateId;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
 
-use crate::block::entities::BlockEntity;
 use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::entity::player::Player;
 use crate::world::World;
@@ -262,6 +261,46 @@ pub struct UseWithItemArgs<'a> {
     pub hit: &'a BlockHitResult<'a>,
     pub item_stack: &'a mut ItemStack,
     pub equipment_slot: &'a EquipmentSlot,
+}
+
+impl NormalUseArgs<'_> {
+    /// [`World::change_used_block`] by the player of this use.
+    #[must_use]
+    pub fn change_block(
+        &self,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.world.change_used_block(
+            Some(self.player),
+            self.block,
+            self.position,
+            expected,
+            new_state,
+            flags,
+        )
+    }
+}
+
+impl UseWithItemArgs<'_> {
+    /// [`World::change_used_block`] by the player of this use.
+    #[must_use]
+    pub fn change_block(
+        &self,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        self.world.change_used_block(
+            Some(self.player),
+            self.block,
+            self.position,
+            expected,
+            new_state,
+            flags,
+        )
+    }
 }
 
 pub struct BlockHitResult<'a> {
@@ -546,15 +585,16 @@ pub fn collect_loot(
         world,
         block,
         pos,
-        params.tool.as_ref(),
+        params,
         roll_loot(world, block, pos, params),
     )
 }
 
 /// `Block.getDrops`: rolls the loot table of `block` with `params`, as `LootContextParamSets.BLOCK`
-/// sets it. The origin is the center of `pos`, whatever `params` says, and the block entity is the
-/// one at `pos`. The caller sets the block state, the tool and the breaker. It evaluates the
-/// predicates against the live block and fires no drop callback.
+/// sets it. The origin is the center of `pos`, whatever `params` says. The block entity is the one of
+/// `params`, for a block that already left the world, else the one at `pos`. The caller sets the
+/// block state, the tool and the breaker. It evaluates the predicates against the live block and
+/// fires no drop callback.
 pub(crate) fn roll_loot(
     world: &Arc<World>,
     block: &Block,
@@ -568,7 +608,7 @@ pub(crate) fn roll_loot(
     let params = LootContextParameters {
         world: Some(world),
         position: Some(pos.to_centered_f64()),
-        block_entity: block_entity.as_deref(),
+        block_entity: params.block_entity.or(block_entity.as_deref()),
         tool: Some(
             params
                 .tool
@@ -580,22 +620,6 @@ pub(crate) fn roll_loot(
     crate::world::loot::roll_loot(&loot_table, 0, &params)
 }
 
-/// Gives each stack of the block itself the components of its block entity.
-fn collect_block_entity_components(
-    block: &Block,
-    block_entity: Option<&Arc<dyn BlockEntity>>,
-    tool: Option<&ItemStack>,
-    items: &mut [ItemStack],
-) {
-    if let Some(block_entity) = block_entity {
-        for stack in items {
-            if block_entity.is_loot_item(block, stack) {
-                block_entity.collect_loot_components(stack, tool);
-            }
-        }
-    }
-}
-
 /// The drops of `block` at `pos` as `Block.getDrops` rolls them, with no event and nothing spawned.
 pub fn block_drops(
     world: &Arc<World>,
@@ -604,29 +628,40 @@ pub fn block_drops(
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
     let mut items = roll_loot(world, block, pos, params);
-    collect_block_entity_components(
-        block,
-        world.get_block_entity(pos).as_ref(),
-        params.tool.as_ref(),
-        &mut items,
-    );
+    if let Some(block_entity) = world.get_block_entity(pos) {
+        for stack in &mut items {
+            if block_entity.is_loot_item(block, stack) {
+                block_entity.collect_loot_components(stack, params.tool.as_ref());
+            }
+        }
+    }
     items
 }
 
+/// Fires `BlockDropItemEvent` for the loot of a block and gives each stack of the block itself the
+/// components of its block entity: the one of `params`, which left the world with the block, else
+/// the one at `pos`.
 pub(crate) fn finish_loot(
     world: &Arc<World>,
     block: &Block,
     pos: &BlockPos,
-    tool: Option<&ItemStack>,
+    params: &LootContextParameters,
     items: Vec<ItemStack>,
 ) -> Vec<ItemStack> {
     if items.is_empty() {
         return items;
     }
     // A drop listener can replace the block entity at this position.
-    let block_entity = world.get_block_entity(pos);
+    let live = world.get_block_entity(pos);
+    let block_entity = params.block_entity.or(live.as_deref());
     let mut items = fire_block_drop_event(world, pos, items);
-    collect_block_entity_components(block, block_entity.as_ref(), tool, &mut items);
+    if let Some(block_entity) = block_entity {
+        for stack in &mut items {
+            if block_entity.is_loot_item(block, stack) {
+                block_entity.take_loot_components(stack, params.tool.as_ref());
+            }
+        }
+    }
     items
 }
 
@@ -671,7 +706,7 @@ pub(crate) fn drop_rolled_loot(
     params: &LootContextParameters,
     items: Vec<ItemStack>,
 ) {
-    for stack in finish_loot(world, block, pos, params.tool.as_ref(), items) {
+    for stack in finish_loot(world, block, pos, params, items) {
         world.drop_stack(pos, stack);
     }
 

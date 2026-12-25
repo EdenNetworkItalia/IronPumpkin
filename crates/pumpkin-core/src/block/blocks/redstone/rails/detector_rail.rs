@@ -213,7 +213,7 @@ impl BlockBehaviour for DetectorRailBlock {
         }
         Some(
             carts()
-                .filter(|cart| cart.vehicle.entity.is_alive())
+                .filter(|cart| !cart.vehicle.entity.is_removed())
                 .find_map(AbstractMinecart::container_signal)
                 .unwrap_or(0),
         )

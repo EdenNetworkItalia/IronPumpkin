@@ -39,15 +39,25 @@ impl ItemBehaviour for ShovelItem {
             world.get_block(&check_pos)
         };
 
+        let old_state = world.get_block_state(&location);
         let mut changed = false;
         let mut damage = 1;
 
         if let Some(transformer) = item
             .get_data_component::<BlockTransformerImpl>()
             .and_then(block_transformer)
-            && let Some(result) =
-                transformer.transform(block, world.get_block_state_id(&location), face, &get_block)
+            && let Some(result) = transformer.transform(block, old_state.id, face, &get_block)
         {
+            if !world.change_used_block(
+                Some(player),
+                block,
+                &location,
+                old_state.id,
+                result.new_state_id,
+                BlockFlags::NOTIFY_ALL,
+            ) {
+                return BlockActionResult::Consume;
+            }
             if let Some(sound) = result.entry.sound {
                 world.play_sound(sound, SoundCategory::Blocks, &location.to_f64());
             }
@@ -55,7 +65,6 @@ impl ItemBehaviour for ShovelItem {
                 world.sync_world_event(particle, location, 0);
             }
 
-            world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
             world.emit_game_event_by(
                 GameEvent::BlockChange.name(),
                 location.to_f64(),

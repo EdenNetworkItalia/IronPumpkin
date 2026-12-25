@@ -128,8 +128,12 @@ pub const MAX_NBT_COUNT: u8 = 99;
 static ITEM_STACK_ID_GEN: ItemStackIdGenerator = ItemStackIdGenerator::new();
 
 impl ItemStack {
+    /// A stack of `item`, or [`Self::EMPTY`] for a count of 0.
     #[must_use]
     pub fn new(item_count: u8, item: &'static Item) -> Self {
+        if item_count == 0 {
+            return Self::EMPTY.clone();
+        }
         Self {
             item_count,
             item,
@@ -149,6 +153,9 @@ impl ItemStack {
         item: &'static Item,
         component: Vec<(DataComponent, Option<Box<dyn DataComponentImpl>>)>,
     ) -> Self {
+        if item_count == 0 {
+            return Self::EMPTY.clone();
+        }
         Self {
             item_count,
             item,
@@ -179,8 +186,13 @@ impl ItemStack {
         }
     }
 
+    /// Vanilla `ItemStack.get`: an empty stack has no components, also not the ones of its item
+    /// (`ItemStack.getComponents`).
     #[must_use]
     pub fn get_data_component<T: DataComponentImpl + 'static>(&self) -> Option<&T> {
+        if self.is_empty() {
+            return None;
+        }
         let to_get_id = &T::get_enum();
         for (id, component) in &self.patch {
             if id == to_get_id {
@@ -202,6 +214,9 @@ impl ItemStack {
         &self,
         to_get_id: DataComponent,
     ) -> Option<&dyn DataComponentImpl> {
+        if self.is_empty() {
+            return None;
+        }
         for (id, component) in &self.patch {
             if *id == to_get_id {
                 return component.as_deref();
@@ -219,7 +234,7 @@ impl ItemStack {
     /// with `count` and the patch of this stack, cleaned against the new item.
     #[must_use]
     pub fn transmute_copy(&self, target_item: &'static Item, count: u8) -> Self {
-        if self.is_empty() {
+        if self.is_empty() || count == 0 {
             return Self::EMPTY.clone();
         }
         Self {
@@ -265,6 +280,9 @@ impl ItemStack {
         &mut self,
         edit: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
+        if self.is_empty() {
+            return None;
+        }
         let id = T::get_enum();
         let entry = self.patch.iter().position(|(entry, _)| *entry == id);
         let index = if let Some(index) = entry {
@@ -288,6 +306,9 @@ impl ItemStack {
 
     #[must_use]
     pub fn has_data_component(&self, to_get_id: DataComponent) -> bool {
+        if self.is_empty() {
+            return false;
+        }
         for (id, component) in &self.patch {
             if *id == to_get_id {
                 return component.is_some();
@@ -390,10 +411,7 @@ impl ItemStack {
 
     #[must_use]
     pub fn split_off(&mut self, amount: u8) -> Self {
-        let count = amount.min(self.item_count);
-        let result = self.copy_with_count(count);
-        self.decrement(count);
-        result
+        self.split(amount)
     }
 
     #[must_use]
@@ -554,10 +572,10 @@ impl ItemStack {
             // durability to 0. A single damage call never breaks more than one item,
             // regardless of the damage amount. This matches vanilla item stack behavior.
             if self.item_count > 1 {
-                self.item_count = self.item_count.saturating_sub(1);
+                self.decrement(1);
                 self.set_damage(0);
             } else {
-                *self = Self::EMPTY.clone();
+                self.clear();
             }
             return DamageResult::Broken;
         }
@@ -799,51 +817,61 @@ impl ItemStack {
         self.get_custom_data(namespace, key).is_some()
     }
 
+    /// Takes up to `amount` items out of the stack. A stack that gives its last item is
+    /// [`Self::EMPTY`] after the call.
     #[must_use]
     pub fn split(&mut self, amount: u8) -> Self {
-        let min = amount.min(self.item_count);
-        let stack = self.copy_with_count(min);
-        self.decrement(min);
+        let stack = self.copy_with_count(amount.min(self.item_count));
+        self.decrement(amount);
         stack
     }
 
     #[must_use]
     pub fn split_unless_creative(&mut self, gamemode: GameMode, amount: u8) -> Self {
-        let min = amount.min(self.item_count);
-        let stack = self.copy_with_count(min);
-        if gamemode != GameMode::Creative {
-            self.decrement(min);
+        if gamemode == GameMode::Creative {
+            self.copy_with_count(amount.min(self.item_count))
+        } else {
+            self.split(amount)
         }
-        stack
     }
 
+    /// Vanilla `ItemStack.copyWithCount`: [`Self::EMPTY`] for an empty stack or a count of 0.
     #[must_use]
     pub fn copy_with_count(&self, count: u8) -> Self {
+        if self.is_empty() || count == 0 {
+            return Self::EMPTY.clone();
+        }
         let mut stack = self.clone();
         stack.uid = ITEM_STACK_ID_GEN.next_id();
         stack.item_count = count;
         stack
     }
 
-    pub const fn set_count(&mut self, count: u8) {
-        self.item_count = count;
+    /// Sets the number of items. A count of 0 leaves [`Self::EMPTY`], so that nothing of the last
+    /// item stays behind, and an empty stack stays empty.
+    ///
+    /// Each write of `item_count` outside this type goes through here, [`Self::decrement`] or
+    /// [`Self::increment`].
+    pub fn set_count(&mut self, count: u8) {
+        if count == 0 {
+            self.clear();
+        } else if !self.is_empty() {
+            self.item_count = count;
+        }
     }
 
     pub fn decrement_unless_creative(&mut self, gamemode: GameMode, amount: u8) {
         if gamemode != GameMode::Creative {
-            self.item_count = self.item_count.saturating_sub(amount);
-            if self.item_count == 0 {
-                self.clear();
-            }
+            self.decrement(amount);
         }
     }
 
-    pub const fn decrement(&mut self, amount: u8) {
-        self.item_count = self.item_count.saturating_sub(amount);
+    pub fn decrement(&mut self, amount: u8) {
+        self.set_count(self.item_count.saturating_sub(amount));
     }
 
-    pub const fn increment(&mut self, amount: u8) {
-        self.item_count = self.item_count.saturating_add(amount);
+    pub fn increment(&mut self, amount: u8) {
+        self.set_count(self.item_count.saturating_add(amount));
     }
 
     /// Completely resets the stack to air
@@ -1398,16 +1426,92 @@ mod tests {
         assert!(customized.are_items_and_components_equal(&customized.clone()));
     }
 
-    /// A stack shrunk to 0 keeps its id, vanilla still reads it as air.
+    /// Vanilla reads a stack with the count 0 as air, whatever id is left on it.
     #[test]
     fn empty_stack_with_a_leftover_id_is_air() {
         let mut used_up = ItemStack::new(1, &Item::COAL);
-        used_up.decrement(1);
+        used_up.item_count = 0;
         let coal = ItemStack::new(1, &Item::COAL);
 
         assert!(!used_up.are_items_and_components_equal(&coal));
         assert!(!coal.are_items_and_components_equal(&used_up));
         assert!(used_up.are_items_and_components_equal(ItemStack::EMPTY));
+        assert_eq!(used_up.get_item(), &Item::AIR);
+        assert!(!used_up.has_data_component(DataComponent::MaxStackSize));
+        assert!(
+            used_up
+                .get_data_component::<crate::data_component_impl::MaxStackSizeImpl>()
+                .is_none()
+        );
+    }
+
+    /// Nothing of the item, its components or its raw parts stays when the last item leaves.
+    #[test]
+    fn a_stack_that_gives_its_last_item_is_the_empty_stack() {
+        let filled = || {
+            let mut stack = ItemStack::new(3, &Item::DIAMOND_SWORD);
+            stack.set_custom_name("blade".to_owned());
+            stack.set_custom_component(9, NbtTag::Int(1));
+            stack.unread.keep("gone:charge", NbtTag::Int(1));
+            stack
+        };
+        type Take = fn(&mut ItemStack) -> u8;
+        let ways: [(&str, Take); 9] = [
+            ("split", |stack| stack.split(3).item_count),
+            ("split above the count", |stack| stack.split(64).item_count),
+            ("split_off", |stack| stack.split_off(3).item_count),
+            ("split_unless_creative", |stack| {
+                stack
+                    .split_unless_creative(GameMode::Survival, 3)
+                    .item_count
+            }),
+            ("decrement", |stack| {
+                stack.decrement(3);
+                3
+            }),
+            ("decrement above the count", |stack| {
+                stack.decrement(64);
+                3
+            }),
+            ("decrement_unless_creative", |stack| {
+                stack.decrement_unless_creative(GameMode::Survival, 3);
+                3
+            }),
+            ("set_count", |stack| {
+                stack.set_count(0);
+                3
+            }),
+            ("copy_with_count", |stack| {
+                *stack = stack.copy_with_count(0);
+                3
+            }),
+        ];
+        for (name, take) in ways {
+            let mut stack = filled();
+            assert_eq!(take(&mut stack), 3, "{name}");
+            assert_eq!(stack.item_count, 0, "{name}");
+            assert_eq!(stack.item, &Item::AIR, "{name}");
+            assert!(stack.patch.is_empty(), "{name}");
+            assert!(stack.custom_components.is_empty(), "{name}");
+            assert!(stack.unread.is_empty(), "{name}");
+
+            stack.increment(2);
+            stack.set_count(5);
+            assert_eq!(stack.item_count, 0, "{name}: an empty stack does not grow");
+        }
+        assert_eq!(ItemStack::new(0, &Item::COAL).item, &Item::AIR);
+        let transmuted = filled().transmute_copy(&Item::IRON_SWORD, 0);
+        assert_eq!(transmuted.item, &Item::AIR);
+    }
+
+    #[test]
+    fn a_split_keeps_the_components_on_both_parts() {
+        let mut stack = ItemStack::new(5, &Item::DIAMOND);
+        stack.set_custom_name("gem".to_owned());
+        let part = stack.split(2);
+        assert_eq!((part.item_count, stack.item_count), (2, 3));
+        assert!(part.has_custom_name() && stack.has_custom_name());
+        assert_ne!(part.uid, stack.uid);
     }
 
     #[test]

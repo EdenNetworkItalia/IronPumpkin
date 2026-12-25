@@ -83,7 +83,7 @@ impl BlockBehaviour for SweetBerryBushBlock {
                     return BlockActionResult::Pass;
                 };
                 // handlers may move the player
-                if !Arc::ptr_eq(&args.player.world(), args.world) {
+                if !args.player.can_act_in(args.world) {
                     return BlockActionResult::Pass;
                 }
                 drops = event.harvested_items;

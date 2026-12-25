@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 
 use crate::player::player_inventory::PlayerInventory;
+use crate::result_take::click_result;
 use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty,
 };
@@ -230,7 +231,7 @@ impl LoomScreenHandler {
             && let Some(pattern_color) = get_dye_color(&dye_stack)
             && let Some(pattern) = pumpkin_data::banner_pattern::BannerPattern::from_name(pattern)
         {
-            banner_stack.item_count = 1;
+            banner_stack.set_count(1);
 
             let mut existing_layers = banner_stack
                 .get_data_component::<BannerPatternsImpl>()
@@ -277,6 +278,10 @@ impl ScreenHandler for LoomScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
+        if slot_index == 3 {
+            click_result(self, 3, button, &action_type, player, Self::slots_changed);
+            return;
+        }
         self.internal_on_slot_click(slot_index, button, action_type, player);
         self.slots_changed();
     }
@@ -297,68 +302,23 @@ impl ScreenHandler for LoomScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
-            return ItemStack::EMPTY.clone();
-        }
-
-        let mut stack = slot.get_cloned_stack();
-        let clicked = stack.clone();
-        match slot_index.cmp(&3) {
-            std::cmp::Ordering::Equal => {
-                if !self.insert_item(&mut stack, 4, 40, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-                slot.on_quick_move_crafted(stack.clone(), clicked.clone());
-            }
-            std::cmp::Ordering::Less => {
-                if !self.insert_item(&mut stack, 4, 40, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            }
-            std::cmp::Ordering::Greater => {
-                if is_banner_item(stack.item) {
-                    if !self.insert_item(&mut stack, 0, 1, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if is_dye_item(&stack) {
-                    if !self.insert_item(&mut stack, 1, 2, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if is_pattern_item(&stack) {
-                    if !self.insert_item(&mut stack, 2, 3, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (4..31).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, 31, 40, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (31..40).contains(&slot_index)
-                    && !self.insert_item(&mut stack, 4, 31, false)
-                {
-                    return ItemStack::EMPTY.clone();
-                }
-            }
-        }
-
-        slot.set_stack(if stack.is_empty() {
-            ItemStack::EMPTY.clone()
-        } else {
-            stack.clone()
-        });
-        slot.mark_dirty();
+        let stack = slot.get_stack();
+        let moved = match slot_index {
+            3 => self.move_result(player, slot_index, 4, 40, true),
+            0..3 => self.move_items(player, slot_index, 4, 40, false),
+            _ if is_banner_item(stack.item) => self.move_items(player, slot_index, 0, 1, false),
+            _ if is_dye_item(&stack) => self.move_items(player, slot_index, 1, 2, false),
+            _ if is_pattern_item(&stack) => self.move_items(player, slot_index, 2, 3, false),
+            4..31 => self.move_items(player, slot_index, 31, 40, false),
+            _ => self.move_items(player, slot_index, 4, 31, false),
+        };
         self.slots_changed();
-
-        if stack.item_count == clicked.item_count {
-            return ItemStack::EMPTY.clone();
-        }
-
-        slot.on_take_item(player, &stack);
-        self.slots_changed();
-        clicked
+        moved
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
+        self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
         self.drop_inventory(player, self.input_inventory.clone());
     }
 }
@@ -470,6 +430,11 @@ impl Slot for LoomResultSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {

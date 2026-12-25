@@ -137,6 +137,9 @@ impl ItemStack {
     /// The value of the mod data component type `id`, in NBT form.
     #[must_use]
     pub fn get_custom_component(&self, id: u16) -> Option<&NbtTag> {
+        if self.is_empty() {
+            return None;
+        }
         self.custom_components
             .iter()
             .find(|(component, _)| *component == id)

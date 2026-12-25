@@ -96,9 +96,7 @@ pub fn target_is_valid(
     predicate: impl Fn(&Arc<dyn EntityBase>) -> bool,
 ) -> bool {
     ctx.state.get(memory).is_some_and(|target| {
-        predicate(target)
-            && target.get_entity().is_alive()
-            && entity_is_visible(ctx, target.as_ref())
+        predicate(target) && target.is_entity_alive() && entity_is_visible(ctx, target.as_ref())
     })
 }
 

@@ -4,7 +4,9 @@
 //! transaction argument, and it moves the other side (the cursor, the player inventory) before
 //! or after that write. So the action keeps one root transaction on its thread, every handler
 //! write is a nested transaction under it, and a refused write marks the whole action refused:
-//! the owner then rolls the root back and restores the other slots.
+//! the owner then rolls the root back and undoes the changes of the other slots.
+//!
+//! What leaves the menu for the world or the player waits in [`hold`] until the root commits.
 //!
 //! [`Menu::with`]: super::Menu::with
 
@@ -21,8 +23,55 @@ struct Scope {
     refused: bool,
 }
 
+type Effect = Box<dyn FnOnce()>;
+
+#[derive(Default)]
+struct Effects {
+    held: Vec<Effect>,
+    undo: Vec<Effect>,
+}
+
 thread_local! {
     static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    /// Not in [`Scope`], which stays borrowed while a resource handler runs.
+    static EFFECTS: RefCell<Option<Effects>> = const { RefCell::new(None) };
+}
+
+/// Runs `effect` when the current action commits, and never when it is refused. Runs it at once
+/// outside an action.
+pub(super) fn hold(effect: impl FnOnce() + 'static) {
+    let effect: Effect = Box::new(effect);
+    let now = EFFECTS.with_borrow_mut(|effects| match effects {
+        Some(effects) => {
+            effects.held.push(effect);
+            None
+        }
+        None => Some(effect),
+    });
+    if let Some(effect) = now {
+        effect();
+    }
+}
+
+/// Runs `undo` when the current action is refused or panics, the last one first.
+pub(super) fn on_undo(undo: impl FnOnce() + 'static) {
+    EFFECTS.with_borrow_mut(|effects| {
+        if let Some(effects) = effects {
+            effects.undo.push(Box::new(undo));
+        }
+    });
+}
+
+/// Ends the effects of the action: runs the held ones, or undoes the changes.
+fn end_effects(committed: bool) {
+    let Some(effects) = EFFECTS.with_borrow_mut(Option::take) else {
+        return;
+    };
+    if committed {
+        effects.held.into_iter().for_each(|effect| effect());
+    } else {
+        effects.undo.into_iter().rev().for_each(|undo| undo());
+    }
 }
 
 /// The scope of one action. Only the outermost guard of a thread owns the root.
@@ -48,6 +97,7 @@ pub(super) fn enter() -> Guard {
             root,
             refused: false,
         });
+        EFFECTS.set(Some(Effects::default()));
         Guard { owner: true }
     })
 }
@@ -57,8 +107,9 @@ impl Guard {
         self.owner
     }
 
-    /// Ends the action: commits the root, or rolls it back when a write was refused. Returns
-    /// whether the action was refused. A guard that does not own the root returns `false`.
+    /// Ends the action: commits the root and runs the held effects, or rolls the root back and
+    /// undoes the other changes when a write was refused. Returns whether the action was refused.
+    /// A guard that does not own the root returns `false`.
     pub(super) fn finish(mut self) -> bool {
         if !self.owner {
             return false;
@@ -67,13 +118,15 @@ impl Guard {
         let Some(scope) = SCOPE.with_borrow_mut(Option::take) else {
             return false;
         };
-        match scope.root {
-            Some(root) if !scope.refused => {
+        if let Some(root) = scope.root {
+            if scope.refused {
+                drop(root);
+            } else {
                 root.commit();
-                false
             }
-            _ => scope.refused,
         }
+        end_effects(!scope.refused);
+        scope.refused
     }
 }
 
@@ -82,6 +135,7 @@ impl Drop for Guard {
         // A callback panicked: the root rolls back as it drops.
         if self.owner {
             drop(SCOPE.with_borrow_mut(Option::take));
+            end_effects(false);
         }
     }
 }

@@ -54,7 +54,7 @@ impl JavaClient {
                 );
 
                 'after: {
-                    if event.target.get_entity().is_removed() {
+                    if player.is_leaving() || event.target.get_entity().is_removed() {
                         return;
                     }
                     match event.action {
@@ -100,7 +100,7 @@ impl JavaClient {
                                     pos.z,
                                     u8::from(interact.hand.map_or(0, |h| h.0) != 0),
                                 );
-                                at_event = server.plugin_manager.fire_blocking(server, at_event);
+                                at_event = server.plugin_manager.fire_action(server, player, at_event);
                                 if at_event.cancelled {
                                     return;
                                 }
@@ -109,7 +109,8 @@ impl JavaClient {
                             let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
                                 return;
                             };
-                            let mut stack = player.inventory().get_stack_in_hand(hand);
+                            let slot = player.hand_slot(hand);
+                            let mut stack = player.inventory().get_slot(slot);
                             let group = stack
                                 .get_use_cooldown()
                                 .and_then(|c| c.cooldown_group.clone())
@@ -151,7 +152,7 @@ impl JavaClient {
                                     );
                                 }
                             }
-                            player.inventory().set_stack_in_hand(hand, stack);
+                            player.commit_used_slot(slot, &before, &stack);
                         }
                     }
                 }

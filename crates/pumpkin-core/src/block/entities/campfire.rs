@@ -153,11 +153,18 @@ impl BlockEntity for CampfireBlockEntity {
                 }
                 result = event.result;
             }
+            // The raw item leaves its slot before the cooked one appears. A handler can have
+            // broken the campfire, which drops the raw item.
+            let mut item = self.items[slot]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !item.are_equal(&stack) {
+                continue;
+            }
+            *item = ItemStack::EMPTY.clone();
+            drop(item);
             Self::spawn_cooked_item(world, self.position, result);
 
-            *self.items[slot]
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = ItemStack::EMPTY.clone();
             *self.cooking_times[slot]
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;

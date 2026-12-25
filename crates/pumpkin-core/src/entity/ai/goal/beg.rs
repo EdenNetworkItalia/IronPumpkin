@@ -83,7 +83,7 @@ impl Goal for BegGoal {
             return false;
         };
 
-        if !player.get_entity().is_alive() {
+        if !player.is_entity_alive() {
             return false;
         }
 

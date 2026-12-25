@@ -110,6 +110,7 @@ pub mod projectile;
 pub mod projectile_deflection;
 pub mod shearable;
 pub mod spawn_util;
+pub(crate) mod swing;
 pub mod synched_entity_data;
 pub mod tnt;
 pub mod r#type;
@@ -679,6 +680,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
+    /// Closes the container of a vehicle for changes, before its copy enters another world.
+    fn close_container(&self) {}
+
     /// Players are tracked by profile name, every other entity by its UUID.
     fn get_scoreboard_name(&self) -> String {
         self.get_player().map_or_else(
@@ -839,11 +843,16 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Called on the old holder after an entity leashed to it was unleashed.
     fn notify_leashee_removed(&self) {}
 
-    /// Vanilla `Entity.canInteractWithLevel`, using `LivingEntity.isAlive` for living entities.
-    fn can_interact_with_level(&self) -> bool {
+    /// Vanilla `isAlive`, which `LivingEntity` overrides: in the world, and with health left for a
+    /// living entity. A mob in its death animation is not alive, although it is not removed.
+    fn is_entity_alive(&self) -> bool {
         self.get_living_entity()
-            .map_or_else(|| self.get_entity().is_alive(), LivingEntity::is_alive)
-            && !self.is_spectator()
+            .map_or_else(|| !self.get_entity().is_removed(), LivingEntity::is_alive)
+    }
+
+    /// Vanilla `Entity.canInteractWithLevel`.
+    fn can_interact_with_level(&self) -> bool {
+        self.is_entity_alive() && !self.is_spectator()
     }
 
     fn can_be_seen_by_anyone(&self) -> bool {
@@ -922,7 +931,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn can_be_hit_by_projectile(&self) -> bool {
-        self.get_entity().is_alive() && self.can_hit()
+        self.is_entity_alive() && self.can_hit()
     }
 
     /// What a projectile hitting this entity does instead of hitting it.
@@ -1402,7 +1411,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             }
             return base.movement.load();
         }
-        if base.is_alive()
+        if self.is_entity_alive()
             && let Some(controller) = self.get_controlling_passenger()
             && controller.get_player().is_some()
         {
@@ -4781,15 +4790,21 @@ impl Entity {
 
     /// Vanilla `Entity.kill(level)`: removes the entity, then emits `entity_die` at its position.
     /// The cause is the entity itself, which the world no longer lists after the removal.
-    pub fn kill_and_emit_die(&self) {
+    ///
+    /// Returns whether this call removed the entity: of two kills at the same time, one drops
+    /// its item.
+    pub fn kill_and_emit_die(&self) -> bool {
         let world = self.world.load();
         let owner = world.get_entity_by_id(self.entity_id);
-        self.remove();
+        if !world.discard_entity(self) {
+            return false;
+        }
         let context = owner.as_ref().map_or(
             crate::world::game_event::GameEventContext::NONE,
             crate::world::game_event::GameEventContext::of_owner,
         );
         world.emit_game_event_with_context(GameEvent::EntityDie.name(), self.pos.load(), &context);
+        true
     }
 
     /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.
@@ -5880,6 +5895,8 @@ impl Entity {
             self.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
         }
 
+        old_arc.close_container();
+
         // Snapshot entity state into NBT before tearing down source-world links.
         let mut nbt = NbtCompound::new();
         old_arc.save_nbt(&mut nbt);
@@ -6077,12 +6094,10 @@ impl Entity {
         self.pos.load().y + f64::from(self.entity_dimension.load().eye_height)
     }
 
+    /// Vanilla `isRemoved`. For `isAlive` use [`EntityBase::is_entity_alive`]: this struct does not
+    /// know the health of a living entity.
     pub fn is_removed(&self) -> bool {
         self.removal_reason.load().is_some()
-    }
-
-    pub fn is_alive(&self) -> bool {
-        !self.is_removed()
     }
 
     #[must_use]
@@ -6214,7 +6229,7 @@ impl Entity {
                     holder_id: holder.get_entity().entity_id,
                     cancelled: false,
                 };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             return !event.cancelled;
         }
         true
@@ -6443,7 +6458,7 @@ impl Entity {
                     entity_id: self.entity_id,
                     cancelled: false,
                 };
-                let event = server.plugin_manager.fire_blocking(&server, event);
+                let event = server.plugin_manager.fire_action(&server, player, event);
                 if event.cancelled {
                     return false;
                 }

@@ -48,42 +48,42 @@ fn burn(mob: &dyn Mob) {
     let entity = &mob_entity.living_entity.entity;
     let slot = mob.sun_protection_slot();
 
-    let mut stack = mob_entity
-        .living_entity
-        .entity_equipment
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&slot);
-
-    if stack.is_empty() {
-        entity.set_on_fire_for(BURN_SECONDS);
-        return;
-    }
-    if !stack.is_damageable() {
-        return;
-    }
-
-    // 0 or 1 wear, thinned out by Unbreaking.
-    match stack.damage_item(rand::random_range(0..2)) {
-        DamageResult::Untouched => {}
-        DamageResult::Damaged => {
-            mob_entity.set_item_slot(&slot, stack);
+    let result = {
+        let mut equipment = mob_entity
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stack = equipment.get(&slot);
+        if stack.is_empty() {
+            drop(equipment);
+            entity.set_on_fire_for(BURN_SECONDS);
+            return;
         }
-        DamageResult::Broken => {
-            mob_entity.set_item_slot(&slot, stack);
-            entity.world.load().send_entity_status(
-                entity,
-                equipment_break_status(&slot),
-                ActorEventID::None,
-            );
+        if !stack.is_damageable() {
+            return;
         }
+
+        // 0 or 1 wear, thinned out by Unbreaking.
+        let result = stack.damage_item(rand::random_range(0..2));
+        if result != DamageResult::Untouched {
+            equipment.put(&slot, stack);
+        }
+        result
+    };
+    if result == DamageResult::Broken {
+        entity.world.load().send_entity_status(
+            entity,
+            equipment_break_status(&slot),
+            ActorEventID::None,
+        );
     }
 }
 
 /// Daylight burning, once per tick for every mob.
 pub fn tick(mob: &dyn Mob) {
     let entity = &mob.get_mob_entity().living_entity.entity;
-    if !entity.is_alive() || !mob.burns_in_daylight() {
+    if !mob.is_entity_alive() || !mob.burns_in_daylight() {
         return;
     }
     if is_sun_burn_tick(entity) {

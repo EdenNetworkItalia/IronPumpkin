@@ -733,9 +733,30 @@ impl MobEntity {
             .put(slot, stack)
     }
 
-    pub fn set_item_slot_and_drop_when_killed(&self, slot: &EquipmentSlot, stack: ItemStack) {
-        self.set_item_slot(slot, stack);
+    /// Takes the stack out of a slot that still holds `expected`. `false` when an event handler or
+    /// another thread changed the slot since the read of `expected`.
+    pub fn take_item_slot(&self, slot: &EquipmentSlot, expected: &ItemStack) -> bool {
+        let mut equipment = self
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_same = equipment.get(slot).are_equal(expected);
+        if is_same {
+            equipment.put(slot, ItemStack::EMPTY.clone());
+        }
+        is_same
+    }
+
+    /// Returns the stack that the slot held before.
+    pub fn set_item_slot_and_drop_when_killed(
+        &self,
+        slot: &EquipmentSlot,
+        stack: ItemStack,
+    ) -> ItemStack {
+        let replaced = self.set_item_slot(slot, stack);
         self.set_guaranteed_drop(slot);
+        replaced
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
@@ -1212,7 +1233,7 @@ impl MobEntity {
     }
 
     fn accepts_target(&self, target: &dyn EntityBase) -> bool {
-        EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
+        EntityPredicate::ExceptCreativeOrSpectator.test(target)
             && self.living_entity.can_attack(target)
             && self.brain_attack_target_filter.is_none_or(|filter| {
                 filter(target.get_entity().entity_type)
@@ -2447,14 +2468,17 @@ pub trait Mob: EntityBase + Send + Sync {
                 hand: hand.packet_id(),
                 cancelled: false,
             };
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
             if event.cancelled {
                 return Some(false);
             }
         }
 
+        // A handler can have taken the item.
+        if !mob_entity.take_item_slot(&slot, &stack) {
+            return Some(false);
+        }
         let _ = player.damage_held_stack(shears, 1, hand);
-        mob_entity.set_item_slot(&slot, ItemStack::EMPTY.clone());
         world.emit_game_event_by(GameEvent::Unequip.name(), entity.pos.load(), entity);
         world.emit_game_event_with_context(
             GameEvent::Shear.name(),
@@ -3451,7 +3475,7 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Drops a target the mob is not allowed to attack, such as a creative player.
     fn as_valid_target(&self, target: Option<Arc<dyn EntityBase>>) -> Option<Arc<dyn EntityBase>> {
         let target = target?;
-        if !EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity()) {
+        if !EntityPredicate::ExceptCreativeOrSpectator.test(target.as_ref()) {
             return None;
         }
         self.can_attack(target.as_ref()).then_some(target)
@@ -3500,7 +3524,7 @@ pub trait Mob: EntityBase + Send + Sync {
             mob.living_entity.entity.entity_id,
             player.clone(),
         );
-        event = server.plugin_manager.fire_blocking(&server, event);
+        event = server.plugin_manager.fire_action(&server, player, event);
         !event.cancelled
     }
 

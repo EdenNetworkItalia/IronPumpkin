@@ -73,6 +73,17 @@ impl CaveVinesBlock {
             return false;
         };
 
+        let player = picker.and_then(|picker| picker.get_player());
+        if !world.change_used_block(
+            player,
+            block,
+            pos,
+            state_id,
+            new_state,
+            BlockFlags::NOTIFY_ALL,
+        ) {
+            return false;
+        }
         Self::drop_berries(world, pos, state_id, picker);
         let pitch = rand::rng().random_range(0.8f32..1.2f32);
         world.play_sound_fine(
@@ -82,7 +93,6 @@ impl CaveVinesBlock {
             1.0,
             pitch,
         );
-        world.set_block_state(pos, new_state, BlockFlags::NOTIFY_ALL);
         world.emit_game_event_with_context(
             GameEvent::BlockChange.name(),
             pos.to_centered_f64(),

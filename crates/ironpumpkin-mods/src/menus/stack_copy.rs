@@ -102,7 +102,7 @@ mod tests {
     fn a_read_returns_a_copy_of_the_stack_of_the_callback() {
         let (cell, inventory) = store(ItemStack::new(5, &Item::STONE));
         let mut copy = inventory.get_stack(0);
-        copy.item_count = 1;
+        copy.set_count(1);
         assert_eq!(inventory.get_stack(0).item_count, 5);
         assert_eq!(cell.lock().unwrap().item_count, 5);
         assert_eq!(inventory.size(), 1);

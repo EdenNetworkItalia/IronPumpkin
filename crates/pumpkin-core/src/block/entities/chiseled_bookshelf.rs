@@ -241,13 +241,18 @@ impl ChiseledBookshelfBlockEntity {
         }
     }
 
-    pub fn set_book(&self, slot: usize, stack: ItemStack) {
+    /// Puts a book in an empty slot. `false` when the slot holds one.
+    pub fn add_book(&self, slot: usize, stack: ItemStack) -> bool {
         let mut items = self
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !items[slot].is_empty() {
+            return false;
+        }
         items[slot] = stack;
         self.mark_dirty();
+        true
     }
 
     pub fn remove_book(&self, slot: usize, amount: u8) -> ItemStack {

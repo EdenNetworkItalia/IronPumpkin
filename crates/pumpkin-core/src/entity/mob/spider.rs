@@ -150,7 +150,7 @@ pub fn tick_wall_climbing(
     flags: pumpkin_data::tracked_data::TrackedData,
 ) {
     let entity = &mob.get_mob_entity().living_entity.entity;
-    if entity.is_alive() {
+    if !entity.is_removed() {
         set_wall_climbing(
             mob,
             climbing,

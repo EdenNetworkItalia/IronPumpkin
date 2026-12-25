@@ -261,8 +261,8 @@ impl ItemEntity {
     pub fn merge(to: &mut ItemStack, from: &mut ItemStack, max_count: u8) {
         let limit = i16::from(to.get_max_stack_size().min(max_count));
         let delta = (limit - i16::from(to.item_count)).min(i16::from(from.item_count));
-        to.item_count = (i16::from(to.item_count) + delta).clamp(0, i16::from(u8::MAX)) as u8;
-        from.item_count = (i16::from(from.item_count) - delta).clamp(0, i16::from(u8::MAX)) as u8;
+        to.set_count((i16::from(to.item_count) + delta).clamp(0, i16::from(u8::MAX)) as u8);
+        from.set_count((i16::from(from.item_count) - delta).clamp(0, i16::from(u8::MAX)) as u8);
     }
 
     /// Vanilla `ItemEntity.isMergable`.
@@ -431,16 +431,18 @@ impl ItemEntity {
     /// spill their contents where the item died, whatever the damage type was).
     fn on_destroyed(&self, world: &Arc<World>) {
         let contents = {
-            let mut stack = self
-                .item_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Claims the item -> a pickup waiting on the lock sees an empty stack.
+            let mut stack = std::mem::replace(
+                &mut *self
+                    .item_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ItemStack::EMPTY.clone(),
+            );
             // in a parallel batch -> the player already has the contents.
             if stack.is_empty() {
                 return;
             }
-            // Claims the item -> a pickup waiting on the lock sees an empty stack.
-            stack.set_count(0);
             let mut contents = Vec::new();
             if let Some(container) = stack.get_data_component::<ContainerImpl>()
                 && !container.items.is_empty()
@@ -881,7 +883,7 @@ impl EntityBase for ItemEntity {
         }
 
         // Inserted in place under the lock; an empty stack was already destroyed or merged away.
-        let (item_id, count_before, inserted, count_after, is_empty) = {
+        let (original, inserted, left) = {
             let mut stack = self
                 .item_stack
                 .lock()
@@ -890,29 +892,25 @@ impl EntityBase for ItemEntity {
             if stack.is_empty() || self.entity.removed.load(Ordering::SeqCst) {
                 return;
             }
-            let (item_id, count_before) = (stack.item.id, stack.item_count);
+            let original = stack.clone();
             let inserted = player.inventory.insert_stack_anywhere(&mut stack);
             // Vanilla `Inventory.add`: the loop ends on a pass that inserts nothing, so creative
             // voids whatever is left of a stack that did not fully fit, even after a partial insert.
             if !stack.is_empty() && player.is_creative() {
                 stack.set_count(0);
             }
-            (
-                item_id,
-                count_before,
-                inserted,
-                stack.item_count,
-                stack.is_empty(),
-            )
+            (original, inserted, stack.clone())
         };
+        let (item_id, count_before) = (original.item.id, original.item_count);
+        let (count_after, is_empty) = (left.item_count, left.is_empty());
 
         if inserted || player.is_creative() {
             player.inventory_changed.store(true, Ordering::Relaxed);
             crate::plugin::player_events::item_pickup_post(
                 player,
                 self.entity.entity_id,
-                &self.item_stack,
-                count_before,
+                original,
+                left,
             );
 
             // TODO: vanilla `playerTouch` reports the full original count (stat and pickup animation) even when

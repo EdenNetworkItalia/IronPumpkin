@@ -7,6 +7,7 @@ use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
 use crate::block::entities::{
     BlockEntity, UpdateTagSource, block_entity_from_nbt, update_tag_source,
 };
+use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -555,19 +556,21 @@ impl PartialEq for World {
 
 impl Eq for World {}
 
-struct BlockChange {
+/// A block that one write took out of the world, with its block entity. The callbacks of the
+/// change run in [`World::on_block_state_set`].
+pub(crate) struct BlockChange {
     previous: BlockStateId,
     outgoing_entity: Option<Arc<dyn BlockEntity>>,
 }
 
-fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
-    old == &Block::CREAKING_HEART
-        || old == &Block::SCULK_SHRIEKER
-        // A moving block must not be saved without its entity.
-        || old == &Block::MOVING_PISTON
-        || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
-        // The saved block entity of a missing block has no other owner.
-        || old.is_placeholder()
+/// The state before a removal, the state after it and the block entity that left the world.
+type RemovedBlock = (BlockStateId, BlockStateId, Option<Arc<dyn BlockEntity>>);
+
+impl BlockChange {
+    /// The block entity of the replaced block. Its loot reads this one: the world has none.
+    pub(crate) fn block_entity(&self) -> Option<&dyn BlockEntity> {
+        self.outgoing_entity.as_deref()
+    }
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -2958,6 +2961,18 @@ impl World {
         block_entities
     }
 
+    /// Handles the queued packets of the players of this world, one player after another as
+    /// vanilla does: two players who use one block or one entity in the same tick must not both
+    /// see it untouched.
+    pub(crate) fn process_player_packets(&self) {
+        for player in self.players.load().iter() {
+            player.process_inbound_packets(self);
+        }
+        for player in self.players_in_credits.load().iter() {
+            player.process_inbound_packets(self);
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
@@ -2970,12 +2985,7 @@ impl World {
         // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
         // tick advances time and runs scheduled ticks, and so before any player ticks.
         let t_packets = std::time::Instant::now();
-        self.players.load().par_iter().for_each(|player| {
-            player.process_inbound_packets();
-        });
-        for player in self.players_in_credits.load().iter() {
-            player.process_inbound_packets();
-        }
+        self.process_player_packets();
         let packet_elapsed = t_packets.elapsed();
         // Vanilla `ServerLevel.tick` is handling the tick from its start through `runBlockEvents`.
         self.handling_tick.store(true, Ordering::Relaxed);
@@ -3001,6 +3011,9 @@ impl World {
 
         let tick_events = TickEventHandlers::read(server);
         let t_players = std::time::Instant::now();
+        for player in players.iter() {
+            player.tick_game_mode();
+        }
         players.par_iter().for_each(|player| {
             player.tick_with_events(server, tick_events);
         });
@@ -4155,7 +4168,7 @@ impl World {
         let root_vehicle = entity.root_vehicle_id();
         let unobstructed = |other: &dyn EntityBase| {
             let other = other.get_entity();
-            !other.is_alive() || !other.blocks_building || other.root_vehicle_id() == root_vehicle
+            other.is_removed() || !other.blocks_building || other.root_vehicle_id() == root_vehicle
         };
         self.get_entities_at_box(&bounds)
             .iter()
@@ -4170,7 +4183,7 @@ impl World {
     pub fn has_nearby_alive_player(&self, pos: Vector3<f64>, range: f64) -> bool {
         self.players.load().iter().any(|player| {
             !player.is_spectator()
-                && player.get_entity().is_alive()
+                && player.living_entity.is_alive()
                 && (range < 0.0
                     || player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range)
         })
@@ -4538,14 +4551,15 @@ impl World {
         let mut targets: Vec<BlockPos> = self
             .get_entities_at_box(&search)
             .iter()
-            .filter_map(|entity| entity.get_living_entity().map(|_| entity.get_entity()))
+            .filter_map(|entity| entity.get_living_entity())
             .chain(
                 self.get_players_at_box(&search)
                     .iter()
-                    .map(|player| &player.living_entity.entity),
+                    .map(|player| &player.living_entity),
             )
-            .filter(|entity| entity.is_alive() && self.can_see_sky(&entity.block_pos.load()))
-            .map(|entity| entity.block_pos.load())
+            .filter(|living| living.is_alive())
+            .map(|living| living.entity.block_pos.load())
+            .filter(|pos| self.can_see_sky(pos))
             .collect();
         if !targets.is_empty() {
             return targets.swap_remove(rng().random_range(0..targets.len()));
@@ -7840,14 +7854,25 @@ impl World {
         }
         crate::plugin::entity_events::entities_left(self, &entities_to_remove).await;
 
-        for chunk_pos in &chunks_set {
-            // `set_removed` runs mod handlers: not under the shard guard of `loaded_chunks`.
-            if let Some(chunk) = self.level.read_chunk_sync(chunk_pos, Arc::clone) {
-                for entity in self.sync_block_entities_to_chunk(&chunk, true) {
-                    entity.set_removed(self);
+        // A hopper, a screen or a command that uses a block entity ends before it is saved.
+        let unload_block_entities = || {
+            // The entities took a while: a player can be back.
+            for chunk_pos in chunks_set
+                .iter()
+                .filter(|pos| !self.is_entity_chunk_full(**pos))
+            {
+                // `set_removed` runs mod handlers: not under the shard guard of `loaded_chunks`.
+                if let Some(chunk) = self.level.read_chunk_sync(chunk_pos, Arc::clone) {
+                    for entity in self.sync_block_entities_to_chunk(&chunk, true) {
+                        entity.set_removed(self);
+                    }
                 }
+                self.attachments.unload_chunk(chunk_pos);
             }
-            self.attachments.unload_chunk(chunk_pos);
+        };
+        match self.server.upgrade() {
+            Some(server) => server.run_between_ticks(unload_block_entities).await,
+            None => unload_block_entities(),
         }
         // The loader of a chunk that became full again found it unloading and left it.
         for pos in &chunks_set {
@@ -7993,7 +8018,13 @@ impl World {
             else {
                 // No callbacks have run. Leave any intervening placement alone.
                 for (pos, change) in changes {
-                    self.write_block_state_if(&pos, change.previous, |state| state == air);
+                    if self
+                        .write_block_state_if(&pos, change.previous, |state| state == air)
+                        .is_some()
+                        && let Some(entity) = change.outgoing_entity
+                    {
+                        self.add_block_entity(entity);
+                    }
                 }
                 return false;
             };
@@ -8028,6 +8059,53 @@ impl World {
         let replaced_block_state_id =
             self.write_block_state_if(position, block_state_id, condition)?;
         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+    }
+
+    /// The change of a block by a use of it, by hand, by a mob or by a dispenser. Only one of two
+    /// uses at the same time gets the change, so a use gives and takes its items after it. When
+    /// `position` no longer has the state `expected` of `block`, nothing changes and the client
+    /// of `user` gets the block and the hands as they are.
+    pub fn change_used_block(
+        self: &Arc<Self>,
+        user: Option<&Player>,
+        block: &Block,
+        position: &BlockPos,
+        expected: BlockStateId,
+        new_state: BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        if expected.to_block() == block
+            && self
+                .set_block_state_if(position, new_state, flags, |id| id == expected)
+                .is_some()
+        {
+            return true;
+        }
+        if let Some(player) = user {
+            player.sync_refused_use(self, *position);
+        }
+        false
+    }
+
+    /// Puts a claimed block back with its block entity, for a change that a plugin refused. A
+    /// block that came to its place since stays.
+    pub fn restore_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        state: BlockStateId,
+        entity: Option<Arc<dyn BlockEntity>>,
+    ) -> bool {
+        let is_free = |id: BlockStateId| {
+            let current = id.to_state();
+            current.is_air() || current.is_liquid()
+        };
+        let restored = self
+            .set_block_state_if(position, state, BlockFlags::NOTIFY_ALL, is_free)
+            .is_some();
+        if restored && let Some(entity) = entity {
+            self.add_block_entity(entity);
+        }
+        restored
     }
 
     /// Replaces the moving block at `position` with the state from `final_state` and removes its
@@ -8088,10 +8166,11 @@ impl World {
                         }
                         let old_block = old.to_block();
                         let new_block = block_state_id.to_block();
-                        // A later placement can install another entity of the same type
-                        // before the callbacks run. Claim the outgoing one with the write.
+                        // Vanilla `LevelChunk.setBlockState` removes the block entity with the
+                        // state. In two steps a hopper, a screen or a second break still uses it.
+                        // The saved block entity of a missing block has no other owner.
                         if old_block != new_block
-                            && detach_before_callbacks(old_block, new_block)
+                            && (old_block.has_block_entity() || old_block.is_placeholder())
                             && !self
                                 .block_registry
                                 .get_pumpkin_block(new_block.id)
@@ -8126,7 +8205,11 @@ impl World {
                             }
                             outgoing_entity = removed.or_else(|| {
                                 let saved = saved.as_ref().filter(|_| !old_block.is_placeholder());
-                                saved.and_then(block_entity_from_nbt)
+                                let entity = saved.and_then(block_entity_from_nbt)?;
+                                if let Some(world) = self.weak_self() {
+                                    entity.set_world(world);
+                                }
+                                Some(entity)
                             });
                             self.custom_block_entity_data.remove(position);
                         }
@@ -8170,7 +8253,7 @@ impl World {
         }
     }
 
-    fn on_block_state_set(
+    pub(crate) fn on_block_state_set(
         self: &Arc<Self>,
         position: &BlockPos,
         change: BlockChange,
@@ -8201,6 +8284,16 @@ impl World {
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
+                // `AbstractFurnaceBlockEntity.preRemoveSideEffects`
+                if let Some(container) = entity.clone().to_experience_container() {
+                    let experience = container.extract_experience();
+                    if let Ok(experience) = u32::try_from(experience)
+                        && experience > 0
+                    {
+                        let center = position.to_centered_f64();
+                        ExperienceOrbEntity::spawn(self, center, experience);
+                    }
+                }
                 entity.clone().on_block_replaced(self, position);
             }
             entity.set_removed(self);
@@ -8229,18 +8322,6 @@ impl World {
             // A same-block update skips placement, so finish it with the latest state.
             block_state_id = current;
         }
-        if is_new_block
-            && old_block.has_block_entity()
-            && !detach_before_callbacks(old_block, new_block)
-            && let Some(entity) = self.get_block_entity(position)
-        {
-            if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
-                entity.pre_remove_side_effects(self, replaced_block_state_id);
-                entity.on_block_replaced(self, position);
-            }
-            self.remove_block_entity(position);
-        }
-
         if is_new_block && (flags.contains(BlockFlags::NOTIFY_NEIGHBORS) || block_moved) {
             self.block_registry.on_state_replaced(
                 self,
@@ -8432,7 +8513,7 @@ impl World {
                 &game_event::GameEventContext::new(Some(player.as_ref()), Some(broken_block_state)),
             );
             if self.get_block_state_id(position) != broken_block_state.id
-                || !Arc::ptr_eq(&player.world(), self)
+                || !player.can_act_in(self)
             {
                 return None;
             }
@@ -8498,7 +8579,7 @@ impl World {
             .or_else(|| cause.map(|player| player.inventory().held_item()));
         let drops = !flags.contains(BlockFlags::SKIP_DROPS);
         let release = infested && drops && !cause.is_some_and(|player| player.is_creative());
-        let params = self.break_loot_params(position, state, tool.clone(), breaker, cause);
+        let mut params = self.break_loot_params(position, state, tool.clone(), breaker, cause);
         let player = cause.filter(|player| !player.is_creative());
         let evacuating_player = player.filter(|_| {
             tool.as_ref()
@@ -8509,16 +8590,12 @@ impl World {
             return None;
         }
         // Level.destroyBlock rolls against the live block. Player mining rolls after removal.
-        let rolled = (infested && cause.is_none() && drops)
+        let mining = mining_tool.is_some();
+        let rolled = (!mining && drops)
             .then(|| crate::block::roll_loot(self, broken_block, position, &params));
-        let block_entity = cause
-            .filter(|player| !player.is_creative())
-            .filter(|_| broken_block != &Block::CREAKING_HEART && broken_block.has_block_entity())
-            .and_then(|player| {
-                self.get_block_entity(position)
-                    .map(|entity| (player, entity))
-            });
-        // Publish the removal before a drop listener can refill a hive or replace the air.
+        // The block leaves the world before its loot appears, so a second break of it finds
+        // nothing and a drop listener cannot refill a hive or replace the air.
+        let mut block_entity = None;
         let removed = if broken_block == &Block::CREAKING_HEART {
             Some(self.remove_creaking_heart(position, state_id, flags, heart.as_ref(), |entity| {
                 if let Some(player) = cause {
@@ -8527,41 +8604,42 @@ impl World {
                     );
                 }
             })?)
-        } else if infested || evacuating_player.is_some() {
-            Some(self.remove_block_before_loot(position, state.id, flags)?)
-        } else {
-            None
-        };
-        let committed = if let Some(expected) = expected.filter(|_| removed.is_none()) {
-            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
+        } else if mining || infested || evacuating_player.is_some() {
+            // `ServerPlayerGameMode.destroyBlock` removes the block before `playerDestroy`.
+            let (previous, replacement, entity) =
+                self.remove_block_before_loot(position, state.id, flags)?;
+            block_entity = entity;
             Some((previous, replacement))
         } else {
             None
         };
-
-        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
-            BeehiveBlock::creative_drop_stack(self, position, broken_block, state.id)
+        // `Level.destroyBlock` drops the loot before the callbacks of the removal.
+        let claimed = if removed.is_none() {
+            let (change, replacement) = self.claim_block(position, state.id)?;
+            block_entity.clone_from(&change.outgoing_entity);
+            Some((change, replacement))
         } else {
             None
         };
-        let pending = (removed.is_none() && committed.is_none()).then_some(state.id);
-        if drops
-            && creative_beehive_drop.is_none()
-            && !self.drop_break_loot(
-                position,
-                broken_block,
-                &params,
-                rolled,
-                pending,
-                event_experience,
-            )
-        {
-            return None;
+        params.block_entity = block_entity.as_deref();
+
+        let creative_beehive_drop = if drops && cause.is_some_and(|player| player.is_creative()) {
+            BeehiveBlock::creative_drop_stack(self, block_entity.as_deref(), broken_block, state.id)
+        } else {
+            None
+        };
+        if drops && creative_beehive_drop.is_none() {
+            self.drop_break_loot(position, broken_block, &params, rolled, event_experience);
         }
 
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, committed));
+        let (broken_state_id, new_state_id) = match (removed, claimed) {
+            (Some(removed), _) => removed,
+            (None, Some((change, replacement))) => (
+                self.on_block_state_set(position, change, replacement, flags),
+                replacement,
+            ),
+            (None, None) => return None,
+        };
         if let Some(stack) = creative_beehive_drop {
             self.drop_creative_hive(position, stack);
         }
@@ -8569,7 +8647,8 @@ impl World {
             let spawn_tool = tool.as_ref().unwrap_or(ItemStack::EMPTY);
             InfestedBlock::spawn_after_break(self, position, spawn_tool);
         }
-        if let Some((player, entity)) = block_entity
+        if let Some(player) = player
+            && let Some(entity) = &block_entity
             && let Some(tool) = tool
         {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
@@ -8608,20 +8687,16 @@ impl World {
         }
     }
 
-    /// Drops the broken block's loot. Returns `false` when a drop listener replaced the block
-    /// still `pending` removal, which stops the break; a moved player still loses the block,
-    /// or it could be mined again. `experience` is the experience of `BreakEvent`, which drops
-    /// in place of the block's own.
-    // TODO: vanilla removes the block before `playerDestroy` drops its loot.
+    /// Drops the loot of a block that already left the world. `experience` is the experience of
+    /// `BreakEvent`, which drops in place of the block's own.
     fn drop_break_loot(
         self: &Arc<Self>,
         position: &BlockPos,
         broken_block: &'static Block,
         params: &loot::LootContextParameters,
         rolled: Option<Vec<ItemStack>>,
-        pending: Option<BlockStateId>,
         experience: Option<u32>,
-    ) -> bool {
+    ) {
         let items =
             rolled.unwrap_or_else(|| crate::block::roll_loot(self, broken_block, position, params));
         crate::block::drop_rolled_loot(
@@ -8635,7 +8710,6 @@ impl World {
         if let Some(experience) = experience {
             crate::block::drop_experience(self, position, experience);
         }
-        pending.is_none_or(|state| self.get_block_state_id(position) == state)
     }
 
     pub(crate) fn remove_creaking_heart(
@@ -8667,38 +8741,41 @@ impl World {
         ))
     }
 
+    /// Takes the block at `position` out of the world when it is still `expected`, and leaves its
+    /// fluid (`Level.destroyBlock`). Of two breaks at the same time one gets the block and gives
+    /// its loot. The caller gives the change to [`Self::on_block_state_set`].
+    pub(crate) fn claim_block(
+        &self,
+        position: &BlockPos,
+        expected: BlockStateId,
+    ) -> Option<(BlockChange, BlockStateId)> {
+        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+        let change = self.claim_block_for(position, expected, replacement)?;
+        Some((change, replacement))
+    }
+
+    /// [`Self::claim_block`] with the state that replaces the block.
+    pub(crate) fn claim_block_for(
+        &self,
+        position: &BlockPos,
+        expected: BlockStateId,
+        replacement: BlockStateId,
+    ) -> Option<BlockChange> {
+        self.write_block_state_if(position, replacement, |id| id == expected)
+    }
+
+    /// [`Self::claim_block`] with its callbacks. Returns the state before, the state after and
+    /// the block entity.
     fn remove_block_before_loot(
         self: &Arc<Self>,
         position: &BlockPos,
         expected: BlockStateId,
         flags: BlockFlags,
-    ) -> Option<(BlockStateId, BlockStateId)> {
-        let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
-        let previous =
-            self.set_block_state_if(position, replacement, flags, |id| id == expected)?;
-        Some((previous, replacement))
-    }
-
-    fn replace_broken_block_state(
-        self: &Arc<Self>,
-        position: &BlockPos,
-        flags: BlockFlags,
-        committed: Option<(BlockChange, BlockStateId)>,
-    ) -> (BlockStateId, BlockStateId) {
-        if let Some((previous, replacement)) = committed {
-            return (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            );
-        }
-        // Level.destroyBlock: the fluid's legacy block, air when empty.
-        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-        (
-            self.set_block_state(position, replacement, flags),
-            replacement,
-        )
+    ) -> Option<RemovedBlock> {
+        let (change, replacement) = self.claim_block(position, expected)?;
+        let entity = change.outgoing_entity.clone();
+        let previous = self.on_block_state_set(position, change, replacement, flags);
+        Some((previous, replacement, entity))
     }
 
     /// Fires `BlockBreakEvent` (`NeoForge` `BlockEvent.BreakEvent`). Returns `None` when a
@@ -8722,7 +8799,7 @@ impl World {
                 .is_some_and(|entity| entity.drops_for_creative_player())
                 || BeehiveBlock::creative_drop_stack(
                     self,
-                    position,
+                    self.get_block_entity(position).as_deref(),
                     broken_block,
                     broken_block_state.id,
                 )
@@ -8741,7 +8818,7 @@ impl World {
         )?;
         // handlers may also replace the block or move the player
         if self.get_block_state_id(position) != broken_block_state.id
-            || cause.is_some_and(|player| !Arc::ptr_eq(&player.world(), self))
+            || cause.is_some_and(|player| !player.can_act_in(self))
         {
             return None;
         }
@@ -8843,7 +8920,7 @@ impl World {
         let spawn_tool = (infested && claims_drops)
             .then(|| tool.clone().unwrap_or_else(|| ItemStack::EMPTY.clone()));
 
-        let params = loot::LootContextParameters {
+        let mut params = loot::LootContextParameters {
             world: Some(self),
             tool: tool.filter(|item| !item.is_empty()),
             block_state: Some(broken_block_state),
@@ -8853,23 +8930,26 @@ impl World {
         let items =
             claims_drops.then(|| crate::block::roll_loot(self, broken_block, position, &params));
         flags.insert(BlockFlags::SKIP_DROPS);
-        let removed = if infested {
-            let Some(change) =
-                self.remove_block_before_loot(position, broken_block_state.id, flags)
-            else {
-                return false;
-            };
-            Some(change)
-        } else {
-            None
+        let Some((change, new_state_id)) = self.claim_block(position, broken_block_state.id) else {
+            return false;
         };
-
-        if let Some(items) = items {
-            crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
-        }
-
-        let (broken_state_id, new_state_id) =
-            removed.unwrap_or_else(|| self.replace_broken_block_state(position, flags, None));
+        let block_entity = change.outgoing_entity.clone();
+        params.block_entity = block_entity.as_deref();
+        let drop_items = || {
+            if let Some(items) = items {
+                crate::block::drop_rolled_loot(self, broken_block, position, true, &params, items);
+            }
+        };
+        let finish = || self.on_block_state_set(position, change, new_state_id, flags);
+        // The callbacks of an infested block run before its loot.
+        let broken_state_id = if infested {
+            let broken = finish();
+            drop_items();
+            broken
+        } else {
+            drop_items();
+            finish()
+        };
         if let Some(spawn_tool) = spawn_tool {
             InfestedBlock::spawn_after_break(self, position, &spawn_tool);
         }
@@ -9485,7 +9565,7 @@ impl World {
             .players
             .load()
             .iter()
-            .filter(|player| player.living_entity.entity.is_alive())
+            .filter(|player| player.living_entity.is_alive())
             .cloned()
             .collect();
         players.choose(&mut rng()).cloned()

@@ -130,7 +130,7 @@ impl FrostbiteEntity {
             return false;
         };
         let target_entity = target.get_entity();
-        if !target_entity.is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
 

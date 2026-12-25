@@ -9,19 +9,23 @@ pub enum EntityPredicate<'a> {
     ExceptSpectator,
     CanCollide,
     CanHit,
-    Rides(&'a Entity),
+    /// Vanilla `EntitySelector.notRiding`.
+    NotRiding(&'a Entity),
 }
 
 impl EntityPredicate<'_> {
+    /// Vanilla `EntitySelector`. Give it the entity itself: its [`Entity`] alone is no player and no
+    /// living entity.
     #[must_use]
-    pub fn test(&self, entity: &Entity) -> bool {
+    pub fn test(&self, entity: &dyn EntityBase) -> bool {
         match self {
-            EntityPredicate::ValidEntity => entity.is_alive(),
+            EntityPredicate::ValidEntity => entity.is_entity_alive(),
             EntityPredicate::ValidLivingEntity => {
-                entity.is_alive() && entity.get_living_entity().is_some()
+                entity.is_entity_alive() && entity.get_living_entity().is_some()
             }
             EntityPredicate::NotMounted => {
-                entity.is_alive() && !entity.has_passengers() && !entity.has_vehicle()
+                let base = entity.get_entity();
+                entity.is_entity_alive() && !base.has_passengers() && !base.has_vehicle()
             }
             EntityPredicate::ValidInventories => {
                 // TODO: implement
@@ -37,20 +41,14 @@ impl EntityPredicate<'_> {
             EntityPredicate::CanHit => {
                 EntityPredicate::ExceptSpectator.test(entity) && entity.can_hit()
             }
-            EntityPredicate::Rides(target_entity) => {
-                let target: &Entity = target_entity;
-
-                let mut opt_vehicle_arc = entity.get_vehicle();
-
-                while let Some(vehicle_arc) = opt_vehicle_arc {
-                    let vehicle_entity_base: &dyn EntityBase = &*vehicle_arc;
-                    let target_base: &dyn EntityBase = target;
-
-                    if std::ptr::eq(vehicle_entity_base, target_base) {
+            EntityPredicate::NotRiding(target_entity) => {
+                let mut vehicle = entity.get_entity().get_vehicle();
+                while let Some(current) = vehicle {
+                    let current = current.get_entity();
+                    if current.entity_id == target_entity.entity_id {
                         return false;
                     }
-
-                    opt_vehicle_arc = vehicle_entity_base.get_entity().get_vehicle();
+                    vehicle = current.get_vehicle();
                 }
                 true
             }

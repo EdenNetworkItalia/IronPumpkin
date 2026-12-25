@@ -935,10 +935,9 @@ fn a_disconnect_during_a_creative_move_doubles_no_hidden_data() {
             let again = creative_player(&format!("again_{order}_{at}"));
             again.inventory().read_nbt_non_mut(&save);
             let count = dropped + count_all(&[&again], &stack);
-            // The memory of a connection ends with it.
+            // The memory of a connection ends with it, and a player that left throws nothing.
             let is_in_memory = matches!(&clicks[..at], [Slot(0, 0)]);
-            let was_dropped = is_in_memory && matches!(clicks[at], Throw(_));
-            let expected = if is_in_memory && !was_dropped { 0 } else { 2 };
+            let expected = if is_in_memory { 0 } else { 2 };
             assert_eq!(count, expected, "{clicks:?} at {at}");
         }
     }

@@ -526,7 +526,7 @@ impl FishingBobberEntity {
             caller,
             |other| {
                 (other.can_be_hit_by_projectile() && self.owner.can_hit(world, other.get_entity()))
-                    || (other.get_entity().is_alive()
+                    || (other.is_entity_alive()
                         && other.get_entity().entity_type == &EntityType::ITEM)
             },
             ClipBlock::Collider,

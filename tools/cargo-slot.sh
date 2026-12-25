@@ -9,7 +9,7 @@ tools=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 common=$(git rev-parse --path-format=absolute --git-common-dir) || exit 1
 locks="$(dirname "$common")/target/cargo-slots"
 # Read-only opens: a sandboxed agent in a worktree may not write to the main checkout.
-[ -e "$locks/slot2" ] || { mkdir -p "$locks" && touch "$locks/slot1" "$locks/slot2"; } || exit 1
+[ -e "$locks/queue" ] || { mkdir -p "$locks" && touch "$locks/slot1" "$locks/slot2" "$locks/queue"; } || exit 1
 # lld links a test binary of pumpkin-core in 3 s, the default linker in 25 s. gcc looks for `ld` in
 # COMPILER_PATH first. A linker flag for cargo would rebuild every crate instead.
 if lld=$(command -v ld.lld); then
@@ -30,13 +30,17 @@ if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null && mkdir -p "$ca
 fi
 # rustfmt compiles nothing and needs little memory, so it does not wait for a slot.
 [ "${1:-}" = fmt ] && exec cargo "$@"
-start=$SECONDS
+# Only the first command of the queue looks for a free slot. The kernel gives this lock to the
+# commands in the order in which they came.
+exec 8<"$locks/queue"
+flock 8
 while :; do
     for slot in 1 2; do
         exec 9<"$locks/slot$slot"
         # The script holds the slot and cargo runs without fd 9: a test process that outlives
         # its run (a leaked thread, an orphan server) must not keep the slot for hours.
         if flock -n 9; then
+            exec 8<&-
             # Alone on the machine: more jobs. The check is a snapshot, so the gain stays small
             # enough for two commands at 8 jobs to link within the memory limit.
             other=$(( 3 - slot ))
@@ -52,9 +56,5 @@ while :; do
             exit $?
         fi
     done
-    # The lock files are read-only for sandboxed agents, so there is no queue file. A command that
-    # waits longer polls more often and so takes a free slot first: every 2 s, every 1 s after 5
-    # minutes, every 0.2 s after 10 minutes.
-    waited=$(( SECONDS - start ))
-    sleep "$(( waited >= 600 ? 0 : 2 - waited / 300 )).$(( waited >= 600 ? 2 : 0 ))"
+    sleep 0.2
 done

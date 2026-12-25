@@ -37,11 +37,13 @@ impl BlockBehaviour for FlowerPotBlock {
             return BlockActionResult::Consume;
         }
 
-        args.world.set_block_state(
-            args.position,
+        if !args.change_block(
+            Block::FLOWER_POT.default_state.id,
             Block::from_id(potted_block_id).default_state.id,
             BlockFlags::NOTIFY_ALL,
-        );
+        ) {
+            return BlockActionResult::Consume;
+        }
         args.world.emit_game_event_by(
             GameEvent::BlockChange.name(),
             args.position.to_centered_f64(),
@@ -62,6 +64,13 @@ impl BlockBehaviour for FlowerPotBlock {
             return BlockActionResult::Consume;
         }
 
+        if !args.change_block(
+            args.block.default_state.id,
+            Block::FLOWER_POT.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        ) {
+            return BlockActionResult::Consume;
+        }
         if let Some(plant_item) = get_plant_item_from_potted_block(args.block) {
             let mut stack = ItemStack::new(1, plant_item);
             args.player.inventory.insert_stack_anywhere(&mut stack);
@@ -71,11 +80,6 @@ impl BlockBehaviour for FlowerPotBlock {
             }
         }
 
-        args.world.set_block_state(
-            args.position,
-            Block::FLOWER_POT.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
         args.world.emit_game_event_by(
             GameEvent::BlockChange.name(),
             args.position.to_centered_f64(),

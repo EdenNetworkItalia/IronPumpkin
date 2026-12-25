@@ -9,7 +9,6 @@ use rand::RngExt;
 use crate::entity::EntityBase;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
-use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
 use crate::item::items::crossbow::CrossbowItem;
 
@@ -69,11 +68,9 @@ impl RangedCrossbowAttackGoal {
     }
 
     fn valid_target(mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
-        mob.get_mob_entity().get_target().filter(|target| {
-            target
-                .get_living_entity()
-                .map_or_else(|| target.get_entity().is_alive(), LivingEntity::is_alive)
-        })
+        mob.get_mob_entity()
+            .get_target()
+            .filter(|target| target.is_entity_alive())
     }
 
     fn shoot(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {

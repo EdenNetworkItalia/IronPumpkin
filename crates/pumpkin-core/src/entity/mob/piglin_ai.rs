@@ -526,15 +526,15 @@ impl PiglinAi {
     }
 
     pub fn hold_in_off_hand(piglin: &PiglinEntity, item: ItemStack) {
-        let current_offhand = piglin.off_hand_item();
-        if !current_offhand.is_empty() {
+        // The old item leaves the hand before it lies on the ground.
+        let replaced = piglin.hold_in_off_hand(item);
+        if !replaced.is_empty() {
             piglin
                 .mob_entity
                 .living_entity
                 .entity
-                .spawn_at_location(current_offhand);
+                .spawn_at_location(replaced);
         }
-        piglin.hold_in_off_hand(item);
     }
 
     pub fn admire_gold_item(piglin: &PiglinEntity) {
@@ -544,16 +544,19 @@ impl PiglinAi {
     }
 
     pub fn cancel_admiring(piglin: &PiglinEntity) {
-        let offhand = piglin.off_hand_item();
-        if Self::is_admiring_item(piglin) && !offhand.is_empty() {
+        if !Self::is_admiring_item(piglin) {
+            return;
+        }
+        // The item leaves the hand before it drops: of two hits one drops it.
+        let offhand = piglin
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
+        if !offhand.is_empty() {
             piglin
                 .mob_entity
                 .living_entity
                 .entity
                 .spawn_at_location(offhand);
-            piglin
-                .mob_entity
-                .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::EMPTY.clone());
         }
     }
 

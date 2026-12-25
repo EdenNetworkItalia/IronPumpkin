@@ -144,8 +144,8 @@ impl PillagerEntity {
             if !slot.is_empty() && slot.are_items_and_components_equal(&item) {
                 let space = slot.get_max_stack_size().saturating_sub(slot.item_count);
                 let transfer = space.min(item.item_count);
-                slot.item_count += transfer;
-                item.item_count -= transfer;
+                slot.increment(transfer);
+                item.decrement(transfer);
                 if item.is_empty() {
                     return None;
                 }
@@ -153,11 +153,7 @@ impl PillagerEntity {
         }
         for slot in inv.iter_mut() {
             if slot.is_empty() {
-                let transfer = item.item_count.min(item.get_max_stack_size());
-                let mut placed = item.clone();
-                placed.item_count = transfer;
-                *slot = placed;
-                item.item_count -= transfer;
+                *slot = item.split(item.get_max_stack_size());
                 if item.is_empty() {
                     return None;
                 }
@@ -293,7 +289,7 @@ impl Mob for PillagerEntity {
                     .get_item_stack()
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.item_count = remainder.item_count;
+                guard.set_count(remainder.item_count);
             } else {
                 item.get_entity().remove();
             }
@@ -316,9 +312,7 @@ impl Mob for PillagerEntity {
         let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
             return false;
         };
-        if !stack.is_empty() {
-            stack.item_count = stack.item_count.min(stack.get_max_stack_size());
-        }
+        stack.set_count(stack.item_count.min(stack.get_max_stack_size()));
         let mut inv = self
             .inventory
             .lock()
