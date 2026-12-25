@@ -8,6 +8,7 @@
 mod bossbars;
 mod codec;
 mod overlay;
+mod scheduled_events;
 mod scoreboard;
 
 use std::path::{Path, PathBuf};
@@ -17,15 +18,17 @@ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_world::data::safe_file::keep_unreadable;
 use pumpkin_world::world_info::data_files::{
     RandomSequencesData, minecraft_data_dir, read_random_sequences, read_saved_data_at,
-    write_random_sequences, write_saved_data_at,
+    scheduled_events_path, write_random_sequences, write_saved_data_at,
 };
 use pumpkin_world::world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError};
 use tokio::sync::oneshot;
 use tracing::error;
 
 use self::bossbars::BossbarsFile;
+use self::scheduled_events::EventsFile;
 use self::scoreboard::ScoreboardFile;
 use super::Server;
+use super::scheduler::{ScheduledFunctionEvent, ScheduledFunctionQueue};
 use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::random_sequences::{RandomSequences, RandomSequencesSnapshot};
 use crate::world::scoreboard::Scoreboard;
@@ -43,6 +46,7 @@ pub struct Loaded {
     pub sequences: RandomSequences,
     pub scoreboard: Scoreboard,
     pub bossbars: CustomBossbars,
+    pub scheduled_functions: ScheduledFunctionQueue,
 }
 
 /// A saved data file and the `data` compound that it holds. It is written only for new content.
@@ -91,6 +95,7 @@ struct Written {
     sequences: RandomSequencesData,
     scoreboard: (ScoreboardFile, DataFile),
     bossbars: (BossbarsFile, DataFile),
+    events: (EventsFile, DataFile),
 }
 
 impl Written {
@@ -118,6 +123,13 @@ impl Written {
         let written = bossbars_file.content(&bossbars.get_all_bossbars());
         let bossbars_file = (bossbars_file, DataFile { path, written });
 
+        let path = file("scheduled_events.dat");
+        let content = read(&scheduled_events_path(world), &["events"], &[])?;
+        let scheduled_functions = ScheduledFunctionQueue::new();
+        let mut events_file = EventsFile::load(content, &scheduled_functions);
+        let written = events_file.content(&scheduled_functions.events());
+        let events_file = (events_file, DataFile { path, written });
+
         let written = Self {
             world: world.to_path_buf(),
             sequences: sequences
@@ -125,11 +137,13 @@ impl Written {
                 .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
             scoreboard: scoreboard_file,
             bossbars: bossbars_file,
+            events: events_file,
         };
         let loaded = Loaded {
             sequences,
             scoreboard,
             bossbars,
+            scheduled_functions,
         };
         Ok((written, loaded))
     }
@@ -150,6 +164,7 @@ struct Copies {
     sequences: RandomSequencesSnapshot,
     scoreboard: Scoreboard,
     bossbars: Vec<CustomBossbar>,
+    events: Vec<ScheduledFunctionEvent>,
 }
 
 impl Copies {
@@ -159,6 +174,8 @@ impl Copies {
         let scoreboard = file.write(kept.content(&self.scoreboard));
         let (kept, file) = &mut written.bossbars;
         let bossbars = file.write(kept.content(&self.bossbars));
+        let (kept, file) = &mut written.events;
+        let events = file.write(kept.content(&self.events));
 
         let results = vec![
             written.write_sequences(
@@ -167,6 +184,7 @@ impl Copies {
             ),
             scoreboard,
             bossbars,
+            events,
         ];
         let failed: Vec<_> = results.into_iter().filter_map(Result::err).collect();
         if failed.is_empty() {
@@ -234,10 +252,12 @@ impl Server {
             let sequences = lock(&self.random_sequences).snapshot();
             let scoreboard = lock(&self.scoreboard).clone();
             let bossbars = lock(&self.bossbars).get_all_bossbars();
+            let events = self.scheduled_functions.events();
             let copies = Copies {
                 sequences,
                 scoreboard,
                 bossbars,
+                events,
             };
             move |written: &mut Written| copies.write(written)
         })

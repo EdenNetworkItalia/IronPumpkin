@@ -192,6 +192,14 @@ fn read_world_file(path: &Path) -> Result<Option<NbtCompound>, WorldInfoError> {
     }
 }
 
+/// Where `scheduled_events.dat` is read: the root data folder, or Paper's overworld folder.
+#[must_use]
+pub fn scheduled_events_path(level_folder: &Path) -> PathBuf {
+    let name = "scheduled_events.dat";
+    find_overworld_data_file(level_folder, name)
+        .unwrap_or_else(|| minecraft_data_dir(level_folder).join(name))
+}
+
 /// Reads weather from the root data directory, falling back to Paper's overworld directory.
 ///
 /// Returns defaults if neither file exists or the selected file and its `_old` copy cannot be read.
@@ -894,35 +902,6 @@ pub fn write_wandering_trader(
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
     write_data_file(&path, root)
-}
-
-/// Creates an empty root scheduled-events file only when neither supported layout has one.
-///
-/// Preserves imported events without loading or executing them. A path inspection error
-/// also prevents stub creation so potentially existing events are not shadowed.
-///
-/// # Errors
-/// Returns an error if directory creation, file creation, or NBT serialization fails.
-pub fn write_scheduled_events_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    // Until events can be loaded, do not shadow imported events with an empty root file.
-    if find_overworld_data_file(level_folder, "scheduled_events.dat").is_some() {
-        return Ok(());
-    }
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("scheduled_events.dat");
-
-    let mut inner = NbtCompound::new();
-    inner.put("events", NbtTag::List(vec![]));
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", inner);
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
 }
 
 /// The content of `random_sequences.dat`, in the shape of vanilla `RandomSequences.CODEC`.

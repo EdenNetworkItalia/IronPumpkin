@@ -168,6 +168,7 @@ fn an_io_error_stops_the_start() {
         "data/minecraft/random_sequences.dat",
         "data/minecraft/scoreboard.dat",
         "data/minecraft/custom_boss_events.dat",
+        "data/minecraft/scheduled_events.dat",
         "data/minecraft/maps/last_id.dat",
         "dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat",
         "dimensions/minecraft/the_nether/data/minecraft/raids.dat",
@@ -181,6 +182,7 @@ fn an_io_error_stops_the_start() {
             "random_sequences.dat",
             "scoreboard.dat",
             "custom_boss_events.dat",
+            "scheduled_events.dat",
         ] {
             write_saved_data(dir.path(), file, NbtCompound::new()).unwrap();
         }

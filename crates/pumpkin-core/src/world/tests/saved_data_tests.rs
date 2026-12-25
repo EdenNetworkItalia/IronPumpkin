@@ -436,6 +436,102 @@ async fn the_game_time_is_saved() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn scheduled_functions_are_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    world.level_time.lock().unwrap().world_age = 1000;
+    drop(world);
+    server.scheduled_functions.schedule(
+        "mymod:later".to_string(),
+        1300,
+        "mymod:later".to_string(),
+        false,
+        true,
+    );
+    run(&server, "schedule function mymod:soon 100t");
+    let server = restart(&folder, server).await?;
+
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    assert_eq!(world.get_world_age(), 1000);
+    let path = data_file(folder.path(), "minecraft", "scheduled_events.dat");
+    let data = read_data(&path)?;
+    let times: Vec<_> = list(&data, "events")
+        .iter()
+        .map(|event| {
+            (
+                event.get_string("id").map(str::to_string),
+                event.get_long("trigger_time"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        times,
+        [
+            (Some("mymod:soon".to_string()), Some(1100)),
+            (Some("mymod:later".to_string()), Some(1300)),
+        ]
+    );
+    assert_eq!(
+        server.scheduled_functions.get_event_ids(),
+        ["mymod:later", "mymod:soon"]
+    );
+
+    world.level_time.lock().unwrap().world_age = 1200;
+    drop(world);
+    server.tick();
+    assert_eq!(server.scheduled_functions.get_event_ids(), ["mymod:later"]);
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_timers_are_kept() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = data_file(folder.path(), "minecraft", "scheduled_events.dat");
+    let event = |id: &str, kind: &str| {
+        NbtTag::Compound(compound(&[
+            ("trigger_time", NbtTag::Long(500)),
+            ("id", text(id)),
+            (
+                "callback",
+                NbtTag::Compound(compound(&[("type", text(kind)), ("id", text("mymod:f"))])),
+            ),
+            ("modded", NbtTag::Int(1)),
+        ]))
+    };
+    write_data(
+        &path,
+        compound(&[(
+            "events",
+            NbtTag::List(vec![
+                event("mymod:odd", "mymod:callback"),
+                event("mymod:tag", "minecraft:function_tag"),
+            ]),
+        )]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    assert_eq!(server.scheduled_functions.get_event_ids(), ["mymod:tag"]);
+    run(&server, "schedule function mymod:more 100t");
+    server.shutdown().await;
+
+    let events = list(&read_data(&path)?, "events");
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|event| (event.get_string("id"), event.get_int("modded")))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (Some("mymod:more"), None),
+            (Some("mymod:tag"), Some(1)),
+            (Some("mymod:odd"), Some(1)),
+        ]
+    );
+    Ok(())
+}
+
 /// The copy takes one lock at a time, so it cannot close a lock cycle with a command.
 #[tokio::test]
 async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {

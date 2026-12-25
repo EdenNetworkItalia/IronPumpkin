@@ -12,7 +12,7 @@ use crate::world_info::{WorldInfoError, data_files::minecraft_data_dir};
 
 /// The files that the server reads at the start, in the `data/minecraft` folder of a world or of
 /// a dimension.
-const DATA_FILES: [&str; 13] = [
+const DATA_FILES: [&str; 14] = [
     "chunk_tickets.dat",
     "custom_boss_events.dat",
     "ender_dragon_fight.dat",
@@ -21,6 +21,7 @@ const DATA_FILES: [&str; 13] = [
     "maps/last_id.dat",
     "raids.dat",
     "random_sequences.dat",
+    "scheduled_events.dat",
     "scoreboard.dat",
     "wandering_trader.dat",
     "weather.dat",

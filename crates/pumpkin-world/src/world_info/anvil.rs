@@ -21,8 +21,8 @@ use crate::world_info::{
     data_files::{
         find_overworld_data_file, load_world_gen_settings, minecraft_data_dir, read_game_rules,
         read_wandering_trader, read_weather, read_world_clocks, write_game_rules,
-        write_scheduled_events_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
-        write_world_clocks, write_world_gen_settings,
+        write_stopwatches_stub, write_wandering_trader, write_weather, write_world_clocks,
+        write_world_gen_settings,
     },
     default_data_packs, is_readable_data_version, start_checks,
 };
@@ -690,11 +690,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
             error!("Failed to write wandering_trader.dat: {e}");
         }
 
-        // scheduled_events.dat
-        if let Err(e) = write_scheduled_events_stub(level_folder, data_version) {
-            error!("Failed to write scheduled_events.dat: {e}");
-        }
-
         // stopwatches.dat
         if let Err(e) = write_stopwatches_stub(level_folder, data_version) {
             error!("Failed to write stopwatches.dat: {e}");
@@ -1039,7 +1034,7 @@ mod test {
         write_gzip_compound_tag(root, File::create(&path)?)?;
         let original = fs::read(&path)?;
         let root_path = minecraft_data_dir(directory.path()).join("scheduled_events.dat");
-        fs::remove_file(&root_path)?;
+        assert!(!root_path.exists());
 
         let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
         AnvilLevelInfo.write_world_info(&loaded, directory.path())?;
@@ -1525,7 +1520,6 @@ mod test {
             "wandering_trader.dat",
             "world_clocks.dat",
             "world_gen_settings.dat",
-            "scheduled_events.dat",
             "weather.dat",
         ];
 
