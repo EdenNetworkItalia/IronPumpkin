@@ -814,6 +814,41 @@ async fn an_old_scoreboard_file_is_converted_and_kept() -> TestResult {
     Ok(())
 }
 
+/// The bytes that do not read have a copy before a save replaces them, also when only the `_old`
+/// file is there.
+#[tokio::test]
+async fn an_unreadable_old_copy_is_kept() -> TestResult {
+    let wrong_type = compound(&[("Objectives", NbtTag::Int(1))]);
+    let mut no_data = NbtCompound::new();
+    no_data.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+    for data in [Some(wrong_type), None] {
+        let folder = tempfile::tempdir()?;
+        let old = data_file(folder.path(), "minecraft", "scoreboard.dat_old");
+        match data {
+            Some(data) => write_data(&old, data)?,
+            None => {
+                std::fs::create_dir_all(old.parent().ok_or("no folder")?)?;
+                let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(
+                    no_data.clone(),
+                )?;
+                std::fs::write(&old, bytes)?;
+            }
+        }
+        let original = std::fs::read(&old)?;
+        let server = test_support::server(&folder).await?;
+        run(&server, "scoreboard objectives add one dummy");
+        server.save_all().await?;
+        run(&server, "scoreboard objectives add two dummy");
+        server.save_all().await?;
+        server.shutdown().await;
+        let kept = std::fs::read_dir(old.parent().ok_or("no folder")?)?
+            .filter_map(Result::ok)
+            .any(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| bytes == original));
+        assert!(kept, "no file holds the original bytes");
+    }
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -87,8 +87,8 @@ impl DataFile {
 /// The `data` compound of the file at `path`, empty without one. A collection of the wrong type
 /// makes the file broken: a copy keeps its bytes and the server starts without it.
 fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, WorldInfoError> {
-    let data = match read_saved_data_at(path.to_path_buf()) {
-        Ok(Some((data, _))) => data,
+    let (data, read_from) = match read_saved_data_at(path.to_path_buf()) {
+        Ok(Some(found)) => found,
         Err(error @ WorldInfoError::Unreadable { .. }) => return Err(error),
         // A broken file has its copy now.
         Ok(None) | Err(_) => return Ok(NbtCompound::new()),
@@ -102,7 +102,8 @@ fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, 
     if fits {
         return Ok(data);
     }
-    keep_unreadable(path, &"a collection has the wrong type");
+    // The `_old` copy, when that is what was read.
+    keep_unreadable(&read_from, &"a collection has the wrong type");
     Ok(NbtCompound::new())
 }
 
