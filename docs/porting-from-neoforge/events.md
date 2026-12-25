@@ -216,6 +216,43 @@ A handler is synchronous inside the async server. The future that it returns run
 
 A handler must not hold a lock of its own state while it fires another event.
 
+## World changes from a task or a thread
+
+A NeoForge mod hands work from its own thread to the server thread with `server.execute(task)`. IronPumpkin has no server thread: a tick runs on several threads, and a tick and a command never run at the same time. World changes of a mod need the same protection. A change from a task that the mod started with `tokio::spawn`, or from its own thread, runs beside the tick. Then two actors can use one block or one item at the same moment.
+
+Run such a change between two ticks with `Server::run_between_ticks`. It waits for the end of the current tick and holds the next tick, the commands and the chunk unloads back until the closure returns.
+
+```rust
+use std::sync::Arc;
+
+use ironpumpkin_mods::{
+    math::position::BlockPos,
+    pumpkin_data::Block,
+    pumpkin_world::world::BlockFlags,
+    server::Server,
+    world::World,
+};
+
+/// Runs in a task of the mod, after a slow lookup.
+async fn on_lookup_done(server: Arc<Server>, world: Arc<World>, pos: BlockPos) {
+    server
+        .run_between_ticks(|| {
+            // Read the world again here: it changed during the lookup.
+            if world.get_block(&pos) == &Block::SPONGE {
+                world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::NOTIFY_ALL);
+            }
+        })
+        .await;
+}
+```
+
+- Keep the closure short, because the next tick waits for it. Do the slow work, such as a file, the network or a database, before the call.
+- On a thread that may block, use `Server::run_between_ticks_blocking(false, task)`.
+- Code that already runs inside a tick needs no call: event handlers of the world, block, item and entity code, the handlers on `HandlerThread::Main` and the closures of `PayloadContext::enqueue_work`. A call from there runs the closure at once. `Server::is_inside_tick` tells which case applies.
+- `ServerTickStartEvent` and `ServerTickEndEvent` fire between two ticks, and a command can run at the same time. Use `Server::run_between_ticks_blocking(false, task)` in their handlers, or use `LevelTickEventPre` and `LevelTickEventPost`, which fire inside the tick of their world.
+
+A Wasm plugin has no call for this. The tasks of `schedule_delayed_task` and `schedule_repeating_task` start on a tick and then run beside it. Change the world of a Wasm plugin in a blocking event handler, for example of `LevelTickEventPost`, and let the task only prepare the data. A command that a plugin dispatches runs between two ticks.
+
 ## The events with NeoForge semantics
 
 The table lists the events that have the NeoForge fire site, fields and cancel rule today. The paths are inside `ironpumpkin_mods::event`. The documentation comment of each event names the NeoForge class and the fire site.
