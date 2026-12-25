@@ -431,7 +431,7 @@ fn a_level_saves_to_its_saved_data_file() {
     let world = started();
     world.set_data(mana(), 31);
     world.set_data(combo(), 8);
-    hooks::save_level(&world);
+    hooks::save_level(&world).unwrap()().unwrap();
     let path = world
         .level
         .level_folder
