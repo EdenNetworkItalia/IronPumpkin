@@ -232,7 +232,9 @@ impl Saves {
     /// `PlayerList.remove` for the ride of a player that leaves: the player data with the ride,
     /// the chunks that change with it, and the removal of the ride from the world are one step.
     /// Returns the entities of the ride once the player file holds them. `None` when the player
-    /// has no ride of its own, or when the file cannot hold it: the ride is in the world then.
+    /// has no ride of its own, or when the file cannot hold it: the ride is in the world then. A
+    /// file that cannot be written still holds the ride of its last save, and only what it lacks
+    /// is in the world then.
     pub(crate) async fn take_ride(
         self: &Arc<Self>,
         server: &Arc<Server>,
@@ -275,11 +277,20 @@ impl Saves {
         if outcome.player(&player.gameprofile.id).is_ok() {
             return Some(ride);
         }
-        self.between_passes(|| {
-            player.keep_ride(None);
-            return_to_world(&ride);
-        });
-        None
+        let held = server.player_data_storage.file_rides();
+        let held = held.get(&player.gameprofile.id);
+        let held = held.map(|held| held.clone()).unwrap_or_default();
+        let (mut taken, lacking): (Vec<_>, Vec<_>) = ride
+            .into_iter()
+            .partition(|entity| held.contains(&entity.get_entity().entity_uuid));
+        if !lacking.is_empty() {
+            self.between_passes(|| {
+                let kept = player.kept_ride();
+                player.keep_ride(kept.and_then(|ride| held_root_vehicle(&ride, &held)));
+                taken.extend(return_to_world(&lacking));
+            });
+        }
+        (!taken.is_empty()).then_some(taken)
     }
 
     /// Takes the entities of the chunks out of the world, and returns them once the chunks hold
@@ -1675,6 +1686,53 @@ fn place_stored(
     Some((world, chunk, record))
 }
 
+/// Splits a ride into the parts whose entities are in `held`, and the other parts.
+fn split_ride(mut record: NbtCompound, held: &[Uuid]) -> (Vec<NbtCompound>, Vec<NbtCompound>) {
+    let (mut kept, mut lacking) = (Vec::new(), Vec::new());
+    if let Some(NbtTag::List(passengers)) = record.child_tags.remove("Passengers") {
+        for passenger in passengers {
+            if let NbtTag::Compound(passenger) = passenger {
+                let (kept_part, lacking_part) = split_ride(passenger, held);
+                kept.extend(kept_part);
+                lacking.extend(lacking_part);
+            }
+        }
+    }
+    let is_held = record
+        .get_uuid("UUID")
+        .is_some_and(|uuid| held.contains(&uuid));
+    let own = if is_held { &mut kept } else { &mut lacking };
+    let passengers = std::mem::take(own);
+    if !passengers.is_empty() {
+        let passengers = passengers.into_iter().map(NbtTag::Compound).collect();
+        record.put_list("Passengers", passengers);
+    }
+    own.push(record);
+    (kept, lacking)
+}
+
+/// The `RootVehicle` tag with only the entities in `held`. The first one is the root, and carries
+/// the ones that lost their vehicle.
+fn held_root_vehicle(root_vehicle: &NbtCompound, held: &[Uuid]) -> Option<NbtCompound> {
+    let (kept, _) = split_ride(root_vehicle.get_compound("Entity")?.clone(), held);
+    let mut kept = kept.into_iter();
+    let mut root = kept.next()?;
+    let mut passengers = root.get_list("Passengers").unwrap_or_default().to_vec();
+    passengers.extend(kept.map(NbtTag::Compound));
+    let uuid = root.get_uuid("UUID")?;
+    if !passengers.is_empty() {
+        root.put_list("Passengers", passengers);
+    }
+    let attach = root_vehicle.get_uuid("Attach");
+    let mut held_vehicle = NbtCompound::new();
+    let attach = attach
+        .filter(|attach| held.contains(attach))
+        .unwrap_or(uuid);
+    held_vehicle.put_uuid("Attach", attach);
+    held_vehicle.put_compound("Entity", root);
+    Some(held_vehicle)
+}
+
 /// Writes the files, and returns for each player the error and the records that the file does not
 /// hold.
 fn write_players(
@@ -1682,11 +1740,6 @@ fn write_players(
     players: Vec<PlayerPart>,
 ) -> Vec<(Uuid, Option<PlayerDataError>, Vec<Kept>)> {
     let write = |part: PlayerPart| {
-        // A file that is not written still holds its last ride.
-        let held = rides
-            .get(&part.uuid)
-            .is_some_and(|held| part.ride.iter().all(|uuid| held.contains(uuid)));
-        let fallback = part.fallback.filter(|_| !held);
         let written = match part.data {
             Some(mut data) => {
                 if let Some(root_vehicle) = &part.root_vehicle {
@@ -1699,11 +1752,19 @@ fn write_players(
             )),
         };
         if let Err(err) = written {
-            let ride = fallback.and_then(|(world, chunk)| {
-                let ride = part.root_vehicle?.get_compound("Entity")?.clone();
-                Some((world, chunk, ride))
+            // The file still holds the ride of its last save. A chunk takes the rest.
+            let held = rides.get(&part.uuid);
+            let held = held.map(|held| held.clone()).unwrap_or_default();
+            let ride = part.root_vehicle.as_ref();
+            let lacking = part.fallback.zip(ride).map(|((world, chunk), ride)| {
+                let ride = ride.get_compound("Entity").cloned();
+                let lacking = ride.map(|ride| split_ride(ride, &held).1);
+                let lacking = lacking.into_iter().flatten();
+                lacking
+                    .map(|record| (world.clone(), chunk, record))
+                    .collect()
             });
-            return (part.uuid, Some(err), ride.into_iter().collect());
+            return (part.uuid, Some(err), lacking.unwrap_or_default());
         }
         if part.ride.is_empty() {
             rides.remove(&part.uuid);
