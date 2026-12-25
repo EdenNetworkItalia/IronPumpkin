@@ -134,6 +134,10 @@ impl ChiseledBookshelfBlock {
         slot: usize,
         item: &mut ItemStack,
     ) {
+        if !entity.add_book(slot, item.copy_with_count(1)) {
+            player.sync_refused_use(world, *position);
+            return;
+        }
         let used_item_id = item.item.id;
         player.increment_stat(StatisticCategory::Used, i32::from(used_item_id), 1);
 
@@ -143,7 +147,7 @@ impl ChiseledBookshelfBlock {
             Sound::BlockChiseledBookshelfInsert
         };
 
-        entity.set_book(slot, item.split_unless_creative(player.gamemode.load(), 1));
+        item.decrement_unless_creative(player.gamemode.load(), 1);
         entity.update_state(properties, world, slot);
 
         world.play_sound(sound, SoundCategory::Blocks, &position.to_centered_f64());

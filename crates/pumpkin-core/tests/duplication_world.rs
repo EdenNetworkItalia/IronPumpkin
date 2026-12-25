@@ -1272,6 +1272,100 @@ fn two_players_till_rooted_dirt_once() {
     assert_eq!(found, (0, 1), "(rounds with a copy, most roots)");
 }
 
+/// Two players put an item in one block. What does not fit stays in the hand, or the second use
+/// takes the first item out again.
+#[test]
+fn two_players_who_fill_one_block_lose_nothing() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_400, 150, 0);
+    load_chunk(pos);
+    let world = support::world();
+    let players = two_players(pos);
+    let mut wrong = Vec::new();
+    for (block, item) in [
+        (&Block::DECORATED_POT, &Item::DIAMOND),
+        (&Block::LECTERN, &Item::WRITTEN_BOOK),
+        (&Block::CHISELED_BOOKSHELF, &Item::BOOK),
+        (&Block::JUKEBOX, &Item::MUSIC_DISC_13),
+        (&Block::FLOWER_POT, &Item::POPPY),
+    ] {
+        let mut filled = 0;
+        for _ in 0..ROUNDS / 4 {
+            set(pos, Block::AIR.default_state.id);
+            clear_ground();
+            for player in &players {
+                player.inventory().clear();
+                player.inventory().set_selected_slot(0);
+                player.inventory().set_stack(0, ItemStack::new(1, item));
+            }
+            set(pos, block.default_state.id);
+            race(&players, |player| {
+                use_block_face(
+                    player,
+                    pos,
+                    BlockDirection::North,
+                    Vector3::new(0.1, 0.9, 0.0),
+                );
+            });
+            let potted = world.get_block(&pos) == &Block::POTTED_POPPY;
+            let entity = world.get_block_entity(&pos);
+            let lectern = entity
+                .as_ref()
+                .and_then(|entity| entity.as_any().downcast_ref::<LecternBlockEntity>())
+                .map(|lectern| in_container(lectern, item));
+            let inside = lectern
+                .or_else(|| Some(in_container(entity?.get_inventory()?.as_ref(), item)))
+                .unwrap_or_else(|| u32::from(potted));
+            filled += inside;
+            let count = everywhere(&players, item) + inside;
+            if count != 2 {
+                wrong.push((item.registry_key, count, inside));
+                break;
+            }
+        }
+        assert!(filled > 0, "nothing went in the {}", block.name);
+    }
+    assert!(wrong.is_empty(), "(item, all, inside) of 2: {wrong:?}");
+}
+
+/// Two players equip one animal or one frame. What does not fit stays, or drops.
+#[test]
+fn two_players_who_equip_one_entity_lose_nothing() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_500, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let mut wrong = Vec::new();
+    for (kind, item) in [
+        (&EntityType::ITEM_FRAME, &Item::DIAMOND),
+        (&EntityType::HORSE, &Item::IRON_HORSE_ARMOR),
+        (&EntityType::DONKEY, &Item::CHEST),
+    ] {
+        for _ in 0..ROUNDS / 4 {
+            clear_ground();
+            for player in &players {
+                player.inventory().clear();
+                player.inventory().set_selected_slot(0);
+                player.inventory().set_stack(0, ItemStack::new(1, item));
+            }
+            let entity = spawn(kind, pos);
+            if let Some(horse) = entity.get_mob().and_then(|mob| mob.as_abstract_horse()) {
+                horse.set_tamed(true);
+            }
+            let id = entity.get_entity().entity_id;
+            race(&players, |player| interact(player, id));
+            hurt(&entity, 10_000.0, DamageType::GENERIC_KILL, None);
+            let count = everywhere(&players, item);
+            entity.get_entity().remove();
+            if count != 2 {
+                wrong.push((item.registry_key, count));
+                break;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(item, count) of 2: {wrong:?}");
+}
+
 /// `Bucketable.bucketMobPickup` of a sulfur cube with an empty bucket.
 #[test]
 fn two_players_who_scoop_up_a_sulfur_cube_get_one_bucket() {
@@ -1600,4 +1694,79 @@ fn the_screen_of_a_dead_nautilus_closes() {
     player.tick(support::server());
 
     assert!(!open(&player));
+}
+
+/// An item that places an entity stays in the hand when a plugin refuses the entity.
+#[test]
+fn a_refused_entity_leaves_its_item_in_the_hand() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_700, 150, 0);
+    load_chunk(pos);
+    load_chunk(pos.add(0, 0, -1));
+    let player = player_at("Refused", pos);
+    let active = Arc::new(AtomicBool::new(true));
+    let refuses = active.clone();
+    on::<EntitySpawnEvent, _>(move |event| {
+        if refuses.load(Ordering::Relaxed) {
+            event.cancelled = true;
+        }
+    });
+    let mut lost = Vec::new();
+    for (item, ground, face) in [
+        (&Item::PAINTING, &Block::STONE, BlockDirection::North),
+        (&Item::ITEM_FRAME, &Block::STONE, BlockDirection::North),
+        (&Item::ARMOR_STAND, &Block::STONE, BlockDirection::Up),
+        (&Item::MINECART, &Block::RAIL, BlockDirection::Up),
+        (&Item::FIREWORK_ROCKET, &Block::STONE, BlockDirection::Up),
+        (&Item::SNOWBALL, &Block::STONE, BlockDirection::Up),
+        (&Item::EXPERIENCE_BOTTLE, &Block::STONE, BlockDirection::Up),
+    ] {
+        set(pos, ground.default_state.id);
+        player.inventory().clear();
+        player.inventory().set_selected_slot(0);
+        player.inventory().set_stack(0, ItemStack::new(1, item));
+        let cursor = Vector3::new(0.5, if face == BlockDirection::Up { 1.0 } else { 0.5 }, 0.0);
+        use_block_face(&player, pos, face, cursor);
+        let held = player.inventory().get_stack(0);
+        support::server()
+            .item_registry
+            .on_use(&held, &player, Hand::Right);
+        let held = held_by(&player, item);
+        if held != 1 {
+            lost.push((item.registry_key, held));
+        }
+    }
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    player.drop_held_item(false);
+    lost.extend((held_by(&player, &Item::DIAMOND) != 64).then_some(("diamond", 0)));
+
+    active.store(false, Ordering::Relaxed);
+    let zombie = spawn(&EntityType::ZOMBIE_VILLAGER, pos.up());
+    active.store(true, Ordering::Relaxed);
+    let equipment = &zombie.get_living_entity().unwrap().entity_equipment;
+    equipment.lock().unwrap().put(
+        &EquipmentSlot::HEAD,
+        ItemStack::new(1, &Item::DIAMOND_HELMET),
+    );
+    let mut nbt = NbtCompound::new();
+    zombie.write_nbt(&mut nbt);
+    nbt.put_int("ConversionTime", 2);
+    zombie.read_nbt_non_mut(&nbt);
+    for _ in 0..5 {
+        zombie.tick(zombie.as_ref(), support::server());
+    }
+    active.store(false, Ordering::Relaxed);
+    let helmet = zombie
+        .get_living_entity()
+        .unwrap()
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .get(&EquipmentSlot::HEAD);
+    if zombie.get_entity().is_removed() || helmet.is_empty() {
+        lost.push(("the refused villager", 0));
+    }
+    assert!(lost.is_empty(), "(item, left of 1): {lost:?}");
 }

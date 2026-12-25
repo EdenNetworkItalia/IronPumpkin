@@ -109,22 +109,24 @@ impl BlockBehaviour for JukeboxBlock {
             return BlockActionResult::PassToDefaultBlockAction;
         }
 
-        let inserted = item_stack.split_unless_creative(args.player.gamemode.load(), 1);
+        let inserted = item_stack.copy_with_count(1);
         if Self::jukebox_entity(world, args.position, |jukebox| {
-            jukebox.set_the_item(world, inserted);
-        })
-        .is_some()
+            jukebox.insert_the_item(world, inserted)
+        }) != Some(true)
         {
-            // Vanilla `JukeboxPlayable.tryInsertIntoJukebox`: the state before the insert.
-            world.emit_game_event_with_context(
-                pumpkin_data::game_event::GameEvent::BlockChange.name(),
-                args.position.to_centered_f64(),
-                &crate::world::game_event::GameEventContext::of_entity_state(
-                    Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
-                    state_id,
-                ),
-            );
+            args.player.sync_refused_use(world, *args.position);
+            return BlockActionResult::Consume;
         }
+        item_stack.decrement_unless_creative(args.player.gamemode.load(), 1);
+        // Vanilla `JukeboxPlayable.tryInsertIntoJukebox`: the state before the insert.
+        world.emit_game_event_with_context(
+            pumpkin_data::game_event::GameEvent::BlockChange.name(),
+            args.position.to_centered_f64(),
+            &crate::world::game_event::GameEventContext::of_entity_state(
+                Some(args.player.as_ref() as &dyn crate::entity::EntityBase),
+                state_id,
+            ),
+        );
 
         args.player.increment_stat(
             pumpkin_data::statistic::StatisticCategory::Custom,

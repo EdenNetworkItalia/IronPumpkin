@@ -52,7 +52,24 @@ pub fn convert_to(
     // vanilla `Mob.convertTo` with `ConversionParams.single`, while the source is still in the world.
     crate::plugin::living_events::conversion_post(from_entity, &converted);
     let leash_holder = from_entity.get_leash_holder();
-    world.spawn_entity(converted.clone());
+    if !world.spawn_entity(converted.clone()) {
+        // A plugin refused the new mob: the old one stays, with its equipment.
+        if params.keep_equipment {
+            let equipment_of =
+                |mob: &dyn Mob| mob.get_mob_entity().living_entity.entity_equipment.clone();
+            let equipment = std::mem::take(
+                &mut equipment_of(to)
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .equipment,
+            );
+            equipment_of(from)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .equipment = equipment;
+        }
+        return None;
+    }
     if let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }

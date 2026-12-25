@@ -506,6 +506,11 @@ pub trait AbstractHorse: Animal + AgeableMob {
     }
 
     fn equip_chest(&self, player: &Arc<Player>, stack: &mut ItemStack) {
+        // Of two chests at the same time the animal takes one.
+        if self.horse_data().has_chest.swap(true, Relaxed) {
+            player.sync_hands();
+            return;
+        }
         self.set_chest(true);
         self.play_varied_sound(self.get_chest_equip_sound());
         stack.decrement_unless_creative(player.gamemode.load(), 1);

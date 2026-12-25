@@ -733,9 +733,15 @@ impl MobEntity {
             .put(slot, stack)
     }
 
-    pub fn set_item_slot_and_drop_when_killed(&self, slot: &EquipmentSlot, stack: ItemStack) {
-        self.set_item_slot(slot, stack);
+    /// Returns the stack that the slot held before.
+    pub fn set_item_slot_and_drop_when_killed(
+        &self,
+        slot: &EquipmentSlot,
+        stack: ItemStack,
+    ) -> ItemStack {
+        let replaced = self.set_item_slot(slot, stack);
         self.set_guaranteed_drop(slot);
+        replaced
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
