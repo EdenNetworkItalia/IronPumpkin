@@ -1,6 +1,7 @@
-//! The fixes of vanilla `DataFixTypes.SAVED_DATA_*` for the saved data files that this server
-//! reads. Vanilla writes such a file only when its content changes, so a world of the current
-//! version can hold a file of a much older one.
+//! The fixes of vanilla `DataFixTypes.SAVED_DATA_*` for the files that this server reads.
+//!
+//! Vanilla writes such a file only when its content changes, so a world of the current version can
+//! hold a file of a much older one.
 
 use std::path::Path;
 
@@ -156,9 +157,10 @@ fn json_to_nbt(value: Value) -> NbtTag {
         Value::Number(number) => number.as_i64().map_or_else(
             || NbtTag::Double(number.as_f64().unwrap_or_default()),
             |value| {
-                i8::try_from(value).map(NbtTag::Byte).unwrap_or_else(|_| {
-                    i32::try_from(value).map_or(NbtTag::Long(value), NbtTag::Int)
-                })
+                i8::try_from(value).map_or_else(
+                    |_| i32::try_from(value).map_or(NbtTag::Long(value), NbtTag::Int),
+                    NbtTag::Byte,
+                )
             },
         ),
         Value::String(value) => NbtTag::String(value.into()),

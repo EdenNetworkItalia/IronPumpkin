@@ -11,7 +11,7 @@ use super::overlay::MapEntries;
 
 const CONTENTS: &str = "contents";
 /// The compounds around a value in its file: the root, `data` and `contents`.
-pub(crate) const FILE_DEPTH: usize = 3;
+pub const FILE_DEPTH: usize = 3;
 
 /// What one namespace file holds beside the live command storage.
 #[derive(Default)]

@@ -149,9 +149,10 @@ fn by_separator(id: &str) -> (&str, &str) {
     }
 }
 
-/// The name that vanilla `ObjectiveCriteria.byName` gives to `name`, `None` for a criterion that
-/// it does not know. A statistic criterion is `<type>:<value>`, two identifiers with `.` for `:`,
-/// such as `mined:stone` or `minecraft.mined:minecraft.stone`.
+/// The name that vanilla `ObjectiveCriteria.byName` gives to `name`.
+///
+/// `None`: it does not know the criterion. A statistic criterion is `<type>:<value>`, two
+/// identifiers with `.` for `:`, such as `mined:stone` or `minecraft.mined:minecraft.stone`.
 #[must_use]
 pub fn canonical_criterion(name: &str) -> Option<String> {
     if let Some(color) = name
