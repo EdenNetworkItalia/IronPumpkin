@@ -31,6 +31,12 @@ What can still go wrong in a crash, as in vanilla:
 | **`LevelEvent.Unload`** | Fires in `stopServer`, after the last save | `WorldUnloadEvent` fires before the last snapshot, for an unloaded world and at the stop. What a handler stores is saved. |
 | **Unload that fails** | Does not exist | The world goes back into the tick, and `WorldLoadEvent` fires again. |
 
+## Move a stack between a player and a container
+
+The server knows which chunks a player used from the player's own actions: a click in a screen, the use of a block, an item or an entity, a drop, a pickup, and a dispenser that puts armor on the player. It writes these chunks with the player.
+
+It does not know about a move that a plugin or a mod does itself: an item that a command takes out of a distant chest, or a change after a custom packet. The next full save has both sides. A player that leaves before it is written without the chest, and a crash then copies or loses the stack. For such a move, call `save-all` after it, or use a container near the player.
+
 ## Store a stack with its owner
 
 Keep a stored stack in the thing that owns it. The server then saves both in one step:
