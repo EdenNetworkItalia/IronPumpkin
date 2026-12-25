@@ -8,6 +8,7 @@ use crate::map_decoration::MapDecorationType;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntProvider {
@@ -511,11 +512,16 @@ pub struct MapDecorationsImpl {
 /// `MapDecorations` is a map, and a save or a client gives its entries in any order.
 impl PartialEq for MapDecorationsImpl {
     fn eq(&self, other: &Self) -> bool {
+        let marks: HashMap<_, _> = other
+            .decorations
+            .iter()
+            .map(|(name, mark)| (name, mark))
+            .collect();
         self.decorations.len() == other.decorations.len()
             && self
                 .decorations
                 .iter()
-                .all(|entry| other.decorations.contains(entry))
+                .all(|(name, mark)| marks.get(name) == Some(&mark))
     }
 }
 #[allow(non_upper_case_globals)]

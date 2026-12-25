@@ -306,10 +306,29 @@ fn read_enchantment_levels(data: &NbtTag) -> Option<Vec<(&'static Enchantment, i
     Some(enchantments)
 }
 
-#[derive(Clone, Hash, PartialEq, Eq, Default)]
+/// `ItemEnchantments.equals`: a map, and a save or a client gives its entries in any order.
+fn are_same_levels(a: &[(&Enchantment, i32)], b: &[(&Enchantment, i32)]) -> bool {
+    let sorted = |levels: &[(&Enchantment, i32)]| {
+        let mut levels: Vec<_> = levels
+            .iter()
+            .map(|(entry, level)| (entry.id, *level))
+            .collect();
+        levels.sort_unstable();
+        levels
+    };
+    a.len() == b.len() && (a == b || sorted(a) == sorted(b))
+}
+
+#[derive(Clone, Default)]
 pub struct EnchantmentsImpl {
     pub enchantment: Cow<'static, [(&'static Enchantment, i32)]>,
 }
+impl PartialEq for EnchantmentsImpl {
+    fn eq(&self, other: &Self) -> bool {
+        are_same_levels(&self.enchantment, &other.enchantment)
+    }
+}
+impl Eq for EnchantmentsImpl {}
 impl EnchantmentsImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {
@@ -1715,10 +1734,16 @@ impl DataComponentImpl for MobVisibilityImpl {
     default_impl!(MobVisibility);
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct StoredEnchantmentsImpl {
     pub enchantment: Cow<'static, [(&'static Enchantment, i32)]>,
 }
+impl PartialEq for StoredEnchantmentsImpl {
+    fn eq(&self, other: &Self) -> bool {
+        are_same_levels(&self.enchantment, &other.enchantment)
+    }
+}
+impl Eq for StoredEnchantmentsImpl {}
 impl StoredEnchantmentsImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         Some(Self {

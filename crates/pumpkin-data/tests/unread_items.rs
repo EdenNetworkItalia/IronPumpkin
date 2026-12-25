@@ -333,3 +333,24 @@ fn a_copy_of_a_picked_block_gets_no_raw_part() {
     let plain = stone(r#""minecraft:repair_cost":4"#);
     assert!(plain.clone().without_unread().are_equal(&plain));
 }
+
+/// `ItemEnchantments.equals` compares maps, and a save gives its entries in any order.
+#[test]
+fn enchantments_in_another_order_are_equal() {
+    let levels = [
+        (&Enchantment::SHARPNESS, 2),
+        (&Enchantment::UNBREAKING, 3),
+        (&Enchantment::MENDING, 1),
+    ];
+    let sword = |levels: Vec<(&'static Enchantment, i32)>| {
+        let mut stack = ItemStack::new(1, &Item::DIAMOND_SWORD);
+        for (enchantment, level) in levels {
+            stack.enchant(enchantment, level);
+        }
+        stack
+    };
+    let first = sword(levels.to_vec());
+    assert!(first.are_equal(&sword(levels.into_iter().rev().collect())));
+    assert!(!first.are_equal(&sword(levels[..2].to_vec())));
+    assert!(!first.are_equal(&sword(vec![levels[0], levels[1], (levels[2].0, 2)])));
+}
