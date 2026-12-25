@@ -229,12 +229,13 @@ impl Player {
             return ClientMoveOutcome::Applied;
         }
 
-        if self.sleeping_since.load().is_some()
-            && let Some(pos) = target
-            && (pos - last_pos).length_squared() > 1.0
-        {
-            self.reject_client_move();
-            return ClientMoveOutcome::Rejected;
+        // Vanilla `handleMovePlayer`: a sleeper stays in the bed.
+        if self.is_sleeping() {
+            if target.is_some_and(|pos| (pos - last_pos).length_squared() > 1.0) {
+                self.reject_client_move();
+                return ClientMoveOutcome::Rejected;
+            }
+            return ClientMoveOutcome::Ignored;
         }
 
         if let Some(pos) = target

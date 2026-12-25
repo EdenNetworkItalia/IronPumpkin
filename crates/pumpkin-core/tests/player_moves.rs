@@ -737,9 +737,25 @@ fn a_sleeper_is_in_the_bed_and_beside_it() {
     update();
     scene.assert_exact("in the bed");
 
+    let in_bed = scene.player().position();
+    for (offset, expected) in [
+        (0.5, ClientMoveOutcome::Ignored),
+        (3.0, ClientMoveOutcome::Rejected),
+    ] {
+        let place = in_bed.add_raw(offset, 0.0, 0.0);
+        assert_eq!(scene.try_request(Some(place), None, true), expected);
+        assert_eq!(scene.player().position(), in_bed, "{offset} blocks");
+    }
+    scene.confirm_teleport();
+
+    // The player may move at once, also while its sleep timer runs out.
     scene.player().stop_sleep_in_bed(false, false);
     update();
     scene.assert_exact("out of the bed");
+    scene.confirm_teleport();
+    scene.go(scene.home, LEVEL_LOOK);
+    update();
+    scene.assert_exact("the next move");
 }
 
 #[test]
