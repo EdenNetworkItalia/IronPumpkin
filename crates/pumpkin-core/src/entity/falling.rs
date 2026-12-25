@@ -356,11 +356,10 @@ impl EntityBase for FallingEntity {
         let damage = ((fall_distance as f32 * self.fall_damage_per_distance.load()).floor())
             .min(self.fall_damage_max.load(Ordering::Relaxed) as f32);
         let world = self.entity.world.load();
-        for target in world.get_entities_at_box(&self.entity.bounding_box.load()) {
-            let target_entity = target.get_entity();
-            if target_entity.entity_id == self.entity.entity_id
-                || !EntityPredicate::ExceptCreativeOrSpectator.test(target_entity)
-                || !EntityPredicate::ValidLivingEntity.test(target_entity)
+        for target in world.get_all_at_box(&self.entity.bounding_box.load()) {
+            if target.get_entity().entity_id == self.entity.entity_id
+                || !EntityPredicate::ExceptCreativeOrSpectator.test(target.as_ref())
+                || !EntityPredicate::ValidLivingEntity.test(target.as_ref())
             {
                 continue;
             }

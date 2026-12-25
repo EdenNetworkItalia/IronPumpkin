@@ -8,7 +8,7 @@ use crate::entity::EntityBase;
 fn is_vehicle_valid(body: &dyn EntityBase, vehicle: &dyn EntityBase, max_dist_sq: f64) -> bool {
     let body_entity = body.get_entity();
     let vehicle_entity = vehicle.get_entity();
-    vehicle_entity.is_alive()
+    vehicle.is_entity_alive()
         && vehicle_entity
             .pos
             .load()

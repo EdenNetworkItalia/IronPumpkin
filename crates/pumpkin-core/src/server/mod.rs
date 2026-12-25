@@ -83,6 +83,7 @@ pub mod server_test_manager;
 pub mod session_key_exchange;
 pub mod structure_editor;
 mod test_environment;
+mod tick_gate;
 pub mod tick_rate_manager;
 pub mod ticker;
 
@@ -212,6 +213,8 @@ pub struct Server {
     /// Manages scheduled tasks (e.g. from plugins)
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
+    /// Held by each tick, and by what runs between two ticks. See [`tick_gate`].
+    tick_gate: tokio::sync::Mutex<()>,
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
@@ -473,6 +476,7 @@ impl Server {
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
+            tick_gate: tokio::sync::Mutex::new(()),
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
@@ -2155,6 +2159,10 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
+        self.run_between_ticks_blocking(false, || self.tick_inside_gate());
+    }
+
+    fn tick_inside_gate(self: &Arc<Self>) {
         self.simulation_pool.install(|| {
             // Do not flush mid-tick; `Flush` is `flushChannel`.
             let suspended = self.suspend_player_flushes();
@@ -2190,11 +2198,9 @@ impl Server {
 
             let players = world.players.load();
             let tick_events = TickEventHandlers::read(self);
-            players.par_iter().for_each(|player| {
-                player.process_inbound_packets();
-            });
-            for player in world.players_in_credits.load().iter() {
-                player.process_inbound_packets();
+            world.process_player_packets();
+            for player in players.iter() {
+                player.tick_game_mode();
             }
             players.par_iter().for_each(|player| {
                 player.tick_with_events(self, tick_events);

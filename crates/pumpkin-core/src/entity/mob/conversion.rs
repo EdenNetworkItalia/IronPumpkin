@@ -52,8 +52,26 @@ pub fn convert_to(
     // vanilla `Mob.convertTo` with `ConversionParams.single`, while the source is still in the world.
     crate::plugin::living_events::conversion_post(from_entity, &converted);
     let leash_holder = from_entity.get_leash_holder();
-    // The passengers of a mob that did not spawn stay on `from`, whose removal keeps them.
-    if world.spawn_entity(converted.clone()) && from_entity.has_unread_passengers() {
+    if !world.spawn_entity(converted.clone()) {
+        // A plugin refused the new mob: the old one stays, with its equipment.
+        if params.keep_equipment {
+            let equipment_of =
+                |mob: &dyn Mob| mob.get_mob_entity().living_entity.entity_equipment.clone();
+            let equipment = std::mem::take(
+                &mut equipment_of(to)
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .equipment,
+            );
+            equipment_of(from)
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .equipment = equipment;
+        }
+        return None;
+    }
+    // The passengers of a mob that did not spawn stay on `from`, which stays too.
+    if from_entity.has_unread_passengers() {
         world
             .saves()
             .between_passes(|| from_entity.move_unread_passengers(converted.get_entity()));
@@ -277,7 +295,7 @@ impl ConversionTracker {
     /// Runs `convert` once the conversion time runs out.
     pub fn tick(&self, mob: &dyn Mob, afflicted: bool, convert: impl FnOnce()) {
         let entity = mob.get_entity();
-        if !entity.is_alive() || mob.get_mob_entity().is_no_ai() {
+        if !mob.is_entity_alive() || mob.get_mob_entity().is_no_ai() {
             return;
         }
         if !afflicted {

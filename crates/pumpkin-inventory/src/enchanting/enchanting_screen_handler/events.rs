@@ -125,37 +125,34 @@ impl EnchantingTableScreenHandler {
         })
     }
 
-    /// Takes the levels and puts the item of `request` with its enchantments into slot 0.
-    /// Returns the enchanted item.
+    /// Takes the levels and the lapis, and puts the item of `request` with its enchantments into
+    /// slot 0. Returns the enchanted item.
+    ///
+    /// The whole cost is paid here, before the enchant event fires: a table that closes during the
+    /// event gives back what is left.
     pub fn enchant_item(
         &mut self,
         player: &dyn InventoryPlayer,
         request: &EnchantRequest,
     ) -> ItemStack {
         if !player.is_creative() {
-            player.add_experience_levels(-(request.id + 1));
+            let cost = request.id + 1;
+            player.add_experience_levels(-cost);
+            self.behaviour.slots[1].take_matching(&request.lapis, cost as u8);
         }
+        player.set_enchantment_seed(rand::random());
 
         let mut item_stack = request.item.clone();
         for &(enchant, level) in &request.enchantments {
             item_stack.add_enchantment(enchant, level as u16);
         }
-        self.inventory.set_stack(0, item_stack.clone());
+        // The payment of the levels fires an event, and a handler can have taken the item.
+        self.behaviour.slots[0].exchange_stack(&|held| held.are_equal(&request.item), &item_stack);
         item_stack
     }
 
-    /// Consumes the lapis cost of `request` from slot 1, and updates the rows, as
-    /// `on_button_click` does last. A handler that changed the lapis count still pays: slot 1
-    /// gives what it holds, up to the cost. A table closed by a handler holds no lapis.
+    /// Updates the rows and tells the player, as `on_button_click` does last.
     pub fn finish_enchant(&mut self, player: &dyn InventoryPlayer, request: &EnchantRequest) {
-        let mut lapis_stack = self.inventory.get_stack(1);
-        if !player.is_creative() && is_lapis(&lapis_stack) {
-            lapis_stack.decrement((request.id + 1) as u8);
-            self.inventory.set_stack(1, lapis_stack);
-        }
-
-        // Update seed
-        player.set_enchantment_seed(rand::random());
         self.enchantment_seed = player.enchantment_seed();
 
         self.update_enchantments(player);

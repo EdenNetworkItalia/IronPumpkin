@@ -226,7 +226,7 @@ fn smelt(item: &'static Item, count: i32, use_input_count: bool) -> Option<ItemS
     let count = inputs
         .saturating_mul(i32::from(result.item_count))
         .min(i32::from(result.get_max_stack_size()));
-    result.item_count = u8::try_from(count.max(0)).unwrap_or(u8::MAX);
+    result.set_count(u8::try_from(count.max(0)).unwrap_or(u8::MAX));
     Some(result)
 }
 
@@ -941,9 +941,7 @@ fn shuffle_and_split_items(
 
         let count = stack.item_count as i32;
         let split_off = 1 + rng.next_bounded_i32(count / 2);
-        stack.item_count = (count - split_off) as u8;
-        let mut copy = stack.clone();
-        copy.item_count = split_off as u8;
+        let copy = stack.split(split_off as u8);
 
         if stack.item_count > 1 && rng.next_bool() {
             splittable.push(stack);

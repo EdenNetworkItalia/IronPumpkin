@@ -483,14 +483,7 @@ impl pumpkin_inventory::Inventory for BrewingStandBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let taken = if items[slot].item_count <= amount {
-            std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone())
-        } else {
-            let mut taken = items[slot].clone();
-            taken.item_count = amount;
-            items[slot].item_count -= amount;
-            taken
-        };
+        let taken = items[slot].split(amount);
         self.mark_dirty();
         taken
     }

@@ -29,11 +29,14 @@ impl JavaClient {
 
             'after: {
                 let command = event.command;
-                let dispatcher = server.command_dispatcher.load();
-                dispatcher.handle_command(
-                    &player.get_command_source(server),
-                    &command,
-                );
+                server
+                    .run_between_ticks(|| {
+                        server
+                            .command_dispatcher
+                            .load()
+                            .handle_command(&player.get_command_source(server), &command);
+                    })
+                    .await;
 
                 if server.advanced_config.commands.log_console {
                     info!(

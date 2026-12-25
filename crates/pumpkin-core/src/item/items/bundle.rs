@@ -6,7 +6,6 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::Hand;
 
 pub struct BundleItem;
@@ -66,15 +65,21 @@ impl ItemBehaviour for BundleItem {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let hand = active_hand.unwrap_or(Hand::Right);
+        let slot_index = player.hand_slot(hand);
         let mut held = player.inventory.get_stack_in_hand(hand);
         if held.is_empty() || held.item.id != stack.item.id {
             return;
         }
 
+        let full = held.clone();
         if let Some(extracted_stack) = held
             .edit_data_component::<BundleContentsImpl, _>(BundleContentsImpl::try_extract)
             .flatten()
         {
+            // The item leaves the bundle before it appears.
+            if !player.replace_slot(slot_index, &full, held.clone()) {
+                return;
+            }
             let position = player.position();
             player.world().play_sound_fine(
                 Sound::ItemBundleDropContents,
@@ -86,13 +91,6 @@ impl ItemBehaviour for BundleItem {
             let updated_bundle = held.clone();
 
             player.throw_item(extracted_stack);
-            player
-                .inventory
-                .set_stack_in_hand(hand, updated_bundle.clone());
-            let slot_index = match hand {
-                Hand::Right => player.inventory.get_selected_slot() as usize,
-                Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-            };
             player.sync_hand_slot(slot_index, updated_bundle.clone());
             *player
                 .living_entity

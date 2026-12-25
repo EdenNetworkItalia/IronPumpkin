@@ -156,10 +156,7 @@ fn provider_remove_item(
             if slot >= 36 {
                 return None;
             }
-            let removed = player.inventory().get_stack(slot);
-            player
-                .inventory()
-                .set_stack(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
+            let removed = player.inventory().remove_stack(slot);
             player.sync_hand_slot(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
             removed
         }
@@ -167,11 +164,7 @@ fn provider_remove_item(
             if slot >= 27 {
                 return None;
             }
-            let removed = player.ender_chest_inventory().get_stack(slot);
-            player
-                .ender_chest_inventory()
-                .set_stack(slot, pumpkin_data::item_stack::ItemStack::EMPTY.clone());
-            removed
+            player.ender_chest_inventory().remove_stack(slot)
         }
     };
     if removed.is_empty() {
@@ -986,43 +979,47 @@ fn give_to_player(
     let max_per_slot = stack
         .get_max_stack_size()
         .min(inv.get_max_count_per_stack());
+    let merges = max_per_slot > 1 && stack.get_damage() == 0;
 
-    if max_per_slot > 1 && stack.get_damage() == 0 {
+    // Each slot changes in one step: a click can change it at the same time.
+    let mut fill = |slot: usize, wants_empty: bool| {
+        let mut shown = None;
+        inv.update_stack(slot, &mut |held| {
+            if stack.is_empty() || held.is_empty() != wants_empty {
+                return false;
+            }
+            let transfer = stack
+                .item_count
+                .min(max_per_slot.saturating_sub(held.item_count));
+            if transfer == 0 {
+                return false;
+            }
+            if wants_empty {
+                *held = stack.split(transfer);
+            } else if held.are_items_and_components_equal(&stack) {
+                held.increment(transfer);
+                stack.decrement(transfer);
+            } else {
+                return false;
+            }
+            shown = Some(held.clone());
+            true
+        });
+        if let Some(shown) = shown {
+            player.sync_hand_slot(slot, shown);
+        }
+    };
+    if merges {
         let selected = inv.get_selected_slot() as usize;
-        let priority_slots = [selected, PlayerInventory::OFF_HAND_SLOT];
-        for slot in priority_slots.into_iter().chain(0..36) {
-            if stack.is_empty() {
-                break;
-            }
-            let mut existing = inv.get_stack(slot);
-            if !existing.is_empty()
-                && existing.item_count < max_per_slot
-                && existing.are_items_and_components_equal(&stack)
-            {
-                let transfer = stack.item_count.min(max_per_slot - existing.item_count);
-                if transfer > 0 {
-                    existing.increment(transfer);
-                    stack.decrement(transfer);
-                    inv.set_stack(slot, existing.clone());
-                    player.sync_hand_slot(slot, existing);
-                }
-            }
+        for slot in [selected, PlayerInventory::OFF_HAND_SLOT]
+            .into_iter()
+            .chain(0..PlayerInventory::MAIN_SIZE)
+        {
+            fill(slot, false);
         }
     }
-
-    for slot in 0..36 {
-        if stack.is_empty() {
-            break;
-        }
-        let existing = inv.get_stack(slot);
-        if existing.is_empty() {
-            let transfer = stack.item_count.min(max_per_slot);
-            if transfer > 0 {
-                let inserted = stack.split(transfer);
-                inv.set_stack(slot, inserted.clone());
-                player.sync_hand_slot(slot, inserted);
-            }
-        }
+    for slot in 0..PlayerInventory::MAIN_SIZE {
+        fill(slot, true);
     }
     stack
 }

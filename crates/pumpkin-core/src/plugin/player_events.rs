@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pumpkin_data::{BlockState, item_stack::ItemStack};
 use pumpkin_inventory::{
-    anvil::AnvilScreenHandler, player::player_inventory::PlayerInventory,
+    anvil::AnvilScreenHandler, player::player_inventory::PlayerInventory, result_take::OnPanic,
     screen_handler::ScreenHandler,
 };
 use pumpkin_protocol::java::client::play::MerchantOffer;
@@ -317,7 +317,7 @@ pub fn arrow_loose(player: &Player, bow: &ItemStack, charge: i32) -> Option<i32>
         ArrowLooseEvent::new(shared, bow.clone(), player.world(), charge, true)
     }) {
         None => Some(charge),
-        Some(event) if event.cancelled => None,
+        Some(event) if event.cancelled || player.is_leaving() => None,
         Some(event) => Some(event.charge),
     }
 }
@@ -340,13 +340,13 @@ pub fn item_pickup_pre(player: &Player, item_entity_id: i32) -> TriState {
         .map_or(TriState::Default, |event| event.can_pickup)
 }
 
-/// Fires [`ItemEntityPickupEventPost`]. `stack` is the stack the item entity keeps, which had
-/// `count_before` items before the pickup.
+/// Fires [`ItemEntityPickupEventPost`]. `original` is the stack of the item entity before the
+/// pickup, and `left` is what it keeps.
 pub fn item_pickup_post(
     player: &Player,
     item_entity_id: i32,
-    stack: &Mutex<ItemStack>,
-    count_before: u8,
+    original: ItemStack,
+    left: ItemStack,
 ) {
     if listening::<ItemEntityPickupEventPost>(player).is_none() {
         return;
@@ -354,9 +354,8 @@ pub fn item_pickup_post(
     let Some(item) = entity(player, item_entity_id) else {
         return;
     };
-    let left = stack.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let _ = fire(player, |player| {
-        ItemEntityPickupEventPost::new(player, item, left.copy_with_count(count_before), left)
+        ItemEntityPickupEventPost::new(player, item, original, left)
     });
 }
 
@@ -534,16 +533,6 @@ fn lock(handler: &Handler) -> Guard<'_> {
     handler.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether `handler` is still the open screen of `player`.
-fn is_open(player: &Player, handler: &Handler) -> bool {
-    let current = player
-        .current_screen_handler
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    std::ptr::addr_eq(Arc::as_ptr(&current), std::ptr::from_ref(handler))
-}
-
 /// Whether a handler listens to [`AnvilCraftEventPre`] or [`AnvilCraftEventPost`]
 /// (`InventoryPlayer::listens_to_anvil_craft`).
 pub fn listens_to_anvil_craft(player: &Player) -> bool {
@@ -557,43 +546,52 @@ pub fn listens_to_anvil_craft(player: &Player) -> bool {
 /// that the last click on `handler` left pending (`AnvilMenu#onTake` of `NeoForge`). It
 /// releases `guard` while the handlers run and returns the guard it locks again.
 ///
-/// After a Pre without a cancel, the anvil pays the levels and uses the inputs only when it is
-/// still the open screen of `player` and its inputs did not change; then the anvil update event
-/// of the new inputs and the Post fire. A cancel, a closed anvil or changed inputs leave the
-/// inputs to the handlers, and the Post does not fire.
+/// The inputs and the output are in no slot while the handlers run, and the player gets the output
+/// after them. Without a cancel the player pays the levels, then the anvil update event of the new
+/// inputs and the Post fire. After a cancel the player pays nothing, the handlers of the Pre decide
+/// what goes back into the input slots, and the Post does not fire. A player that left without a
+/// cancel gets the inputs back on the ground, without the output, the cost and the Post.
 pub fn fire_anvil_take<'a>(
     player: &Arc<Player>,
     handler: &'a Handler,
-    guard: Guard<'a>,
+    mut guard: Guard<'a>,
 ) -> Guard<'a> {
     let Some(take) = guard
-        .as_any()
-        .downcast_ref::<AnvilScreenHandler>()
+        .as_any_mut()
+        .downcast_mut::<AnvilScreenHandler>()
         .and_then(AnvilScreenHandler::take_craft_event)
     else {
         return guard;
     };
     drop(guard);
-    let cancelled = fire_shared(player, |shared| {
-        AnvilCraftEventPre::new(
-            shared,
-            take.left.clone(),
-            take.right.clone(),
-            take.output.clone(),
-        )
-    })
-    .is_some_and(|event| event.cancelled);
-    let open = is_open(player, handler);
+    let returned = {
+        let _undo = OnPanic(|| {
+            if let Some(anvil) = lock(handler).as_any().downcast_ref::<AnvilScreenHandler>() {
+                anvil.return_inputs(&take, player.as_ref());
+            }
+        });
+        fire_shared(player, |shared| {
+            AnvilCraftEventPre::new(
+                shared,
+                take.left.clone(),
+                take.right.clone(),
+                take.output.clone(),
+            )
+        })
+        .filter(|event| event.cancelled)
+        .map(|event| [event.new_left, event.new_right])
+    };
+    let is_cancelled = returned.is_some();
     let mut guard = lock(handler);
     let Some(anvil) = guard.as_any_mut().downcast_mut::<AnvilScreenHandler>() else {
         return guard;
     };
-    let applied = !cancelled && open && anvil.apply_craft_take(&take, player.as_ref());
-    if open {
+    let is_done = anvil.end_take(take.clone(), player.as_ref(), returned);
+    if !anvil.get_behaviour().closed {
         anvil.update_result(player.as_ref());
         anvil.send_content_updates();
     }
-    if !applied {
+    if is_cancelled || !is_done {
         return guard;
     }
     drop(crate::plugin::container_events::fire_pending(

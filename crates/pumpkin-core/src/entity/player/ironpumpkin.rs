@@ -37,16 +37,10 @@ impl Player {
     }
 
     /// Vanilla `LivingEntity.releaseUsingItem`: the client released the item in use. The item
-    /// reacts, such as a bow that shoots, unless a handler cancels `LivingEntityUseItemEventStop`,
-    /// and the use stops.
+    /// reacts, such as a bow that shoots, unless a handler cancels `LivingEntityUseItemEventStop`
+    /// or the hand holds another item, and the use stops.
     pub fn release_using_item(&self) {
-        let item_in_use = self
-            .living_entity
-            .item_in_use
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        if let Some(stack) = item_in_use
+        if let Some(stack) = self.living_entity.refresh_item_in_use(self)
             && let Some(server) = self.world().server.upgrade()
             && crate::plugin::living_events::use_item_stop(self, &stack)
         {

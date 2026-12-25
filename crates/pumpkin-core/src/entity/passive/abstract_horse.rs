@@ -506,6 +506,11 @@ pub trait AbstractHorse: Animal + AgeableMob {
     }
 
     fn equip_chest(&self, player: &Arc<Player>, stack: &mut ItemStack) {
+        // Of two chests at the same time the animal takes one.
+        if self.horse_data().has_chest.swap(true, Relaxed) {
+            player.sync_hands();
+            return;
+        }
         self.set_chest(true);
         self.play_varied_sound(self.get_chest_equip_sound());
         stack.decrement_unless_creative(player.gamemode.load(), 1);
@@ -783,7 +788,7 @@ pub trait AbstractHorse: Animal + AgeableMob {
                         return false;
                     };
                     mount.upgrade().is_some_and(|mount| {
-                        mount.get_entity().is_alive()
+                        mount.is_entity_alive()
                             && mount
                                 .get_mob()
                                 .and_then(|mob| mob.as_abstract_horse())
@@ -800,7 +805,8 @@ pub trait AbstractHorse: Animal + AgeableMob {
         let entity = self.get_entity();
         let inventory = self.inventory();
         for slot in 0..inventory.size() {
-            let stack = inventory.get_stack(slot);
+            // Taken, not copied as in vanilla: a screen can stay open until its player ticks.
+            let stack = inventory.remove_stack(slot);
             if !stack.is_empty() && !prevents_equipment_drop(&stack) {
                 entity.spawn_at_location(stack);
             }
@@ -1137,7 +1143,7 @@ pub fn follow_mommy<H: AbstractHorse>(horse: &H) {
 /// Only a living, tamed adult takes a saddle.
 pub fn can_use_slot<H: AbstractHorse>(horse: &H, slot: &EquipmentSlot) -> bool {
     *slot != EquipmentSlot::SADDLE
-        || (horse.get_entity().is_alive() && !horse.is_baby() && horse.is_tamed())
+        || (horse.is_entity_alive() && !horse.is_baby() && horse.is_tamed())
 }
 
 pub fn is_immobile<H: AbstractHorse>(horse: &H) -> bool {
@@ -1416,7 +1422,7 @@ macro_rules! abstract_horse_mob_hooks {
 
 pub(crate) fn try_equip_dispenser_chest(entity: &dyn EntityBase) -> Option<Sound> {
     fn equip_if_eligible<H: AbstractHorse>(horse: &H) -> Option<Sound> {
-        if !horse.get_entity().is_alive()
+        if !horse.is_entity_alive()
             || !horse.is_tamed()
             || !horse.can_carry_chest()
             || horse.has_chest()

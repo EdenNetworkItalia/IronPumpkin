@@ -7,6 +7,9 @@ use pumpkin_macros::Event;
 use super::PlayerEvent;
 
 /// Event that is triggered when a player closes an inventory.
+///
+/// It fires after the inventory gave its items back and the player has its own screen open. A
+/// handler can open another screen, which stays open.
 #[derive(Event, Clone)]
 #[event_parents(super::PlayerContainerEvent)]
 pub struct InventoryCloseEvent {

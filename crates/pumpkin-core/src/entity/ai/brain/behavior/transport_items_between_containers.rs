@@ -787,12 +787,15 @@ impl TransportItemsBetweenContainers {
     }
 
     fn put_down_item(&mut self, tick: &mut BrainTick<'_>, container: &Arc<dyn Inventory>) {
-        let remainder = Self::add_items_to_container(tick.mob, container);
+        // The items leave the hand before they appear in the container.
+        let mob_entity = tick.mob.get_mob_entity();
+        let carried = mob_entity.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
+        let remainder = Self::add_items_to_container(carried, container);
         container.mark_dirty();
         let is_empty = remainder.is_empty();
-        tick.mob
-            .get_mob_entity()
-            .set_item_slot(&EquipmentSlot::MAIN_HAND, remainder);
+        if !is_empty {
+            mob_entity.set_item_slot(&EquipmentSlot::MAIN_HAND, remainder);
+        }
         if is_empty {
             self.clear_memories_after_matching_target_found(tick);
         } else {
@@ -811,14 +814,7 @@ impl TransportItemsBetweenContainers {
         ItemStack::EMPTY.clone()
     }
 
-    fn add_items_to_container(mob: &dyn Mob, container: &Arc<dyn Inventory>) -> ItemStack {
-        let mut stack = mob
-            .get_mob_entity()
-            .living_entity
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&EquipmentSlot::MAIN_HAND);
+    fn add_items_to_container(mut stack: ItemStack, container: &Arc<dyn Inventory>) -> ItemStack {
         if stack.is_empty() {
             return ItemStack::EMPTY.clone();
         }
@@ -837,7 +833,7 @@ impl TransportItemsBetweenContainers {
                     return false;
                 }
                 let to_add = (max_size - slot_stack.item_count).min(stack.item_count);
-                slot_stack.item_count += to_add;
+                slot_stack.increment(to_add);
                 stack.decrement(to_add);
                 emptied = stack.is_empty();
                 true

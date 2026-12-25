@@ -123,9 +123,11 @@ pub struct Level {
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
-    /// How many scheduled tick dispatches are running. Collecting a tick takes it out of its
-    /// chunk, so no chunk may unload until the tick ran. Vanilla unloads only between ticks.
-    tick_dispatches: Mutex<usize>,
+    /// The server ticks, commands and scheduled tick dispatches that run now, see
+    /// [`Level::hold_unloads`].
+    unload_holds: Mutex<UnloadHolds>,
+    /// Signals that an unload pass left no chunk behind.
+    unload_pass: std::sync::Condvar,
     loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     /// Chunks that may hold scheduled ticks. A plain set: iterating a `DashSet` allocates
     /// per shard, every tick. Lock order: `loaded_chunks` shard, this set, then a scheduler.
@@ -243,23 +245,43 @@ pub struct LevelFolder {
     pub poi_folder: PathBuf,
 }
 
-/// Defers every chunk unload while scheduled ticks run. See [`Level::hold_unloads`].
+/// How long a new hold waits for the unloads that the holds before it deferred.
+const UNLOAD_PASS_TIMEOUT: Duration = Duration::from_millis(5);
+
+#[derive(Default)]
+struct UnloadHolds {
+    count: usize,
+    /// The scheduler left a chunk loaded because of a hold.
+    deferred: bool,
+}
+
+/// Defers every chunk unload while it lives. See [`Level::hold_unloads`].
 pub struct UnloadHold<'a>(&'a Level);
 
 impl Drop for UnloadHold<'_> {
     fn drop(&mut self) {
-        *self.0.lock_tick_dispatches() -= 1;
+        let mut holds = self.0.lock_unload_holds();
+        holds.count -= 1;
+        let retry = holds.count == 0 && holds.deferred;
+        drop(holds);
+        if retry {
+            self.0.should_unload.store(true, Ordering::Relaxed);
+            self.0.level_channel.notify();
+        }
     }
 }
 
-/// The unload check, locked so the scheduler can unpublish a chunk before it changes.
+/// The unload check, locked so the scheduler can unpublish and save a chunk before it changes.
 pub(crate) struct UnloadGate<'a> {
-    tick_dispatches: std::sync::MutexGuard<'a, usize>,
+    holds: std::sync::MutexGuard<'a, UnloadHolds>,
 }
 
 impl UnloadGate<'_> {
-    pub(crate) fn defers(&self) -> bool {
-        *self.tick_dispatches > 0
+    /// Whether the chunk must stay for now. The scheduler tries again when the holds end.
+    pub(crate) fn defers(&mut self) -> bool {
+        let defers = self.holds.count > 0;
+        self.holds.deferred |= defers;
+        defers
     }
 }
 
@@ -482,7 +504,8 @@ impl Level {
             loaded_chunks: Arc::default(),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
-            tick_dispatches: Mutex::default(),
+            unload_holds: Mutex::default(),
+            unload_pass: std::sync::Condvar::new(),
             loaded_entity_chunks: Arc::default(),
             scheduled_chunks: Arc::default(),
             entity_tick_updates: Mutex::default(),
@@ -1745,29 +1768,46 @@ impl Level {
         self.loaded_chunks.contains_key(coordinates)
     }
 
-    fn lock_tick_dispatches(&self) -> std::sync::MutexGuard<'_, usize> {
-        self.tick_dispatches
+    fn lock_unload_holds(&self) -> std::sync::MutexGuard<'_, UnloadHolds> {
+        self.unload_holds
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keeps every chunk published until the hold drops. Take it before collecting scheduled
-    /// ticks and drop it once they ran.
+    /// Keeps every chunk published until the hold drops, as vanilla unloads only between ticks.
+    /// A tick or a command that looked a block entity up can change it until then: the save of an
+    /// unloaded chunk has its last state. A scheduled tick that left its chunk still runs.
+    ///
+    /// A server that is always behind has no time between two ticks. So a hold that starts after
+    /// deferred unloads waits a few milliseconds for them.
     #[must_use = "unloads resume when the hold drops"]
     pub fn hold_unloads(&self) -> UnloadHold<'_> {
-        *self.lock_tick_dispatches() += 1;
+        let mut holds = self
+            .unload_pass
+            .wait_timeout_while(self.lock_unload_holds(), UNLOAD_PASS_TIMEOUT, |holds| {
+                holds.count == 0 && holds.deferred
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+        holds.count += 1;
         UnloadHold(self)
     }
 
     /// Whether an [`UnloadHold`] is active.
     pub fn unloads_held(&self) -> bool {
-        *self.lock_tick_dispatches() > 0
+        self.lock_unload_holds().count > 0
     }
 
     pub(crate) fn unload_gate(&self) -> UnloadGate<'_> {
         UnloadGate {
-            tick_dispatches: self.lock_tick_dispatches(),
+            holds: self.lock_unload_holds(),
         }
+    }
+
+    /// The end of an unload pass that no hold cut short.
+    pub(crate) fn finish_unload_pass(&self) {
+        self.lock_unload_holds().deferred = false;
+        self.unload_pass.notify_all();
     }
 
     pub fn read_chunk_sync<R, F: Fn(&SyncChunk) -> R>(
@@ -2139,6 +2179,20 @@ mod tests {
         assert!(level.unload_gate().defers());
         drop(outer);
         assert!(!level.unload_gate().defers());
+
+        // The end of the hold asks for the pass that it deferred, and the next hold waits for it.
+        assert!(level.lock_unload_holds().deferred);
+        std::thread::scope(|scope| {
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let next = &level;
+            scope.spawn(move || {
+                let hold = next.hold_unloads();
+                let _ = held_tx.send(next.lock_unload_holds().deferred);
+                drop(hold);
+            });
+            level.finish_unload_pass();
+            assert_eq!(held_rx.recv(), Ok(false));
+        });
         level.shutdown().await;
     }
 

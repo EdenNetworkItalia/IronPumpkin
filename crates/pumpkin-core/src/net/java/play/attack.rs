@@ -38,8 +38,9 @@ impl JavaClient {
             );
             return;
         }
-        let event = server.plugin_manager.fire_blocking(
+        let event = server.plugin_manager.fire_action(
             server,
+            player,
             PlayerInteractEntityEvent::new(
                 player,
                 target,

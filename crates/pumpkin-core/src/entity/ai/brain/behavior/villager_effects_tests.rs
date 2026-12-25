@@ -386,7 +386,7 @@ fn observe_harvest(
                     if observations.mode.load(Relaxed) == 1 {
                         inventory[0] = ItemStack::new(2, &Item::WHEAT_SEEDS);
                     } else if observations.mode.load(Relaxed) == 2 {
-                        inventory[0].item_count += 1;
+                        inventory[0].increment(1);
                     }
                     count
                 });

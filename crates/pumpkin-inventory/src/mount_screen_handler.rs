@@ -104,85 +104,39 @@ impl ScreenHandler for MountScreenHandler {
         self.default_on_closed(player);
     }
 
-    fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut clicked = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots.get(slot_index as usize).cloned();
-
-        if let Some(slot) = slot {
-            if !slot.has_stack() {
-                return clicked;
-            }
-
-            let mut stack = slot.get_stack();
-            clicked = stack.clone();
-
-            let mount_container_size = self.mount_inventory.size();
-            let player_container_start = 2 + mount_container_size as i32;
-            let total_slots = self.get_behaviour().slots.len() as i32;
-
-            if slot_index < player_container_start {
-                if !self.insert_item(&mut stack, player_container_start, total_slots, true) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if self.get_behaviour().slots[1].can_insert(&stack)
-                && !self.get_behaviour().slots[1].has_stack()
-            {
-                if !self.insert_item(&mut stack, 1, 2, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if self.get_behaviour().slots[0].can_insert(&stack)
-                && !self.get_behaviour().slots[0].has_stack()
-            {
-                if !self.insert_item(&mut stack, 0, 1, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if mount_container_size == 0
-                || !self.insert_item(&mut stack, 2, player_container_start, false)
-            {
-                let player_container_end = player_container_start + 27;
-                let player_hotbar_start = player_container_end;
-                let player_hotbar_end = player_hotbar_start + 9;
-
-                if (player_hotbar_start..player_hotbar_end).contains(&slot_index) {
-                    if !self.insert_item(
-                        &mut stack,
-                        player_container_start,
-                        player_container_end,
-                        false,
-                    ) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (player_container_start..player_container_end).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, player_hotbar_start, player_hotbar_end, false)
-                    {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if !self.insert_item(
-                    &mut stack,
-                    player_hotbar_start,
-                    player_container_end,
-                    false,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-
-                // Vanilla moved its live stack already; ours is a copy, so write it back.
-                if stack.is_empty() {
-                    slot.set_stack(ItemStack::EMPTY.clone());
-                } else {
-                    slot.set_stack(stack);
-                }
-                return ItemStack::EMPTY.clone();
-            }
-
-            if stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(stack);
-            }
+    fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        let mount_container_size = self.mount_inventory.size() as i32;
+        let slots = &self.get_behaviour().slots;
+        let Some(slot) = slots.get(slot_index as usize) else {
+            return ItemStack::EMPTY.clone();
+        };
+        let stack = slot.get_stack();
+        if stack.is_empty() {
+            return stack;
         }
-
-        clicked
+        let inventory_start = 2 + mount_container_size;
+        let hotbar_start = inventory_start + 27;
+        let end = slots.len() as i32;
+        if slot_index < inventory_start {
+            return self.move_items(player, slot_index, inventory_start, end, true);
+        }
+        let takes = |index: usize| slots[index].can_insert(&stack) && !slots[index].has_stack();
+        if let Some(index) = [1, 0].into_iter().find(|&index| takes(index)) {
+            let index = index as i32;
+            return self.move_items(player, slot_index, index, index + 1, false);
+        }
+        let moved = self.move_items(player, slot_index, 2, inventory_start, false);
+        if !moved.is_empty() {
+            return moved;
+        }
+        let (start, end) = if slot_index < hotbar_start {
+            (hotbar_start, hotbar_start + 9)
+        } else {
+            (inventory_start, hotbar_start)
+        };
+        self.move_items(player, slot_index, start, end, false);
+        // Vanilla ends the shift click after a move inside the player inventory.
+        ItemStack::EMPTY.clone()
     }
 }
 

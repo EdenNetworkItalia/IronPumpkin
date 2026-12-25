@@ -24,12 +24,14 @@ impl JavaClient {
         self.update_sequence(use_item.sequence.0);
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        if item_in_hand.is_empty() {
+            return;
+        }
 
         // `ServerPlayerGameMode.useItem` of NeoForge fires `RightClickItem` before the item use,
         // for a non-empty hand of a player that is not a spectator, whatever the ray hits, and
         // not while the item is on cooldown.
-        if !item_in_hand.is_empty()
-            && player.gamemode.load() != GameMode::Spectator
+        if player.gamemode.load() != GameMode::Spectator
             && !player.is_item_on_cooldown(&item_in_hand)
             && let Some(result) = interact_events::right_click_item(player, hand)
         {
@@ -42,8 +44,15 @@ impl JavaClient {
                 player.clone(),
                 item_in_hand.item.registry_key.to_string(),
             );
-        consume_event = server.plugin_manager.fire_blocking(server, consume_event);
+        consume_event = server
+            .plugin_manager
+            .fire_action(server, player, consume_event);
         if consume_event.cancelled {
+            return;
+        }
+        // A handler can have moved the stack.
+        item_in_hand = inventory.get_stack_in_hand(hand);
+        if item_in_hand.is_empty() {
             return;
         }
 
@@ -62,8 +71,6 @@ impl JavaClient {
     }
 
     fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {
-        let inventory = player.inventory();
-
         let group = held
             .get_use_cooldown()
             .and_then(|c| c.cooldown_group.clone())
@@ -93,6 +100,17 @@ impl JavaClient {
                     .set_active_hand(hand, held.clone(), held.get_max_use_time());
             }
         }
+        let item = held.item;
+        if Self::equip_from_hand(player, hand, held) {
+            // `Equippable.swapWithEquipmentSlot` awards `Stats.ITEM_USED` for the swap.
+            player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
+        }
+    }
+
+    /// Vanilla `Equippable.swapWithEquipmentSlot`: puts one item of `held`, the stack in `hand`, on
+    /// the player, and gives the item that was there back. Returns whether it did.
+    pub(crate) fn equip_from_hand(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) -> bool {
+        let inventory = player.inventory();
         let equipment_slot = held
             .get_data_component::<EquippableImpl>()
             .filter(|equippable| {
@@ -117,43 +135,37 @@ impl JavaClient {
             if (current_equipped.has_prevent_armor_change() && gamemode != GameMode::Creative)
                 || current_equipped.are_items_and_components_equal(held)
             {
-                return;
+                return false;
             }
 
-            // `Equippable.swapWithEquipmentSlot` awards `Stats.ITEM_USED` for the swap.
-            player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
-
-            let equipped = if held.item_count <= 1 {
-                let swapped_to_eq = if gamemode == GameMode::Creative {
-                    held.clone()
-                } else {
-                    held.copy_with_count(1)
-                };
-                if gamemode != GameMode::Creative || !current_equipped.is_empty() {
-                    *held = current_equipped;
-                }
-                swapped_to_eq
-            } else {
-                let swapped_to_eq = held.copy_with_count(1);
-                held.decrement_unless_creative(gamemode, 1);
-                if !current_equipped.is_empty() {
-                    inventory.offer(current_equipped, false, player.as_ref());
-                }
-                swapped_to_eq
-            };
-
+            let before = held.clone();
+            let hand_slot = player.hand_slot(hand);
+            let equipped = held.copy_with_count(1);
+            // The item leaves the hand, then the old equipment leaves its slot, then it goes to
+            // the hand. In creative mode the hand keeps the item, unless something replaces it.
+            let keeps_item = gamemode == GameMode::Creative
+                && (held.item_count > 1 || current_equipped.is_empty());
+            if !keeps_item && player.take_from_slot(hand_slot, &before, 1).is_none() {
+                player.sync_hands();
+                return false;
+            }
             player.enqueue_equipment_change(&slot, &equipped);
-            inventory
+            let replaced = inventory
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .put(&slot, equipped);
-            inventory.set_stack_in_hand(hand, held.clone());
+            if !replaced.is_empty() {
+                player.give_back(hand_slot, replaced);
+            }
+            *held = inventory.get_slot(hand_slot);
             player
                 .player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .send_content_updates();
+            return true;
         }
+        false
     }
 }

@@ -186,8 +186,9 @@ impl SimulatedPlayer {
             .server
             .upgrade()
             .ok_or_else(|| "Server stopped".to_string())?;
-        let inventory = self.player.inventory();
-        let mut stack = inventory.get_stack_in_hand(hand);
+        let slot = self.player.hand_slot(hand);
+        let before = self.player.inventory().get_slot(slot);
+        let mut stack = before.clone();
         let handled = target.interact_with_hand(&self.player, &mut stack, hand);
         let interacted = handled.unwrap_or_else(|| target.interact(&self.player, &mut stack));
         if !interacted {
@@ -195,7 +196,7 @@ impl SimulatedPlayer {
                 .item_registry
                 .use_on_entity(&mut stack, &self.player, target);
         }
-        inventory.set_stack_in_hand(hand, stack);
+        self.player.commit_used_slot(slot, &before, &stack);
         Ok(())
     }
 
@@ -221,7 +222,7 @@ impl SimulatedPlayer {
             Hand::Left => (EquipmentSlot::OFF_HAND, PlayerInventory::OFF_HAND_SLOT),
         };
         let mut held = inventory.get_stack(slot_index);
-        let before = held.clone();
+        let mut before = held.clone();
         let result = server.block_registry.use_with_item(
             block,
             &self.player,
@@ -256,6 +257,7 @@ impl SimulatedPlayer {
                 &server,
             );
             if in_world()
+                && !held.is_empty()
                 && should_try_block_placement(&item_result)
                 && let Some(placed_block) = Block::from_item_id(held.item.id)
             {
@@ -266,22 +268,26 @@ impl SimulatedPlayer {
                 };
                 let placed = server
                     .block_registry
-                    .place_block(&self.player, placed_block, &server, &place_context, &held)
+                    .place_block_from_slot(
+                        &self.player,
+                        placed_block,
+                        &server,
+                        &place_context,
+                        &held,
+                        Some(slot_index),
+                    )
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();
                 if placed && self.gamemode() != GameMode::Creative {
                     held.decrement(1);
+                    before.decrement(1);
                 }
                 placed
             } else {
                 item_result.consumes_action()
             }
         };
-        if let Some(stack) =
-            Player::used_hand_stack(&inventory.get_stack(slot_index), &before, &held)
-        {
-            inventory.set_stack(slot_index, stack);
-        }
+        self.player.commit_used_slot(slot_index, &before, &held);
         if handled {
             Ok(())
         } else {

@@ -190,7 +190,7 @@ How to read it:
 | `GameShuttingDownEvent` | 3 | event class | `event-bus.event::game-shutting-down-event` | supported |
 | `GrindstoneEvent` | 3 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `GrindstoneEvent.OnPlaceItem` | 3 | event class | `pumpkin_core::plugin::inventory::PrepareGrindstoneEvent` (fires outside the screen lock on every result update; applies if the inputs did not change) | supported |
-| `GrindstoneEvent.OnTakeItem` | 3 | event class | `pumpkin_core::plugin::inventory::GrindstoneEventOnTakeItem` (fires outside the screen lock on every take; a cancel gives no experience and puts the inputs back) | supported |
+| `GrindstoneEvent.OnTakeItem` | 3 | event class | `pumpkin_core::plugin::inventory::GrindstoneEventOnTakeItem` (fires outside the screen lock on every take; the player gets the result with or without a cancel; a cancel gives no experience; the inputs become `new_top` and `new_bottom`) | supported |
 | `EntityEvent.Size` | 3 | event class | `event-bus` doc, not supported | planned |
 | `EntityMobGriefingEvent` | 3 | event class | `pumpkin_core::plugin::level::EntityMobGriefingEvent` | supported |
 | `ArmorHurtEvent` | 3 | event class | `event-bus.event::armor-hurt-event` | supported |
@@ -217,7 +217,7 @@ How to read it:
 | `AnimalTameEvent` | 2 | event class | `event-bus.event::animal-tame-event` | supported |
 | `LivingGetProjectileEvent` | 2 | event class | `pumpkin_core::plugin::living::LivingGetProjectileEvent` | supported |
 | `AnvilCraftEvent` | 2 (21.1 `AnvilRepairEvent`) | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
-| `AnvilCraftEvent.Post` | 2 (21.1 `AnvilRepairEvent`) | event class | `pumpkin_core::plugin::player::AnvilCraftEventPost` (under the screen-handler lock) | supported |
+| `AnvilCraftEvent.Post` | 2 (21.1 `AnvilRepairEvent`) | event class | `pumpkin_core::plugin::player::AnvilCraftEventPost` (fires outside the screen lock) | supported |
 | `ArrowLooseEvent` | 2 | event class | `pumpkin_core::plugin::player::ArrowLooseEvent` | supported |
 | `PlayerEvent.NameFormat` | 2 | event class | `pumpkin_core::plugin::player::PlayerEventNameFormat` (not cached) | supported |
 | `PlayerEvent.SaveToFile` | 2 | event class | `pumpkin_core::plugin::player::PlayerEventSaveToFile` | supported |
@@ -282,12 +282,12 @@ How to read it:
 | `LivingSwapItemsEvent` | 0 | event class | no case (abstract); fields in each subclass record of `event-bus` | supported |
 | `LivingSwapItemsEvent.Hands` | 0 | event class | `event-bus.event::living-swap-items-event-hands` | supported |
 | `SpawnClusterSizeEvent` | 0 | event class | `pumpkin_core::plugin::level::SpawnClusterSizeEvent` | supported |
-| `AnvilCraftEvent.Pre` | 0 | event class | `pumpkin_core::plugin::player::AnvilCraftEventPre` (under the screen-handler lock; a cancel skips the cost) | supported |
+| `AnvilCraftEvent.Pre` | 0 | event class | `pumpkin_core::plugin::player::AnvilCraftEventPre` (fires outside the screen lock; the player gets the output with or without a cancel; a cancel skips the cost and the Post, and the inputs become `new_left` and `new_right`) | supported |
 | `ClientInformationUpdatedEvent` | 0 | event class | `pumpkin_core::plugin::player::ClientInformationUpdatedEvent` | supported |
 | `CustomClickActionEvent` | 0 | event class | `event-bus.event::custom-click-action-event` | supported |
 | `FluidTooltipEvent` | 0 | event class | `event-bus` doc, not supported | not supported |
 | `PermissionsChangedEvent` | 0 | event class | `event-bus.event::permissions-changed-event` | supported |
-| `PlayerEnchantItemEvent` | 0 | event class | `pumpkin_core::plugin::enchantment::PlayerEnchantItemEvent` (fires before the lapis is consumed; `enchanted_item` is written back; fires outside the screen lock) | supported |
+| `PlayerEnchantItemEvent` | 0 | event class | `pumpkin_core::plugin::enchantment::PlayerEnchantItemEvent` (fires after the levels and the lapis are paid; `enchanted_item` is written back; fires outside the screen lock) | supported |
 | `PlayerEvent.ItemSmithedEvent` | 0 | event class | `pumpkin_core::plugin::inventory::SmithItemEvent` (the recipe id only; a handler can cancel it) | planned |
 | `PlayerEvent.PlayerChangeGameModeEvent` | 0 | event class | `event-bus.event::player-event-player-change-game-mode-event` | supported |
 | `PlayerEvent.TabListNameFormat` | 0 | event class | `pumpkin_core::plugin::player::PlayerEventTabListNameFormat` | supported |

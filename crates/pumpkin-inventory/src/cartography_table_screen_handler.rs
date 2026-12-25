@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 
 use crate::player::player_inventory::PlayerInventory;
+use crate::result_take::click_result;
 use crate::screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour};
 use crate::slot::Slot;
 
@@ -19,7 +20,7 @@ use pumpkin_protocol::java::server::play::SlotActionType;
 
 #[must_use]
 pub fn is_map_item(stack: &ItemStack) -> bool {
-    stack.get_data_component::<MapIdImpl>().is_some() || stack.item.id == Item::FILLED_MAP.id
+    stack.get_data_component::<MapIdImpl>().is_some()
 }
 
 #[must_use]
@@ -165,17 +166,20 @@ impl ScreenHandler for CartographyTableScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
-        self.internal_on_slot_click(slot_index, button, action_type, player);
         if slot_index == Self::RESULT_SLOT as i32 {
-            let mut cursor = self
-                .behaviour
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !cursor.is_empty() {
-                player.on_crafted_post_process(&mut cursor);
-            }
+            click_result(
+                self,
+                Self::RESULT_SLOT,
+                button,
+                &action_type,
+                player,
+                |menu| {
+                    menu.slots_changed_with_player(Some(player));
+                },
+            );
+            return;
         }
+        self.internal_on_slot_click(slot_index, button, action_type, player);
         self.slots_changed_with_player(Some(player));
     }
 
@@ -183,56 +187,17 @@ impl ScreenHandler for CartographyTableScreenHandler {
         let Some(slot) = self.get_behaviour().slots.get(slot_index as usize).cloned() else {
             return ItemStack::EMPTY.clone();
         };
-        if !slot.has_stack() {
-            return ItemStack::EMPTY.clone();
-        }
-
-        let mut stack = slot.get_cloned_stack();
-        let clicked = stack.clone();
-        if slot_index == 2 {
-            player.on_crafted_post_process(&mut stack);
-            if !self.insert_item(&mut stack, 3, 39, true) {
-                return ItemStack::EMPTY.clone();
-            }
-            slot.on_quick_move_crafted(stack.clone(), clicked.clone());
-        } else if slot_index != 1 && slot_index != 0 {
-            if is_map_item(&stack) {
-                if !self.insert_item(&mut stack, 0, 1, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if !is_additional_item(&stack) {
-                if (3..30).contains(&slot_index) {
-                    if !self.insert_item(&mut stack, 30, 39, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if (30..39).contains(&slot_index)
-                    && !self.insert_item(&mut stack, 3, 30, false)
-                {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if !self.insert_item(&mut stack, 1, 2, false) {
-                return ItemStack::EMPTY.clone();
-            }
-        } else if !self.insert_item(&mut stack, 3, 39, false) {
-            return ItemStack::EMPTY.clone();
-        }
-
-        slot.set_stack(if stack.is_empty() {
-            ItemStack::EMPTY.clone()
-        } else {
-            stack.clone()
-        });
-        slot.mark_dirty();
+        let stack = slot.get_stack();
+        let moved = match slot_index {
+            2 => self.move_result(player, slot_index, 3, 39, true),
+            0..2 => self.move_items(player, slot_index, 3, 39, false),
+            _ if is_map_item(&stack) => self.move_items(player, slot_index, 0, 1, false),
+            _ if is_additional_item(&stack) => self.move_items(player, slot_index, 1, 2, false),
+            3..30 => self.move_items(player, slot_index, 30, 39, false),
+            _ => self.move_items(player, slot_index, 3, 30, false),
+        };
         self.slots_changed_with_player(Some(player));
-
-        if stack.item_count == clicked.item_count {
-            return ItemStack::EMPTY.clone();
-        }
-
-        slot.on_take_item(player, &stack);
-        self.slots_changed_with_player(Some(player));
-
-        clicked
+        moved
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
@@ -389,6 +354,11 @@ impl Slot for CartographyResultSlot {
 
     fn set_id(&self, id: usize) {
         self.id.store(id as u8, Ordering::Relaxed);
+    }
+
+    /// Vanilla `ResultContainer.removeItem` gives the whole stack for each amount.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
     }
 
     fn can_insert(&self, _stack: &ItemStack) -> bool {

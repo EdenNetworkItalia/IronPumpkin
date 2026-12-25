@@ -870,10 +870,14 @@ fn setup_stdin_console(server: &Arc<Server>) {
             if let Some(command) =
                 crate::plugin::server_events::console_command(&server_clone, command).await
             {
-                server_clone.command_dispatcher.load().handle_command(
-                    &command::CommandSender::Console.into_source(&server_clone),
-                    command.as_str(),
-                );
+                server_clone
+                    .run_between_ticks(|| {
+                        server_clone.command_dispatcher.load().handle_command(
+                            &command::CommandSender::Console.into_source(&server_clone),
+                            command.as_str(),
+                        );
+                    })
+                    .await;
             }
         }
     });
@@ -942,10 +946,14 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
                 if let Some(line) =
                     crate::plugin::server_events::console_command(&server, line).await
                 {
-                    server.command_dispatcher.load().handle_command(
-                        &command::CommandSender::Console.into_source(&server),
-                        &line,
-                    );
+                    server
+                        .run_between_ticks(|| {
+                            server.command_dispatcher.load().handle_command(
+                                &command::CommandSender::Console.into_source(&server),
+                                &line,
+                            );
+                        })
+                        .await;
                 }
                 let _ = tx_reply.send(1).await;
             } else {

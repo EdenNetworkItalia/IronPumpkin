@@ -479,7 +479,12 @@ impl CopperGolemStatueBlock {
         let state_id = world.get_block_state_id(pos);
         let mut props = CopperGolemStatueLikeProperties::from_state_id(state_id);
         props.copper_golem_pose = Self::next_pose(props.copper_golem_pose);
-        world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_ALL);
+        world.set_block_state_if(
+            pos,
+            props.to_state_id(block),
+            BlockFlags::NOTIFY_ALL,
+            |id| id == state_id,
+        );
         world.play_sound(
             Sound::EntityCopperGolemBecomeStatue,
             SoundCategory::Blocks,
@@ -522,7 +527,8 @@ impl BlockBehaviour for CopperGolemStatueBlock {
             if args.block == &Block::COPPER_GOLEM_STATUE {
                 let state_id = args.world.get_block_state_id(args.position);
                 let props = CopperGolemStatueLikeProperties::from_state_id(state_id);
-                let custom_name = args.world.get_block_entity(args.position).and_then(|be| {
+                let statue = args.world.get_block_entity(args.position);
+                let custom_name = statue.as_ref().and_then(|be| {
                     be.as_any()
                         .downcast_ref::<CopperGolemStatueBlockEntity>()
                         .and_then(|statue| {
@@ -534,11 +540,13 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                         })
                 });
 
-                args.world.set_block_state(
-                    args.position,
+                if !args.change_block(
+                    state_id,
                     Block::AIR.default_state.id,
                     BlockFlags::NOTIFY_ALL,
-                );
+                ) {
+                    return BlockActionResult::Consume;
+                }
 
                 let spawn_pos = Vector3::new(
                     f64::from(args.position.0.x) + 0.5,
@@ -562,7 +570,11 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 if let Some(copper_golem) = golem.cast_any().downcast_ref::<CopperGolemEntity>() {
                     copper_golem.play_spawn_sound();
                 }
-                args.world.spawn_entity(golem);
+                if !args.world.spawn_entity(golem) {
+                    // A plugin refused the golem: the statue stays.
+                    args.world.restore_block(args.position, state_id, statue);
+                    return BlockActionResult::Consume;
+                }
 
                 if args.player.gamemode.load() != GameMode::Creative {
                     let _ = args.item_stack.damage_item(1);

@@ -1411,7 +1411,11 @@ fn enchanting_events_handler_closes_the_screen() {
     assert!(player_screen(&player));
 
     // The table closed before the enchantments apply: nothing is enchanted or paid.
-    for (name, enchanted, levels) in [("EnchantCloser", false, 40), ("AppliedCloser", true, 37)] {
+    // Closed after that, it keeps the whole cost.
+    for (name, enchanted, levels, lapis) in [
+        ("EnchantCloser", false, 40, 3),
+        ("AppliedCloser", true, 37, 0),
+    ] {
         let player = support::player(name);
         player.experience_level.store(40, Ordering::Relaxed);
         let (table, inventory) =
@@ -1424,6 +1428,8 @@ fn enchanting_events_handler_closes_the_screen() {
         assert!(player_screen(&player), "{name}");
         let sword = held(&player, &Item::DIAMOND_SWORD).unwrap();
         assert_eq!(sword.has_enchantments(), enchanted, "{name}");
+        let left = held(&player, &Item::LAPIS_LAZULI).map_or(0, |stack| stack.item_count);
+        assert_eq!(left, lapis, "{name}");
         assert_eq!(
             player.experience_level.load(Ordering::Relaxed),
             levels,
@@ -1433,7 +1439,7 @@ fn enchanting_events_handler_closes_the_screen() {
 }
 
 #[test]
-fn player_enchant_item_event_lapis_change_still_pays() {
+fn player_enchant_item_event_fires_after_the_lapis_is_paid() {
     let _serial = support::serial();
     let player = support::player("LapisChanger");
     player.experience_level.store(40, Ordering::Relaxed);
@@ -1444,6 +1450,8 @@ fn player_enchant_item_event_lapis_change_still_pays() {
         .register_with::<PlayerEnchantItemEvent, _>(
             blocking(move |event: &mut PlayerEnchantItemEvent| {
                 if event.player.gameprofile.name == "LapisChanger" {
+                    // Row 2 costs 3 lapis lazuli.
+                    assert_eq!(lapis_slot.get_stack(1).item_count, 2);
                     lapis_slot.set_stack(1, ItemStack::new(4, &Item::LAPIS_LAZULI));
                 }
             }),
@@ -1455,10 +1463,10 @@ fn player_enchant_item_event_lapis_change_still_pays() {
     let rows = table.lock().unwrap().level_requirements;
     assert!(rows[2] > 0, "{rows:?}");
 
-    // Row 2 costs 3 lapis lazuli, taken from the 4 the handler left.
     enchant(&player, 2);
     assert!(inventory.get_stack(0).has_enchantments());
-    assert_eq!(inventory.get_stack(1).item_count, 1);
+    // The table takes nothing of what the handler put there.
+    assert_eq!(inventory.get_stack(1).item_count, 4);
 }
 
 /// Opens a grindstone for `player` with an enchanted sword in the top slot and a vanilla result.
@@ -1508,6 +1516,10 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
                         event.new_top = ItemStack::new(1, &Item::STICK);
                     }
                     2 => event.set_cancelled(true),
+                    6 => {
+                        event.set_cancelled(true);
+                        event.new_bottom = ItemStack::new(1, &Item::BOOK);
+                    }
                     3 => {
                         event.new_top = ItemStack::new(1, &Item::STICK);
                         event.player.close_handled_screen();
@@ -1517,6 +1529,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
                             event.new_top = ItemStack::new(1, &Item::BLAZE_ROD);
                         } else {
                             event.set_cancelled(true);
+                            event.new_top = ItemStack::new(1, &Item::BONE);
                         }
                         // Another thread closes the grindstone during the fire and is between
                         // `on_closed` and the replacement of `current_screen_handler`, as
@@ -1552,25 +1565,27 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     assert_eq!(orbs_at(changed_at), 3);
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
 
-    // Cancelled: no experience, the inputs stay, and the result stays empty.
-    mode.store(2, Ordering::Relaxed);
+    // Cancelled: no experience, the player gets the result, and the inputs are consumed, except
+    // for what the handler puts back.
     let cancelled_at = BlockPos::new(72, 100, 72);
-    let (handler, inventory) = grindstone_with_result(&player, cancelled_at);
-    click(&player, 2);
-    assert_eq!(orbs_at(cancelled_at), 0);
-    assert_eq!(inventory.get_stack(0).item, &Item::IRON_SWORD);
-    assert!(inventory.get_stack(0).has_enchantments());
-    assert!(inventory.get_stack(2).is_empty());
-    let cursor = handler
-        .lock()
-        .unwrap()
-        .get_behaviour()
-        .cursor_stack
-        .lock()
-        .unwrap()
-        .clone();
-    assert_eq!(cursor.item, &Item::IRON_SWORD);
-    assert!(!cursor.has_enchantments());
+    for (cancel, returned) in [(2, &Item::AIR), (6, &Item::BOOK)] {
+        mode.store(cancel, Ordering::Relaxed);
+        let (handler, inventory) = grindstone_with_result(&player, cancelled_at);
+        click(&player, 2);
+        assert_eq!(orbs_at(cancelled_at), 0);
+        assert!(inventory.get_stack(0).is_empty());
+        assert_eq!(inventory.get_stack(1).item, returned);
+        let cursor = handler
+            .lock()
+            .unwrap()
+            .get_behaviour()
+            .cursor_stack
+            .lock()
+            .unwrap()
+            .clone();
+        assert_eq!((cursor.item, cursor.item_count), (&Item::IRON_SWORD, 1));
+        assert!(!cursor.has_enchantments());
+    }
 
     // The grindstone closed during the event: the new top input goes to the player.
     mode.store(3, Ordering::Relaxed);
@@ -1581,20 +1596,31 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     assert!(held(&player, &Item::STICK).is_some());
 
     // The grindstone closed on another thread during the event: the new top input goes to the
-    // player, and so do the inputs of a cancelled take.
+    // player, and so does the result, also after a cancel.
     mode.store(4, Ordering::Relaxed);
     let (_handler, inventory) = grindstone_with_result(&player, BlockPos::new(88, 100, 88));
     click(&player, 2);
     assert!(inventory.get_stack(0).is_empty());
     assert!(held(&player, &Item::BLAZE_ROD).is_some());
     mode.store(5, Ordering::Relaxed);
-    let (_handler, inventory) = grindstone_with_result(&player, BlockPos::new(96, 100, 96));
+    for slot in 0..36 {
+        player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+    }
+    let closed_at = BlockPos::new(96, 100, 96);
+    let (_handler, inventory) = grindstone_with_result(&player, closed_at);
     click(&player, 2);
+    assert_eq!(orbs_at(closed_at), 0);
     assert!(inventory.get_stack(0).is_empty());
-    assert!((0..36).any(|slot| {
-        let stack = player.inventory.get_stack(slot);
-        stack.item == &Item::IRON_SWORD && stack.has_enchantments()
-    }));
+    let mut given: Vec<_> = (0..36)
+        .map(|slot| player.inventory.get_stack(slot))
+        .filter(|stack| !stack.is_empty())
+        .map(|stack| {
+            let is_enchanted = stack.has_enchantments();
+            (stack.item.registry_key, stack.item_count, is_enchanted)
+        })
+        .collect();
+    given.sort_unstable();
+    assert_eq!(given, [("bone", 1, false), ("iron_sword", 1, false)]);
 
     // No known grindstone position: the inputs change, and no orbs spawn at the origin.
     mode.store(1, Ordering::Relaxed);
@@ -1605,7 +1631,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
     assert_eq!(orbs_at(BlockPos::ZERO), orbs_at_origin);
 
-    assert_eq!(entries(&seen), ["iron_sword true true Some(Grindstone)"; 7]);
+    assert_eq!(entries(&seen), ["iron_sword true true Some(Grindstone)"; 8]);
 }
 
 #[test]

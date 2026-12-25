@@ -33,7 +33,7 @@ use crate::{
     world::loot::LootContextParameters,
 };
 
-use super::{BlockFlags, World};
+use super::{BlockChange, BlockFlags, World};
 use crate::plugin::level_events;
 
 /// The positions that an explosion affects, in the order that it changes them.
@@ -1129,24 +1129,39 @@ impl<'a> Explosion<'a> {
                     if matches!(removal, ExplosionRemoval::Skip) {
                         continue;
                     }
-                    if infested
-                        && world
-                            .remove_block_before_loot(pos, state.id, BlockFlags::NOTIFY_ALL)
-                            .is_none()
-                    {
-                        continue;
+                    let mut change = None;
+                    if matches!(removal, ExplosionRemoval::Default) {
+                        change = world.claim_block_for(pos, state.id, BlockStateId::AIR);
+                        if change.is_none() {
+                            continue;
+                        }
+                    }
+                    let finish = |change| {
+                        world.on_block_state_set(
+                            pos,
+                            change,
+                            BlockStateId::AIR,
+                            BlockFlags::NOTIFY_ALL,
+                        );
+                    };
+                    // The callbacks of an infested block run before its loot.
+                    if let Some(change) = change.take_if(|_| infested) {
+                        finish(change);
                     }
                     if let Some(items) = items {
-                        for stack in finish_loot(world, block, pos, None, items) {
+                        let params = LootContextParameters {
+                            block_entity: change.as_ref().and_then(BlockChange::block_entity),
+                            ..Default::default()
+                        };
+                        for stack in finish_loot(world, block, pos, &params, items) {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }
-                    if infested {
-                        if drop_items {
-                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
-                        }
-                    } else if matches!(removal, ExplosionRemoval::Default) {
-                        world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                    if infested && drop_items {
+                        InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
+                    }
+                    if let Some(change) = change {
+                        finish(change);
                     }
                     world.close_container_screens_at(pos);
 

@@ -366,17 +366,12 @@ pub fn try_pick_up_raid_banner(raider: &dyn Raider, item: &ItemEntity) -> bool {
         return true;
     };
 
-    let current = living
-        .entity_equipment
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&EquipmentSlot::HEAD);
     let drop_chance = mob_entity.drop_chance(&EquipmentSlot::HEAD);
+    // The old item leaves the slot before it lies on the ground.
+    let current = mob_entity.set_item_slot_and_drop_when_killed(&EquipmentSlot::HEAD, taken);
     if !current.is_empty() && (rand::random::<f32>() - 0.1).max(0.0) < drop_chance {
         living.entity.spawn_at_location(current);
     }
-
-    mob_entity.set_item_slot_and_drop_when_killed(&EquipmentSlot::HEAD, taken);
 
     let claimed = {
         let mut raids = world

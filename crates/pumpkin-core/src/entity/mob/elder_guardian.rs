@@ -21,7 +21,7 @@ const HOME_RADIUS: i32 = 16;
 pub fn custom_server_ai_step(guardian: &dyn Mob) {
     let mob_entity = guardian.get_mob_entity();
     let entity = &mob_entity.living_entity.entity;
-    if !entity.is_alive() {
+    if !mob_entity.living_entity.is_alive() {
         return;
     }
 

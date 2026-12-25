@@ -36,7 +36,7 @@ impl ItemBehaviour for DyeItem {
             .cast_any()
             .downcast_ref::<crate::entity::passive::sheep::SheepEntity>()
             && item.item.has_tag(&tag::Item::MINECRAFT_SHEEP_WOOL_DYES)
-            && entity.get_entity().is_alive()
+            && entity.is_entity_alive()
             && !sheep.is_sheared()
         {
             if color == sheep.get_color() {

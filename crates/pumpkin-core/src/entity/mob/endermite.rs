@@ -89,7 +89,7 @@ impl Mob for EndermiteEntity {
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
+        if entity.is_removed() {
             return;
         }
 
@@ -98,7 +98,7 @@ impl Mob for EndermiteEntity {
 
     fn post_tick(&self) {
         let entity = &self.mob_entity.living_entity.entity;
-        if !entity.is_alive() {
+        if entity.is_removed() {
             return;
         }
 

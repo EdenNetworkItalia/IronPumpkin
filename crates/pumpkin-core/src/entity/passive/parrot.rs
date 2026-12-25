@@ -56,7 +56,7 @@ pub struct ParrotEntity {
 impl ParrotEntity {
     pub(crate) fn imitate_nearby(entity: &dyn EntityBase) -> bool {
         let e = entity.get_entity();
-        if !e.is_alive() || e.is_silent() || rand::rng().random_range(0..2) != 0 {
+        if !entity.is_entity_alive() || e.is_silent() || rand::rng().random_range(0..2) != 0 {
             return false;
         }
         let candidates: Vec<_> = e

@@ -42,18 +42,17 @@ impl ItemBehaviour for ExperienceBottleItem {
         );
 
         let inventory = player.inventory();
-        let mut stack = inventory.get_stack_in_hand(hand);
-        let entity = Entity::new(world.clone(), pos, &EntityType::EXPERIENCE_BOTTLE);
+        let stack = inventory.get_stack_in_hand(hand);
+        let entity = Entity::new(world, pos, &EntityType::EXPERIENCE_BOTTLE);
         let bottle = ExperienceBottleEntity::new_shot(entity, player.get_entity());
         bottle.set_item_stack(stack.copy_with_count(1));
 
         bottle
             .thrown
             .set_velocity_from(pitch, yaw, ROLL, POWER, DIVERGENCE);
-        world.spawn_entity(Arc::new(bottle));
-
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        inventory.set_stack_in_hand(hand, stack);
+        if !player.use_item_to_spawn(hand, &stack, Arc::new(bottle)) {
+            return;
+        }
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
     }
 

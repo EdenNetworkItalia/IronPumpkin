@@ -24,7 +24,7 @@ impl Sensor for BreezeAttackEntitySensor {
             .get(types::NEAREST_LIVING_ENTITIES)
             .and_then(|entities| {
                 entities.iter().find(|entity| {
-                    EntityPredicate::ExceptCreativeOrSpectator.test(entity.get_entity())
+                    EntityPredicate::ExceptCreativeOrSpectator.test(entity.as_ref())
                         && is_entity_attackable(&ctx, entity.as_ref())
                 })
             })

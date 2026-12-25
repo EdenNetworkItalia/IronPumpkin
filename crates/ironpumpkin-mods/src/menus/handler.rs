@@ -20,17 +20,17 @@ use pumpkin_inventory::{
     player::player_inventory::PlayerInventory,
     screen_handler::{
         InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerListener,
-        ScreenProperty,
+        ScreenProperty, offer_or_drop_stack,
     },
     slot::Slot,
 };
 use pumpkin_protocol::java::server::play::SlotActionType;
 use tracing::warn;
 
-use super::scope;
 use super::{
     ContainerData, ContainerInput, Menu, MenuDefinition, MenuLogic, SlotSource, Storage, as_player,
 };
+use super::{held::HeldPlayer, scope};
 use crate::transfer::{ItemResource, Resource, ResourceHandler, Transaction, TransactionContext};
 
 /// The container of a menu (`SimpleContainer`): a change calls [`MenuLogic::slots_changed`].
@@ -85,6 +85,14 @@ impl Inventory for MenuContainer {
     fn set_stack(&self, slot: usize, stack: ItemStack) {
         self.items.set_stack(slot, stack);
         self.changed();
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        let changed = self.items.update_stack(slot, update);
+        if changed {
+            self.changed();
+        }
+        changed
     }
 
     fn mark_dirty(&self) {
@@ -213,6 +221,109 @@ fn transact<R>(write: impl FnOnce(&mut TransactionContext) -> Option<R>) -> Opti
     }
 }
 
+/// Changes a slot that other code changes too, such as one of the player inventory. A refused
+/// action undoes the change on the stack that the slot holds then.
+fn change_shared(
+    inventory: &Arc<dyn Inventory>,
+    index: usize,
+    player: &Weak<Player>,
+    update: &mut dyn FnMut(&mut ItemStack) -> bool,
+) -> bool {
+    let mut change = None;
+    let changed = inventory.update_stack(index, &mut |stack| {
+        let before = stack.clone();
+        let changed = update(stack);
+        if changed {
+            change = Some((before, stack.clone()));
+        }
+        changed
+    });
+    if let Some((before, after)) = change {
+        let (inventory, player) = (inventory.clone(), player.clone());
+        scope::on_undo(move || undo_change(inventory.as_ref(), index, &player, before, &after));
+    }
+    changed
+}
+
+/// Undoes the change of a slot from `before` to `after`.
+fn undo_change(
+    inventory: &dyn Inventory,
+    index: usize,
+    player: &Weak<Player>,
+    before: ItemStack,
+    after: &ItemStack,
+) {
+    let mut rest = before;
+    inventory.update_stack(index, &mut |live| {
+        if live.are_equal(after) {
+            std::mem::swap(live, &mut rest);
+            rest.clear();
+            return true;
+        }
+        // Another thread changed the slot since then: take out what the action put there, and give
+        // back what it took.
+        let kept = if rest.are_items_and_components_equal(after) {
+            rest.item_count.min(after.item_count)
+        } else {
+            0
+        };
+        rest.decrement(kept);
+        let added = after.item_count - kept;
+        let removed = if live.are_items_and_components_equal(after) {
+            live.split(added).item_count
+        } else {
+            0
+        };
+        if removed < added {
+            warn!(
+                "a refused menu action cannot take {} of {added} {} back from slot {index}: another \
+                 write changed the slot",
+                added - removed,
+                after.item.registry_key
+            );
+        }
+        if live.is_empty() {
+            std::mem::swap(live, &mut rest);
+        } else if live.are_items_and_components_equal(&rest) {
+            let room = live.get_max_stack_size().saturating_sub(live.item_count);
+            live.increment(rest.split(room).item_count);
+        }
+        true
+    });
+    if !rest.is_empty()
+        && let Some(player) = player.upgrade()
+    {
+        offer_or_drop_stack(player.as_ref(), rest);
+    }
+}
+
+/// A slot of the player inventory outside the slots of the menu, for the number keys.
+struct PlayerSlot {
+    inventory: Arc<dyn Inventory>,
+    index: usize,
+    player: Weak<Player>,
+}
+
+impl Slot for PlayerSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.inventory.clone()
+    }
+
+    fn get_index(&self) -> usize {
+        self.index
+    }
+
+    fn set_id(&self, _id: usize) {}
+
+    fn mark_dirty(&self) {
+        self.inventory.mark_dirty();
+    }
+
+    fn update_stack(&self, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        change_shared(&self.inventory, self.index, &self.player, update)
+    }
+}
+
 /// A slot of a mod menu.
 struct MenuSlot {
     inventory: Arc<dyn Inventory>,
@@ -224,6 +335,9 @@ struct MenuSlot {
     take_callback: bool,
     refuses_shulker_boxes: bool,
     logic: Arc<dyn MenuLogic>,
+    player: Weak<Player>,
+    /// Other code changes the inventory too. The container of the menu has a snapshot instead.
+    is_shared: bool,
 }
 
 fn saturate_u8(value: u32) -> u8 {
@@ -242,6 +356,42 @@ impl Slot for MenuSlot {
     fn set_id(&self, id: usize) {
         self.id
             .store(u8::try_from(id).unwrap_or(u8::MAX), Ordering::Relaxed);
+    }
+
+    fn update_stack(&self, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        let changed = if self.is_shared {
+            change_shared(&self.inventory, self.index, &self.player, update)
+        } else {
+            self.inventory.update_stack(self.index, update)
+        };
+        if changed {
+            self.mark_dirty();
+        }
+        changed
+    }
+
+    fn set_stack_no_callbacks(&self, stack: ItemStack) {
+        if self.is_shared {
+            self.update_stack(&mut |held| {
+                held.clone_from(&stack);
+                true
+            });
+        } else {
+            self.inventory.set_stack(self.index, stack);
+            self.mark_dirty();
+        }
+    }
+
+    fn take_stack(&self, amount: u8) -> ItemStack {
+        if !self.is_shared {
+            return self.inventory.remove_stack_specific(self.index, amount);
+        }
+        let mut taken = ItemStack::EMPTY.clone();
+        self.update_stack(&mut |stack| {
+            taken = stack.split(amount);
+            !taken.is_empty()
+        });
+        taken
     }
 
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
@@ -347,12 +497,6 @@ impl ScreenHandlerListener for DataSlotSync {
     }
 }
 
-/// The stacks that a refused menu action restores.
-struct Snapshot {
-    cursor: ItemStack,
-    slots: Vec<(usize, ItemStack)>,
-}
-
 /// The Pumpkin screen handler of a mod menu.
 pub(super) struct ModMenu {
     behaviour: ScreenHandlerBehaviour,
@@ -364,8 +508,6 @@ pub(super) struct ModMenu {
     storage: Option<Storage>,
     /// The container that got `startOpen`, for `stopOpen` on close.
     opened: Option<Arc<dyn Inventory>>,
-    /// The positions of the slots over a resource handler.
-    handler_slots: Vec<usize>,
     close_requested: bool,
     closing: bool,
 }
@@ -401,11 +543,14 @@ impl ModMenu {
                 data: definition.data.clone(),
                 storage: definition.storage.clone(),
                 opened,
-                handler_slots: Vec::new(),
                 close_requested: false,
                 closing: false,
             };
             for (position, slot) in definition.slots.into_iter().enumerate() {
+                let is_shared = matches!(
+                    slot.source,
+                    SlotSource::PlayerInventory | SlotSource::Container(_)
+                );
                 let (inventory, handler): (Arc<dyn Inventory>, _) = match slot.source {
                     SlotSource::PlayerInventory => (player_inventory.clone(), None),
                     // `check` rejects a container slot of a menu without a container.
@@ -419,7 +564,6 @@ impl ModMenu {
                             .entry(Arc::as_ptr(&handler).cast::<()>())
                             .or_insert_with(|| Arc::new(HandlerInventory(handler.clone())))
                             .clone();
-                        menu.handler_slots.push(position);
                         (inventory, Some(handler))
                     }
                 };
@@ -433,6 +577,8 @@ impl ModMenu {
                     take_callback: slot.take_callback,
                     refuses_shulker_boxes: slot.refuses_shulker_boxes,
                     logic: logic.clone(),
+                    player: menu.player.clone(),
+                    is_shared,
                 }));
             }
             if let Some(data) = &definition.data {
@@ -465,61 +611,55 @@ impl ModMenu {
         self.player.upgrade()
     }
 
+    /// The player as the click code sees it during an action. `None` for a player of a test.
+    fn held_player(&self) -> Option<HeldPlayer> {
+        self.player().map(HeldPlayer)
+    }
+
     /// Runs `action` as one menu action ([`scope`]): when a handler refuses a write, the root
-    /// rolls back, the cursor and the other slots get their stacks from before the action, and
-    /// the client gets the whole menu again. Then calls `slotsChanged` when the container of the
-    /// menu changed.
+    /// rolls back, the cursor and the other slots lose the changes of the action, nothing leaves
+    /// the menu, and the client gets the whole menu again. Calls `slotsChanged` when the container
+    /// of the menu changed.
     pub(super) fn run_action<R>(&mut self, action: impl FnOnce(&mut Self) -> R) -> R {
         let guard = scope::enter();
-        let snapshot = guard.owns().then(|| self.snapshot());
+        if guard.owns() {
+            self.undo_own_stacks();
+        }
         let result = action(self);
         if !scope::refused() {
             self.notify_slots_changed();
         }
-        if guard.finish()
-            && let Some(snapshot) = snapshot
-        {
-            self.restore(snapshot);
+        if guard.finish() {
+            if let Some(container) = &self.container {
+                container.changed.store(false, Ordering::Relaxed);
+            }
+            if !self.closing {
+                self.sync_state();
+            }
         }
         result
     }
 
-    /// The cursor and the stacks of the slots that are not over a resource handler: the root
-    /// transaction rolls back the others.
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            cursor: self
-                .behaviour
-                .cursor_stack
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-            slots: self
-                .behaviour
-                .slots
-                .iter()
-                .enumerate()
-                .filter(|(position, _)| !self.handler_slots.contains(position))
-                .map(|(position, slot)| (position, slot.get_cloned_stack()))
-                .collect(),
-        }
-    }
-
-    fn restore(&mut self, snapshot: Snapshot) {
-        for (position, stack) in snapshot.slots {
-            let slot = &self.behaviour.slots[position];
-            slot.get_inventory().set_stack(slot.get_index(), stack);
-        }
-        *self
-            .behaviour
-            .cursor_stack
+    /// Makes a refused action put the cursor and the container of the menu back. The root
+    /// transaction rolls back the resource handlers, and [`change_shared`] undoes the others.
+    fn undo_own_stacks(&self) {
+        let cursor = self.behaviour.cursor_stack.clone();
+        let carried = cursor
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = snapshot.cursor;
-        if let Some(container) = &self.container {
-            container.changed.store(false, Ordering::Relaxed);
-        }
-        if !self.closing {
-            self.sync_state();
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        scope::on_undo(move || {
+            *cursor.lock().unwrap_or_else(PoisonError::into_inner) = carried;
+        });
+        if let Some(container) = self.container.clone() {
+            let stacks: Vec<_> = (0..container.size())
+                .map(|slot| container.get_stack(slot))
+                .collect();
+            scope::on_undo(move || {
+                for (slot, stack) in stacks.into_iter().enumerate() {
+                    container.set_stack(slot, stack);
+                }
+            });
         }
     }
 
@@ -589,6 +729,14 @@ impl ScreenHandler for ModMenu {
         logic.quick_move_stack(&mut MenuAccess::new(self), player, slot)
     }
 
+    fn player_slot(&self, inventory: &Arc<PlayerInventory>, index: usize) -> Arc<dyn Slot> {
+        Arc::new(PlayerSlot {
+            inventory: inventory.clone(),
+            index,
+            player: self.player.clone(),
+        })
+    }
+
     fn can_take_item_for_pick_all(&self, carried: &ItemStack, slot_index: usize) -> bool {
         self.logic.can_take_item_for_pick_all(carried, slot_index)
     }
@@ -628,6 +776,8 @@ impl ScreenHandler for ModMenu {
                     return;
                 }
             }
+            let held = menu.held_player();
+            let player = held.as_ref().map_or(player, |held| held);
             menu.internal_on_slot_click(slot_index, button, action_type, player);
         });
     }
@@ -755,6 +905,10 @@ impl<'a> MenuAccess<'a> {
     /// drops it. Call it in [`MenuLogic::removed`] for a container that keeps no items.
     pub fn clear_container(&mut self, player: &Player) {
         if let Some(container) = self.menu.container.clone() {
+            let held = self.menu.held_player();
+            let player = held
+                .as_ref()
+                .map_or(player as &dyn InventoryPlayer, |held| held);
             self.menu.drop_inventory(player, container);
         }
     }
@@ -774,28 +928,26 @@ impl<'a> MenuAccess<'a> {
         if !source.has_stack() {
             return ItemStack::EMPTY.clone();
         }
-        let mut stack = source.get_stack();
-        let clicked = stack.clone();
-        let moved = if slot < size {
-            self.move_item_stack_to(&mut stack, size, self.slot_count(), true)
-        } else {
-            self.move_item_stack_to(&mut stack, 0, size, false)
-        };
-        if !moved {
+        let (Ok(size), Ok(slot), Ok(count)) = (
+            i32::try_from(size),
+            i32::try_from(slot),
+            i32::try_from(self.slot_count()),
+        ) else {
             return ItemStack::EMPTY.clone();
-        }
-        source.set_stack(if stack.is_empty() {
-            ItemStack::EMPTY.clone()
+        };
+        let held = self.menu.held_player();
+        let player = held
+            .as_ref()
+            .map_or(player as &dyn InventoryPlayer, |held| held);
+        let moved = if slot < size {
+            self.menu.move_items(player, slot, size, count, true)
         } else {
-            stack.clone()
-        });
-        if dispenser {
-            if stack.item_count == clicked.item_count {
-                return ItemStack::EMPTY.clone();
-            }
-            source.on_take_item(player, &stack);
+            self.menu.move_items(player, slot, 0, size, false)
+        };
+        if dispenser && !moved.is_empty() {
+            source.on_take_item(player, &moved);
         }
-        clicked
+        moved
     }
 
     /// Runs `action` with the root transaction of this click, button, close or [`Menu::with`]
@@ -846,5 +998,85 @@ impl<'a> MenuAccess<'a> {
                 player.close_handled_screen();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::item::Item;
+
+    use super::*;
+
+    /// Runs `other` between the change of a shared slot and the refusal of the action. Returns the
+    /// count that the slot holds after the rollback.
+    fn refuse_after(
+        before: &ItemStack,
+        action: impl Fn(&mut ItemStack),
+        other: impl Fn(&dyn Inventory),
+    ) -> ItemStack {
+        let inventory: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(1));
+        inventory.set_stack(0, before.clone());
+        let guard = scope::enter();
+        change_shared(&inventory, 0, &Weak::new(), &mut |stack| {
+            action(stack);
+            true
+        });
+        other(inventory.as_ref());
+        let _: scope::Write<()> = scope::write(|_| None);
+        assert!(guard.finish());
+        inventory.get_stack(0)
+    }
+
+    #[test]
+    fn a_refused_action_undoes_its_change_on_the_live_stack() {
+        let diamonds = |count| ItemStack::new(count, &Item::DIAMOND);
+        let nothing = |_: &dyn Inventory| {};
+
+        // Nobody else changed the slot.
+        let left = refuse_after(&diamonds(5), ItemStack::clear, nothing);
+        assert!(left.are_equal(&diamonds(5)));
+        let left = refuse_after(&diamonds(5), |stack| stack.increment(3), nothing);
+        assert!(left.are_equal(&diamonds(5)));
+
+        // A command gave 10 more after the action: they stay.
+        let give = |inventory: &dyn Inventory| {
+            inventory.update_stack(0, &mut |stack| {
+                if stack.is_empty() {
+                    *stack = ItemStack::new(10, &Item::DIAMOND);
+                } else {
+                    stack.increment(10);
+                }
+                true
+            });
+        };
+        let left = refuse_after(&diamonds(5), |stack| stack.increment(3), give);
+        assert!(left.are_equal(&diamonds(15)));
+        let left = refuse_after(&diamonds(5), ItemStack::clear, give);
+        assert!(left.are_equal(&diamonds(15)));
+    }
+
+    #[test]
+    fn effects_wait_for_the_commit() {
+        let count = Arc::new(AtomicU8::new(0));
+        let effect = || {
+            let count = count.clone();
+            move || {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        let refused = scope::enter();
+        scope::hold(effect());
+        let _: scope::Write<()> = scope::write(|_| None);
+        assert!(refused.finish());
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+
+        let committed = scope::enter();
+        scope::hold(effect());
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+        assert!(!committed.finish());
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+
+        scope::hold(effect());
+        assert_eq!(count.load(Ordering::Relaxed), 2, "outside an action");
     }
 }

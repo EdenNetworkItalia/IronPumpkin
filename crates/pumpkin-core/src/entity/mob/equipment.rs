@@ -736,14 +736,18 @@ pub fn equip_on_target(mob: &dyn Mob, player: &Player, stack: &mut ItemStack) ->
     let living = &mob_entity.living_entity;
     if !mob.is_equippable_in_slot(stack, slot)
         || !mob_entity.is_slot_empty(slot)
-        || !living.entity.is_alive()
+        || !living.is_alive()
     {
         return false;
     }
 
     let equipped = stack.split_unless_creative(player.gamemode.load(), 1);
-    mob_entity.set_item_slot_and_drop_when_killed(slot, equipped);
+    let replaced = mob_entity.set_item_slot_and_drop_when_killed(slot, equipped);
     let entity = &living.entity;
+    // Another thread equipped the mob since the check above.
+    if !replaced.is_empty() {
+        entity.spawn_at_location(replaced);
+    }
     if !entity.is_silent() {
         let world = entity.world.load();
         let pos = entity.pos.load();
@@ -960,13 +964,13 @@ pub fn equip_slot_if_possible<M: Mob + ?Sized>(
 
 pub fn equip_in_slot<M: Mob + ?Sized>(mob: &M, slot: &EquipmentSlot, to_equip: ItemStack) {
     let mob_entity = mob.get_mob_entity();
-    let current = item_in(mob_entity, slot);
     let drop_chance = mob_entity.drop_chance(slot);
+    // The old item leaves the slot before it lies on the ground.
+    let current = mob_entity.set_item_slot_and_drop_when_killed(slot, to_equip);
     if !current.is_empty() && (rand::random::<f32>() - 0.1).max(0.0) < drop_chance {
         mob_entity.living_entity.entity.spawn_at_location(current);
     }
 
-    mob_entity.set_item_slot_and_drop_when_killed(slot, to_equip);
     mob_entity
         .persistence_required
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1000,6 +1004,14 @@ impl EquipmentSlotContainer {
     #[must_use]
     pub const fn new(mob: std::sync::Weak<dyn EntityBase>, slot: EquipmentSlot) -> Self {
         Self { mob, slot }
+    }
+
+    /// The mob keeps what a player put on it.
+    fn keep_equipment(mob_entity: &MobEntity, slot: &EquipmentSlot) {
+        mob_entity.set_guaranteed_drop(slot);
+        mob_entity
+            .persistence_required
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn with_mob<R>(&self, default: R, f: impl FnOnce(&dyn Mob) -> R) -> R {
@@ -1044,13 +1056,36 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut stack = self.get_stack(slot);
-        if stack.is_empty() || amount == 0 {
-            return ItemStack::EMPTY.clone();
-        }
-        let removed = stack.split(amount);
-        self.set_stack(slot, stack);
+        let mut removed = ItemStack::EMPTY.clone();
+        self.update_stack(slot, &mut |stack| {
+            removed = stack.split(amount);
+            !removed.is_empty()
+        });
         removed
+    }
+
+    fn update_stack(&self, _slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        self.with_mob(false, |mob| {
+            let mob_entity = mob.get_mob_entity();
+            let (changed, empty) = {
+                let mut equipment = mob_entity
+                    .living_entity
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut stack = equipment.get(&self.slot);
+                let changed = update(&mut stack);
+                let empty = stack.is_empty();
+                if changed {
+                    equipment.put(&self.slot, stack);
+                }
+                (changed, empty)
+            };
+            if changed && !empty {
+                Self::keep_equipment(mob_entity, &self.slot);
+            }
+            changed
+        })
     }
 
     fn set_stack(&self, _slot: usize, stack: ItemStack) {
@@ -1059,10 +1094,7 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
             let empty = stack.is_empty();
             mob_entity.set_item_slot(&self.slot, stack);
             if !empty {
-                mob_entity.set_guaranteed_drop(&self.slot);
-                mob_entity
-                    .persistence_required
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Self::keep_equipment(mob_entity, &self.slot);
             }
         });
     }

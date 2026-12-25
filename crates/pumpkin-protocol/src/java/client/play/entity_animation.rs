@@ -58,14 +58,20 @@ impl ClientPacket for CEntityAnimation {
 pub struct CSwingArm {
     pub entity_id: VarInt,
     pub off_hand: bool,
+    /// The network id of the animation type of the held item.
+    pub animation_type: VarInt,
+    pub duration: VarInt,
 }
 
 impl CSwingArm {
+    /// A swing with the default animation: whacking for 6 ticks.
     #[must_use]
     pub const fn new(entity_id: VarInt, off_hand: bool) -> Self {
         Self {
             entity_id,
             off_hand,
+            animation_type: VarInt(1),
+            duration: VarInt(6),
         }
     }
 }
@@ -89,9 +95,8 @@ impl ClientPacket for CSwingArm {
         write.write_var_int(&self.entity_id)?;
         if *version >= JavaMinecraftVersion::V_26_3 {
             write.write_var_int(&VarInt(i32::from(self.off_hand)))?;
-            // The swing animation of the held item, whacking for 6 ticks is the default one
-            write.write_var_int(&VarInt(1))?;
-            write.write_var_int(&VarInt(6))?;
+            write.write_var_int(&self.animation_type)?;
+            write.write_var_int(&self.duration)?;
         } else if self.off_hand {
             write.write_u8(Animation::SwingOffhand as u8)?;
         } else {

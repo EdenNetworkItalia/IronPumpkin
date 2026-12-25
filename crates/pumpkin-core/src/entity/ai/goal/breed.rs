@@ -234,7 +234,7 @@ impl Goal for BreedGoal {
             return false;
         };
 
-        if !mate.get_entity().is_alive() || mate.is_panicking() {
+        if !mate.is_entity_alive() || mate.is_panicking() {
             return false;
         }
 

@@ -8,7 +8,7 @@ impl JavaClient {
             packet.selected_slot.0 as u8,
         );
         if let Some(server) = player.world().server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_action(&server, player, event);
         }
         if event.cancelled {
             return;

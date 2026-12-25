@@ -27,6 +27,9 @@ pub struct MinecartInventory {
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
     drops_claimed: AtomicBool,
+    /// Set under the lock of `items` when the vehicle goes to another world. Its copy there holds
+    /// the items, so a hopper or a screen that still has this inventory gets nothing.
+    left_world: AtomicBool,
     /// The entities with an open screen of a chest vehicle, each with the vehicle it opened
     /// (`MinecartChest.stopOpen`, `AbstractChestBoat.stopOpen`). A close emits `container_close`
     /// only for a registered viewer, so a cancelled open emits none. The vehicle stays here until
@@ -42,6 +45,7 @@ impl MinecartInventory {
             size,
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
+            left_world: AtomicBool::new(false),
             viewers: Mutex::new(Vec::new()),
         }
     }
@@ -56,6 +60,18 @@ impl MinecartInventory {
         self.items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Closes the inventory for changes before the vehicle is copied to another world.
+    pub fn leave_world(&self) {
+        let _items = self.write_items();
+        self.left_world.store(true, Ordering::Relaxed);
+    }
+
+    /// The items for a change, `None` when they belong to the vehicle in another world.
+    fn items_to_change(&self) -> Option<RwLockWriteGuard<'_, Vec<ItemStack>>> {
+        let items = self.write_items();
+        (!self.left_world.load(Ordering::Relaxed)).then_some(items)
     }
 
     pub fn claim_drops(&self) -> bool {
@@ -112,17 +128,19 @@ impl MinecartInventory {
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
+        // A lock that is taken for a moment must not lose the content.
         let loot_table = self
             .loot_table
-            .try_lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         if let Some((loot_table, seed)) = loot_table {
             nbt.put_string("LootTable", loot_table);
             if seed != 0 {
                 nbt.put_long("LootTableSeed", seed);
             }
-        } else if let Ok(items) = self.items.try_read() {
+        } else {
+            let items = self.read_items();
             let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
             for (slot, stack) in items.iter().enumerate() {
                 if let Some(mut compound) = stack.to_nbt() {
@@ -221,27 +239,48 @@ impl Inventory for MinecartInventory {
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        self.write_items().get_mut(slot).map_or_else(
-            || ItemStack::EMPTY.clone(),
-            |stack| std::mem::replace(stack, ItemStack::EMPTY.clone()),
-        )
+        self.items_to_change()
+            .as_mut()
+            .and_then(|items| items.get_mut(slot))
+            .map_or_else(
+                || ItemStack::EMPTY.clone(),
+                |stack| std::mem::replace(stack, ItemStack::EMPTY.clone()),
+            )
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        match self.write_items().get_mut(slot) {
+        match self
+            .items_to_change()
+            .as_mut()
+            .and_then(|items| items.get_mut(slot))
+        {
             Some(stack) if !stack.is_empty() && amount > 0 => stack.split(amount),
             _ => ItemStack::EMPTY.clone(),
         }
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        if let Some(slot_stack) = self.write_items().get_mut(slot) {
+        if let Some(slot_stack) = self
+            .items_to_change()
+            .as_mut()
+            .and_then(|items| items.get_mut(slot))
+        {
             *slot_stack = stack;
         }
     }
 
     fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
-        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+        self.items_to_change()
+            .as_mut()
+            .and_then(|items| items.get_mut(slot))
+            .is_some_and(|stack| {
+                let mut changed = stack.clone();
+                let keep = update(&mut changed);
+                if keep {
+                    *stack = changed;
+                }
+                keep
+            })
     }
 
     fn on_close_by(&self, closer: Option<i32>) {

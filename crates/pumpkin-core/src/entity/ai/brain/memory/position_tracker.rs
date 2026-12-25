@@ -81,7 +81,7 @@ impl PositionTracker for EntityTracker {
         if self.entity.get_living_entity().is_none() {
             return true;
         }
-        if !self.entity.get_entity().is_alive() {
+        if !self.entity.is_entity_alive() {
             return false;
         }
         ctx.state

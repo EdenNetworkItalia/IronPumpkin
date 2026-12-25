@@ -187,18 +187,12 @@ impl PlayerInventory {
         slot < Self::HOTBAR_SIZE
     }
 
-    /// Adds a stack to any available slot, prioritizing stacking with existing items.
-    fn add_stack(&self, stack: ItemStack) -> usize {
-        let mut slot_index = self.get_occupied_slot_with_room_for_stack(&stack);
-
-        if slot_index == -1 {
-            slot_index = self.get_empty_slot();
-        }
-
-        if slot_index == -1 {
-            stack.item_count as usize
-        } else {
-            self.add_stack_to_slot(slot_index as usize, stack)
+    /// The slot for the next items of `stack`: one with room next to the same item, then an empty
+    /// one. -1 when there is none.
+    fn find_slot_for(&self, stack: &ItemStack) -> i16 {
+        match self.get_occupied_slot_with_room_for_stack(stack) {
+            -1 => self.get_empty_slot(),
+            slot => slot,
         }
     }
 
@@ -244,21 +238,22 @@ impl PlayerInventory {
             .main_inventory
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stack_count = stack.item_count;
+        // The slot can hold another item than the one that the search for a slot saw.
         let self_stack = &mut inv[slot];
-
+        if !self_stack.is_empty() && !self_stack.are_items_and_components_equal(&stack) {
+            return usize::from(stack.item_count);
+        }
+        let moved = stack.item_count.min(
+            stack
+                .get_max_stack_size()
+                .saturating_sub(self_stack.item_count),
+        );
         if self_stack.is_empty() {
-            *self_stack = stack.copy_with_count(0);
+            *self_stack = stack.copy_with_count(moved);
+        } else {
+            self_stack.increment(moved);
         }
-
-        let count_left = self_stack.get_max_stack_size() - self_stack.item_count;
-        let count_min = stack_count.min(count_left);
-
-        if count_min != 0 {
-            stack_count -= count_min;
-            self_stack.increment(count_min);
-        }
-        stack_count as usize
+        usize::from(stack.item_count - moved)
     }
 
     /// Finds an empty slot in the inventory.
@@ -342,18 +337,21 @@ impl PlayerInventory {
             return false;
         }
 
-        let mut i;
         let start_count = stack.item_count;
-
-        loop {
-            i = stack.item_count;
-            if slot == -1 {
-                stack.set_count(self.add_stack(stack.clone()) as u8);
+        while !stack.is_empty() {
+            let target = if slot == -1 {
+                // Another thread can fill the slot that the search finds, so it goes on until there
+                // is none.
+                self.find_slot_for(stack)
             } else {
-                stack.set_count(self.add_stack_to_slot(slot as usize, stack.clone()) as u8);
-            }
-
-            if stack.is_empty() || stack.item_count >= i {
+                slot
+            };
+            let Ok(target) = usize::try_from(target) else {
+                break;
+            };
+            let before = stack.item_count;
+            stack.set_count(self.add_stack_to_slot(target, stack.clone()) as u8);
+            if slot != -1 && stack.item_count == before {
                 break;
             }
         }
@@ -478,19 +476,13 @@ impl PlayerInventory {
     pub fn offer(&self, stack: ItemStack, notify_client: bool, player: &dyn InventoryPlayer) {
         let mut stack = stack;
         while !stack.is_empty() {
-            let mut room_for_stack = self.get_occupied_slot_with_room_for_stack(&stack);
-            if room_for_stack == -1 {
-                room_for_stack = self.get_empty_slot();
-            }
-
+            let room_for_stack = self.find_slot_for(&stack);
             if room_for_stack == -1 {
                 player.drop_item(stack, false);
                 break;
             }
 
-            let items_fit =
-                stack.get_max_stack_size() - self.get_stack(room_for_stack as usize).item_count;
-            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
+            if self.insert_stack(room_for_stack, &mut stack) && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
                     i32::from(room_for_stack).into(),
                     &self.get_stack(room_for_stack as usize).into(),

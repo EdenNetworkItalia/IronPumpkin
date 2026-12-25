@@ -198,7 +198,7 @@ impl ThrownItemEntity {
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit
-            && entity.is_alive()
+            && !entity.is_removed()
             && hit_target_or_deflect_self(caller, hit, server) == HitOutcome::Hit
         {
             entity.remove();
@@ -481,7 +481,7 @@ impl HurtingProjectile {
         world.broadcast_to_chunk(entity.chunk_pos.load(), &packet);
 
         if let Some(hit) = hit
-            && entity.is_alive()
+            && !entity.is_removed()
             && hit_target_or_deflect_self(caller, hit, server) == HitOutcome::Hit
         {
             entity.remove();

@@ -35,7 +35,7 @@ impl Goal for SkeletonTrapGoal {
             .world
             .load()
             .get_nearest_player(entity.pos.load(), TRIGGER_RANGE, |player| {
-                !player.is_spectator() && player.get_entity().is_alive()
+                !player.is_spectator() && player.is_entity_alive()
             })
             .is_some()
     }

@@ -17,7 +17,7 @@ use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use crate::{
     player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty},
-    slot::NormalSlot,
+    slot::{NormalSlot, Slot},
     window_property::PropertyDelegate,
 };
 
@@ -121,6 +121,32 @@ pub fn create_hopper(
     )
 }
 
+/// A slot that asks its container what it takes: a shulker box takes no shulker box
+/// (`ShulkerBoxSlot.mayPlace`).
+struct ContainerSlot(NormalSlot);
+
+impl Slot for ContainerSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+
+    fn can_insert(&self, stack: &ItemStack) -> bool {
+        self.0.inventory.is_valid_slot_for(self.0.index, stack)
+    }
+
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
+    }
+}
+
 /// Generic container screen handler.
 ///
 /// Handles simple grid-based containers without special behaviors.
@@ -186,10 +212,10 @@ impl GenericContainerScreenHandler {
     fn add_inventory_slots(&mut self) {
         for i in 0..self.rows {
             for j in 0..self.columns {
-                self.add_slot(Arc::new(NormalSlot::new(
+                self.add_slot(Arc::new(ContainerSlot(NormalSlot::new(
                     self.inventory.clone(),
                     (j + i * self.columns) as usize,
-                )));
+                ))));
             }
         }
     }
@@ -225,38 +251,13 @@ impl ScreenHandler for GenericContainerScreenHandler {
     ///
     /// - From container: Move to player inventory (end first)
     /// - From player inventory: Move to container (start first)
-    fn quick_move(&mut self, _player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut stack_left = ItemStack::EMPTY.clone();
-        // Assuming bounds check passed for slot_index by caller or within quick_move spec
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            stack_left = slot_stack.clone();
-
-            if slot_index < i32::from(self.rows * 9) {
-                // Move from inventory to player area (end)
-                if !self.insert_item(
-                    &mut slot_stack,
-                    (self.rows * 9).into(),
-                    self.get_behaviour().slots.len() as i32,
-                    true,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else if !self.insert_item(&mut slot_stack, 0, (self.rows * 9).into(), false) {
-                // Move from player area to inventory (start)
-                return ItemStack::EMPTY.clone();
-            }
-
-            // Check the resulting state of the slot stack after insert_item
-            if slot_stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(slot_stack);
-            }
+    fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
+        let container_slots = i32::from(self.rows * self.columns);
+        if slot_index < container_slots {
+            let end = self.get_behaviour().slots.len() as i32;
+            self.move_items(player, slot_index, container_slots, end, true)
+        } else {
+            self.move_items(player, slot_index, 0, container_slots, false)
         }
-
-        stack_left
     }
 }

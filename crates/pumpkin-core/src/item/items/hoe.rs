@@ -48,13 +48,21 @@ impl ItemBehaviour for HoeItem {
             world.get_block(&check_pos)
         };
 
-        if let Some(result) =
-            transformer.transform(block, world.get_block_state_id(&location), face, &get_block)
-        {
-            // `BlockTransformer.transformBlock` rolls the loot with the block as it was.
-            let old_state = world.get_block_state(&location);
+        // `BlockTransformer.transformBlock` rolls the loot with the block as it was.
+        let old_state = world.get_block_state(&location);
+        if let Some(result) = transformer.transform(block, old_state.id, face, &get_block) {
             let block_entity = world.get_block_entity(&location);
             let tool = item.clone();
+            if !world.change_used_block(
+                Some(player),
+                block,
+                &location,
+                old_state.id,
+                result.new_state_id,
+                BlockFlags::NOTIFY_ALL,
+            ) {
+                return BlockActionResult::Consume;
+            }
             if let Some(sound) = result.entry.sound {
                 world.play_sound(sound, SoundCategory::Blocks, &location.to_f64());
             }
@@ -62,7 +70,6 @@ impl ItemBehaviour for HoeItem {
                 world.sync_world_event(particle, location, 0);
             }
 
-            world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
             world.emit_game_event_by(
                 GameEvent::BlockChange.name(),
                 location.to_f64(),

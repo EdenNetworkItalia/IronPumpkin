@@ -276,7 +276,7 @@ impl ZombieVillagerEntity {
             if prevents_armor_change(&stack) {
                 kept.push((slot.clone(), stack));
             } else if mob.drop_chance(slot) > 1.0 {
-                mob.set_item_slot(slot, ItemStack::EMPTY.clone());
+                let stack = mob.set_item_slot(slot, ItemStack::EMPTY.clone());
                 self.get_entity().spawn_at_location(stack);
             }
         }
@@ -486,7 +486,7 @@ impl Mob for ZombieVillagerEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        if !self.get_entity().is_alive() || !self.is_converting() {
+        if !self.is_entity_alive() || !self.is_converting() {
             return;
         }
         let progress = self.conversion_progress();

@@ -104,6 +104,24 @@ impl AllayEntity {
         self.duplication_cooldown.load(Ordering::Relaxed) == 0
     }
 
+    /// Starts the cooldown of a duplication, unless it already runs.
+    fn claim_duplication(&self) -> bool {
+        let claimed = self
+            .duplication_cooldown
+            .compare_exchange(
+                0,
+                DUPLICATION_COOLDOWN_TICKS,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok();
+        if claimed {
+            self.get_entity()
+                .set_synced_data(pumpkin_data::tracked_data::allay::DATA_CAN_DUPLICATE, false);
+        }
+        claimed
+    }
+
     fn set_duplication_cooldown(&self, ticks: i64) {
         let previous = self.duplication_cooldown.swap(ticks, Ordering::Relaxed);
         if (previous == 0) != (ticks == 0) {
@@ -124,13 +142,29 @@ impl AllayEntity {
         self.mob_entity.living_entity.held_item(self)
     }
 
-    fn set_sample(&self, stack: ItemStack) {
-        let living = &self.mob_entity.living_entity;
-        living
+    /// Gives the allay its item, unless it already holds one.
+    fn give_sample(&self, stack: ItemStack) -> bool {
+        let mut equipment = self
+            .mob_entity
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !equipment.get(&EquipmentSlot::MAIN_HAND).is_empty() {
+            return false;
+        }
+        equipment.put(&EquipmentSlot::MAIN_HAND, stack);
+        true
+    }
+
+    /// Takes the item of the allay: of two players one gets it.
+    fn take_sample(&self) -> ItemStack {
+        self.mob_entity
+            .living_entity
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(&EquipmentSlot::MAIN_HAND, stack);
+            .put(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone())
     }
 
     fn considers_item_equal(first: &ItemStack, second: &ItemStack) -> bool {
@@ -157,7 +191,11 @@ impl AllayEntity {
                 && stored.item_count < stored.get_max_stack_size())
     }
 
-    fn duplicate_allay(&self) {
+    /// Returns whether a second allay entered the world.
+    fn duplicate_allay(&self) -> bool {
+        if !self.claim_duplication() {
+            return false;
+        }
         let entity = self.get_entity();
         let world = entity.world.load();
         let child = Self::new(Entity::new(
@@ -170,8 +208,11 @@ impl AllayEntity {
             .persistence_required
             .store(true, Ordering::Relaxed);
         child.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
-        self.set_duplication_cooldown(DUPLICATION_COOLDOWN_TICKS);
-        world.spawn_entity(child);
+        let spawned = world.spawn_entity(child);
+        if !spawned {
+            self.set_duplication_cooldown(0);
+        }
+        spawned
     }
 
     fn add_item(&self, stack: &mut ItemStack) {
@@ -290,7 +331,9 @@ impl AllayEntity {
             && self.can_duplicate()
             && stack.item.has_tag(&tag::Item::MINECRAFT_DUPLICATES_ALLAYS)
         {
-            self.duplicate_allay();
+            if !self.duplicate_allay() {
+                return true;
+            }
             world.send_entity_status(
                 entity,
                 EntityStatus::InLoveHearts,
@@ -299,15 +342,19 @@ impl AllayEntity {
             sound = Sound::BlockAmethystBlockChime;
             stack.decrement_unless_creative(player.gamemode.load(), 1);
         } else if self.sample().is_empty() && !stack.is_empty() {
-            self.set_sample(stack.copy_with_count(1));
+            if !self.give_sample(stack.copy_with_count(1)) {
+                return true;
+            }
             stack.decrement_unless_creative(player.gamemode.load(), 1);
             self.mob_entity.with_brain(self, |brain| {
                 brain.set(types::LIKED_PLAYER, player.gameprofile.id);
             });
             sound = Sound::EntityAllayItemGiven;
         } else if !self.sample().is_empty() && hand == Hand::Right && stack.is_empty() {
-            let sample = self.sample();
-            self.set_sample(ItemStack::EMPTY.clone());
+            let mut given = self.take_sample();
+            if given.is_empty() {
+                return true;
+            }
             self.mob_entity.living_entity.swing_hand();
             let stored = std::mem::replace(
                 &mut *self
@@ -326,8 +373,10 @@ impl AllayEntity {
             }
             self.mob_entity
                 .with_brain(self, |brain| brain.erase(types::LIKED_PLAYER.id()));
-            let mut given = sample;
             player.inventory().insert_stack_anywhere(&mut given);
+            if !given.is_empty() {
+                player.drop_item(given);
+            }
             *stack = player.inventory().held_item();
             sound = Sound::EntityAllayItemTaken;
         } else {
@@ -623,15 +672,12 @@ impl Mob for AllayEntity {
                 .load()
                 .drop_stack(&self.get_entity().block_pos.load(), stack);
         }
-        let sample = self.sample();
-        if !sample.is_empty() {
-            if !prevents_equipment_drop(&sample) {
-                self.get_entity()
-                    .world
-                    .load()
-                    .drop_stack(&self.get_entity().block_pos.load(), sample);
-            }
-            self.set_sample(ItemStack::EMPTY.clone());
+        let sample = self.take_sample();
+        if !sample.is_empty() && !prevents_equipment_drop(&sample) {
+            self.get_entity()
+                .world
+                .load()
+                .drop_stack(&self.get_entity().block_pos.load(), sample);
         }
     }
 
@@ -721,7 +767,7 @@ mod tests {
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::ALLAY,
         ));
-        allay.set_sample(ItemStack::new(1, &Item::DIAMOND));
+        assert!(allay.give_sample(ItemStack::new(1, &Item::DIAMOND)));
         let item: Arc<dyn EntityBase> = Arc::new(ItemEntity::new(
             Entity::new(
                 world.clone(),
@@ -756,7 +802,7 @@ mod tests {
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::ALLAY,
         ));
-        allay.set_sample(ItemStack::new(1, &Item::DIAMOND));
+        assert!(allay.give_sample(ItemStack::new(1, &Item::DIAMOND)));
         allay.mob_entity.set_no_ai(true);
         *allay
             .inventory

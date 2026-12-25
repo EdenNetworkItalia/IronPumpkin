@@ -154,7 +154,19 @@ impl ItemFrameEntity {
     }
 
     fn replace_item(&self, stack: ItemStack) -> ItemStack {
+        self.replace_item_if(stack, |_| true)
+            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+    }
+
+    fn replace_item_if(
+        &self,
+        stack: ItemStack,
+        accepts: impl FnOnce(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
         let mut item = self.displayed_item();
+        if !accepts(&item.stack) {
+            return None;
+        }
         if !item.stack.are_equal(&stack) || item.map_pos.is_some_and(|pos| pos != self.frame_pos())
         {
             self.remove_framed_map(&mut item);
@@ -164,17 +176,31 @@ impl ItemFrameEntity {
                 item.map_pos = Some(self.frame_pos());
             }
         }
-        std::mem::replace(&mut item.stack, stack)
+        Some(std::mem::replace(&mut item.stack, stack))
     }
 
     pub fn set_item(&self, mut item_stack: ItemStack, update_neighbours: bool) {
-        if !item_stack.is_empty() {
-            item_stack.item_count = 1;
-        }
+        item_stack.set_count(1);
+        self.replace_item(item_stack.clone());
+        self.show_item(item_stack, update_neighbours);
+    }
 
+    /// Puts one item of `item_stack` in an empty frame. `false` when the frame holds an item.
+    fn insert_item(&self, item_stack: &ItemStack) -> bool {
+        let one = item_stack.copy_with_count(1);
+        let inserted = self
+            .replace_item_if(one.clone(), ItemStack::is_empty)
+            .is_some();
+        if inserted {
+            self.show_item(one, true);
+        }
+        inserted
+    }
+
+    /// Sends the item that is now in the frame.
+    fn show_item(&self, item_stack: ItemStack, update_neighbours: bool) {
         let play_sound = !item_stack.is_empty();
-        let item_serializer = ItemStackSerializer::from(item_stack.clone());
-        self.replace_item(item_stack);
+        let item_serializer = ItemStackSerializer::from(item_stack);
 
         self.entity.set_synced_data(
             pumpkin_data::tracked_data::item_frame::ITEM,
@@ -554,10 +580,10 @@ impl EntityBase for ItemFrameEntity {
             self.entity.play_sound(self.get_rotate_item_sound());
             true
         } else if has_held_item && !self.entity.removed.load(Ordering::Relaxed) {
-            let mut new_stack = item_stack.clone();
-            new_stack.item_count = 1;
-            self.set_item(new_stack, true);
-
+            if !self.insert_item(item_stack) {
+                player.sync_hands();
+                return true;
+            }
             if !player.is_creative() {
                 item_stack.decrement(1);
             }

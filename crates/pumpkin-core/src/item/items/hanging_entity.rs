@@ -91,6 +91,9 @@ impl ItemBehaviour for HangingEntityItem {
                 painting.as_ref(),
                 Some(player),
             );
+            if !world.spawn_entity(painting) {
+                return BlockActionResult::Consume;
+            }
             world.play_sound(
                 Sound::EntityPaintingPlace,
                 SoundCategory::Blocks,
@@ -101,7 +104,6 @@ impl ItemBehaviour for HangingEntityItem {
                 spawn_pos,
                 &player.living_entity.entity,
             );
-            world.spawn_entity(painting);
         } else {
             if !world.is_in_build_limit(target_pos) {
                 return BlockActionResult::Fail;
@@ -146,13 +148,15 @@ impl ItemBehaviour for HangingEntityItem {
             frame.set_facing(face);
             let sound = frame.get_place_sound();
             let frame_arc = Arc::new(frame);
+            if !world.spawn_entity(frame_arc) {
+                return BlockActionResult::Consume;
+            }
             world.play_sound(sound, SoundCategory::Blocks, &frame_pos);
             world.emit_game_event_by(
                 GameEvent::EntityPlace.name(),
                 frame_pos,
                 &player.living_entity.entity,
             );
-            world.spawn_entity(frame_arc);
         }
         item.decrement_unless_creative(player.gamemode.load(), 1);
         BlockActionResult::Success

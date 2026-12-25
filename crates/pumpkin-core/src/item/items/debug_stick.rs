@@ -181,11 +181,13 @@ impl ItemBehaviour for DebugStickItem {
                 world.raycast(start, end, |pos, world| world.get_block(pos) != &Block::AIR)
             {
                 let (block, state) = world.get_block_and_state(&pos);
-                let mut held = player.inventory().held_item();
+                let slot = player.hand_slot(pumpkin_util::Hand::Right);
+                let before = player.inventory().get_slot(slot);
+                let mut held = before.clone();
                 Self::handle_interaction(&mut held, player, &pos, block, state.id, false);
-                player.inventory().set_held_item(held.clone());
-                let slot = player.inventory().get_selected_slot() as usize;
-                player.sync_hand_slot(slot, held);
+                if player.replace_slot(slot, &before, held.clone()) {
+                    player.sync_hand_slot(slot, held);
+                }
             }
         }
         false

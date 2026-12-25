@@ -232,7 +232,7 @@ impl ArmadilloEntity {
         interacting_entity: Option<&dyn EntityBase>,
         tool: &ItemStack,
     ) -> bool {
-        if self.is_baby() || !self.get_entity().is_alive() {
+        if self.is_baby() || !self.is_entity_alive() {
             return false;
         }
         let entity = self.get_entity();
@@ -284,7 +284,7 @@ impl ArmadilloEntity {
     fn shed_scute(&self) {
         let entity = self.get_entity();
         // The timer keeps running below zero while loot is off or it is a baby.
-        if !entity.is_alive()
+        if !self.is_entity_alive()
             || self
                 .scute_time
                 .fetch_sub(1, Ordering::Relaxed)

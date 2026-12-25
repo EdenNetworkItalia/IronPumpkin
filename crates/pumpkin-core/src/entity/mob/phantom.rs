@@ -596,7 +596,7 @@ impl Goal for PhantomSweepAttackGoal {
         let Some(target) = phantom.mob_entity.get_target() else {
             return false;
         };
-        if !target.get_entity().is_alive()
+        if !target.is_entity_alive()
             || target.is_spectator()
             || target.get_player().is_some_and(Player::is_creative)
             || !self.can_start(mob)
@@ -612,7 +612,7 @@ impl Goal for PhantomSweepAttackGoal {
             let cats: Vec<_> = world
                 .get_entities_of_type_at_box(&area, |entity_type| entity_type == &EntityType::CAT)
                 .into_iter()
-                .filter(|cat| cat.get_entity().is_alive())
+                .filter(|cat| cat.is_entity_alive())
                 .collect();
             for cat in &cats {
                 if let Some(cat) = cat.cast_any().downcast_ref::<CatEntity>() {

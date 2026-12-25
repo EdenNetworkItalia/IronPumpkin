@@ -121,17 +121,16 @@ impl Behavior for ShowTradesToPlayer {
         let Some(target) = tick.state.get(types::INTERACTION_TARGET) else {
             return false;
         };
-        let target = target.get_entity();
-        target.entity_type == &EntityType::PLAYER
-            && tick.mob.get_entity().is_alive()
-            && target.is_alive()
+        target.get_entity().entity_type == &EntityType::PLAYER
+            && tick.mob.is_entity_alive()
+            && target.is_entity_alive()
             && !tick.mob.get_mob_entity().living_entity.is_baby()
             && tick
                 .mob
                 .get_entity()
                 .pos
                 .load()
-                .squared_distance_to_vec(&target.pos.load())
+                .squared_distance_to_vec(&target.get_entity().pos.load())
                 <= 17.0
     }
 

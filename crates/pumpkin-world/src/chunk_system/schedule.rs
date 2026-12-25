@@ -1004,10 +1004,12 @@ impl GenerationSchedule {
 
     fn process_unload_queue(&mut self, level: &Level) {
         if self.unload_chunks.is_empty() {
+            level.finish_unload_pass();
             return;
         }
 
         let hook = level.chunk_save_hook();
+        let mut deferred = false;
 
         let mut unload_chunks = HashSetType::default();
         swap(&mut unload_chunks, &mut self.unload_chunks);
@@ -1031,11 +1033,12 @@ impl GenerationSchedule {
 
             // Keep the unload check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
-            let finishing = holder.public.then(|| level.unload_gate());
+            let mut finishing = holder.public.then(|| level.unload_gate());
             if finishing
-                .as_ref()
+                .as_mut()
                 .is_some_and(crate::level::UnloadGate::defers)
             {
+                deferred = true;
                 self.chunk_map.insert(pos, holder);
                 self.unload_chunks.insert(pos);
                 continue;
@@ -1067,7 +1070,6 @@ impl GenerationSchedule {
                 self.unpublish_chunk(pos);
                 holder.public = false;
             }
-            drop(finishing);
 
             if let Some(chunk) = holder.chunk {
                 let dirty = match &chunk {
@@ -1081,12 +1083,18 @@ impl GenerationSchedule {
                         !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
                     }
                 };
+                // No tick and no command runs between the look at the holds and the save of the
+                // block entities: they are in the world, or in the save.
+                drop(finishing);
                 if dirty {
                     chunks.push((pos, chunk));
                 } else {
                     clean.push(pos);
                 }
             }
+        }
+        if !deferred {
+            level.finish_unload_pass();
         }
         if !clean.is_empty() {
             super::worker_logic::release_chunk_writes(&self.io_lock, clean);

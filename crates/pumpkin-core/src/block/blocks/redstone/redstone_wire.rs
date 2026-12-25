@@ -152,11 +152,13 @@ impl BlockBehaviour for RedstoneWireBlock {
             new_wire = get_connection_state(args.world, new_wire, args.position);
 
             if wire != new_wire {
-                args.world.set_block_state(
-                    args.position,
+                if !args.change_block(
+                    state.id,
                     new_wire.to_state_id(&Block::REDSTONE_WIRE),
                     BlockFlags::NOTIFY_ALL,
-                );
+                ) {
+                    return BlockActionResult::Consume;
+                }
 
                 for direction in BlockDirection::horizontal() {
                     let relative_pos = args.position.offset(direction.to_offset());

@@ -7,6 +7,16 @@ impl BedrockClient {
             return;
         }
 
+        if matches!(packet.action, AnimateAction::SwingArm) {
+            let hand = if packet.hand == 1 {
+                Hand::Left
+            } else {
+                Hand::Right
+            };
+            player.swing_hand(hand, false);
+            return;
+        }
+
         let entity = &player.get_entity();
         let world = entity.world.load();
 
@@ -27,10 +37,6 @@ impl BedrockClient {
 
         if let Some(animation) = java_animation {
             let je_packet = CEntityAnimation::new(VarInt(entity.entity_id), animation);
-            world.broadcast_editioned(&je_packet, &be_packet);
-        } else if matches!(packet.action, AnimateAction::SwingArm) {
-            // Swings are their own packet on Java since 26.3
-            let je_packet = CSwingArm::new(VarInt(entity.entity_id), false);
             world.broadcast_editioned(&je_packet, &be_packet);
         }
     }

@@ -303,6 +303,12 @@ impl JukeboxBlockEntity {
         self.replace_the_item(world, stack);
     }
 
+    /// Puts a record in an empty jukebox. `false` when it holds one.
+    pub fn insert_the_item(&self, world: &Arc<World>, stack: ItemStack) -> bool {
+        self.change_the_item(world, stack, ItemStack::is_empty)
+            .is_some()
+    }
+
     fn remove_the_item(&self, world: &Arc<World>) -> ItemStack {
         self.replace_the_item(world, ItemStack::EMPTY.clone())
     }
@@ -310,6 +316,16 @@ impl JukeboxBlockEntity {
     /// Vanilla `setTheItem`: stores `stack` and returns the item it replaces. The effects run
     /// after the item lock is released, in storage order.
     fn replace_the_item(&self, world: &Arc<World>, stack: ItemStack) -> ItemStack {
+        self.change_the_item(world, stack, |_| true)
+            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+    }
+
+    fn change_the_item(
+        &self,
+        world: &Arc<World>,
+        stack: ItemStack,
+        accepts: impl FnOnce(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
         let change = ItemChange {
             inserted: !stack.is_empty(),
             song: song_from_stack(&stack),
@@ -319,12 +335,15 @@ impl JukeboxBlockEntity {
                 .item
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !accepts(&item) {
+                return None;
+            }
             // Queued under the item lock, so the queue order is the storage order.
             self.queue_change(change);
             std::mem::replace(&mut *item, stack)
         };
         self.drain_changes(world);
-        previous
+        Some(previous)
     }
 
     fn queue_change(&self, change: ItemChange) {
@@ -550,12 +569,24 @@ impl JukeboxBlockEntity {
         self.playlist_position.store(position);
         match position {
             Some(new_position) => {
-                let record_item = container.get_stack(new_position as usize);
-                container.set_stack(new_position as usize, self.get_the_item());
-                self.set_the_item(world, record_item);
+                // Each record leaves its place before it appears in the other one.
+                let slot = new_position as usize;
+                let mut previous = self.replace_the_item(world, container.remove_stack(slot));
+                container.update_stack(slot, &mut |held| {
+                    let is_free = held.is_empty();
+                    if is_free {
+                        std::mem::swap(held, &mut previous);
+                    }
+                    is_free
+                });
+                if !previous.is_empty() {
+                    world.drop_stack(&self.position.up(), previous);
+                }
             }
             None if replay_current_song_otherwise => {
-                self.set_the_item(world, self.get_the_item());
+                // Another thread can have taken the record since the read.
+                let record = self.get_the_item();
+                self.change_the_item(world, record.clone(), |held| held.are_equal(&record));
             }
             None => {}
         }

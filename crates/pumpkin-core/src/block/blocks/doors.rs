@@ -71,16 +71,21 @@ fn toggle_door(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
         &player.living_entity.entity,
     );
 
-    world.set_block_state(
+    // A listener of the game event can have broken the door.
+    world.set_block_state_if(
         block_pos,
         door_props.to_state_id(block),
         BlockFlags::NOTIFY_LISTENERS,
+        |id| id == block_state,
     );
-    world.set_block_state(
-        &other_pos,
-        other_door_props.to_state_id(other_block),
-        BlockFlags::NOTIFY_LISTENERS,
-    );
+    if other_block == block {
+        world.set_block_state_if(
+            &other_pos,
+            other_door_props.to_state_id(other_block),
+            BlockFlags::NOTIFY_LISTENERS,
+            |id| id == other_state_id,
+        );
+    }
 }
 
 fn can_open_door(block: &Block) -> bool {
@@ -451,11 +456,15 @@ impl BlockBehaviour for DoorBlock {
         if other_block.id == args.block.id {
             let other_props = DoorProperties::from_state_id(other_state.id);
             if other_props.half != door_props.half {
-                args.world.break_block(
-                    &other_half_pos,
-                    None,
-                    BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
+                // `DoorBlock.updateShape` breaks the other half with its drops. The lower half
+                // holds the loot, so the door drops once, whichever half goes first.
+                let mut flags = BlockFlags::NOTIFY_ALL;
+                flags.set(
+                    BlockFlags::SKIP_DROPS,
+                    door_props.half == DoubleBlockHalf::Lower
+                        || args.flags.contains(BlockFlags::SKIP_DROPS),
                 );
+                args.world.break_block(&other_half_pos, None, flags);
             }
         }
     }

@@ -55,6 +55,32 @@ impl Slot for LapisSlot {
     }
 }
 
+/// The slot of the item to enchant, vanilla `EnchantmentMenu` slot 0: it holds one item, also when
+/// the item stacks.
+struct EnchantItemSlot(NormalSlot);
+
+impl Slot for EnchantItemSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+
+    fn get_max_item_count(&self) -> u8 {
+        1
+    }
+
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
+    }
+}
+
 pub struct EnchantingTableScreenHandler {
     pub inventory: Arc<dyn Inventory>,
     behaviour: ScreenHandlerBehaviour,
@@ -86,7 +112,10 @@ impl EnchantingTableScreenHandler {
         };
 
         // Enchanting slots: 0 is item, 1 is lapis
-        handler.add_slot(Arc::new(NormalSlot::new(inventory.clone(), 0)));
+        handler.add_slot(Arc::new(EnchantItemSlot(NormalSlot::new(
+            inventory.clone(),
+            0,
+        ))));
         handler.add_slot(Arc::new(LapisSlot::new(inventory.clone())));
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
@@ -331,46 +360,22 @@ impl ScreenHandler for EnchantingTableScreenHandler {
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
-        let mut stack_left = ItemStack::EMPTY.clone();
-        let slot = self.get_behaviour().slots[slot_index as usize].clone();
-
-        if slot.has_stack() {
-            let mut slot_stack = slot.get_stack();
-            stack_left = slot_stack.clone();
-
-            if slot_index < 2 {
-                // From enchanting to player
-                if !self.insert_item(
-                    &mut slot_stack,
-                    2,
-                    self.get_behaviour().slots.len() as i32,
-                    true,
-                ) {
-                    return ItemStack::EMPTY.clone();
-                }
-            } else {
-                // From player to enchanting
-                // Lapis check
-                if slot_stack.item == &Item::LAPIS_LAZULI {
-                    if !self.insert_item(&mut slot_stack, 1, 2, false) {
-                        return ItemStack::EMPTY.clone();
-                    }
-                } else if !self.insert_item(&mut slot_stack, 0, 1, false) {
-                    return ItemStack::EMPTY.clone();
-                }
-            }
-
-            if slot_stack.is_empty() {
-                slot.set_stack(ItemStack::EMPTY.clone());
-            } else {
-                slot.set_stack(slot_stack);
-            }
-
-            // CRITICAL FIX: Ensure the client is notified when shift-clicking items into the slots
+        let (start, end) = if slot_index < 2 {
+            (2, self.get_behaviour().slots.len() as i32)
+        } else if self.get_behaviour().slots[slot_index as usize]
+            .get_stack()
+            .get_item()
+            == &Item::LAPIS_LAZULI
+        {
+            (1, 2)
+        } else {
+            (0, 1)
+        };
+        let moved = self.move_items(player, slot_index, start, end, true);
+        if !moved.is_empty() {
             self.update_enchantments(player);
         }
-
-        stack_left
+        moved
     }
 
     fn on_slot_click(

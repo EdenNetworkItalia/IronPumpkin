@@ -4,7 +4,7 @@ use pumpkin_data::data_component_impl::{ContainerImpl, DataComponentImpl, with_u
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, unread::Unread};
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
 use std::sync::RwLock;
@@ -17,7 +17,7 @@ use crate::entity::mob::shulker::ShulkerEntity;
 use crate::world::{BlockFlags, World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{FacingExt, block_properties::ShulkerBoxProperties};
-use pumpkin_inventory::{Clearable, Inventory};
+use pumpkin_inventory::{Clearable, Inventory, inventory::UnreadSlots};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimationStatus {
@@ -105,22 +105,20 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut contents: Vec<(u8, ItemStack)> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !item.is_empty())
-            .map(|(slot, item)| (slot as u8, item.clone()))
-            .collect();
-        let (past_the_end, unread) = self.metadata.unread_slots.split();
-        contents.extend(past_the_end);
+        Self::set_contents(stack, items.iter().cloned(), &self.metadata.unread_slots);
+    }
 
-        if !contents.is_empty() || !unread.is_empty() {
-            let contents = ContainerImpl { items: contents }.to_dyn();
-            stack.set_data_component_dyn(
-                DataComponent::Container,
-                with_unread_items(contents, unread),
-            );
-        }
+    fn take_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        self.metadata.collect_item_components(stack);
+        let items = std::mem::replace(
+            &mut *self
+                .items
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            from_fn(|_| ItemStack::EMPTY.clone()),
+        );
+        Self::set_contents(stack, items.into_iter(), &self.metadata.unread_slots);
+        self.metadata.unread_slots.set(Unread::default());
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
@@ -210,6 +208,29 @@ impl ShulkerBoxBlockEntity {
     pub const INVENTORY_SIZE: usize = 27;
     pub const OPEN_ANIMATION_EVENT_TYPE: u8 = 1;
     pub const ID: &'static str = "minecraft:shulker_box";
+
+    /// Puts `items` on `stack`, with the entries that this server does not read.
+    fn set_contents(
+        stack: &mut ItemStack,
+        items: impl Iterator<Item = ItemStack>,
+        unread_slots: &UnreadSlots,
+    ) {
+        let mut contents: Vec<(u8, ItemStack)> = items
+            .enumerate()
+            .filter(|(_, item)| !item.is_empty())
+            .map(|(slot, item)| (slot as u8, item))
+            .collect();
+        let (past_the_end, unread) = unread_slots.split();
+        contents.extend(past_the_end);
+
+        if !contents.is_empty() || !unread.is_empty() {
+            let contents = ContainerImpl { items: contents }.to_dyn();
+            stack.set_data_component_dyn(
+                DataComponent::Container,
+                with_unread_items(contents, unread),
+            );
+        }
+    }
 
     #[must_use]
     pub fn new(position: BlockPos) -> Self {

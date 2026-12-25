@@ -375,8 +375,7 @@ impl Mob for ChickenEntity {
         if !entity.on_ground.load(Ordering::Relaxed) && velocity.y < 0.0 {
             entity.set_velocity(velocity.multiply(1.0, 0.6, 1.0));
         }
-        if entity.is_alive()
-            && !living.is_dead_or_dying()
+        if living.is_alive()
             && !self.is_baby()
             && !self.is_chicken_jockey()
             && self.egg_lay_time.fetch_sub(1, Ordering::Relaxed) <= 1

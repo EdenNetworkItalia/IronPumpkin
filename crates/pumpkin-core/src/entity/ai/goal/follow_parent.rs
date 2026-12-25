@@ -82,7 +82,7 @@ impl Goal for FollowParentGoal {
             return false;
         };
         let parent_entity = parent.get_entity();
-        if !parent_entity.is_alive() {
+        if !parent.is_entity_alive() {
             return false;
         }
         let mob_pos = mob.get_mob_entity().living_entity.entity.pos.load();

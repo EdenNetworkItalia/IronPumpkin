@@ -123,12 +123,12 @@ impl BlockBehaviour for DecoratedPotBlock {
             WOBBLE_POSITIVE,
         );
         let used_item_id = i32::from(args.item_stack.item.id);
-        let mut awarded = args
-            .item_stack
-            .split_unless_creative(args.player.gamemode.load(), 1);
-        let Some((new_count, max_stack)) = pot_entity.try_insert_item(&mut awarded, 1) else {
+        let mut inserted = args.item_stack.copy_with_count(1);
+        let Some((new_count, max_stack)) = pot_entity.try_insert_item(&mut inserted, 1) else {
             return BlockActionResult::PassToDefaultBlockAction;
         };
+        args.item_stack
+            .decrement_unless_creative(args.player.gamemode.load(), 1);
         args.player
             .increment_stat(StatisticCategory::Used, used_item_id, 1);
 

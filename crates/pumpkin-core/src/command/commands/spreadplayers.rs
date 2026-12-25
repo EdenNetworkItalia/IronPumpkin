@@ -410,7 +410,8 @@ impl CommandExecutor for SpreadPlayersExecutor {
         // Vanilla loads and generates every chunk it checks. Pumpkin fetches chunks
         // asynchronously, so the spread finishes in a task and reports from there.
         let source = (*context.source).clone();
-        context.server().clone().spawn_task(async move {
+        let server = context.server().clone();
+        server.clone().spawn_task(async move {
             if let Err(min_distance) =
                 spread_positions(&world, &mut piles, spread_distance, max_height, &area).await
             {
@@ -418,23 +419,35 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 return;
             }
 
-            for (target, &index) in targets.iter().zip(&pile_of_target) {
+            let mut destinations = Vec::with_capacity(targets.len());
+            for &index in &pile_of_target {
                 let pile = piles[index];
                 let (y, _) = pile.read_column(&world, max_height).await;
-                let destination =
-                    Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5);
-                if let Some(destination) =
-                    crate::plugin::entity_events::spread_players(target, &world, destination)
-                {
-                    target.teleport_with_cause(
-                        destination,
-                        None,
-                        None,
-                        world.clone(),
-                        TeleportCause::Command,
-                    );
-                }
+                destinations.push(Vector3::new(
+                    pile.x.floor() + 0.5,
+                    f64::from(y),
+                    pile.z.floor() + 0.5,
+                ));
             }
+            server
+                .run_between_ticks(|| {
+                    for (target, destination) in targets.iter().zip(destinations) {
+                        if let Some(destination) = crate::plugin::entity_events::spread_players(
+                            target,
+                            &world,
+                            destination,
+                        ) {
+                            target.teleport_with_cause(
+                                destination,
+                                None,
+                                None,
+                                world.clone(),
+                                TeleportCause::Command,
+                            );
+                        }
+                    }
+                })
+                .await;
 
             let average_distance = average_min_distance(&piles, &pile_of_target);
 

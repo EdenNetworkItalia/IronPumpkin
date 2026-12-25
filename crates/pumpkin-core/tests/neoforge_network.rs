@@ -1161,7 +1161,7 @@ fn a_network_handler_hands_work_to_the_tick_in_order_with_the_packets() {
     assert_eq!(work_result(12), None);
 
     // This thread stands for the world tick of the player.
-    player.process_inbound_packets();
+    player.process_inbound_packets(&player.world());
     assert_eq!(
         work_log(&["packet", "task"]),
         [
@@ -1234,9 +1234,9 @@ fn the_tick_counts_a_task_as_a_packet() {
             .filter(|(label, byte, _)| *label == "task" && *byte == FLOOD)
             .count()
     };
-    player.process_inbound_packets();
+    player.process_inbound_packets(&player.world());
     assert_eq!(ran(), 64);
-    player.process_inbound_packets();
+    player.process_inbound_packets(&player.world());
     assert_eq!(ran(), 100);
 }
 

@@ -75,13 +75,11 @@ impl FireballEntity {
     }
 
     pub fn set_item(&self, source: ItemStack) {
-        let new_item = if source.item_count == 0 {
-            Self::get_default_item()
-        } else {
-            let mut item = source;
-            item.item_count = 1;
-            item
-        };
+        let mut new_item = source;
+        if new_item.is_empty() {
+            new_item = Self::get_default_item();
+        }
+        new_item.set_count(1);
         *self
             .item_stack
             .write()
