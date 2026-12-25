@@ -180,7 +180,8 @@ fn track(players: &[(Arc<Player>, BlockPos)]) {
     println!("the players see each other after {tick} ticks");
 }
 
-/// Times the packets and the mining tick of `players`, in parallel and one after another.
+/// Times the packets and the mining tick of `players`, in parallel and one after another, and the
+/// two ticks of the entity tracker that send the moves of all players once.
 fn measure(
     name: &str,
     players: &[(Arc<Player>, BlockPos)],
@@ -191,11 +192,12 @@ fn measure(
     track(players);
     for parallel in [true, false] {
         let (mut packets, mut mining) = (Vec::new(), Vec::new());
+        let (mut sends, mut idle) = (Vec::new(), Vec::new());
         for tick in 0..WARM_UP + TICKS {
             for (player, home) in players {
                 work(player, *home, tick);
             }
-            let (packet_time, mining_time) = server.simulation_pool.install(|| {
+            let (packet_time, mining_time, tracker_times) = server.simulation_pool.install(|| {
                 let start = Instant::now();
                 if parallel {
                     players
@@ -217,7 +219,15 @@ fn measure(
                         player.tick_game_mode();
                     }
                 }
-                (packet_time, start.elapsed())
+                let mining_time = start.elapsed();
+                // A player has an update interval of two ticks.
+                let mut tracker_times = [(); 2].map(|()| {
+                    let start = Instant::now();
+                    world.entity_tracker.update_all(&world);
+                    start.elapsed()
+                });
+                tracker_times.sort_unstable();
+                (packet_time, mining_time, tracker_times)
             });
             assert!(
                 players.iter().all(|(player, _)| !player.client.closed()),
@@ -233,11 +243,15 @@ fn measure(
             if tick >= WARM_UP {
                 packets.push(packet_time);
                 mining.push(mining_time);
+                idle.push(tracker_times[0]);
+                sends.push(tracker_times[1]);
             }
         }
         let mode = if parallel { "parallel" } else { "serial" };
         report(&format!("{name}, packets, {mode}"), packets);
         report(&format!("{name}, mining tick, {mode}"), mining);
+        report(&format!("{name}, tracker with the moves"), sends);
+        report(&format!("{name}, tracker without"), idle);
     }
     leave(players);
 }
