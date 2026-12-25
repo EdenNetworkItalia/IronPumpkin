@@ -12,7 +12,6 @@ use crate::{
         GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
         OnScheduledTickArgs, OnStateReplacedArgs,
     },
-    entity::EntityBase,
     world::World,
 };
 
@@ -93,13 +92,13 @@ impl PressurePlate for PressurePlateBlock {
         let require_living = block == &Block::STONE_PRESSURE_PLATE
             || block == &Block::POLISHED_BLACKSTONE_PRESSURE_PLATE;
         let has_entity = world.get_entities_at_box(&aabb).iter().any(|e| {
-            !e.get_entity().is_spectator()
+            !e.is_spectator()
                 && !e.is_ignoring_block_triggers()
                 && (!require_living || e.get_living_entity().is_some())
         }) || world
             .get_players_at_box(&aabb)
             .iter()
-            .any(|p| !p.get_entity().is_spectator());
+            .any(|p| !p.is_spectator());
         if has_entity { 15 } else { 0 }
     }
 

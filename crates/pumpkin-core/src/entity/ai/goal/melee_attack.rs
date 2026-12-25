@@ -239,8 +239,8 @@ impl Goal for MeleeAttackGoal {
         }
         let mob_entity = mob.get_mob_entity();
         // Only clear target if they switched to creative/spectator
-        let should_clear = mob_entity.get_target().as_deref().is_some_and(|entity| {
-            !EntityPredicate::ExceptCreativeOrSpectator.test(entity.get_entity())
+        let should_clear = mob_entity.stored_target().is_some_and(|entity| {
+            !EntityPredicate::ExceptCreativeOrSpectator.test(entity.as_ref())
         });
         if should_clear {
             mob.set_mob_target(None, TargetReason::ForgotTarget);

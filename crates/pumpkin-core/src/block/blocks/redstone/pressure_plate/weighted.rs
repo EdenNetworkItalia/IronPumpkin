@@ -8,7 +8,6 @@ use crate::{
         GetRedstonePowerArgs, GetStateForNeighborUpdateArgs, OnEntityCollisionArgs,
         OnScheduledTickArgs, OnStateReplacedArgs,
     },
-    entity::EntityBase,
     world::World,
 };
 
@@ -109,12 +108,12 @@ impl PressurePlate for WeightedPressurePlateBlock {
         let len = world
             .get_entities_at_box(&aabb)
             .iter()
-            .filter(|e| !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers())
+            .filter(|e| !e.is_spectator() && !e.is_ignoring_block_triggers())
             .count()
             + world
                 .get_players_at_box(&aabb)
                 .iter()
-                .filter(|p| !p.get_entity().is_spectator())
+                .filter(|p| !p.is_spectator())
                 .count();
         signal_strength(len, weight)
     }

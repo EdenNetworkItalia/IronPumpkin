@@ -135,7 +135,7 @@ impl LookAtEntityGoal {
         if target_match.is_player() {
             target_predicate.set_predicate(move |living_entity, _world| {
                 mob_weak.upgrade().is_some_and(|mob_arc| {
-                    let predicate = EntityPredicate::Rides(mob_arc.get_entity());
+                    let predicate = EntityPredicate::NotRiding(mob_arc.get_entity());
                     predicate.test(&living_entity.entity)
                 })
             });
