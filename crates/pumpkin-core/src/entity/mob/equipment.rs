@@ -736,14 +736,18 @@ pub fn equip_on_target(mob: &dyn Mob, player: &Player, stack: &mut ItemStack) ->
     let living = &mob_entity.living_entity;
     if !mob.is_equippable_in_slot(stack, slot)
         || !mob_entity.is_slot_empty(slot)
-        || !living.entity.is_alive()
+        || !living.is_alive()
     {
         return false;
     }
 
     let equipped = stack.split_unless_creative(player.gamemode.load(), 1);
-    mob_entity.set_item_slot_and_drop_when_killed(slot, equipped);
+    let replaced = mob_entity.set_item_slot_and_drop_when_killed(slot, equipped);
     let entity = &living.entity;
+    // Another thread equipped the mob since the check above.
+    if !replaced.is_empty() {
+        entity.spawn_at_location(replaced);
+    }
     if !entity.is_silent() {
         let world = entity.world.load();
         let pos = entity.pos.load();

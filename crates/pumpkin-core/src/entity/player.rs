@@ -3,6 +3,7 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod ironpumpkin;
+mod live_slot;
 use ironpumpkin::{SYNCED_TASK_PACKET_ID, SyncedTask};
 mod shoulders;
 pub mod simulated_player;
@@ -303,7 +304,8 @@ use pumpkin_data::damage::DamageScaling;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::{EnchantmentsImpl, Operation};
 use pumpkin_data::data_component_impl::{
-    EquipmentSlot, EquippableImpl, GliderImpl, ToolImpl, WeaponImpl,
+    EquipmentSlot, EquippableImpl, GliderImpl, InteractAnimationImpl, SwingAnimationImpl, ToolImpl,
+    WeaponImpl,
 };
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::{EntityPose, EntityStatus, EntityType, MovementEmission};
@@ -324,7 +326,6 @@ use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
     ScreenHandlerListener, SharedScreenHandler,
 };
-use pumpkin_inventory::slot::{NormalSlot, Slot};
 use pumpkin_inventory::sync_handler::SyncHandler;
 use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -376,6 +377,7 @@ use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
+use crate::entity::swing::swing_packets;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
 use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
@@ -880,6 +882,8 @@ pub struct Player {
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
     pub inbound_packets: SegQueue<RawPacket>,
+    /// Held while a thread handles the packets of this player.
+    packet_guard: Mutex<()>,
     /// The tasks of [`Player::schedule_synced_task`], one marker packet each in `inbound_packets`.
     synced_tasks: SegQueue<SyncedTask>,
     shoulders: Mutex<shoulders::Shoulders>,
@@ -1236,6 +1240,7 @@ impl Player {
             spawn_extra_particles_on_fall: AtomicBool::new(false),
             post_effects: std::sync::Mutex::new(Vec::new()),
             inbound_packets: SegQueue::new(),
+            packet_guard: Mutex::new(()),
             synced_tasks: SegQueue::new(),
         }
     }
@@ -2480,6 +2485,24 @@ impl Player {
         self.sync_inventory_to_client();
     }
 
+    /// Sends the block and both hands as they are, for a use of the block that the client predicted
+    /// and the server refused.
+    pub(crate) fn sync_refused_use(&self, world: &Arc<World>, position: BlockPos) {
+        self.sync_block_state(world, position);
+        self.sync_hands();
+    }
+
+    /// Sends both hands as they are.
+    pub(crate) fn sync_hands(&self) {
+        let inventory = self.inventory();
+        for slot in [
+            usize::from(inventory.get_selected_slot()),
+            PlayerInventory::OFF_HAND_SLOT,
+        ] {
+            self.sync_hand_slot(slot, inventory.get_stack(slot));
+        }
+    }
+
     /// Damages a stack through the player's item events; the caller handles inventory and break updates.
     pub fn damage_item_stack(&self, stack: &mut ItemStack, amount: i32) -> DamageResult {
         self.damage_item_stack_internal(stack, amount, true)
@@ -2594,7 +2617,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
+        let before = self.inventory.get_slot(slot_index);
+        let mut stack = before.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2606,7 +2630,10 @@ impl Player {
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            // The player can have moved the item during the damage event.
+            if !self.replace_slot(slot_index, &before, updated_stack.clone()) {
+                return false;
+            }
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -3664,8 +3691,22 @@ impl Player {
         }
     }
 
-    pub fn process_inbound_packets(&self) {
+    /// Handles the queued packets, a limited number in each tick.
+    ///
+    /// `world` is the world whose tick runs this. A player who changed worlds since belongs to the
+    /// tick of the new one, and its packets wait for that: two worlds tick at the same time.
+    pub fn process_inbound_packets(&self, world: &World) {
         const MAX_PACKETS_PER_TICK: usize = 64;
+
+        let _handling = match self.packet_guard.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let in_world = || std::ptr::eq(Arc::as_ptr(&self.world()), world);
+        if !in_world() {
+            return;
+        }
 
         // Both callers run this after the world's block-update flush. Acknowledge the previous
         // tick's predictions here so Java clients receive the authoritative block states before
@@ -3692,7 +3733,9 @@ impl Player {
 
         let mut count = 0;
 
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        while in_world()
+            && let Some(mut packet) = self.inbound_packets.pop()
+        {
             if self.client.closed() {
                 break;
             }
@@ -3780,7 +3823,57 @@ impl Player {
     }
 
     pub fn tick(&self, server: &Server) {
+        self.tick_game_mode();
         self.tick_with_events(server, TickEventHandlers::read(server));
+    }
+
+    /// Vanilla `ServerPlayerGameMode.tick`, the first step of the player tick. It breaks blocks,
+    /// so the world runs it for one player after another, before the parallel player ticks.
+    pub fn tick_game_mode(&self) {
+        self.tick_counter.fetch_add(1, Ordering::Relaxed);
+        if self.living_entity.health.load() <= 0.0 {
+            self.reset_mining();
+        }
+
+        if self.has_delayed_destroy.load(Ordering::Relaxed)
+            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            p.tick_delayed_destroy();
+        } else if self.mining.load(Ordering::Relaxed)
+            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            let pos = *p
+                .mining_pos
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let world = p.world();
+            let state = world.get_block_state(&pos);
+            // Is the block broken?
+            if state.is_air() {
+                p.stop_mining();
+            } else {
+                let start = p.start_mining_time.load(Ordering::Relaxed);
+                let finished = p.continue_mining(pos, &world, state, start);
+                // Vanilla ServerPlayerGameMode.tick: since 26.3 the server drives the mining
+                // particles, and every 4th tick also the hit sound, for everyone incl. the miner.
+                let event = if (p.tick_counter.load(Ordering::Relaxed) - start) % 4 == 0 {
+                    pumpkin_data::world::WorldEvent::ParticlesAndSoundDestroyProgress
+                } else {
+                    pumpkin_data::world::WorldEvent::ParticlesDestroyProgress
+                };
+                world.sync_world_event(
+                    event,
+                    pos,
+                    i32::from(p.mining_face.load(Ordering::Relaxed)),
+                );
+                if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
+                    p.stop_mining();
+                    if !p.break_block(&world, &pos) {
+                        p.sync_block_state(&world, pos);
+                    }
+                }
+            }
+        }
     }
 
     /// Ticks the player with the tick event handlers that the world tick read once. Inbound
@@ -4134,7 +4227,6 @@ impl Player {
         }
 
         self.try_bedrock_spawn();
-        self.tick_counter.fetch_add(1, Ordering::Relaxed);
         self.living_entity
             .entity
             .tick_count
@@ -4169,49 +4261,6 @@ impl Player {
             }
         }
 
-        if self.living_entity.health.load() <= 0.0 {
-            self.reset_mining();
-        }
-
-        if self.has_delayed_destroy.load(Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            p.tick_delayed_destroy();
-        } else if self.mining.load(Ordering::Relaxed)
-            && let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id)
-        {
-            let pos = *p
-                .mining_pos
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let world = p.world();
-            let state = world.get_block_state(&pos);
-            // Is the block broken?
-            if state.is_air() {
-                p.stop_mining();
-            } else {
-                let start = p.start_mining_time.load(Ordering::Relaxed);
-                let finished = p.continue_mining(pos, &world, state, start);
-                // Vanilla ServerPlayerGameMode.tick: since 26.3 the server drives the mining
-                // particles, and every 4th tick also the hit sound, for everyone incl. the miner.
-                let event = if (p.tick_counter.load(Ordering::Relaxed) - start) % 4 == 0 {
-                    pumpkin_data::world::WorldEvent::ParticlesAndSoundDestroyProgress
-                } else {
-                    pumpkin_data::world::WorldEvent::ParticlesDestroyProgress
-                };
-                world.sync_world_event(
-                    event,
-                    pos,
-                    i32::from(p.mining_face.load(Ordering::Relaxed)),
-                );
-                if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                    p.stop_mining();
-                    if !p.break_block(&world, &pos) {
-                        p.sync_block_state(&world, pos);
-                    }
-                }
-            }
-        }
         self.last_attacked_ticks.fetch_add(1, Ordering::Relaxed);
 
         self.living_entity.tick(self, server);
@@ -7728,26 +7777,29 @@ impl Player {
         self.leaving.load(Ordering::Acquire)
     }
 
-    /// Drops the stack. `None` when a plugin cancels the spawn.
+    /// Drops the stack. `None` when the item did not enter the world, as after a cancel of its
+    /// spawn.
     pub(crate) fn spawn_dropped_item(
         &self,
         item_stack: ItemStack,
         thrown_from_hand: bool,
     ) -> Option<Arc<ItemEntity>> {
-        if thrown_from_hand {
-            self.increment_stat(
-                statistics::StatisticCategory::Dropped,
-                item_stack.item.id as i32,
-                item_stack.item_count as i32,
-            );
-            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
-        }
+        let (item_id, count) = (item_stack.item.id, item_stack.item_count);
         let item = self.create_dropped_item(item_stack);
         if thrown_from_hand {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
         let item = Arc::new(item);
-        self.world().spawn_entity(item.clone()).then_some(item)
+        let spawned = self.world().spawn_entity(item.clone());
+        if spawned && thrown_from_hand {
+            self.increment_stat(
+                statistics::StatisticCategory::Dropped,
+                item_id as i32,
+                i32::from(count),
+            );
+            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
+        }
+        spawned.then_some(item)
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -7797,10 +7849,8 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
-        let selected_slot = usize::from(self.inventory.get_selected_slot());
-        let slot = NormalSlot::new(self.inventory.clone(), selected_slot);
-        let held = slot.get_stack();
-
+        let slot = self.hand_slot(Hand::Right);
+        let held = self.inventory.get_slot(slot);
         if held.is_empty() {
             return;
         }
@@ -7822,8 +7872,8 @@ impl Player {
             }
         }
 
-        // The items leave the slot before they lie on the ground. A handler can have moved the
-        // stack, or the player can have left meanwhile, and its data holds the stack then.
+        // `Inventory.removeFromSelected`, before the item appears. The data of a player that left
+        // during the event holds the stack.
         let dropped = {
             let _screen = self
                 .player_screen_handler
@@ -7832,10 +7882,15 @@ impl Player {
             if self.is_leaving() {
                 return;
             }
-            slot.take_matching(&held, drop_amount)
+            self.take_from_slot(slot, &held, drop_amount)
         };
-        if !dropped.is_empty() {
-            self.throw_item(dropped);
+        let Some(dropped) = dropped else {
+            self.sync_hand_slot(slot, self.inventory.get_slot(slot));
+            return;
+        };
+        let kept = dropped.clone();
+        if self.spawn_dropped_item(dropped, true).is_none() {
+            self.give_back(slot, kept);
         }
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
@@ -7846,10 +7901,8 @@ impl Player {
         let mut screen_handler = screen_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot) {
-            // The client shows this already, so it gets the slot only when it holds another stack.
-            let expected = held.copy_with_count(held.item_count - drop_amount);
-            screen_handler.set_received_stack(slot_index, expected);
+        if let Some(slot_index) = screen_handler.get_slot_index(&inv, slot) {
+            screen_handler.set_received_stack(slot_index, self.inventory.get_slot(slot));
             screen_handler.send_content_updates();
         }
     }
@@ -8402,9 +8455,12 @@ impl Player {
                 }
             }
 
+            let before = stack.clone();
             stack.repair_item(repair);
             let updated_stack = stack.clone();
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            if !self.replace_slot(slot_index, &before, updated_stack.clone()) {
+                return xp;
+            }
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
@@ -9342,36 +9398,43 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
-    /// Swing the hand of the player
-    pub fn swing_hand(&self, hand: Hand, all: bool) {
-        let world = self.world();
-        let entity_id = self.entity_id();
-
-        let je_packet = pumpkin_protocol::java::client::play::CSwingArm::new(
-            VarInt(entity_id),
-            hand == Hand::Left,
-        );
-
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
-            data: 0.0,
-            swing_source: None,
-            hand: u8::from(hand == Hand::Left),
-        };
-
-        if all {
-            world.broadcast_editioned(&je_packet, &be_packet);
-        } else {
-            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
+    /// Vanilla `LivingEntity.swing` of a player: the tracking players see the swing, and the player
+    /// itself when `send_to_self` is set, for a swing that its client did not predict. Returns
+    /// whether the swing started.
+    pub fn swing(&self, hand: Hand, animation: SwingAnimationImpl, send_to_self: bool) -> bool {
+        let started = self.living_entity.swing(hand, animation);
+        if started && send_to_self {
+            let (je_packet, be_packet) = swing_packets(self.entity_id(), hand, animation);
+            self.try_enqueue_packet_editioned(&je_packet, &be_packet);
         }
+        started
     }
 
-    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which also
-    /// restarts the attack cooldown. Pumpkin keeps no swing state, so the swing always starts.
-    pub fn swing_and_reset_attack_strength(&self, hand: Hand, all: bool) {
-        self.swing_hand(hand, all);
-        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    /// A swing with the attack animation of the held item, as `handlePunch` does.
+    pub fn swing_hand(&self, hand: Hand, send_to_self: bool) {
+        let animation = self
+            .inventory()
+            .get_stack_in_hand(hand)
+            .get_data_component::<SwingAnimationImpl>()
+            .copied()
+            .unwrap_or_default();
+        self.swing(hand, animation, send_to_self);
+    }
+
+    /// Vanilla `ServerPlayer.swingAndResetAttackStrength`: the swing of a use, which restarts the
+    /// attack cooldown when it starts.
+    pub fn swing_and_reset_attack_strength(&self, hand: Hand, send_to_self: bool) {
+        let animation = self
+            .inventory()
+            .get_stack_in_hand(hand)
+            .get_data_component::<InteractAnimationImpl>()
+            .map_or(SwingAnimationImpl::DEFAULT, |interact| SwingAnimationImpl {
+                animation_type: interact.animation_type,
+                duration: interact.duration,
+            });
+        if self.swing(hand, animation, send_to_self) {
+            self.last_attacked_ticks.store(0, Ordering::Relaxed);
+        }
     }
 
     /// Start using an item (e.g. drawing a bow)
@@ -9446,20 +9509,9 @@ impl Player {
     }
 
     /// Consume one arrow from the specified slot
-    pub fn consume_arrow(&self, slot: usize) -> bool {
-        let gamemode = self.gamemode.load();
-        if gamemode == GameMode::Creative {
-            return true; // Don't consume in creative
-        }
-
-        let inventory = &self.inventory;
-        let mut stack = inventory.get_slot(slot);
-        if stack.is_empty() {
-            return false;
-        }
-        stack.decrement(1);
-        inventory.set_slot(slot, stack);
-        true
+    pub fn consume_arrow(&self, slot: usize, projectile: &ItemStack) -> bool {
+        self.gamemode.load() == GameMode::Creative
+            || self.take_from_slot(slot, projectile, 1).is_some()
     }
 
     pub fn get_command_source(self: &Arc<Self>, server: &Arc<Server>) -> CommandSource {

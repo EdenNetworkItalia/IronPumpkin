@@ -60,7 +60,7 @@ use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CHurtAnimation, CSwingArm, CTakeItemEntity};
+use pumpkin_protocol::java::client::play::{CHurtAnimation, CTakeItemEntity};
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
     java::client::play::{CEntityStatus, CSetEquipment, MetadataSerializer},
@@ -106,6 +106,7 @@ pub struct LivingEntity {
     pub item_use_time: AtomicI32,
     pub item_in_use: std::sync::Mutex<Option<ItemStack>>,
     pub active_hand: std::sync::Mutex<Option<Hand>>,
+    pub(crate) swing_state: super::swing::SwingState,
     pub recent_kinetic_enemies: std::sync::Mutex<FxHashMap<i32, i32>>,
     pub death_time: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
@@ -546,6 +547,7 @@ impl LivingEntity {
             item_use_time: AtomicI32::new(0),
             item_in_use: std::sync::Mutex::new(None),
             active_hand: std::sync::Mutex::new(None),
+            swing_state: super::swing::SwingState::default(),
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
@@ -2466,39 +2468,6 @@ impl LivingEntity {
         }
     }
 
-    pub fn swing_hand(&self) {
-        let world = self.entity.world.load();
-        let entity_id = self.entity_id();
-
-        let je_packet =
-            pumpkin_protocol::java::client::play::CSwingArm::new(entity_id.into(), false);
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
-            data: 0.0,
-            swing_source: None,
-            hand: 0,
-        };
-
-        world.broadcast_editioned(&je_packet, &be_packet);
-    }
-
-    pub fn swing_off_hand(&self) {
-        let world = self.entity.world.load();
-        let entity_id = self.entity_id();
-
-        let je_packet = CSwingArm::new(entity_id.into(), true);
-        let be_packet = pumpkin_protocol::bedrock::server::animate::SAnimate {
-            action: pumpkin_protocol::bedrock::server::animate::AnimateAction::SwingArm,
-            target_actor_runtime_id: pumpkin_protocol::codec::var_ulong::VarULong(entity_id as u64),
-            data: 0.0,
-            swing_source: None,
-            hand: 1,
-        };
-
-        world.broadcast_editioned(&je_packet, &be_packet);
-    }
-
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
@@ -2609,8 +2578,7 @@ impl LivingEntity {
         }
 
         if let Some(ageable) = caller.get_mob().and_then(|mob| mob.as_ageable())
-            && self.entity.is_alive()
-            && !self.is_dead_or_dying()
+            && self.is_alive()
         {
             ageable.ageable_ai_step();
         }
@@ -4054,19 +4022,18 @@ impl LivingEntity {
                 return false;
             }
 
-            let protection_item = stack.clone();
-            let mut updated_stack = stack;
-            updated_stack.decrement(1);
+            let protection_item = stack;
 
+            // The victim can have moved the totem during the event: then it protects nobody.
             if let Some(player) = caller.get_player() {
-                player
-                    .inventory
-                    .set_stack_in_hand(hand, updated_stack.clone());
-                let slot_index = match hand {
-                    Hand::Right => player.inventory.get_selected_slot() as usize,
-                    Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-                };
-                player.sync_hand_slot(slot_index, updated_stack);
+                let slot_index = player.hand_slot(hand);
+                if player
+                    .take_from_slot(slot_index, &protection_item, 1)
+                    .is_none()
+                {
+                    continue;
+                }
+                player.sync_hand_slot(slot_index, player.inventory.get_slot(slot_index));
                 player.increment_stat(
                     StatisticCategory::Used,
                     i32::from(protection_item.item.id),
@@ -4087,11 +4054,17 @@ impl LivingEntity {
                     Hand::Right => EquipmentSlot::MAIN_HAND,
                     Hand::Left => EquipmentSlot::OFF_HAND,
                 };
-                self.entity_equipment
+                let mut equipment = self
+                    .entity_equipment
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .equipment
-                    .insert(slot, updated_stack);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut held = equipment.get(&slot);
+                if held.is_empty() || !held.are_items_and_components_equal(&protection_item) {
+                    continue;
+                }
+                held.decrement(1);
+                equipment.put(&slot, held);
+                drop(equipment);
                 self.set_health(1.0);
             }
 
@@ -4382,19 +4355,17 @@ impl LivingEntity {
         if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
             return player.damage_item_in_slot(slot, amount);
         }
-        let mut stack = self
+        let mut equipment = self
             .entity_equipment
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(slot);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stack = equipment.get(slot);
         let result = stack.damage_item(amount);
         if result == DamageResult::Untouched {
             return false;
         }
-        self.entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put(slot, stack);
+        equipment.put(slot, stack);
+        drop(equipment);
         if result == DamageResult::Broken {
             world.send_entity_status(
                 &self.entity,
@@ -4613,7 +4584,7 @@ impl LivingEntity {
 
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.entity.is_alive() && self.health.load() > 0.0
+        !self.entity.is_removed() && self.health.load() > 0.0
     }
 
     pub fn can_attack(&self, target: &dyn EntityBase) -> bool {
@@ -5731,6 +5702,7 @@ impl EntityBase for LivingEntity {
         self.update_scale();
 
         let pre_tick_pos = self.entity.last_pos.load();
+        self.swing_state.tick();
         self.entity.tick(caller, server);
         self.tick_last_hurt_by_mob();
         if let Some(mob) = caller.get_mob() {
@@ -5920,19 +5892,25 @@ impl EntityBase for LivingEntity {
                     );
 
                     // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-                    let finish_using = |stack: ItemStack| {
-                        Self::apply_use_remainder(
+                    // The remainders appear after the item left the slot.
+                    let finish_using = |hand: Hand, stack: ItemStack| {
+                        let mut extras = Vec::new();
+                        let used = Self::apply_use_remainder(
                             item,
-                            stack,
+                            stack.clone(),
                             player.gamemode.load() == GameMode::Creative,
-                            |mut extra| {
-                                if !player.inventory.insert_stack_anywhere(&mut extra)
-                                    && !extra.is_empty()
-                                {
-                                    player.drop_item(extra);
-                                }
-                            },
-                        )
+                            |extra| extras.push(extra),
+                        );
+                        if !player.replace_slot(player.hand_slot(hand), &stack, used) {
+                            return;
+                        }
+                        for mut extra in extras {
+                            if !player.inventory.insert_stack_anywhere(&mut extra)
+                                && !extra.is_empty()
+                            {
+                                player.drop_item(extra);
+                            }
+                        }
                     };
 
                     // Prefer modifying the exact stack that matches the consumed item:
@@ -5944,7 +5922,7 @@ impl EntityBase for LivingEntity {
                     // Check main hand (hotbar selected)
                     let held = player.inventory.held_item();
                     if held.are_items_and_components_equal(item) {
-                        player.inventory.set_held_item(finish_using(held));
+                        finish_using(Hand::Right, held);
                         handled = true;
                     }
 
@@ -5952,9 +5930,7 @@ impl EntityBase for LivingEntity {
                         // Check off-hand
                         let off_hand = player.inventory.off_hand_item();
                         if off_hand.are_items_and_components_equal(item) {
-                            player
-                                .inventory
-                                .set_stack_in_hand(Hand::Left, finish_using(off_hand));
+                            finish_using(Hand::Left, off_hand);
                             handled = true;
                         }
                     }
@@ -5967,9 +5943,7 @@ impl EntityBase for LivingEntity {
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         let hand_to_modify = active_hand.unwrap_or(Hand::Right);
                         let item_stack = self.get_stack_in_hand(caller, hand_to_modify);
-                        player
-                            .inventory
-                            .set_stack_in_hand(hand_to_modify, finish_using(item_stack));
+                        finish_using(hand_to_modify, item_stack);
                     }
 
                     if let Some(cooldown) = item.get_use_cooldown() {

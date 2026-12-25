@@ -438,10 +438,7 @@ impl EntityBase for ShulkerBulletEntity {
         }
 
         let target_alive = target_opt.as_ref().is_some_and(|target| {
-            target.get_living_entity().map_or_else(
-                || target.get_entity().is_alive(),
-                crate::entity::living::LivingEntity::is_alive,
-            ) && !(target.get_player().is_some() && target.is_spectator())
+            target.is_entity_alive() && !(target.get_player().is_some() && target.is_spectator())
         });
         let mut vel = entity.velocity.load();
         if target_alive {
@@ -481,7 +478,7 @@ impl EntityBase for ShulkerBulletEntity {
         }
 
         if let Some(hit) = hit
-            && entity.is_alive()
+            && !entity.is_removed()
             && !crate::plugin::entity_events::projectile_impact(entity, || hit.clone())
         {
             hit_target_or_deflect_self(caller, hit, server);

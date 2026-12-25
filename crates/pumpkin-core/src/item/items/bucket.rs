@@ -270,10 +270,26 @@ fn apply_sulfur_cube_content(bucket_stack: &ItemStack, mob: &dyn EntityBase) {
     }
 }
 
-fn give_player_bucket_item(player: &Player, hand: Hand, item: &'static Item) {
-    let mut held_stack = player.inventory.get_stack_in_hand(hand);
-    fill_bucket_stack(&mut held_stack, player, item);
-    player.inventory.set_stack_in_hand(hand, held_stack);
+/// Exchanges the used bucket `held` of `hand` for `result`: the used one leaves the slot first.
+fn exchange_bucket(
+    player: &Player,
+    hand: Hand,
+    held: &ItemStack,
+    result: ItemStack,
+    limit_creative_stack_size: bool,
+) {
+    if player.gamemode.load() == GameMode::Creative {
+        give_filled_bucket_stack(&mut held.clone(), player, result, limit_creative_stack_size);
+        return;
+    }
+    let item_id = result.item.registry_key.to_string();
+    if player.exchange_used_item(player.hand_slot(hand), held, result) {
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::FilledBucket {
+                item_id,
+            },
+        );
+    }
 }
 
 fn resync_bucket_hand(player: &Player, hand: Hand) {
@@ -494,11 +510,16 @@ fn try_place_powder_snow(
     }
     // `BlockItem.place` overwrites a replaceable block with one `setBlock`: no break, no drops,
     // and one snapshot for the place event.
-    world.set_block_state(
+    if !world.change_used_block(
+        player,
+        target_state.id.to_block(),
         &target_pos,
+        target_state.id,
         Block::POWDER_SNOW.default_state.id,
         BlockFlags::NOTIFY_ALL,
-    );
+    ) {
+        return None;
+    }
     world.play_sound(
         Sound::ItemBucketEmptyPowderSnow,
         SoundCategory::Blocks,
@@ -512,6 +533,7 @@ fn try_place_powder_snow(
     Some(target_pos)
 }
 
+#[expect(clippy::too_many_lines)]
 fn try_place_liquid(
     world: &Arc<World>,
     item: &Item,
@@ -574,34 +596,21 @@ fn try_place_liquid(
     }
 
     if can_waterlog_target {
+        let mut extinguished = None;
         let state_id = if target_block.has_tag(&tag::Block::MINECRAFT_CAMPFIRES) {
             let mut props = pumpkin_data::block_properties::CampfireLikeProperties::from_state_id(
                 target_state.id,
             );
-            if props.lit {
-                world.play_sound(
-                    Sound::EntityGenericExtinguishFire,
-                    SoundCategory::Blocks,
-                    &place_pos.to_centered_f64(),
-                );
-                world.emit_game_event(GameEvent::BlockChange.name(), place_pos.to_centered_f64());
-                props.lit = false;
-            }
+            extinguished = props.lit.then_some(Sound::EntityGenericExtinguishFire);
+            props.lit = false;
             props.waterlogged = true;
             props.to_state_id(target_block)
         } else if target_block.has_tag(&tag::Block::MINECRAFT_CANDLES) {
             let mut props = pumpkin_data::block_properties::CandleLikeProperties::from_state_id(
                 target_state.id,
             );
-            if props.lit {
-                world.play_sound(
-                    Sound::BlockCandleExtinguish,
-                    SoundCategory::Blocks,
-                    &place_pos.to_centered_f64(),
-                );
-                world.emit_game_event(GameEvent::BlockChange.name(), place_pos.to_centered_f64());
-                props.lit = false;
-            }
+            extinguished = props.lit.then_some(Sound::BlockCandleExtinguish);
+            props.lit = false;
             props.waterlogged = true;
             props.to_state_id(target_block)
         } else {
@@ -609,7 +618,18 @@ fn try_place_liquid(
                 .set_waterlogged(target_state.id, true)
                 .unwrap_or(target_state.id)
         };
-        world.set_block_state(&place_pos, state_id, BlockFlags::NOTIFY_ALL);
+        let Some(change) = world.claim_block_for(&place_pos, target_state.id, state_id) else {
+            if let Some(player) = player {
+                player.sync_refused_use(world, place_pos);
+            }
+            return None;
+        };
+        if let Some(sound) = extinguished {
+            let center = place_pos.to_centered_f64();
+            world.play_sound(sound, SoundCategory::Blocks, &center);
+            world.emit_game_event(GameEvent::BlockChange.name(), center);
+        }
+        world.on_block_state_set(&place_pos, change, state_id, BlockFlags::NOTIFY_ALL);
         world.schedule_fluid_tick(&Fluid::WATER, place_pos, 5, TickPriority::Normal);
         return Some(place_pos);
     }
@@ -617,15 +637,25 @@ fn try_place_liquid(
     if !target_state.is_air() && !target_state.is_liquid() {
         world.break_block(&place_pos, None, BlockFlags::NOTIFY_ALL);
     }
-    world.set_block_state(
-        &place_pos,
-        if item.id == Item::LAVA_BUCKET.id {
-            Block::LAVA.default_state.id
-        } else {
-            Block::WATER.default_state.id
-        },
-        BlockFlags::NOTIFY_ALL,
-    );
+    let fluid = if item.id == Item::LAVA_BUCKET.id {
+        Block::LAVA.default_state.id
+    } else {
+        Block::WATER.default_state.id
+    };
+    // A block that another thread placed here in the meantime stays.
+    let is_free = |id: BlockStateId| {
+        let state = id.to_state();
+        id == target_state.id || state.is_air() || state.is_liquid()
+    };
+    if world
+        .set_block_state_if(&place_pos, fluid, BlockFlags::NOTIFY_ALL, is_free)
+        .is_none()
+    {
+        if let Some(player) = player {
+            player.sync_refused_use(world, place_pos);
+        }
+        return None;
+    }
     Some(place_pos)
 }
 
@@ -732,6 +762,7 @@ impl ItemBehaviour for EmptyBucketItem {
 
     fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
         let world = player.world();
+        let held = player.inventory.get_stack_in_hand(hand);
         let (start_pos, end_pos) = self.get_start_and_end_pos_with_rotation(player, yaw, pitch);
 
         let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
@@ -790,7 +821,7 @@ impl ItemBehaviour for EmptyBucketItem {
         );
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
-        give_player_bucket_item(player, hand, filled_item);
+        exchange_bucket(player, hand, &held, ItemStack::new(1, filled_item), true);
     }
 
     fn use_on_entity(
@@ -803,13 +834,16 @@ impl ItemBehaviour for EmptyBucketItem {
         let entity_type = ent.entity_type;
         if entity_type == &EntityType::SULFUR_CUBE && ent.age.load(Ordering::Relaxed) >= 0 {
             let world = ent.world.load();
+            if !world.discard_entity(ent) {
+                player.sync_hands();
+                return true;
+            }
             world.play_sound(
                 Sound::ItemBucketFillSulfurCube,
                 SoundCategory::Neutral,
                 &ent.pos.load(),
             );
             fill_mob_bucket_stack(item, player, &Item::SULFUR_CUBE_BUCKET, entity.as_ref());
-            ent.remove();
             true
         } else {
             false
@@ -848,22 +882,16 @@ impl FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
+        let bucket_stack = player.inventory.get_stack_in_hand(hand);
         let place_pos = try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))?;
 
-        let bucket_stack = player.inventory.get_stack_in_hand(hand);
         finish_empty_filled_bucket(&world, &bucket_stack, place_pos, Some(player));
 
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
         if player.gamemode.load() != GameMode::Creative {
-            let mut updated_stack = bucket_stack;
-            give_filled_bucket_stack(
-                &mut updated_stack,
-                player,
-                ItemStack::new(1, &Item::BUCKET),
-                false,
-            );
-            player.inventory.set_stack_in_hand(hand, updated_stack);
+            let empty = ItemStack::new(1, &Item::BUCKET);
+            exchange_bucket(player, hand, &bucket_stack, empty, false);
         }
 
         Some(direction)
@@ -932,9 +960,12 @@ impl ItemBehaviour for FilledBucketItem {
             if let Some((mob_bucket, sound)) = result_item {
                 let ent = entity.get_entity();
                 let world = ent.world.load();
+                if !world.discard_entity(ent) {
+                    player.sync_hands();
+                    return true;
+                }
                 world.play_sound(sound, SoundCategory::Neutral, &ent.pos.load());
                 fill_mob_bucket_stack(item, player, mob_bucket, entity.as_ref());
-                ent.remove();
                 return true;
             }
         }

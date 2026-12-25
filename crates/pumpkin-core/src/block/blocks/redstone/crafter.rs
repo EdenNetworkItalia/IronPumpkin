@@ -122,6 +122,7 @@ impl CrafterBlock {
     pub const CRAFTING_TICK_DELAY: u8 = 4;
     pub const MAX_CRAFTING_TICKS: i32 = 6;
 
+    #[expect(clippy::too_many_lines)]
     fn dispense_from(world: &Arc<World>, pos: &BlockPos, block: &Block) {
         let Some(block_entity) = world.get_block_entity(pos) else {
             return;
@@ -131,6 +132,11 @@ impl CrafterBlock {
         };
 
         let server = world.server.upgrade();
+        let grid = crafter
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let recipe = match_crafting_recipe(
             crafter,
             server
@@ -172,6 +178,26 @@ impl CrafterBlock {
                 result_stack = event.result;
             }
             let recipe_id = format!("minecraft:{}", result_stack.item.registry_key);
+
+            // The ingredients leave the grid before the result appears. A handler can have
+            // changed the grid: then the crafter makes nothing.
+            {
+                let mut items = crafter
+                    .items
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !items
+                    .iter()
+                    .zip(&grid)
+                    .all(|(now, then)| now.are_equal(then))
+                {
+                    return;
+                }
+                for stack in items.iter_mut().filter(|stack| !stack.is_empty()) {
+                    stack.decrement(1);
+                }
+            }
+            crafter.mark_dirty();
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
             let center_pos = pos.to_centered_f64();
@@ -190,11 +216,10 @@ impl CrafterBlock {
                 }
             }
 
-            for i in 0..CrafterBlockEntity::INVENTORY_SIZE {
-                let stack = crafter.get_stack(i);
+            for (i, stack) in grid.iter().enumerate() {
                 if !stack.is_empty()
                     && let Some(mut remainder_stack) =
-                        recipe_result.remaining_item_for_slot(i, &stack)
+                        recipe_result.remaining_item_for_slot(i, stack)
                 {
                     Self::dispense_item(
                         world,
@@ -205,15 +230,6 @@ impl CrafterBlock {
                     );
                 }
             }
-
-            for i in 0..CrafterBlockEntity::INVENTORY_SIZE {
-                let mut stack = crafter.get_stack(i);
-                if !stack.is_empty() {
-                    stack.decrement(1);
-                    crafter.set_stack(i, stack);
-                }
-            }
-            crafter.mark_dirty();
         } else {
             world.sync_world_event(WorldEvent::SoundCrafterFail, *pos, 0);
         }

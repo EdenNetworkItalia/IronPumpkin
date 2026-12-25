@@ -45,11 +45,13 @@ impl BlockBehaviour for CandleBlock {
 
         if args.item_stack.is_empty() && args.player.may_build() && properties.lit {
             properties.lit = false;
-            args.world.set_block_state(
-                args.position,
+            if !args.change_block(
+                state_id,
                 properties.to_state_id(args.block),
                 BlockFlags::NOTIFY_ALL,
-            );
+            ) {
+                return BlockActionResult::Consume;
+            }
             args.world.play_sound(
                 Sound::BlockCandleExtinguish,
                 SoundCategory::Blocks,

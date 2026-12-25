@@ -52,6 +52,13 @@ impl ItemBehaviour for AxeItem {
         let current_state_id = world.get_block_state_id(&location);
 
         if let Some(result) = transformer.transform(block, current_state_id, face, &get_block) {
+            // The callbacks run after the other half of a door has changed too.
+            let Some(change) =
+                world.claim_block_for(&location, current_state_id, result.new_state_id)
+            else {
+                player.sync_refused_use(&world, location);
+                return BlockActionResult::Consume;
+            };
             if let Some(sound) = result.entry.sound {
                 world.play_block_sound_expect(player, sound, SoundCategory::Blocks, location);
             }
@@ -70,10 +77,11 @@ impl ItemBehaviour for AxeItem {
                     let other_new_state_id = result
                         .target_block
                         .with_properties_of(other_block, other_state_id);
-                    world.set_block_state(
+                    world.set_block_state_if(
                         &other_half_pos,
                         other_new_state_id,
                         BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+                        |id| id == other_state_id,
                     );
                 }
             } else if block.has_tag(&tag::Block::MINECRAFT_COPPER_CHESTS) {
@@ -91,10 +99,11 @@ impl ItemBehaviour for AxeItem {
                         let neighbor_new_state_id = result
                             .target_block
                             .with_properties_of(neighbor_block, neighbor_state_id);
-                        world.set_block_state(
+                        world.set_block_state_if(
                             &neighbor_pos,
                             neighbor_new_state_id,
                             BlockFlags::NOTIFY_LISTENERS,
+                            |id| id == neighbor_state_id,
                         );
                         if let Some(particle) = result.entry.particle {
                             world.sync_world_event_from(Some(player), particle, neighbor_pos, 0);
@@ -103,7 +112,12 @@ impl ItemBehaviour for AxeItem {
                 }
             }
 
-            world.set_block_state(&location, result.new_state_id, BlockFlags::NOTIFY_ALL);
+            world.on_block_state_set(
+                &location,
+                change,
+                result.new_state_id,
+                BlockFlags::NOTIFY_ALL,
+            );
             world.emit_game_event_by(
                 GameEvent::BlockChange.name(),
                 location.to_f64(),

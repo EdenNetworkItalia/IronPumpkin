@@ -369,7 +369,7 @@ impl Mob for TurtleEntity {
     fn mob_ai_step(&self) {
         let entity = self.get_entity();
         let counter = self.lay_egg_counter.load(Ordering::Relaxed);
-        if entity.is_alive()
+        if self.is_entity_alive()
             && self.is_laying_egg()
             && counter >= 1
             && counter % LAY_EGG_PARTICLE_INTERVAL == 0

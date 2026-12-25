@@ -303,6 +303,12 @@ impl JukeboxBlockEntity {
         self.replace_the_item(world, stack);
     }
 
+    /// Puts a record in an empty jukebox. `false` when it holds one.
+    pub fn insert_the_item(&self, world: &Arc<World>, stack: ItemStack) -> bool {
+        self.change_the_item(world, stack, ItemStack::is_empty)
+            .is_some()
+    }
+
     fn remove_the_item(&self, world: &Arc<World>) -> ItemStack {
         self.replace_the_item(world, ItemStack::EMPTY.clone())
     }
@@ -310,6 +316,16 @@ impl JukeboxBlockEntity {
     /// Vanilla `setTheItem`: stores `stack` and returns the item it replaces. The effects run
     /// after the item lock is released, in storage order.
     fn replace_the_item(&self, world: &Arc<World>, stack: ItemStack) -> ItemStack {
+        self.change_the_item(world, stack, |_| true)
+            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+    }
+
+    fn change_the_item(
+        &self,
+        world: &Arc<World>,
+        stack: ItemStack,
+        accepts: impl FnOnce(&ItemStack) -> bool,
+    ) -> Option<ItemStack> {
         let change = ItemChange {
             inserted: !stack.is_empty(),
             song: song_from_stack(&stack),
@@ -319,12 +335,15 @@ impl JukeboxBlockEntity {
                 .item
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !accepts(&item) {
+                return None;
+            }
             // Queued under the item lock, so the queue order is the storage order.
             self.queue_change(change);
             std::mem::replace(&mut *item, stack)
         };
         self.drain_changes(world);
-        previous
+        Some(previous)
     }
 
     fn queue_change(&self, change: ItemChange) {

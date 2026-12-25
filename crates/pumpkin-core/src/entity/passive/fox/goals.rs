@@ -1266,9 +1266,9 @@ impl FoxSearchForItemsGoal {
             .get_entities_of_type_at_box(&area, |entity_type| entity_type == &EntityType::ITEM)
             .into_iter()
             .find(|candidate| {
-                candidate.get_item_entity().is_some_and(|item| {
-                    item.get_pickup_delay() == 0 && item.get_entity().is_alive()
-                })
+                candidate
+                    .get_item_entity()
+                    .is_some_and(|item| item.get_pickup_delay() == 0 && item.is_entity_alive())
             })
     }
 

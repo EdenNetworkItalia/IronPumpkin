@@ -210,7 +210,7 @@ impl SensorEntry {
 fn is_living_alive(entity: &dyn EntityBase) -> bool {
     entity
         .get_living_entity()
-        .is_some_and(|living| living.entity.is_alive() && !living.is_dead_or_dying())
+        .is_some_and(crate::entity::living::LivingEntity::is_alive)
 }
 
 fn is_current_attack_target(ctx: &VisibilityContext<'_>, target: &dyn EntityBase) -> bool {

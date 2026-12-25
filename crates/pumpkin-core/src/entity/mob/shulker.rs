@@ -886,7 +886,7 @@ impl Goal for ShulkerAttackGoal {
         if mob.get_entity().world.load().level_info.load().difficulty == Difficulty::Peaceful {
             return;
         }
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return;
         }
 

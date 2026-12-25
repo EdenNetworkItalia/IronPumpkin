@@ -43,6 +43,30 @@ impl CakeBlock {
         if !player.can_eat(false) {
             return BlockActionResult::Pass;
         }
+        // The slice of a candle cake comes from a whole cake.
+        let slice_of = if block == &Block::CAKE && state_id.to_block() == block {
+            CakeLikeProperties::from_state_id(state_id)
+        } else {
+            CakeLikeProperties::default(&Block::CAKE)
+        };
+        let last_slice = slice_of.bites >= 6;
+        let eaten = if last_slice {
+            Block::AIR.default_state.id
+        } else {
+            let mut properties = slice_of;
+            properties.bites += 1;
+            properties.to_state_id(&Block::CAKE)
+        };
+        if !world.change_used_block(
+            Some(player),
+            block,
+            location,
+            state_id,
+            eaten,
+            BlockFlags::NOTIFY_ALL,
+        ) {
+            return BlockActionResult::Consume;
+        }
         player.increment_stat(
             pumpkin_data::statistic::StatisticCategory::Custom,
             pumpkin_data::statistic::CustomStatistic::EatCakeSlice as i32,
@@ -55,20 +79,7 @@ impl CakeBlock {
             &player.living_entity.entity,
         );
 
-        let mut properties = CakeLikeProperties::from_state_id(state_id);
-        if properties.bites < 6 {
-            properties.bites += 1;
-            world.set_block_state(
-                location,
-                properties.to_state_id(block),
-                BlockFlags::NOTIFY_ALL,
-            );
-        } else {
-            world.set_block_state(
-                location,
-                Block::AIR.default_state.id,
-                BlockFlags::NOTIFY_ALL,
-            );
+        if last_slice {
             world.emit_game_event_by(
                 GameEvent::BlockDestroy.name(),
                 location.to_centered_f64(),
@@ -92,17 +103,19 @@ impl BlockBehaviour for CakeBlock {
             let candle_cake = cake_from_candle(item);
             if candle_cake != &Block::CAKE {
                 let item_id = i32::from(item.id);
+                if !args.change_block(
+                    state_id,
+                    candle_cake.default_state.id,
+                    BlockFlags::NOTIFY_ALL,
+                ) {
+                    return BlockActionResult::Consume;
+                }
                 args.item_stack
                     .decrement_unless_creative(args.player.gamemode.load(), 1);
                 args.world.play_sound(
                     Sound::BlockCakeAddCandle,
                     SoundCategory::Blocks,
                     &args.position.to_f64(),
-                );
-                args.world.set_block_state(
-                    args.position,
-                    candle_cake.default_state.id,
-                    BlockFlags::NOTIFY_ALL,
                 );
                 args.world.emit_game_event_by(
                     GameEvent::BlockChange.name(),

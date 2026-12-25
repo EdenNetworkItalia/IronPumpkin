@@ -35,8 +35,9 @@ impl BlockBehaviour for RespawnAnchorBlock {
 
         props.charges += 1;
         let new_state = props.to_state_id(args.block);
-        args.world
-            .set_block_state(args.position, new_state, BlockFlags::NOTIFY_ALL);
+        if !args.change_block(state_id, new_state, BlockFlags::NOTIFY_ALL) {
+            return BlockActionResult::Consume;
+        }
         args.world.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::BlockChange.name(),
             args.position.to_centered_f64(),

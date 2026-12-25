@@ -9,7 +9,6 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::Hand;
 use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::vector3::Vector3;
@@ -166,7 +165,10 @@ impl ItemBehaviour for BoatItem {
             return;
         }
 
-        let mut stack = player.inventory.get_stack_in_hand(hand);
+        let stack = player.inventory.get_stack_in_hand(hand);
+        if stack.is_empty() || stack.item.id != item.id {
+            return;
+        }
 
         // Create and spawn the boat
         let entity = Entity::new(world.clone(), hit_vec, entity_type);
@@ -180,7 +182,7 @@ impl ItemBehaviour for BoatItem {
             boat_entity.as_ref(),
             Some(player),
         );
-        if !world.spawn_entity(boat_entity) {
+        if !player.use_item_to_spawn(hand, &stack, boat_entity) {
             return;
         }
         world.emit_game_event_by(
@@ -189,15 +191,7 @@ impl ItemBehaviour for BoatItem {
             &player.living_entity.entity,
         );
 
-        if !stack.is_empty() && stack.item.id == item.id {
-            stack.decrement_unless_creative(player.gamemode.load(), 1);
-            player.inventory.set_stack_in_hand(hand, stack.clone());
-            let slot_index = match hand {
-                Hand::Right => player.inventory.get_selected_slot() as usize,
-                Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-            };
-            player.sync_hand_slot(slot_index, stack);
-        }
+        player.resync_hand_slot(hand);
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
     }
 

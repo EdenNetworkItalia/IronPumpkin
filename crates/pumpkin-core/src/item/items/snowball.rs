@@ -36,7 +36,7 @@ impl ItemBehaviour for SnowBallItem {
         pitch: f32,
         hand: pumpkin_util::Hand,
     ) {
-        let mut stack = match hand {
+        let stack = match hand {
             pumpkin_util::Hand::Right => player.inventory.held_item(),
             pumpkin_util::Hand::Left => player.inventory.off_hand_item(),
         };
@@ -53,23 +53,17 @@ impl ItemBehaviour for SnowBallItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::SNOWBALL);
+        let entity = Entity::new(world, position, &EntityType::SNOWBALL);
         let snowball = SnowballEntity::new_shot(entity, player.get_entity());
         snowball
             .thrown
             .set_velocity_from(pitch, yaw, 0.0, POWER, 1.0);
         snowball.set_item_stack(stack.copy_with_count(1));
-        world.spawn_entity(Arc::new(snowball));
-
-        let item_id = stack.item.id;
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        match hand {
-            pumpkin_util::Hand::Right => player.inventory.set_held_item(stack),
-            pumpkin_util::Hand::Left => player
-                .inventory
-                .set_stack_in_hand(pumpkin_util::Hand::Left, stack),
+        if !player.use_item_to_spawn(hand, &stack, Arc::new(snowball)) {
+            return;
         }
-        player.increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
+
+        player.increment_stat(StatisticCategory::Used, i32::from(stack.item.id), 1);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -127,6 +127,7 @@ fn get_archaeology_loot(
 }
 
 impl ItemBehaviour for BrushItem {
+    #[expect(clippy::too_many_lines)]
     fn use_on_block(
         &self,
         item: &mut ItemStack,
@@ -177,7 +178,16 @@ impl ItemBehaviour for BrushItem {
         if props.dusted < 3 {
             props.dusted += 1;
             let next_stage_id = props.to_state_id(block);
-            world.set_block_state(&location, next_stage_id, BlockFlags::NOTIFY_ALL);
+            if !world.change_used_block(
+                Some(player),
+                block,
+                &location,
+                current_state_id,
+                next_stage_id,
+                BlockFlags::NOTIFY_ALL,
+            ) {
+                return BlockActionResult::Fail;
+            }
 
             world.play_sound(
                 if is_sand {
@@ -201,7 +211,13 @@ impl ItemBehaviour for BrushItem {
                 Block::GRAVEL.default_state.id
             };
 
-            world.set_block_state(&location, replacement_state_id, BlockFlags::NOTIFY_ALL);
+            // The loot above left the block entity in one step.
+            world.set_block_state_if(
+                &location,
+                replacement_state_id,
+                BlockFlags::NOTIFY_ALL,
+                |id| id == current_state_id,
+            );
 
             world.play_sound(
                 if is_sand {

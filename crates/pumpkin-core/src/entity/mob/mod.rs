@@ -733,9 +733,15 @@ impl MobEntity {
             .put(slot, stack)
     }
 
-    pub fn set_item_slot_and_drop_when_killed(&self, slot: &EquipmentSlot, stack: ItemStack) {
-        self.set_item_slot(slot, stack);
+    /// Returns the stack that the slot held before.
+    pub fn set_item_slot_and_drop_when_killed(
+        &self,
+        slot: &EquipmentSlot,
+        stack: ItemStack,
+    ) -> ItemStack {
+        let replaced = self.set_item_slot(slot, stack);
         self.set_guaranteed_drop(slot);
+        replaced
     }
 
     pub fn first_passenger(&self) -> Option<Arc<dyn EntityBase>> {
@@ -1212,7 +1218,7 @@ impl MobEntity {
     }
 
     fn accepts_target(&self, target: &dyn EntityBase) -> bool {
-        EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
+        EntityPredicate::ExceptCreativeOrSpectator.test(target)
             && self.living_entity.can_attack(target)
             && self.brain_attack_target_filter.is_none_or(|filter| {
                 filter(target.get_entity().entity_type)
@@ -3451,7 +3457,7 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Drops a target the mob is not allowed to attack, such as a creative player.
     fn as_valid_target(&self, target: Option<Arc<dyn EntityBase>>) -> Option<Arc<dyn EntityBase>> {
         let target = target?;
-        if !EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity()) {
+        if !EntityPredicate::ExceptCreativeOrSpectator.test(target.as_ref()) {
             return None;
         }
         self.can_attack(target.as_ref()).then_some(target)

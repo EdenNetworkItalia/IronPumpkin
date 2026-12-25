@@ -61,7 +61,7 @@ impl Goal for FollowMobGoal {
             return false;
         };
 
-        if !following.get_entity().is_alive() {
+        if !following.is_entity_alive() {
             return false;
         }
 

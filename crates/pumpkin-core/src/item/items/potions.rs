@@ -72,6 +72,16 @@ fn try_convert_to_mud(
     }
 
     let world = player.world();
+    if !world.change_used_block(
+        Some(player),
+        block,
+        &location,
+        world.get_block_state_id(&location),
+        Block::MUD.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    ) {
+        return BlockActionResult::Consume;
+    }
     world.play_sound(
         Sound::EntityGenericSplash,
         SoundCategory::Blocks,
@@ -86,11 +96,6 @@ fn try_convert_to_mud(
         GameEvent::FluidPlace.name(),
         location.to_f64(),
         &player.living_entity.entity,
-    );
-    world.set_block_state(
-        &location,
-        Block::MUD.default_state.id,
-        BlockFlags::NOTIFY_ALL,
     );
 
     let mut glass_bottle = ItemStack::new(1, &Item::GLASS_BOTTLE);
@@ -157,7 +162,7 @@ impl ItemBehaviour for SplashPotionItem {
         pitch: f32,
         hand: pumpkin_util::Hand,
     ) {
-        let mut stack = match hand {
+        let stack = match hand {
             pumpkin_util::Hand::Right => player.inventory.held_item(),
             pumpkin_util::Hand::Left => player.inventory.off_hand_item(),
         };
@@ -174,7 +179,7 @@ impl ItemBehaviour for SplashPotionItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::SPLASH_POTION);
+        let entity = Entity::new(world, position, &EntityType::SPLASH_POTION);
         let splash = SplashPotionEntity::new_shot(entity, &player.living_entity.entity);
         splash.set_item_stack(stack.copy_with_count(1));
 
@@ -182,17 +187,11 @@ impl ItemBehaviour for SplashPotionItem {
             .thrown
             .set_velocity_from(pitch, yaw, ROLL, POWER, DIVERGENCE);
 
-        world.spawn_entity(Arc::new(splash));
-
-        let item_id = stack.item.id;
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        match hand {
-            pumpkin_util::Hand::Right => player.inventory.set_held_item(stack),
-            pumpkin_util::Hand::Left => player
-                .inventory
-                .set_stack_in_hand(pumpkin_util::Hand::Left, stack),
+        if !player.use_item_to_spawn(hand, &stack, Arc::new(splash)) {
+            return;
         }
-        player.increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
+
+        player.increment_stat(StatisticCategory::Used, i32::from(stack.item.id), 1);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -227,7 +226,7 @@ impl ItemBehaviour for LingeringPotionItem {
         pitch: f32,
         hand: pumpkin_util::Hand,
     ) {
-        let mut stack = match hand {
+        let stack = match hand {
             pumpkin_util::Hand::Right => player.inventory.held_item(),
             pumpkin_util::Hand::Left => player.inventory.off_hand_item(),
         };
@@ -244,24 +243,18 @@ impl ItemBehaviour for LingeringPotionItem {
             THROW_SOUND_VOLUME,
             0.4 / (rng().random::<f32>() * 0.4 + 0.8),
         );
-        let entity = Entity::new(world.clone(), position, &EntityType::LINGERING_POTION);
+        let entity = Entity::new(world, position, &EntityType::LINGERING_POTION);
         let ling = LingeringPotionEntity::new_shot(entity, &player.living_entity.entity);
         ling.set_item_stack(stack.copy_with_count(1));
 
         ling.thrown
             .set_velocity_from(pitch, yaw, ROLL, POWER, DIVERGENCE);
 
-        world.spawn_entity(Arc::new(ling));
-
-        let item_id = stack.item.id;
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        match hand {
-            pumpkin_util::Hand::Right => player.inventory.set_held_item(stack),
-            pumpkin_util::Hand::Left => player
-                .inventory
-                .set_stack_in_hand(pumpkin_util::Hand::Left, stack),
+        if !player.use_item_to_spawn(hand, &stack, Arc::new(ling)) {
+            return;
         }
-        player.increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
+
+        player.increment_stat(StatisticCategory::Used, i32::from(stack.item.id), 1);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -54,7 +54,7 @@ impl BeehiveBlock {
 
     pub fn creative_drop_stack(
         world: &World,
-        position: &BlockPos,
+        hive: Option<&dyn BlockEntity>,
         broken_block: &Block,
         state_id: BlockStateId,
     ) -> Option<ItemStack> {
@@ -63,8 +63,7 @@ impl BeehiveBlock {
         {
             return None;
         }
-        let entity = world.get_block_entity(position)?;
-        let hive = entity.as_any().downcast_ref::<BeehiveBlockEntity>()?;
+        let hive = hive?.as_any().downcast_ref::<BeehiveBlockEntity>()?;
         let honey_level = BeeNestLikeProperties::from_state_id(state_id).honey_level;
         if hive.is_empty() && honey_level == 0 {
             return None;
@@ -106,7 +105,18 @@ impl BeehiveBlock {
         }
     }
 
-    fn shear_honeycomb(args: &UseWithItemArgs<'_>, state_id: BlockStateId) -> bool {
+    /// Takes the honey out of the hive. Of two uses at the same time one gets it.
+    fn take_honey(args: &UseWithItemArgs<'_>, state_id: BlockStateId) -> bool {
+        let mut props = BeeNestLikeProperties::from_state_id(state_id);
+        props.honey_level = 0;
+        args.change_block(
+            state_id,
+            props.to_state_id(args.block),
+            BlockFlags::NOTIFY_ALL,
+        )
+    }
+
+    fn shear_honeycomb(args: &UseWithItemArgs<'_>, state_id: BlockStateId) -> BlockActionResult {
         let mut drops = args
             .world
             .get_loot_table("minecraft:harvest/beehive")
@@ -136,11 +146,14 @@ impl BeehiveBlock {
             .world
             .fire_block_event(args.position, args.block, event)
         else {
-            return false;
+            return BlockActionResult::PassToDefaultBlockAction;
         };
         // handlers may move the player
         if !Arc::ptr_eq(&args.player.world(), args.world) {
-            return false;
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+        if !Self::take_honey(args, state_id) {
+            return BlockActionResult::Consume;
         }
         drops = event.harvested_items;
 
@@ -159,10 +172,13 @@ impl BeehiveBlock {
             args.position.to_centered_f64(),
             &GameEventContext::new(Some(args.player.as_ref()), None),
         );
-        true
+        BlockActionResult::Success
     }
 
-    fn collect_honey_bottle(args: &mut UseWithItemArgs<'_>) -> bool {
+    fn collect_honey_bottle(
+        args: &mut UseWithItemArgs<'_>,
+        state_id: BlockStateId,
+    ) -> BlockActionResult {
         let event = PlayerHarvestBlockEvent {
             player: args.player.clone(),
             block_pos: *args.position,
@@ -173,11 +189,14 @@ impl BeehiveBlock {
             .world
             .fire_block_event(args.position, args.block, event)
         else {
-            return false;
+            return BlockActionResult::PassToDefaultBlockAction;
         };
         // handlers may move the player
         if !Arc::ptr_eq(&args.player.world(), args.world) {
-            return false;
+            return BlockActionResult::PassToDefaultBlockAction;
+        }
+        if !Self::take_honey(args, state_id) {
+            return BlockActionResult::Consume;
         }
 
         args.item_stack.decrement(1);
@@ -217,7 +236,7 @@ impl BeehiveBlock {
             args.position.to_centered_f64(),
             &GameEventContext::new(Some(args.player.as_ref()), None),
         );
-        true
+        BlockActionResult::Success
     }
 
     // Vanilla evacuates the hive in getDrops. Pumpkin must do this before committing
@@ -274,16 +293,15 @@ impl BlockBehaviour for BeehiveBlock {
         }
 
         let used_item_id = args.item_stack.item.id;
-        let hive_emptied = if used_item_id == Item::SHEARS.id {
+        let result = if used_item_id == Item::SHEARS.id {
             Self::shear_honeycomb(&args, state_id)
         } else if used_item_id == Item::GLASS_BOTTLE.id {
-            Self::collect_honey_bottle(&mut args)
+            Self::collect_honey_bottle(&mut args, state_id)
         } else {
-            false
+            BlockActionResult::PassToDefaultBlockAction
         };
-
-        if !hive_emptied {
-            return BlockActionResult::PassToDefaultBlockAction;
+        if !matches!(result, BlockActionResult::Success) {
+            return result;
         }
 
         args.player
@@ -295,42 +313,19 @@ impl BlockBehaviour for BeehiveBlock {
             return BlockActionResult::Success;
         }
 
-        let release = !CampfireBlock::is_smokey_pos(args.world, args.position);
-        if release
-            && let Some(entity) = args.world.get_block_entity(args.position)
-            && entity
-                .as_any()
-                .downcast_ref::<BeehiveBlockEntity>()
-                .is_some_and(|hive| !hive.is_empty())
-        {
-            Self::anger_nearby_bees(args.world, args.position);
-        }
-
-        // A target listener's change to the hive stands.
-        let mut props = BeeNestLikeProperties::from_state_id(state_id);
-        props.honey_level = 0;
-        let reset_state = props.to_state_id(args.block);
-        if args
-            .world
-            .set_block_state_if(
-                args.position,
-                reset_state,
-                BlockFlags::NOTIFY_ALL,
-                |current| current == state_id,
-            )
-            .is_none()
-        {
+        if CampfireBlock::is_smokey_pos(args.world, args.position) {
             return BlockActionResult::Success;
         }
-
-        if release
-            && let Some(entity) = args.world.get_block_entity(args.position)
+        if let Some(entity) = args.world.get_block_entity(args.position)
             && let Some(hive) = entity.as_any().downcast_ref::<BeehiveBlockEntity>()
         {
+            if !hive.is_empty() {
+                Self::anger_nearby_bees(args.world, args.position);
+            }
             // The honey is already taken, so the hive resets even if a listener moved the
             // player. Bees only target a player still in this world.
             let player = Arc::ptr_eq(&args.player.world(), args.world).then_some(args.player);
-            hive.empty_all_living_from_hive(args.world, reset_state, player);
+            hive.empty_all_living_from_hive(args.world, state_id, player);
         }
 
         BlockActionResult::Success

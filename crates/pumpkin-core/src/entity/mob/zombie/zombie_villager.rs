@@ -486,7 +486,7 @@ impl Mob for ZombieVillagerEntity {
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
-        if !self.get_entity().is_alive() || !self.is_converting() {
+        if !self.is_entity_alive() || !self.is_converting() {
             return;
         }
         let progress = self.conversion_progress();

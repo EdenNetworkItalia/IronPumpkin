@@ -976,7 +976,10 @@ mod tests {
             &world,
             &Block::BEEHIVE,
             &pos,
-            Some(&silk_tool),
+            &crate::world::loot::LootContextParameters {
+                tool: Some(silk_tool),
+                ..Default::default()
+            },
             vec![plain_drop],
         );
         let silk_drop = drops.first().ok_or("missing hive drop")?;

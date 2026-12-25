@@ -6,6 +6,7 @@ use pumpkin_data::block_properties::{AcaciaShelfLikeProperties, HorizontalFacing
 use pumpkin_data::data_component_impl::{EquipmentSlot, UseEffectsImpl};
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockState, BlockStateId};
@@ -13,8 +14,8 @@ use pumpkin_inventory::Inventory;
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::CSetPlayerInventory;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
@@ -42,6 +43,16 @@ impl ShelfBlock {
         hit_slot: usize,
     ) -> BlockActionResult {
         let placed_stack = args.item_stack.clone();
+        let selected_slot = args.player.hand_slot(Hand::Right);
+        // The stack leaves the hand before it is on the shelf.
+        if !placed_stack.is_empty()
+            && !args
+                .player
+                .replace_slot(selected_slot, &placed_stack, ItemStack::EMPTY.clone())
+        {
+            args.player.sync_refused_use(args.world, *args.position);
+            return BlockActionResult::Consume;
+        }
         let removed_item = shelf.swap_item_no_update(hit_slot, placed_stack.clone());
         let item_removed = !removed_item.is_empty();
         let new_inventory_item =
@@ -51,12 +62,14 @@ impl ShelfBlock {
                 removed_item
             };
 
-        let selected_slot = args.player.inventory().get_selected_slot() as usize;
-        args.player
-            .inventory()
-            .set_held_item(new_inventory_item.clone());
-        args.player
-            .sync_hand_slot(selected_slot, new_inventory_item.clone());
+        if !new_inventory_item.is_empty() {
+            args.player
+                .give_back(selected_slot, new_inventory_item.clone());
+        }
+        args.player.sync_hand_slot(
+            selected_slot,
+            args.player.inventory().get_slot(selected_slot),
+        );
 
         let event = if new_inventory_item
             .get_data_component::<UseEffectsImpl>()
@@ -117,7 +130,10 @@ impl ShelfBlock {
                 let removed_shelf_item =
                     shelf_part.swap_item_no_update(slot, placed_inventory_item.clone());
                 if !placed_inventory_item.is_empty() || !removed_shelf_item.is_empty() {
-                    inventory.set_stack(inventory_slot, removed_shelf_item.clone());
+                    if !removed_shelf_item.is_empty() {
+                        args.player
+                            .give_back(inventory_slot, removed_shelf_item.clone());
+                    }
                     args.player
                         .try_send_slot_set_packet(&CSetPlayerInventory::new(
                             (inventory_slot as i32).into(),

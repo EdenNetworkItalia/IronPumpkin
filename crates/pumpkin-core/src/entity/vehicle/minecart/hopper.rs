@@ -35,7 +35,7 @@ impl HopperMinecart {
     }
 
     pub(super) fn tick(&self, entity: &Entity) {
-        if !self.enabled.load(Ordering::Relaxed) || !entity.is_alive() {
+        if !self.enabled.load(Ordering::Relaxed) || entity.is_removed() {
             return;
         }
 
@@ -92,7 +92,7 @@ impl HopperMinecart {
         search_box: &BoundingBox,
     ) -> bool {
         for entity in world.get_entities_at_box(search_box) {
-            if !entity.get_entity().is_alive() {
+            if !entity.is_entity_alive() {
                 continue;
             }
             let Some(item) = entity.get_item_entity() else {

@@ -8,10 +8,11 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
+use pumpkin_data::data_component_impl::SwingAnimationImpl;
 use pumpkin_data::translation;
-use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::{Hand, PermissionLvl};
 
 const DESCRIPTION: &str = "Causes entities to swing their arm.";
 
@@ -40,9 +41,14 @@ fn perform_swing(
 
     for target in targets {
         if let Some(living) = target.get_living_entity() {
-            match hand {
-                HandType::MainHand => living.swing_hand(),
-                HandType::OffHand => living.swing_off_hand(),
+            let hand = match hand {
+                HandType::MainHand => Hand::Right,
+                HandType::OffHand => Hand::Left,
+            };
+            if let Some(player) = target.get_player() {
+                player.swing(hand, SwingAnimationImpl::DEFAULT, true);
+            } else {
+                living.swing(hand, SwingAnimationImpl::DEFAULT);
             }
             if first_living.is_none() {
                 first_living = Some(target);

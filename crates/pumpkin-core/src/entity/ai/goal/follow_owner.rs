@@ -54,7 +54,7 @@ impl FollowOwnerGoal {
         let Some(owner) = owner else {
             return true;
         };
-        owner.is_spectator() || !owner.living_entity.entity.is_alive()
+        owner.is_spectator() || !owner.living_entity.is_alive()
     }
 
     fn find_owner(mob: &dyn Mob) -> Option<Arc<Player>> {

@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use super::{BlockEntity, spawn_data::SpawnData};
 use crate::block::blocks::redstone::dispenser::DispenserBlock;
-use crate::entity::{EntityBase, living::LivingEntity};
+use crate::entity::EntityBase;
 use crate::world::{World, game_event::GameEventContext};
 
 /// Flame particle type used by trial spawners for world events.
@@ -106,7 +106,7 @@ impl PlayerDetector {
                     .filter_map(|e| {
                         let ent = e.get_entity();
                         (ent.entity_type.id == EntityType::SHEEP.id
-                            && ent.is_alive()
+                            && e.is_entity_alive()
                             && ent.pos.load().squared_distance_to_vec(&center) <= max_dist_sq
                             && can_see_spawner(e.get_eye_pos()))
                         .then_some(ent.entity_uuid)
@@ -1387,10 +1387,7 @@ impl TrialSpawner {
     }
 
     fn is_alive(entity: &dyn EntityBase) -> bool {
-        entity.get_entity().is_alive()
-            && entity
-                .get_living_entity()
-                .is_none_or(LivingEntity::is_alive)
+        entity.is_entity_alive()
     }
 
     /// Drops the mobs that died or went away. The next spawn then waits, as in vanilla.

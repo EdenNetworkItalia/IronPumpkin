@@ -11,7 +11,6 @@ use crate::{
         BlockBehaviour, BrokenArgs, GetInsideCollisionShapeArgs, GetStateForNeighborUpdateArgs,
         OnEntityCollisionArgs, OnPlaceArgs, OnScheduledTickArgs, OnStateReplacedArgs, PlacedArgs,
     },
-    entity::EntityBase,
     world::World,
 };
 
@@ -141,12 +140,12 @@ impl BlockBehaviour for TripwireBlock {
             .world
             .get_entities_at_box(&aabb)
             .iter()
-            .any(|e| !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers())
+            .any(|e| !e.is_spectator() && !e.is_ignoring_block_triggers())
             || args
                 .world
                 .get_players_at_box(&aabb)
                 .iter()
-                .any(|p| !p.get_entity().is_spectator());
+                .any(|p| !p.is_spectator());
         if has_entity {
             args.world
                 .schedule_block_tick(args.block, *args.position, 10, TickPriority::Normal);

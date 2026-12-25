@@ -68,7 +68,16 @@ impl ItemBehaviour for EnderEyeItem {
             new_state_id.to_state(),
             &location,
         );
-        world.set_block_state(&location, new_state_id, BlockFlags::NOTIFY_LISTENERS);
+        if !world.change_used_block(
+            Some(player),
+            block,
+            &location,
+            state_id,
+            new_state_id,
+            BlockFlags::NOTIFY_LISTENERS,
+        ) {
+            return BlockActionResult::Consume;
+        }
         world.update_neighbour_for_output_signal(&location, block);
         // Consume one item.
         item.decrement_unless_creative(player.gamemode.load(), 1);
@@ -118,7 +127,10 @@ impl ItemBehaviour for EnderEyeItem {
         );
         eye.signal_to(target_vec);
 
-        world.spawn_entity(eye);
+        let stack = player.inventory.get_stack_in_hand(hand);
+        if !player.use_item_to_spawn(hand, &stack, eye) {
+            return;
+        }
 
         let sound_pitch = 0.33f32 + rand::random::<f32>() * (0.5 - 0.33);
         world.play_sound_fine(
@@ -132,9 +144,6 @@ impl ItemBehaviour for EnderEyeItem {
         player.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::LaunchedEyeOfEnder,
         );
-        let mut stack = player.inventory.get_stack_in_hand(hand);
-        stack.decrement_unless_creative(player.gamemode.load(), 1);
-        player.inventory.set_stack_in_hand(hand, stack);
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
     }
 

@@ -1,7 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::BookSizeConfig;
-use pumpkin_inventory::slot::{NormalSlot, Slot};
 
 impl JavaClient {
     pub fn handle_edit_book(&self, player: &Player, packet: &SEditBook<'_>) {
@@ -51,7 +50,7 @@ impl JavaClient {
             title = event.title;
         }
 
-        let book = if let Some(title) = title {
+        if let Some(title) = title {
             let mut written_book = ItemStack::new(1, &Item::WRITTEN_BOOK);
             let content = WrittenBookContentImpl {
                 title: title.into(),
@@ -64,18 +63,15 @@ impl JavaClient {
                 resolved: false,
             };
             written_book.set_data_component(content);
-            written_book
+            player.replace_slot(selected_slot, &held_stack, written_book);
         } else {
             let mut writable_book = held_stack.clone();
             let content = WritableBookContentImpl {
                 pages: pages.into_iter().map(Into::into).collect(),
             };
             writable_book.set_data_component(content);
-            writable_book
-        };
-        // A handler can have moved the book.
-        NormalSlot::new(player.inventory.clone(), selected_slot)
-            .exchange_stack(&|held| held.are_equal(&held_stack), &book);
+            player.replace_slot(selected_slot, &held_stack, writable_book);
+        }
     }
 }
 

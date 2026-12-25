@@ -288,7 +288,7 @@ impl BedrockClient {
                         // A statistic handler may have moved the player to another world.
                         if !stack.is_empty() && Arc::ptr_eq(&world, &player.world()) {
                             let item_id = stack.item.id;
-                            let before = stack.clone();
+                            let mut before = stack.clone();
                             let slot_index = player.inventory().get_selected_slot() as usize;
                             // TODO: reject unloaded target (get_block_state_id_if_loaded), teleport may unload it
                             // block handlers may change it
@@ -317,15 +317,19 @@ impl BedrockClient {
                                         cursor_pos: data.click_position,
                                     };
 
-                                    if let Ok(Some(_)) = server.block_registry.place_block(
-                                        player,
-                                        placed_block,
-                                        &server,
-                                        &place_context,
-                                        &stack,
-                                    ) && player.gamemode.load() != GameMode::Creative
+                                    if let Ok(Some(_)) =
+                                        server.block_registry.place_block_from_slot(
+                                            player,
+                                            placed_block,
+                                            &server,
+                                            &place_context,
+                                            &stack,
+                                            Some(slot_index),
+                                        )
+                                        && player.gamemode.load() != GameMode::Creative
                                     {
                                         stack.decrement(1);
+                                        before.decrement(1);
                                     }
                                 }
                             }

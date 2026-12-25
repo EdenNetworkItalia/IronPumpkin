@@ -12,7 +12,6 @@ use pumpkin_data::{
     Block, BlockDirection,
     tag::{self, Taggable},
 };
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_util::{GameMode, Hand};
 use std::any::Any;
@@ -43,7 +42,7 @@ impl ItemBehaviour for MapItem {
         };
 
         let inventory = player.inventory();
-        let mut hand_stack = inventory.get_stack_in_hand(hand);
+        let hand_stack = inventory.get_stack_in_hand(hand);
         if hand_stack.is_empty() || hand_stack.item.id != item.id {
             return;
         }
@@ -67,18 +66,7 @@ impl ItemBehaviour for MapItem {
         let mut filled_map = ItemStack::new(1, &Item::FILLED_MAP);
         filled_map.set_data_component(MapIdImpl { id: map_id });
 
-        let slot_index = match hand {
-            Hand::Right => inventory.get_selected_slot() as usize,
-            Hand::Left => PlayerInventory::OFF_HAND_SLOT,
-        };
-        let gamemode = player.gamemode.load();
-        if hand_stack.item_count == 1 && gamemode != GameMode::Creative {
-            inventory.set_stack_in_hand(hand, filled_map.clone());
-            player.sync_hand_slot(slot_index, filled_map);
-        } else {
-            hand_stack.decrement_unless_creative(gamemode, 1);
-            inventory.set_stack_in_hand(hand, hand_stack.clone());
-            player.sync_hand_slot(slot_index, hand_stack);
+        if player.gamemode.load() == GameMode::Creative {
             let mut stack_to_give = filled_map;
             let was_added = inventory.insert_stack_anywhere(&mut stack_to_give);
             if !was_added && !stack_to_give.is_empty() {
@@ -86,6 +74,8 @@ impl ItemBehaviour for MapItem {
                     .world()
                     .drop_stack(&pos.to_block_pos(), stack_to_give);
             }
+        } else if !player.exchange_used_item(player.hand_slot(hand), &hand_stack, filled_map) {
+            return;
         }
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
     }
