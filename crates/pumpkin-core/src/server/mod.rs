@@ -446,7 +446,7 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
-            scoreboard: Arc::default(),
+            scoreboard: Arc::new(std::sync::Mutex::new(loaded.scoreboard)),
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(
                 world_path.clone(),

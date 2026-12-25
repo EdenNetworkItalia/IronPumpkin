@@ -1049,22 +1049,6 @@ pub fn write_random_sequences(
     write_data_file(&path, root)
 }
 
-pub fn write_scoreboard_stub(level_folder: &Path, data_version: i32) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("scoreboard.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", NbtCompound::new());
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
 pub fn write_stopwatches_stub(
     level_folder: &Path,
     data_version: i32,
@@ -1186,7 +1170,11 @@ pub fn read_saved_data(
     dimension_folder: &Path,
     name: &str,
 ) -> Result<Option<NbtCompound>, WorldInfoError> {
-    let path = minecraft_data_dir(dimension_folder).join(name);
+    read_saved_data_at(minecraft_data_dir(dimension_folder).join(name))
+}
+
+/// [`read_saved_data`] for a file of any namespace.
+pub fn read_saved_data_at(path: PathBuf) -> Result<Option<NbtCompound>, WorldInfoError> {
     let root = match read_gzip_or_old(&path) {
         Ok(Some(root)) => root,
         Ok(None) => return Ok(None),
@@ -1535,13 +1523,16 @@ pub fn write_saved_data(
     inner: NbtCompound,
 ) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
-    let path = directory.join(name);
+    write_saved_data_at(&directory.join(name), inner)
+}
+
+/// [`write_saved_data`] for a file of any namespace.
+pub fn write_saved_data_at(path: &Path, inner: NbtCompound) -> Result<(), WorldInfoError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-
     write_data_file(
-        &path,
+        path,
         saved_data(inner, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
     )
 }

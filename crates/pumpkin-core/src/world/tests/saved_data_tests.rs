@@ -1,11 +1,21 @@
 //! The saved data that `data/minecraft` holds.
 
+use crate::command::{CommandSender, CommandSource};
 use crate::entity::ai::test_support;
 use crate::server::Server;
 use crate::world::World;
+use crate::world::scoreboard::NoTarget;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_protocol::NumberFormat;
+use pumpkin_protocol::java::client::play::RenderType;
 use pumpkin_util::identifier::Identifier;
+use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+use pumpkin_util::text::TextComponent;
+use pumpkin_world::world_info::MAXIMUM_SUPPORTED_WORLD_DATA_VERSION;
 use pumpkin_world::world_info::data_files::{minecraft_data_dir, read_random_sequences};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,6 +111,291 @@ async fn a_saved_data_file_is_written_only_for_new_content() -> TestResult {
     Ok(())
 }
 
+fn run(server: &Arc<Server>, command: &str) {
+    let source = CommandSource::new(
+        CommandSender::Console,
+        server.get_world_from_dimension(&Dimension::OVERWORLD),
+        None,
+        Vector3::new(0.0, 0.0, 0.0),
+        Vector2::new(0.0, 0.0),
+        "Test".to_string(),
+        TextComponent::text("Test"),
+        server.clone(),
+    )
+    .with_silent();
+    server
+        .command_dispatcher
+        .load()
+        .execute_input(command, &source)
+        .unwrap_or_else(|err| panic!("{command}: {}", err.message.get_text()));
+}
+
+async fn restart(
+    folder: &tempfile::TempDir,
+    server: Arc<Server>,
+) -> Result<Arc<Server>, Box<dyn std::error::Error>> {
+    server.shutdown().await;
+    drop(server);
+    Ok(test_support::server(folder).await?)
+}
+
+fn data_file(folder: &Path, namespace: &str, name: &str) -> PathBuf {
+    folder.join("data").join(namespace).join(name)
+}
+
+fn write_data(path: &Path, data: NbtCompound) -> TestResult {
+    let mut root = NbtCompound::new();
+    root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+    root.put_compound("data", data);
+    std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+    let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)?;
+    std::fs::write(path, bytes)?;
+    Ok(())
+}
+
+fn read_data(path: &Path) -> Result<NbtCompound, Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(path)?;
+    let root = pumpkin_nbt::nbt_compress::read_gzip_compound_tag(std::io::Cursor::new(bytes))?;
+    Ok(root.get_compound("data").cloned().ok_or("no data")?)
+}
+
+fn compound(entries: &[(&str, NbtTag)]) -> NbtCompound {
+    let mut compound = NbtCompound::new();
+    for (key, value) in entries {
+        compound.put(key, value.clone());
+    }
+    compound
+}
+
+fn text(value: &str) -> NbtTag {
+    NbtTag::String(value.to_string().into())
+}
+
+fn list(data: &NbtCompound, key: &str) -> Vec<NbtCompound> {
+    data.get_list(key)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|tag| tag.extract_compound().cloned())
+        .collect()
+}
+
+fn named<'a>(entries: &'a [NbtCompound], name: &str) -> &'a NbtCompound {
+    entries
+        .iter()
+        .find(|entry| entry.get_string("Name") == Some(name))
+        .unwrap_or_else(|| panic!("no entry {name}"))
+}
+
+#[tokio::test]
+async fn the_scoreboard_is_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    for command in [
+        "scoreboard objectives add kills dummy \"Kills\"",
+        "scoreboard objectives add lives trigger",
+        "scoreboard objectives setdisplay sidebar kills",
+        "scoreboard objectives setdisplay sidebar.team.red lives",
+        "scoreboard players set alice kills 5",
+        "scoreboard players enable alice lives",
+        "team add red \"Red team\"",
+        "team modify red color red",
+        "team modify red friendlyFire false",
+        "team modify red nametagVisibility never",
+        "team modify red collisionRule pushOwnTeam",
+        "team modify red deathMessageVisibility hideForOtherTeams",
+        "team modify red prefix \"[R]\"",
+        "team join red alice",
+        "team add plain",
+    ] {
+        run(&server, command);
+    }
+    {
+        // The server has no command for these values.
+        let mut scoreboard = server.scoreboard.lock().unwrap();
+        let kills = scoreboard
+            .get_objective_mut("kills")
+            .ok_or("no objective")?;
+        kills.render_type = RenderType::Hearts;
+        kills.number_format = Some(NumberFormat::Blank);
+        let mut score = scoreboard
+            .get_score("alice", "kills")
+            .ok_or("no score")?
+            .clone();
+        score.display_name = Some(TextComponent::text("Alice"));
+        scoreboard.update_score(&NoTarget, score);
+    };
+    let server = restart(&folder, server).await?;
+
+    let path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    let data = read_data(&path)?;
+    let red = named(&list(&data, "Teams"), "red").clone();
+    assert_eq!(red.get_string("TeamColor"), Some("red"));
+    assert_eq!(
+        red.get_string("DeathMessageVisibility"),
+        Some("hideForOtherTeams")
+    );
+    assert!(!named(&list(&data, "Teams"), "plain").has("TeamColor"));
+    {
+        let scoreboard = server.scoreboard.lock().unwrap();
+        let kills = scoreboard.get_objective("kills").ok_or("no objective")?;
+        assert_eq!(kills.display_name, TextComponent::text("Kills"));
+        assert!(kills.number_format.is_some());
+        let score = scoreboard.get_score("alice", "kills").ok_or("no score")?;
+        assert_eq!(score.value.0, 5);
+        assert!(score.display_name.is_some());
+        assert!(
+            !scoreboard
+                .get_score("alice", "lives")
+                .ok_or("no score")?
+                .locked
+        );
+        assert_eq!(
+            scoreboard.get_display_objective(ScoreboardDisplaySlot::Sidebar),
+            Some("kills")
+        );
+        assert_eq!(
+            scoreboard.get_display_objective(ScoreboardDisplaySlot::TeamRed),
+            Some("lives")
+        );
+        let team = scoreboard.get_team("red").ok_or("no team")?;
+        assert_eq!(team.players, ["alice"]);
+        assert!(!team.is_allow_friendly_fire());
+    };
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_scoreboard_content_is_kept() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    // A world with a data file and no `level.dat` is a new world.
+    let objective = |name: &str, criterion: &str| {
+        NbtTag::Compound(compound(&[
+            ("Name", text(name)),
+            ("CriteriaName", text(criterion)),
+            ("DisplayName", text(name)),
+            ("modded", NbtTag::Int(1)),
+        ]))
+    };
+    let score = |objective: &str| {
+        NbtTag::Compound(compound(&[
+            ("Name", text("alice")),
+            ("Objective", text(objective)),
+            ("Score", NbtTag::Int(3)),
+            ("modded", NbtTag::Int(2)),
+        ]))
+    };
+    write_data(
+        &path,
+        compound(&[
+            (
+                "Objectives",
+                NbtTag::List(vec![
+                    objective("kills", "dummy"),
+                    objective("modded", "mymod.thing"),
+                ]),
+            ),
+            (
+                "PlayerScores",
+                NbtTag::List(vec![score("kills"), score("modded"), score("gone")]),
+            ),
+            (
+                "Teams",
+                NbtTag::List(vec![NbtTag::Compound(compound(&[
+                    ("Name", text("odd")),
+                    ("CollisionRule", text("mymod:ghost")),
+                ]))]),
+            ),
+            ("modded", NbtTag::Int(3)),
+        ]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    {
+        let scoreboard = server.scoreboard.lock().unwrap();
+        assert_eq!(
+            scoreboard
+                .get_score("alice", "kills")
+                .ok_or("no score")?
+                .value
+                .0,
+            3
+        );
+        assert!(scoreboard.get_objective("modded").is_none());
+        assert!(scoreboard.get_team("odd").is_none());
+    };
+    run(&server, "scoreboard players set alice kills 4");
+    server.shutdown().await;
+
+    let data = read_data(&path)?;
+    assert_eq!(data.get_int("modded"), Some(3));
+    let objectives = list(&data, "Objectives");
+    assert_eq!(named(&objectives, "kills").get_int("modded"), Some(1));
+    assert_eq!(
+        named(&objectives, "modded").get_string("CriteriaName"),
+        Some("mymod.thing")
+    );
+    let scores = list(&data, "PlayerScores");
+    let of = |objective| {
+        scores
+            .iter()
+            .find(|score| score.get_string("Objective") == Some(objective))
+            .ok_or("no score")
+    };
+    assert_eq!(of("kills")?.get_int("Score"), Some(4));
+    assert_eq!(of("kills")?.get_int("modded"), Some(2));
+    assert_eq!(of("modded")?.get_int("Score"), Some(3));
+    assert_eq!(of("gone")?.get_int("Score"), Some(3));
+    assert_eq!(
+        named(&list(&data, "Teams"), "odd").get_string("CollisionRule"),
+        Some("mymod:ghost")
+    );
+    Ok(())
+}
+
+/// The copy takes one lock at a time, so it cannot close a lock cycle with a command.
+#[tokio::test]
+async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let held = server.scoreboard.lock().unwrap();
+    let copy = {
+        let server = server.clone();
+        std::thread::spawn(move || drop(server.queue_saved_data()))
+    };
+    // Time for the copy to reach the lock that this test holds.
+    std::thread::sleep(Duration::from_millis(500));
+    let free = server.random_sequences.try_lock().is_ok();
+    drop(held);
+    copy.join().map_err(|_| "the copy panicked")?;
+    assert!(free, "the copy held the random sequences while it waited");
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_data_file_of_the_wrong_shape_is_copied() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    write_data(&path, compound(&[("Objectives", NbtTag::Int(1))]))?;
+    let original = std::fs::read(&path)?;
+    let server = test_support::server(&folder).await?;
+    run(&server, "scoreboard objectives add new dummy");
+    server.shutdown().await;
+
+    assert_eq!(list(&read_data(&path)?, "Objectives").len(), 1);
+    let copies: Vec<_> = std::fs::read_dir(path.parent().ok_or("no folder")?)?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.to_string_lossy().starts_with("scoreboard_corrupted")
+        })
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert_eq!(std::fs::read(copies[0].path())?, original);
+    Ok(())
+}
+
 #[expect(clippy::print_stdout, reason = "the measurement is the output")]
 async fn measure_autosave_tick(world: &Arc<World>, load: &str) {
     let mut times = [const { Vec::new() }; 2];
@@ -131,6 +426,7 @@ async fn measure_autosave_tick(world: &Arc<World>, load: &str) {
 #[ignore = "a measurement, not a check"]
 async fn saved_data_autosave_cost() -> TestResult {
     const SEQUENCES: usize = 200;
+    const SCORES: usize = 2000;
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -144,6 +440,14 @@ async fn saved_data_autosave_cost() -> TestResult {
             .get_or_create(&id, seed);
     }
     measure_autosave_tick(&world, "sequences").await;
+    run(&server, "scoreboard objectives add kills dummy");
+    for index in 0..SCORES {
+        run(
+            &server,
+            &format!("scoreboard players set holder{index} kills 1"),
+        );
+    }
+    measure_autosave_tick(&world, "sequences and scores").await;
     server.shutdown().await;
     Ok(())
 }

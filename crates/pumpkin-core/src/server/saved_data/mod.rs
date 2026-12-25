@@ -1,19 +1,31 @@
 //! The saved data that the server holds in memory. A save takes an owned copy, and one writer
 //! thread writes the copies in the order in which they were taken, as vanilla
 //! `SavedDataStorage.scheduleSave`: the tick does not wait for the disk.
+//!
+//! Fail-safe data: a file keeps what the server does not use (see [`overlay`]), and a file that
+//! does not read is copied before anything replaces it.
+
+mod codec;
+mod overlay;
+mod scoreboard;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, mpsc};
 
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_world::data::safe_file::keep_unreadable;
 use pumpkin_world::world_info::data_files::{
-    RandomSequencesData, read_random_sequences, write_random_sequences,
+    RandomSequencesData, minecraft_data_dir, read_random_sequences, read_saved_data_at,
+    write_random_sequences, write_saved_data_at,
 };
 use pumpkin_world::world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError};
 use tokio::sync::oneshot;
 use tracing::error;
 
+use self::scoreboard::ScoreboardFile;
 use super::Server;
 use crate::world::random_sequences::{RandomSequences, RandomSequencesSnapshot};
+use crate::world::scoreboard::Scoreboard;
 
 /// The files that a write could not save.
 pub type SaveResult = Result<(), String>;
@@ -26,26 +38,86 @@ type Job = (
 /// The state that the files gave at the start.
 pub struct Loaded {
     pub sequences: RandomSequences,
+    pub scoreboard: Scoreboard,
+}
+
+/// A saved data file and the `data` compound that it holds. It is written only for new content.
+struct DataFile {
+    path: PathBuf,
+    written: NbtCompound,
+}
+
+impl DataFile {
+    fn write(&mut self, data: NbtCompound) -> SaveResult {
+        if data == self.written {
+            return Ok(());
+        }
+        write_saved_data_at(&self.path, data.clone())
+            .map_err(|err| format!("{}: {err}", self.path.display()))?;
+        self.written = data;
+        Ok(())
+    }
+}
+
+/// The `data` compound of the file at `path`, empty without one. A collection of the wrong type
+/// makes the file broken: a copy keeps its bytes and the server starts without it.
+fn read(path: &Path, lists: &[&str], compounds: &[&str]) -> Result<NbtCompound, WorldInfoError> {
+    let data = match read_saved_data_at(path.to_path_buf()) {
+        Ok(Some(data)) => data,
+        Err(error @ WorldInfoError::Unreadable { .. }) => return Err(error),
+        // A broken file has its copy now.
+        Ok(None) | Err(_) => return Ok(NbtCompound::new()),
+    };
+    let fits = lists
+        .iter()
+        .all(|key| matches!(data.get(key), None | Some(NbtTag::List(_))))
+        && compounds
+            .iter()
+            .all(|key| matches!(data.get(key), None | Some(NbtTag::Compound(_))));
+    if fits {
+        return Ok(data);
+    }
+    keep_unreadable(path, &"a collection has the wrong type");
+    Ok(NbtCompound::new())
 }
 
 /// What the files hold.
 struct Written {
     world: PathBuf,
     sequences: RandomSequencesData,
+    scoreboard: (ScoreboardFile, DataFile),
 }
 
 impl Written {
-    fn load(world: &Path) -> (Self, Loaded) {
+    fn load(world: &Path) -> Result<(Self, Loaded), WorldInfoError> {
+        let data = minecraft_data_dir(world);
+        let file = |name: &str| data.join(name);
+
         let sequences = RandomSequences::from_data(&read_random_sequences(world));
+
+        let path = file("scoreboard.dat");
+        let content = read(
+            &path,
+            &["Objectives", "PlayerScores", "Teams"],
+            &["DisplaySlots"],
+        )?;
+        let mut scoreboard = Scoreboard::default();
+        let mut scoreboard_file = ScoreboardFile::load(content, &mut scoreboard);
+        let written = scoreboard_file.content(&scoreboard);
+        let scoreboard_file = (scoreboard_file, DataFile { path, written });
 
         let written = Self {
             world: world.to_path_buf(),
             sequences: sequences
                 .snapshot()
                 .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
+            scoreboard: scoreboard_file,
         };
-        let loaded = Loaded { sequences };
-        (written, loaded)
+        let loaded = Loaded {
+            sequences,
+            scoreboard,
+        };
+        Ok((written, loaded))
     }
 
     fn write_sequences(&mut self, data: RandomSequencesData) -> SaveResult {
@@ -62,14 +134,28 @@ impl Written {
 /// The owned copy of one save.
 struct Copies {
     sequences: RandomSequencesSnapshot,
+    scoreboard: Scoreboard,
 }
 
 impl Copies {
+    /// Writes each file. One that fails does not stop the others.
     fn write(self, written: &mut Written) -> SaveResult {
-        written.write_sequences(
-            self.sequences
-                .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
-        )
+        let (kept, file) = &mut written.scoreboard;
+        let scoreboard = file.write(kept.content(&self.scoreboard));
+
+        let results = vec![
+            written.write_sequences(
+                self.sequences
+                    .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
+            ),
+            scoreboard,
+        ];
+        let failed: Vec<_> = results.into_iter().filter_map(Result::err).collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
     }
 }
 
@@ -81,7 +167,7 @@ pub struct SavedData {
 
 /// Reads the saved data of the world and starts the writer.
 pub fn load(world: &Path) -> Result<(SavedData, Loaded), WorldInfoError> {
-    let (mut written, loaded) = Written::load(world);
+    let (mut written, loaded) = Written::load(world)?;
     let (queue, jobs) = mpsc::channel::<Job>();
     std::thread::Builder::new()
         .name("Saved-Data".to_string())
@@ -128,7 +214,11 @@ impl Server {
             // One statement for each copy: the guard of a temporary lives to the end of its
             // statement, and two locks at once can close a cycle with a command.
             let sequences = lock(&self.random_sequences).snapshot();
-            let copies = Copies { sequences };
+            let scoreboard = lock(&self.scoreboard).clone();
+            let copies = Copies {
+                sequences,
+                scoreboard,
+            };
             move |written: &mut Written| copies.write(written)
         })
     }
