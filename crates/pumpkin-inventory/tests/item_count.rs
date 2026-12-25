@@ -948,6 +948,35 @@ fn a_shift_click_moves_into_a_hopper_and_a_dispenser() {
     }
 }
 
+/// A copy gets nothing of the data that the server cannot read, as with the middle click.
+#[test]
+fn a_creative_middle_drag_copies_no_raw_part() {
+    let player = TestPlayer {
+        creative: true,
+        ..TestPlayer::new()
+    };
+    let tag = parse_snbt(r#"{id:"minecraft:stone",count:2,components:{"gone:charge":1}}"#).unwrap();
+    let raw = ItemStack::read_item_stack(tag.extract_compound().unwrap()).unwrap();
+    let mut menu = PlayerScreenHandler::new(&player.inventory, None, 0, None);
+    set_cursor(&menu, raw.clone());
+    menu.on_slot_click(-999, 8, SlotActionType::QuickCraft, &player);
+    for slot in 9..14 {
+        menu.on_slot_click(slot, 9, SlotActionType::QuickCraft, &player);
+    }
+    menu.on_slot_click(-999, 10, SlotActionType::QuickCraft, &player);
+    let stacks: Vec<ItemStack> = (9..14)
+        .map(|slot| player.inventory.get_stack(slot))
+        .collect();
+    assert!(
+        stacks[0].are_equal(&raw),
+        "one slot gets the stack of the cursor"
+    );
+    for copy in &stacks[1..] {
+        assert!(copy.are_equal(&ItemStack::new(64, &Item::STONE)));
+    }
+    assert!(cursor(&menu).is_empty());
+}
+
 fn describe(stack: &ItemStack) -> String {
     let content: Vec<String> = stack
         .get_data_component::<BundleContentsImpl>()

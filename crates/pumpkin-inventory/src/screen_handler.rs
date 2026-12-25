@@ -1037,7 +1037,11 @@ pub trait ScreenHandler: Send + Sync {
                     1 => 1,
                     _ => u8::MAX,
                 };
-                let copy = cursor_stack.copy_with_count(cursor_stack.get_max_stack_size());
+                // Creative: a copy gets nothing of the data that does not load, and one slot gets
+                // the stack of the cursor with it.
+                let copy = cursor_stack
+                    .copy_with_count(cursor_stack.get_max_stack_size())
+                    .without_unread();
                 let mut is_copied =
                     drag_button == 2 && copy.are_items_and_components_equal(&cursor_stack);
                 for slot_index in &behaviour.drag_slots {
