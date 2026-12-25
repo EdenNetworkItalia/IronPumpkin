@@ -143,15 +143,19 @@ The chunk list in the script must match the entries of `template_start_tags_matc
 
 ## Saved data files
 
-`SavedDataOracle.java` reads the scoreboard, custom boss events, scheduled events, stopwatches and
-command storage files of a world with the vanilla codecs. Run it after a change of one of these
+`SavedDataOracle.java` reads the scoreboard, custom boss events, scheduled events, stopwatches,
+random sequences and command storage files of a world with the vanilla codecs. Run it after a change of one of these
 formats, on a world that the server saved.
 
 ```bash
 tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle check <world> <out>
 tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle equal <world> <world>
+tools/vanilla-oracle/run.sh <bundler jar> target/scratch/oracle fix <old world> <out>
 ```
 
 `check` reports a decode error or a difference to what vanilla would write, and puts the vanilla
 encoding into `<out>`. `equal` compares two worlds. Both ignore the order of the lists that vanilla
-keeps in a map or a set.
+keeps in a map or a set. `fix` converts the scoreboard of an older version with the data fixer of
+vanilla. To compare it with the server, run `check` on the world that the server saved, then `equal`
+on the `<out>` of `fix` and the `<out>` of `check`. The server keeps the default values that the old
+file wrote, so a direct `equal` differs.
