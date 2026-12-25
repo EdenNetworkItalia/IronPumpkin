@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_config::BookSizeConfig;
+use pumpkin_data::data_component::DataComponent;
 
 impl JavaClient {
     pub fn handle_edit_book(&self, player: &Player, packet: &SEditBook<'_>) {
@@ -51,7 +52,10 @@ impl JavaClient {
         }
 
         if let Some(title) = title {
-            let mut written_book = ItemStack::new(1, &Item::WRITTEN_BOOK);
+            // `signBook`: the other components of the book stay.
+            let mut written_book =
+                held_stack.transmute_copy(&Item::WRITTEN_BOOK, held_stack.item_count);
+            written_book.remove_data_component(DataComponent::WritableBookContent);
             let content = WrittenBookContentImpl {
                 title: title.into(),
                 author: player.gameprofile.name.clone(),
@@ -60,7 +64,7 @@ impl JavaClient {
                     .into_iter()
                     .map(|page| TextComponent::text(page).into())
                     .collect(),
-                resolved: false,
+                resolved: true,
             };
             written_book.set_data_component(content);
             player.replace_slot(selected_slot, &held_stack, written_book);

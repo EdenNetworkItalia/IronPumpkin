@@ -1211,3 +1211,24 @@ fn a_double_click_on_books_takes_the_grindstone_result_with_its_event() {
     assert!(inventory.get_stack(0).is_empty());
     assert_eq!(count(&cursor.lock().unwrap(), &Item::BOOK), 2);
 }
+
+/// Vanilla `signBook` keeps the other components of the book.
+#[test]
+fn a_signed_book_keeps_its_name() {
+    let _serial = support::serial();
+    let player = player_at("SignsANamedBook", 5400.0);
+    let mut book = ItemStack::new(1, &Item::WRITABLE_BOOK);
+    book.set_custom_name("diary".to_owned());
+    player.inventory.set_selected_slot(0);
+    player.inventory.set_stack(0, book);
+    let packet = SEditBook {
+        slot: VarInt(0),
+        pages: vec!["page"],
+        title: Some("title"),
+    };
+    java_client(&player).handle_edit_book(&player, &packet);
+    let signed = player.inventory.get_stack(0);
+    assert_eq!(signed.item, &Item::WRITTEN_BOOK);
+    assert!(signed.has_custom_name());
+    assert!(!signed.has_data_component(DataComponent::WritableBookContent));
+}
