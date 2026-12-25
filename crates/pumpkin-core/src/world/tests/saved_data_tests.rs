@@ -353,6 +353,71 @@ async fn unknown_scoreboard_content_is_kept() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn custom_boss_bars_are_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    for command in [
+        "bossbar add mymod:boss \"Boss\"",
+        "bossbar set mymod:boss color red",
+        "bossbar set mymod:boss style notched_6",
+        "bossbar set mymod:boss max 10",
+        "bossbar set mymod:boss value 5",
+        "bossbar set mymod:boss visible false",
+    ] {
+        run(&server, command);
+    }
+    let player = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_0123_4567_89ab_cdef);
+    {
+        let mut bossbars = server.bossbars.lock().unwrap();
+        let mut boss = bossbars.get_bossbar("mymod:boss").ok_or("no bar")?;
+        boss.players.push(player);
+        bossbars.replace_bossbar("mymod:boss".to_string(), boss);
+    };
+    let server = restart(&folder, server).await?;
+
+    let path = data_file(folder.path(), "minecraft", "custom_boss_events.dat");
+    let mut data = read_data(&path)?;
+    let boss = data.get_compound("mymod:boss").ok_or("no bar")?;
+    assert_eq!(boss.get_string("Color"), Some("red"));
+    assert_eq!(boss.get_string("Overlay"), Some("notched_6"));
+    {
+        let bossbars = server.bossbars.lock().unwrap();
+        // A hidden bar is not sent to a joining player.
+        assert!(bossbars.get_player_bars(&player).is_none());
+        let boss = bossbars.get_bossbar("mymod:boss").ok_or("no bar")?;
+        assert_eq!((boss.value, boss.max, boss.visible), (5, 10, false));
+        assert_eq!(boss.players, [player]);
+    };
+    server.shutdown().await;
+
+    data.put_compound(
+        "mymod:odd",
+        compound(&[("Name", text("Odd")), ("Color", text("mymod:black"))]),
+    );
+    write_data(&path, data)?;
+    let server = test_support::server(&folder).await?;
+    assert!(
+        server
+            .bossbars
+            .lock()
+            .unwrap()
+            .get_bossbar("mymod:odd")
+            .is_none()
+    );
+    run(&server, "bossbar set mymod:boss value 6");
+    server.shutdown().await;
+    let data = read_data(&path)?;
+    let odd = data.get_compound("mymod:odd").ok_or("the bar is lost")?;
+    assert_eq!(odd.get_string("Color"), Some("mymod:black"));
+    assert_eq!(
+        data.get_compound("mymod:boss")
+            .and_then(|boss| boss.get_int("Value")),
+        Some(6)
+    );
+    Ok(())
+}
+
 /// The copy takes one lock at a time, so it cannot close a lock cycle with a command.
 #[tokio::test]
 async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {

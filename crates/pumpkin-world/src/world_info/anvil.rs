@@ -20,9 +20,9 @@ use crate::world_info::{
     MINIMUM_SUPPORTED_LEVEL_VERSION, WorldVersion,
     data_files::{
         find_overworld_data_file, load_world_gen_settings, minecraft_data_dir, read_game_rules,
-        read_wandering_trader, read_weather, read_world_clocks, write_custom_boss_events_stub,
-        write_game_rules, write_scheduled_events_stub, write_stopwatches_stub,
-        write_wandering_trader, write_weather, write_world_clocks, write_world_gen_settings,
+        read_wandering_trader, read_weather, read_world_clocks, write_game_rules,
+        write_scheduled_events_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
+        write_world_clocks, write_world_gen_settings,
     },
     default_data_packs, is_readable_data_version, start_checks,
 };
@@ -684,11 +684,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         wandering_trader.data_version = data_version;
         if let Err(e) = write_wandering_trader(level_folder, &wandering_trader) {
             error!("Failed to write wandering_trader.dat: {e}");
-        }
-
-        // custom_boss_events.dat
-        if let Err(e) = write_custom_boss_events_stub(level_folder, data_version) {
-            error!("Failed to write custom_boss_events.dat: {e}");
         }
 
         // scheduled_events.dat
@@ -1526,7 +1521,6 @@ mod test {
             "world_clocks.dat",
             "world_gen_settings.dat",
             "scheduled_events.dat",
-            "custom_boss_events.dat",
             "weather.dat",
         ];
 

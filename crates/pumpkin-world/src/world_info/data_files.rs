@@ -896,25 +896,6 @@ pub fn write_wandering_trader(
     write_data_file(&path, root)
 }
 
-pub fn write_custom_boss_events_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("custom_boss_events.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", NbtCompound::new());
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
 /// Creates an empty root scheduled-events file only when neither supported layout has one.
 ///
 /// Preserves imported events without loading or executing them. A path inspection error

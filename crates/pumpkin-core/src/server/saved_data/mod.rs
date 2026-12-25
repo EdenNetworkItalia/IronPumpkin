@@ -5,6 +5,7 @@
 //! Fail-safe data: a file keeps what the server does not use (see [`overlay`]), and a file that
 //! does not read is copied before anything replaces it.
 
+mod bossbars;
 mod codec;
 mod overlay;
 mod scoreboard;
@@ -22,8 +23,10 @@ use pumpkin_world::world_info::{MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoE
 use tokio::sync::oneshot;
 use tracing::error;
 
+use self::bossbars::BossbarsFile;
 use self::scoreboard::ScoreboardFile;
 use super::Server;
+use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::random_sequences::{RandomSequences, RandomSequencesSnapshot};
 use crate::world::scoreboard::Scoreboard;
 
@@ -39,6 +42,7 @@ type Job = (
 pub struct Loaded {
     pub sequences: RandomSequences,
     pub scoreboard: Scoreboard,
+    pub bossbars: CustomBossbars,
 }
 
 /// A saved data file and the `data` compound that it holds. It is written only for new content.
@@ -86,6 +90,7 @@ struct Written {
     world: PathBuf,
     sequences: RandomSequencesData,
     scoreboard: (ScoreboardFile, DataFile),
+    bossbars: (BossbarsFile, DataFile),
 }
 
 impl Written {
@@ -106,16 +111,25 @@ impl Written {
         let written = scoreboard_file.content(&scoreboard);
         let scoreboard_file = (scoreboard_file, DataFile { path, written });
 
+        let path = file("custom_boss_events.dat");
+        let content = read(&path, &[], &[])?;
+        let mut bossbars = CustomBossbars::new();
+        let mut bossbars_file = BossbarsFile::load(&content, &mut bossbars);
+        let written = bossbars_file.content(&bossbars.get_all_bossbars());
+        let bossbars_file = (bossbars_file, DataFile { path, written });
+
         let written = Self {
             world: world.to_path_buf(),
             sequences: sequences
                 .snapshot()
                 .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
             scoreboard: scoreboard_file,
+            bossbars: bossbars_file,
         };
         let loaded = Loaded {
             sequences,
             scoreboard,
+            bossbars,
         };
         Ok((written, loaded))
     }
@@ -135,6 +149,7 @@ impl Written {
 struct Copies {
     sequences: RandomSequencesSnapshot,
     scoreboard: Scoreboard,
+    bossbars: Vec<CustomBossbar>,
 }
 
 impl Copies {
@@ -142,6 +157,8 @@ impl Copies {
     fn write(self, written: &mut Written) -> SaveResult {
         let (kept, file) = &mut written.scoreboard;
         let scoreboard = file.write(kept.content(&self.scoreboard));
+        let (kept, file) = &mut written.bossbars;
+        let bossbars = file.write(kept.content(&self.bossbars));
 
         let results = vec![
             written.write_sequences(
@@ -149,6 +166,7 @@ impl Copies {
                     .into_data(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION),
             ),
             scoreboard,
+            bossbars,
         ];
         let failed: Vec<_> = results.into_iter().filter_map(Result::err).collect();
         if failed.is_empty() {
@@ -215,9 +233,11 @@ impl Server {
             // statement, and two locks at once can close a cycle with a command.
             let sequences = lock(&self.random_sequences).snapshot();
             let scoreboard = lock(&self.scoreboard).clone();
+            let bossbars = lock(&self.bossbars).get_all_bossbars();
             let copies = Copies {
                 sequences,
                 scoreboard,
+                bossbars,
             };
             move |written: &mut Written| copies.write(written)
         })

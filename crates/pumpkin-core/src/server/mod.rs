@@ -445,7 +445,7 @@ impl Server {
             bedrock_oidc_keys: Arc::new(OnceCell::new()),
             listing,
             branding: CachedBranding::new(),
-            bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            bossbars: std::sync::Mutex::new(loaded.bossbars),
             scoreboard: Arc::new(std::sync::Mutex::new(loaded.scoreboard)),
             players: ArcSwap::default(),
             map_manager: Arc::new(MapManager::new(

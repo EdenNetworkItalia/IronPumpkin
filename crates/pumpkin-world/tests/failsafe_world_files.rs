@@ -167,6 +167,7 @@ fn an_io_error_stops_the_start() {
         "data/minecraft/wandering_trader.dat",
         "data/minecraft/random_sequences.dat",
         "data/minecraft/scoreboard.dat",
+        "data/minecraft/custom_boss_events.dat",
         "data/minecraft/maps/last_id.dat",
         "dimensions/minecraft/overworld/data/minecraft/chunk_tickets.dat",
         "dimensions/minecraft/the_nether/data/minecraft/raids.dat",
@@ -176,7 +177,11 @@ fn an_io_error_stops_the_start() {
         AnvilLevelInfo::backup_level_dat(dir.path()).unwrap();
         write_map_index(dir.path(), 3).unwrap();
         // The server writes these only for new content.
-        for file in ["random_sequences.dat", "scoreboard.dat"] {
+        for file in [
+            "random_sequences.dat",
+            "scoreboard.dat",
+            "custom_boss_events.dat",
+        ] {
             write_saved_data(dir.path(), file, NbtCompound::new()).unwrap();
         }
         for dimension in ["overworld", "the_nether"] {

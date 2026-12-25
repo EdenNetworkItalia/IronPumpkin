@@ -111,6 +111,36 @@ impl<K: Eq + Hash + Ord + Clone> Entries<K> {
     }
 }
 
+/// The entries of a collection that is saved as a compound, by their keys.
+pub(super) type MapEntries = Entries<String>;
+
+impl MapEntries {
+    /// The compound to save. An unused entry whose key the game took is gone for good.
+    pub(super) fn merge_map(
+        &mut self,
+        now: impl IntoIterator<Item = (String, NbtCompound)>,
+    ) -> NbtCompound {
+        let mut out = NbtCompound::new();
+        for (key, now) in now {
+            out.put(&key, NbtTag::Compound(self.value(&key, &now)));
+        }
+        self.write_unused(&mut out);
+        out
+    }
+
+    /// Adds the unused entries to `out`, whose keys the game holds. An entry whose key the game
+    /// took is gone for good.
+    pub(super) fn write_unused(&mut self, out: &mut NbtCompound) {
+        self.unread
+            .retain(|(key, _)| key.as_ref().is_none_or(|key| !out.has(key)));
+        for (key, tag) in &self.unread {
+            if let Some(key) = key {
+                out.put(key, tag.clone());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
