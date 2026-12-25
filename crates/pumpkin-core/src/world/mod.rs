@@ -802,13 +802,16 @@ impl World {
                 forced_chunks.extend(fight.arena_chunks());
             }
         }
-        // Lock order: the data of an entity chunk, then `raids_tick_lock`, then
+        // Lock order: the `pass` of the saves, then their `world_change`, then the data of an
+        // entity chunk, then `raids_tick_lock`, then `raids`, then
         // `full_entity_chunks`, then `chunk_loading`, then the tracker, then the ticking sets.
         // The data lock also comes before `unloading_entity_chunks`. `full_entity_chunks` stays
         // held until the full chunk watchers are updated, so concurrent updates apply their
         // snapshots in order. No site takes `full_entity_chunks` under `chunk_loading` or under
         // a player's `held_chunk_ticket`, and none takes the data of an entity chunk under
         // `full_entity_chunks`.
+        // No event fires under `pass`, `world_change`, the data of an entity chunk,
+        // `raids_tick_lock`, `raids` or `dragon_fight`: a handler can save, and the save takes them.
         let mut full_chunks = self
             .full_entity_chunks
             .lock()
@@ -2909,31 +2912,7 @@ impl World {
         self.handling_tick.store(true, Ordering::Relaxed);
         self.update_active_chunks();
         self.tick_environment();
-        {
-            let _raids_tick = self
-                .raids_tick_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut raids = {
-                let mut guard = self
-                    .raids
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                std::mem::take(&mut *guard)
-            };
-            raids.tick(self);
-            {
-                let mut guard = self
-                    .raids
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for (id, raid) in guard.raid_map.drain() {
-                    raids.raid_map.insert(id, raid);
-                }
-                raids.next_id = raids.next_id.max(guard.next_id);
-                *guard = raids;
-            }
-        }
+        self.tick_raids();
 
         // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
         // random ticks and precipitation read light from the last tick's changes. One
@@ -6475,6 +6454,29 @@ impl World {
         });
     }
 
+    fn tick_raids(self: &Arc<Self>) {
+        // The waves spawn after the locks: a handler of their events can save.
+        let _deferral = crate::plugin::player_events::Deferral::start();
+        let _raids_tick = self
+            .raids_tick_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut raids = std::mem::take(&mut *self.lock_raids());
+        raids.tick(self);
+        let mut guard = self.lock_raids();
+        for (id, raid) in guard.raid_map.drain() {
+            raids.raid_map.insert(id, raid);
+        }
+        raids.next_id = raids.next_id.max(guard.next_id);
+        *guard = raids;
+    }
+
+    pub(crate) fn lock_raids(&self) -> std::sync::MutexGuard<'_, raid::Raids> {
+        self.raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Makes saved entities in a loaded chunk live once. The records of placeholder types stay
     /// saved.
     ///
@@ -6503,12 +6505,11 @@ impl World {
     ) -> Option<Vec<Arc<dyn EntityBase>>> {
         static NEXT_CLAIM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-        let listens = self.server.upgrade().is_some_and(|server| {
-            server
-                .plugin_manager
-                .has_handlers::<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>(
-                )
-        });
+        // The construction of an entity fires events too, not only its spawn.
+        let listens = self
+            .server
+            .upgrade()
+            .is_some_and(|server| server.plugin_manager.has_any_handler());
         let claim = ActivationClaim {
             chunk,
             id: NEXT_CLAIM.fetch_add(1, Ordering::Relaxed),
@@ -6519,6 +6520,8 @@ impl World {
         loop {
             #[cfg(test)]
             tests::activation_lock_window(chunk);
+            // The tracking events fire after the data lock: a handler can save.
+            let deferral = crate::plugin::player_events::Deferral::start();
             let mut data = chunk
                 .data
                 .lock()
@@ -6558,6 +6561,7 @@ impl World {
                     chunk.activation.store(claim.id, Ordering::Release);
                     claimed = true;
                     drop(data);
+                    drop(deferral);
                     for nbt in unfired {
                         let entities = self.build_chunk_record(&nbt, true);
                         fired.push((nbt, entities));
@@ -6610,6 +6614,7 @@ impl World {
         let Some(raider) = raider else {
             return self.add_entity_silent(entity.clone());
         };
+        let _deferral = crate::plugin::player_events::Deferral::start();
         let _raids_tick = self
             .raids_tick_lock
             .lock()

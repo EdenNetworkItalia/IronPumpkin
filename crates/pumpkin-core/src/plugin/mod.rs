@@ -2581,6 +2581,12 @@ impl PluginManager {
         )
     }
 
+    /// Whether a handler of any event is registered.
+    #[must_use]
+    pub fn has_any_handler(&self) -> bool {
+        self.handlers.load().values().any(|list| !list.is_empty())
+    }
+
     /// Whether a Wasm plugin handles `E` or one of its parents. See [`guest_call`].
     #[must_use]
     pub fn has_wasm_handlers<E: Payload + 'static>(&self) -> bool {

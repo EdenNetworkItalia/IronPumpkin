@@ -410,9 +410,9 @@ impl Raider for VindicatorEntity {
         Sound::EntityVindicatorCelebrate
     }
 
-    fn apply_raid_buffs(&self, raid: &Raid, wave: i32, _is_captain: bool) {
+    fn apply_raid_buffs(&self, enchant_odds: f32, wave: i32, _is_captain: bool) {
         let mut axe = ItemStack::new(1, &Item::IRON_AXE);
-        if self.get_random().random::<f32>() <= raid.get_enchant_odds() {
+        if self.get_random().random::<f32>() <= enchant_odds {
             let provider = if wave > Raid::get_num_groups(Difficulty::Normal) {
                 &EnchantmentProvider::RAID_VINDICATOR_POST_WAVE_5
             } else {
