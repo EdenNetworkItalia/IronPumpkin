@@ -133,6 +133,17 @@ and protects it, also when a mod, a data pack or a file is missing or broken.
 - Unreadable data never gives more access than before.
 - Each case is logged once, with its place.
 
+## Duplication is critical
+
+Owner rule (2026-12-25): a bug that makes a second copy of an item, a container content, an entity or
+experience has the rank of a data loss.
+
+- A found duplication is fixed before other work, and the wave does not reach master with one open.
+- Code that moves an item takes it from its source before it appears at its target, in one step that
+  no event, other thread, disconnect or save can cut into two. When a step fails, the item goes back.
+- Every review of code that moves or saves items or entities has a question on duplication.
+- If only a loss or a copy is possible (a crash between two files), prefer the vanilla order and say so.
+
 ## Keep the issue list small
 
 Open issues are work that starts within the current phase, nothing more. Create issues for the
