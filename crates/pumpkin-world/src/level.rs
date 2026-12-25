@@ -1464,6 +1464,47 @@ impl Level {
         Some(chunk)
     }
 
+    /// The saved records of the entities in the loaded chunk at `pos` that `wanted` names: the ones
+    /// that wait for a write, or the ones in the region file.
+    pub async fn stored_entity_records(
+        &self,
+        pos: Vector2<i32>,
+        wanted: impl Fn(&Uuid) -> bool,
+    ) -> Result<Vec<NbtCompound>, ChunkReadingError> {
+        let Some(chunk) = self.get_entity_chunk_sync(&pos) else {
+            return Ok(Vec::new());
+        };
+        let take = |chunk: &ChunkEntityData, uuids: &mut Vec<Uuid>, found: &mut Vec<_>| {
+            let data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            uuids.retain(|uuid| {
+                let record = entity_record(&data, *uuid);
+                found.extend(record.cloned());
+                record.is_none()
+            });
+        };
+        let (mut uuids, mut found) = (chunk.stored.uuids(), Vec::new());
+        for record in chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            entity_record_uuids(record, &mut uuids);
+        }
+        uuids.sort_unstable();
+        uuids.dedup();
+        uuids.retain(wanted);
+        take(&chunk, &mut uuids, &mut found);
+        if !uuids.is_empty() {
+            let (stored, _) = self.load_single_entity_chunk(pos).await?;
+            take(&stored, &mut uuids, &mut found);
+        }
+        Ok(found)
+    }
+
     #[must_use]
     pub const fn biome_zoom_seed(&self) -> i64 {
         self.biome_zoom_seed

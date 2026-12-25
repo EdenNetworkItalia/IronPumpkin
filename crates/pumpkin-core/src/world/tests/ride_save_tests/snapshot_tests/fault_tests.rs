@@ -190,33 +190,52 @@ async fn a_handler_that_saves_when_a_raid_wave_spawns_ends() -> TestResult {
     Ok(())
 }
 
-/// The records of the other entities of the chunk are part of the snapshot of a leave. A mod that
-/// panics for a cow there must not lose the boat.
+/// A mod panics for the boat of a player that leaves, or for a cow in the chunk of the boat. The
+/// boat, which the chunk held at the last save, is not lost.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ride_survives_a_mod_that_panics_during_the_leave() -> TestResult {
-    let (folder, server, world) = started(&[HERE]).await?;
-    let boat = entity(&world, &EntityType::OAK_BOAT);
-    let cow = entity(&world, &EntityType::COW);
-    assert!(world.spawn_entity(boat.clone()));
-    assert!(world.spawn_entity(cow.clone()));
-    world.save_live_entities().await?;
-    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
-    player.get_entity().set_pos(POS);
-    assert!(
-        boat.get_entity()
-            .add_passenger(boat.clone(), player.clone())
+    let mut seen = Vec::new();
+    for boat_breaks in [false, true] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let boat = entity(&world, &EntityType::OAK_BOAT);
+        let cow = entity(&world, &EntityType::COW);
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(world.spawn_entity(cow.clone()));
+        world.save_live_entities().await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        player.get_entity().set_pos(POS);
+        assert!(
+            boat.get_entity()
+                .add_passenger(boat.clone(), player.clone())
+        );
+        let id = player.gameprofile.id;
+        let [boat, cow] = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+        break_entity(Some(if boat_breaks { boat } else { cow }));
+        leave(&server, &player).await;
+        let live = live_copies(&world, boat);
+        let after_leave = [
+            copies_after_a_crash(&folder, id, boat).await?,
+            copies_after_a_crash(&folder, id, cow).await?,
+        ];
+        // The mod works again.
+        break_entity(None);
+        autosave(&world).await;
+        let after_autosave = [
+            copies_after_a_crash(&folder, id, boat).await?,
+            copies_after_a_crash(&folder, id, cow).await?,
+        ];
+        server.shutdown().await;
+        seen.push((live, after_leave, after_autosave));
+    }
+    assert_eq!(
+        seen,
+        [
+            (0, [(1, 0), (0, 1)], [(1, 0), (0, 1)]),
+            (1, [(0, 1), (0, 1)], [(0, 1), (0, 1)])
+        ],
+        "live boats after the leave, then (file, chunk) of [boat, cow] after the leave and after \
+         the next autosave: the cow breaks, the boat breaks"
     );
-    let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
-    break_entity(Some(cow.get_entity().entity_uuid));
-    leave(&server, &player).await;
-    let live = live_copies(&world, uuid);
-    // The mod works again.
-    break_entity(None);
-    autosave(&world).await;
-    let copies = copies_after_a_crash(&folder, id, uuid).await?;
-    server.shutdown().await;
-    assert_eq!(live, 1);
-    assert_eq!(copies.0 + copies.1, 1, "(file, chunk): {copies:?}");
     Ok(())
 }
 
@@ -246,5 +265,136 @@ async fn a_cow_that_dies_while_its_unload_waits_does_not_come_back() -> TestResu
     let records = copies_in(&world.level.get_entity_chunk(HERE).await, uuid);
     server.shutdown().await;
     assert_eq!((removed, records, unloaded), (false, 1, 1));
+    Ok(())
+}
+
+/// `NeoForge` `EntityStorage.storeEntities` catches the error of one entity and stores the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entity_that_a_mod_cannot_write_does_not_stop_the_save_of_the_others() -> TestResult {
+    let (folder, server, world) = started(&[HERE, THERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Walker")?;
+    let cow = entity(&world, &EntityType::COW);
+    let pig = entity(&world, &EntityType::PIG);
+    assert!(world.spawn_entity(cow.clone()));
+    assert!(world.spawn_entity(pig.clone()));
+    pig.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
+    let uuid = pig.get_entity().entity_uuid;
+    break_entity(Some(cow.get_entity().entity_uuid));
+    let saved = server.save_all().await;
+    let file = server
+        .player_data_storage
+        .data_path()
+        .join(format!("{}.dat", player.gameprofile.id))
+        .exists();
+    server.shutdown().await;
+    break_entity(None);
+    let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
+    let pigs = records_on_disk(&crashed, THERE, uuid).await;
+    crashed_server.shutdown().await;
+    assert!(
+        file && pigs == 1,
+        "player file written: {file}, pigs in the other chunk: {pigs}, /save-all: {saved:?}"
+    );
+    Ok(())
+}
+
+/// The world starts with a cow in its file, whose mod breaks. The save of the chunk, the walk of
+/// the cow to the next chunk and the unload of both keep the last record and the live cow.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entity_that_a_mod_cannot_write_keeps_its_last_record() -> TestResult {
+    let (folder, server, world) = started(&[HERE, THERE]).await?;
+    let cow = entity(&world, &EntityType::COW);
+    let uuid = cow.get_entity().entity_uuid;
+    assert!(world.spawn_entity(cow.clone()));
+    server.save_all().await?;
+    server.shutdown().await;
+
+    let (folder, server, world) = after_a_crash(&folder).await?;
+    load_test_chunks(&world, &[HERE, THERE]);
+    let chunk = world.level.get_entity_chunk(HERE).await;
+    world.activate_entity_chunk(&chunk);
+    let next = world.level.get_entity_chunk(THERE).await;
+    world.activate_entity_chunk(&next);
+    let cow = live_entity(&world, uuid).ok_or("no cow")?;
+    assert!(world.spawn_entity(entity(&world, &EntityType::PIG)));
+    let on_disk = async || -> Result<[usize; 2], Box<dyn std::error::Error>> {
+        let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
+        let records = [
+            records_on_disk(&crashed, HERE, uuid).await,
+            records_on_disk(&crashed, THERE, uuid).await,
+        ];
+        crashed_server.shutdown().await;
+        Ok(records)
+    };
+    let mut seen = Vec::new();
+    break_entity(Some(uuid));
+    world.save_live_entities().await?;
+    seen.push((live_copies(&world, uuid), on_disk().await?));
+    cow.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
+    world.save_live_entities().await?;
+    seen.push((live_copies(&world, uuid), on_disk().await?));
+    let unload = async || {
+        server
+            .saves
+            .unload(&world, [HERE, THERE].into_iter().collect())
+            .await;
+    };
+    unload().await;
+    world.save_live_entities().await?;
+    seen.push((live_copies(&world, uuid), on_disk().await?));
+    // The mod works again. The first pass notes it.
+    break_entity(None);
+    world.save_live_entities().await?;
+    seen.push((live_copies(&world, uuid), on_disk().await?));
+    unload().await;
+    seen.push((live_copies(&world, uuid), on_disk().await?));
+    server.shutdown().await;
+    assert_eq!(
+        seen,
+        [
+            (1, [1, 0]),
+            (1, [0, 1]),
+            (1, [0, 1]),
+            (1, [0, 1]),
+            (0, [0, 1])
+        ],
+        "(live, records [here, there]): broken, in the next chunk, unloaded, repaired, unloaded"
+    );
+    Ok(())
+}
+
+/// The boat of a player is in the player file when its mod breaks. The ride goes to the chunk with
+/// its last record until the mod works again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ride_that_a_mod_cannot_write_moves_to_the_chunk() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = board_boat(&world, &player);
+    let cow = entity(&world, &EntityType::COW);
+    toggle(&boat, &cow, false);
+    world.add_entity_silent(cow.clone());
+    let id = player.gameprofile.id;
+    let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+    let mut seen = Vec::new();
+    for broken in [None, Some(uuids[0]), Some(uuids[0]), None, None] {
+        break_entity(broken);
+        save_players(&server).await?;
+        seen.push([
+            copies_after_a_crash(&folder, id, uuids[0]).await?,
+            copies_after_a_crash(&folder, id, uuids[1]).await?,
+        ]);
+    }
+    server.shutdown().await;
+    assert_eq!(
+        seen,
+        [
+            [(1, 0); 2],
+            [(0, 1); 2],
+            [(0, 1); 2],
+            [(0, 1); 2],
+            [(1, 0); 2]
+        ],
+        "(file, chunk) of [boat, cow]: works, broken twice, repaired twice"
+    );
     Ok(())
 }
