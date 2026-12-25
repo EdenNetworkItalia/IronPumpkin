@@ -991,6 +991,35 @@ async fn a_timer_with_a_negative_time_fires() -> TestResult {
     Ok(())
 }
 
+/// Vanilla loads each member of a team with `addPlayerToTeam`, which gives a player one team.
+#[tokio::test]
+async fn a_player_is_in_one_team_after_a_load() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let team = |name: &str| {
+        NbtTag::Compound(compound(&[
+            ("Name", text(name)),
+            ("Players", NbtTag::List(vec![text("alice")])),
+        ]))
+    };
+    write_data(
+        &data_file(folder.path(), "minecraft", "scoreboard.dat"),
+        compound(&[("Teams", NbtTag::List(vec![team("red"), team("blue")]))]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    let teams: Vec<_> = server
+        .scoreboard
+        .lock()
+        .unwrap()
+        .get_teams()
+        .values()
+        .filter(|team| team.players.iter().any(|player| player == "alice"))
+        .map(|team| team.name.clone())
+        .collect();
+    server.shutdown().await;
+    assert_eq!(teams, ["blue"]);
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

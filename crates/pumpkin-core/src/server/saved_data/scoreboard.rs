@@ -370,6 +370,13 @@ impl ScoreboardFile {
                             .teams
                             .keep_read(team.name.clone(), entry.clone(), team_tag(&team));
                     }
+                    // Vanilla loads with `addPlayerToTeam`: the last team of a player wins.
+                    for player in &team.players {
+                        let earlier = scoreboard.get_entity_team(player).map(|t| t.name.clone());
+                        if let Some(earlier) = earlier {
+                            scoreboard.remove_player_from_team(&NoTarget, &earlier, player);
+                        }
+                    }
                     scoreboard.add_team(&NoTarget, team);
                 }
                 _ => {
