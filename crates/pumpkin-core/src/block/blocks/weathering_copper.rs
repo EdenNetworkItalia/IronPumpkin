@@ -28,12 +28,13 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetComparatorOutputArgs, GetStateForNeighborUpdateArgs,
     NormalUseArgs, OnPlaceArgs, OnStateReplacedArgs, PathComputationType, RandomTickArgs,
-    UseWithItemArgs,
+    UseWithItemArgs, drop_loot,
 };
 use crate::entity::EntityBase;
 use crate::entity::passive::copper_golem::CopperGolemEntity;
 use crate::entity::r#type::from_type;
 use crate::world::World;
+use crate::world::loot::LootContextParameters;
 
 /// Base chance per random tick to attempt degradation (~5.69%).
 pub const BASE_DEGRADATION_CHANCE: f32 = 0.056_888_89;
@@ -572,7 +573,20 @@ impl BlockBehaviour for CopperGolemStatueBlock {
                 }
                 if !args.world.spawn_entity(golem) {
                     // A plugin refused the golem: the statue stays.
-                    args.world.restore_block(args.position, state_id, statue);
+                    if !args
+                        .world
+                        .restore_block(args.position, state_id, statue.clone())
+                    {
+                        // Another block took the place meanwhile.
+                        let params = LootContextParameters {
+                            world: Some(args.world),
+                            block_state: Some(state_id.to_state()),
+                            position: Some(args.position.to_f64()),
+                            block_entity: statue.as_deref(),
+                            ..Default::default()
+                        };
+                        drop_loot(args.world, args.block, args.position, false, &params);
+                    }
                     return BlockActionResult::Consume;
                 }
 

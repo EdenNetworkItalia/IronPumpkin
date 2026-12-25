@@ -2505,3 +2505,35 @@ fn two_players_brush_one_item_out_of_a_block() {
         "(block has an item, items, diamonds): {wrong:?}"
     );
 }
+
+/// A plugin refuses the golem and puts its own block in the place of the statue.
+#[test]
+fn a_statue_without_its_place_drops() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_300, 150, 8);
+    load_chunk(pos);
+    clear_ground();
+    let player = player_at("Waker", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::IRON_AXE));
+    set(pos, Block::COPPER_GOLEM_STATUE.default_state.id);
+    let refused = Arc::new(AtomicBool::new(false));
+    let first = refused.clone();
+    on::<EntitySpawnEvent, _>(move |event| {
+        if event.entity_type == EntityType::COPPER_GOLEM.id.to_string()
+            && !first.swap(true, Ordering::Relaxed)
+        {
+            set(pos, Block::GOLD_BLOCK.default_state.id);
+            event.cancelled = true;
+        }
+    });
+
+    use_block(&player, pos);
+
+    assert!(refused.load(Ordering::Relaxed), "the handler ran");
+    assert_eq!(support::world().get_block(&pos), &Block::GOLD_BLOCK);
+    assert_eq!(live_entities(&EntityType::COPPER_GOLEM), 0);
+    assert_eq!(on_ground(&Item::COPPER_GOLEM_STATUE), 1);
+}

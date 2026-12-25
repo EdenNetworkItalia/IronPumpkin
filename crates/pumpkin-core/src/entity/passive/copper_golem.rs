@@ -290,11 +290,25 @@ impl CopperGolemEntity {
         props.copper_golem_pose = STATUE_POSES[pose_idx];
         props.facing = entity.get_horizontal_facing();
 
-        world.set_block_state(
-            &pos,
-            props.to_state_id(&Block::OXIDIZED_COPPER_GOLEM_STATUE),
-            BlockFlags::NOTIFY_ALL,
-        );
+        let statue_id = props.to_state_id(&Block::OXIDIZED_COPPER_GOLEM_STATUE);
+        if world
+            .set_block_state_if(&pos, statue_id, BlockFlags::NOTIFY_ALL, |id| {
+                id.to_state().is_air()
+            })
+            .is_none()
+        {
+            return;
+        }
+        // A handler of the block change can have killed or removed the golem.
+        if !self.is_entity_alive() || !world.discard_entity(self) {
+            world.set_block_state_if(
+                &pos,
+                Block::AIR.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+                |id| id == statue_id,
+            );
+            return;
+        }
 
         let statue_be = world
             .get_block_entity(&pos)
@@ -322,7 +336,6 @@ impl CopperGolemEntity {
                 }
             }
             self.play_entity_sound(Sound::EntityCopperGolemBecomeStatue, 1.0, 1.0);
-            entity.remove();
         }
     }
 }
@@ -584,5 +597,52 @@ impl CopperGolemEntity {
         }
 
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+
+    /// `CopperGolem.turnToStatue`: the golem or the statue is there, never both and never none.
+    #[tokio::test]
+    async fn a_golem_turns_into_one_statue() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let golem = |x: i32| {
+            let pos = Vector3::new(f64::from(x) + 0.5, 64.0, 0.5);
+            let golem =
+                CopperGolemEntity::new(Entity::new(world.clone(), pos, &EntityType::COPPER_GOLEM));
+            assert!(world.add_entity_silent(golem.clone()));
+            golem
+        };
+        let statue_at = |golem: &CopperGolemEntity| {
+            let pos = golem.get_entity().block_pos.load();
+            world.get_block(&pos) == &Block::OXIDIZED_COPPER_GOLEM_STATUE
+        };
+
+        let turned = golem(1);
+        turned.turn_to_statue(&world);
+        assert!(statue_at(&turned) && turned.get_entity().is_removed());
+
+        let blocked = golem(4);
+        let pos = blocked.get_entity().block_pos.load();
+        world.set_block_state(&pos, Block::STONE.default_state.id, BlockFlags::empty());
+        blocked.turn_to_statue(&world);
+        assert_eq!(world.get_block(&pos), &Block::STONE);
+        assert!(!blocked.get_entity().is_removed());
+
+        let gone = golem(7);
+        gone.get_entity().remove();
+        gone.turn_to_statue(&world);
+        assert!(!statue_at(&gone), "the golem has left its drops");
+        Ok(())
     }
 }
