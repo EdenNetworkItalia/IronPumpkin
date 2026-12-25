@@ -1,9 +1,11 @@
-use super::safe_file::{read_gzip_or_old, write_replacing};
+use super::safe_file::{ReadError, read_gzip_or_old_strict, write_replacing};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes;
+use std::collections::HashSet;
 use std::fs::create_dir_all;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use tracing::{debug, error};
 use uuid::Uuid;
 
@@ -16,6 +18,8 @@ pub struct PlayerDataStorage {
     data_path: PathBuf,
     /// Whether player data saving is enabled
     save_enabled: bool,
+    /// The players whose files did not read. Nothing is written for them.
+    unreadable: Mutex<HashSet<Uuid>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +28,8 @@ pub enum PlayerDataError {
     Io(#[from] io::Error),
     #[error("NBT error: {0}")]
     Nbt(String),
+    #[error("the player file on the disk does not read, so it is not replaced")]
+    Unreadable,
 }
 
 impl PlayerDataStorage {
@@ -42,7 +48,14 @@ impl PlayerDataStorage {
         Self {
             data_path: path,
             save_enabled: enabled,
+            unreadable: Mutex::default(),
         }
+    }
+
+    fn unreadable(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        self.unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     #[must_use]
@@ -67,8 +80,9 @@ impl PlayerDataStorage {
 
     /// Loads player data from the `.dat` file of the player.
     ///
-    /// As vanilla `PlayerDataStorage.load`, a file that fails to read stays on disk under a
-    /// `_corrupted_` name and the `.dat_old` copy is read instead. A missing file is a new player.
+    /// As vanilla `PlayerDataStorage.load`, the `.dat_old` copy is read when the file is broken,
+    /// and the broken file stays on disk under a `_corrupted_` name. A missing file is a new
+    /// player.
     ///
     /// # Arguments
     ///
@@ -77,16 +91,33 @@ impl PlayerDataStorage {
     /// # Returns
     ///
     /// `(true, data)` when a file was read, `(false, empty)` for a new player, or an error when a
-    /// file exists but neither it nor its `.dat_old` copy can be read. The unreadable file is not
-    /// changed, and the caller starts the player with default data.
+    /// file exists but no copy can be read. [`PlayerDataError::Io`] can pass, any other error means
+    /// that the files are broken. After an error no file is changed, and
+    /// [`Self::save_player_data`] fails for the player until a load works.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
             return Ok((false, NbtCompound::new()));
         }
 
-        // The read logs its own failure with the path
-        match read_gzip_or_old(&self.get_player_data_path(uuid)) {
+        let path = self.get_player_data_path(uuid);
+        let read = read_gzip_or_old_strict(&path);
+        match &read {
+            Ok(_) => {
+                self.unreadable().remove(uuid);
+            }
+            // The player can try again and again: one line is enough.
+            Err(error) => {
+                if self.unreadable().insert(*uuid) {
+                    error!(
+                        "Failed to read the player file {} or its .dat_old copy: {error}. The \
+                         player cannot join, and the server does not change the files.",
+                        path.display()
+                    );
+                }
+            }
+        }
+        match read {
             Ok(Some(mut nbt)) => {
                 debug!("Loaded player data for {uuid} from disk");
                 // Vanilla `PlayerDataStorage.load`: a file without a version gets every fix.
@@ -103,7 +134,8 @@ impl PlayerDataStorage {
                 debug!("No player data file found for {uuid}");
                 Ok((false, NbtCompound::new()))
             }
-            Err(e) => Err(PlayerDataError::Nbt(e.to_string())),
+            Err(ReadError::Io(error)) => Err(PlayerDataError::Io(error)),
+            Err(error) => Err(PlayerDataError::Nbt(error.to_string())),
         }
     }
 
@@ -124,6 +156,10 @@ impl PlayerDataStorage {
         // Skip saving if disabled in config
         if !self.is_save_enabled() {
             return Ok(());
+        }
+
+        if self.unreadable().contains(uuid) {
+            return Err(PlayerDataError::Unreadable);
         }
 
         let path = self.get_player_data_path(uuid);

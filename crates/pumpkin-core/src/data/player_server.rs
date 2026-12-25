@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use tracing::{debug, error};
+use tracing::debug;
 
 /// Helper for managing player data in the server context.
 ///
@@ -148,34 +148,18 @@ impl ServerPlayerData {
         Ok(())
     }
 
-    /// Loads player data and applies it to a player.
+    /// Loads the data of a player, `None` for a new player.
     ///
-    /// This function loads a player's data and applies it to their Player instance.
-    /// For new players, it creates default data without errors.
-    ///
-    /// # Arguments
-    ///
-    /// * `player` - The player to load data for and apply to.
-    ///
-    /// # Returns
-    ///
-    /// A Result indicating success or the error that occurred.
+    /// After an error the player must not play: it would get default data. The storage logged the
+    /// path. [`PlayerDataError::Io`] can pass, any other error stays until an administrator acts.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
-        if let Ok((should_load, data)) = self.storage.load_player_data(uuid) {
-            // No data to load means a new player with default data
-            if let Some(ride) = data.get_compound("RootVehicle").map(ride_uuids)
-                && !ride.is_empty()
-            {
-                self.file_rides.entry(*uuid).or_insert(ride);
-            }
-            return Ok(should_load.then_some(data));
+        let (found, data) = self.storage.load_player_data(uuid)?;
+        if let Some(ride) = data.get_compound("RootVehicle").map(ride_uuids)
+            && !ride.is_empty()
+        {
+            self.file_rides.entry(*uuid).or_insert(ride);
         }
-        // The storage logged the path and the error and kept a copy of the unreadable file, as
-        // vanilla does. The next save moves that file to `.dat_old`.
-        error!(
-            "Player data for {uuid} is unreadable, continuing with default data. The original stays on disk."
-        );
-        Ok(None)
+        Ok(found.then_some(data))
     }
 
     /// Extracts and saves data from a player.

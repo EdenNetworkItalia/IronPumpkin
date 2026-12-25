@@ -91,20 +91,16 @@ fn a_truncated_player_file_is_kept_and_a_save_does_not_touch_the_copy() {
         truncated,
         "the file is not changed"
     );
-    let kept = corrupted_copies(dir.path(), &uuid);
-    assert_eq!(kept.len(), 1, "one copy under a `_corrupted_` name");
-    assert!(kept[0].to_string_lossy().ends_with(".dat"));
-    assert_eq!(fs::read(&kept[0]).unwrap(), truncated);
+    assert!(corrupted_copies(dir.path(), &uuid).is_empty());
 
-    // The player joins with default data and the next save runs. The original survives.
+    // The player does not join, and no save replaces the file until it reads again.
+    assert!(storage.save_player_data(&uuid, player(1)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), truncated);
+    assert!(!path.with_extension("dat_old").exists());
+    fs::remove_file(&path).unwrap();
+    assert!(!storage.load_player_data(&uuid).unwrap().0);
     storage.save_player_data(&uuid, player(1)).unwrap();
     assert_eq!(score(&storage, &uuid), Some(1));
-    assert_eq!(fs::read(&kept[0]).unwrap(), truncated);
-    assert_eq!(
-        fs::read(path.with_extension("dat_old")).unwrap(),
-        truncated,
-        "the unreadable file moved to `.dat_old` and was not overwritten"
-    );
 }
 
 #[test]
@@ -122,13 +118,9 @@ fn a_player_file_nested_past_the_limit_is_kept() {
     fs::write(&path, &deep).unwrap();
 
     assert!(storage.load_player_data(&uuid).is_err());
-    let kept = corrupted_copies(dir.path(), &uuid);
-    assert_eq!(kept.len(), 1);
-    assert_eq!(fs::read(&kept[0]).unwrap(), deep);
-
-    storage.save_player_data(&uuid, player(1)).unwrap();
-    assert_eq!(score(&storage, &uuid), Some(1));
-    assert_eq!(fs::read(&kept[0]).unwrap(), deep);
+    assert!(storage.save_player_data(&uuid, player(1)).is_err());
+    assert_eq!(fs::read(&path).unwrap(), deep);
+    assert!(corrupted_copies(dir.path(), &uuid).is_empty());
 }
 
 #[test]
