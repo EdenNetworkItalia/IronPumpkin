@@ -451,6 +451,13 @@ impl Saves {
                         continue;
                     }
                     part.unread.collect(&part.records, |_| false);
+                    // A vehicle that stays has a record too. When something destroyed it since, its
+                    // passengers are in this record and wait for the next save.
+                    let mut staying = Vec::new();
+                    for record in stay.records.values().flat_map(|(_, records)| records) {
+                        entity_record_uuids(record, &mut staying);
+                    }
+                    part.unread.give_back(&staying);
                     let placed: Vec<_> = rides
                         .iter()
                         .flat_map(|ride| {

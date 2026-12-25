@@ -1,7 +1,7 @@
 //! Counts the copies of a passenger that waits for its mod, after each step of its vehicle: on the
 //! disk, as a crash at this point leaves it.
 
-use super::fault_tests::break_entity;
+use super::fault_tests::{break_entity, on_write};
 use super::*;
 use crate::entity::mob::conversion::{ConversionParams, convert_to};
 use crate::entity::r#type::load_entity_from_nbt;
@@ -501,6 +501,47 @@ async fn a_passenger_of_a_converted_mob_has_one_copy() -> TestResult {
         server.shutdown().await;
         assert_eq!(seen, [IN_HERE; 2], "cancelled: {cancelled}");
     }
+    Ok(())
+}
+
+/// Something removes an entity in each try of an unload, so all stay live. Then the boat dies after
+/// its record is written: this record still holds the passenger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passenger_of_a_boat_that_dies_in_an_unload_has_one_copy() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (boat, rider) = boat_with_absent_rider(&world);
+    let mut victims = Vec::new();
+    for _ in 0..3 {
+        let cow = entity(&world, &EntityType::COW);
+        assert!(world.spawn_entity(cow.clone()));
+        victims.push(cow);
+    }
+    victims.push(boat);
+    // The last entity of the list, so the records of the others are written.
+    let last = entity(&world, &EntityType::PIG);
+    assert!(world.spawn_entity(last.clone()));
+    let last = last.get_entity().entity_uuid;
+    let (mut victims, there) = (victims.into_iter(), world.clone());
+    on_write(Some(Box::new(move |entity| {
+        if entity.entity_uuid == last
+            && let Some(victim) = victims.next()
+        {
+            assert!(there.discard_entity(victim.as_ref()));
+        }
+    })));
+    let unloaded = server.saves.unload(&world, std::iter::once(HERE).collect());
+    let unloaded = unloaded.await;
+    on_write(None);
+    let mut seen = vec![on_disk(&folder, Uuid::nil(), rider).await?];
+    for _ in 0..2 {
+        server.save_all().await?;
+        seen.push(on_disk(&folder, Uuid::nil(), rider).await?);
+    }
+    let live = world.entities.load().len();
+    server.shutdown().await;
+    assert!(unloaded.is_empty());
+    assert_eq!(live, 1, "the pig stays");
+    assert_eq!(seen, [IN_HERE; 3], "unload, save, save");
     Ok(())
 }
 
