@@ -1858,7 +1858,8 @@ fn an_explosion_and_another_break_give_one_drop() {
     assert!(wrong.is_empty(), "(with a player, torches): {wrong:?}");
 }
 
-/// The content of a chest in an explosion scatters once.
+/// Of two explosions, one gets the chest and its content. The blast of the other one can destroy
+/// the chest on the ground, but no explosion hurts a nether star.
 #[test]
 fn a_chest_in_two_explosions_scatters_once() {
     let _serial = support::serial();
@@ -1866,8 +1867,8 @@ fn a_chest_in_two_explosions_scatters_once() {
     load_chunk(pos);
     let world = support::world();
     let players = two_players(pos);
-    let mut most = 0;
-    for _ in 0..ROUNDS / 4 {
+    let (mut most_chests, mut wrong) = (0, Vec::new());
+    for _ in 0..ROUNDS {
         clear_ground();
         set(pos, Block::AIR.default_state.id);
         set(pos, Block::CHEST.default_state.id);
@@ -1875,13 +1876,18 @@ fn a_chest_in_two_explosions_scatters_once() {
         chest
             .get_inventory()
             .unwrap()
-            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+            .set_stack(0, ItemStack::new(64, &Item::NETHER_STAR));
         race(&players, |_| {
             world.explode(pos.to_centered_f64(), 2.0, ExplosionInteraction::Tnt);
         });
-        most = most.max(on_ground(&Item::DIAMOND));
+        most_chests = most_chests.max(on_ground(&Item::CHEST));
+        let stars = on_ground(&Item::NETHER_STAR);
+        if stars != 64 {
+            wrong.push(stars);
+        }
     }
-    assert!((1..=64).contains(&most), "most diamonds: {most}");
+    assert_eq!(most_chests, 1, "the most chests of a round");
+    assert!(wrong.is_empty(), "stars of 64: {wrong:?}");
 }
 
 /// Calls `take` for the spawn of the first entity of the type `kind`. The result says whether it
