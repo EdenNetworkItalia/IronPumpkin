@@ -1,3 +1,4 @@
+mod failsafe_player_tests;
 mod late_peaceful_tests;
 mod ride_save_tests;
 mod tnt_bench;
@@ -362,7 +363,10 @@ async fn entity_save_merges_into_the_reloaded_chunk_after_an_eviction()
             let mut record = NbtCompound::new();
             moved.write_nbt(&mut record);
             let chunks = std::iter::once((pos, (false, vec![record]))).collect();
-            world.save_entities_by_chunk(chunks, false).await;
+            let mut unread = crate::world::ironpumpkin::UnreadEntities::new(world.clone());
+            world
+                .save_entities_by_chunk(chunks, &mut unread, false)
+                .await;
         })
     };
     entered_rx.await?;

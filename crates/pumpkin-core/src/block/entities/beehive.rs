@@ -295,7 +295,7 @@ impl BeehiveBlockEntity {
         }
         entity.drop_leash();
         let mut data = NbtCompound::new();
-        bee.write_nbt(&mut data);
+        bee.save_nbt(&mut data);
         data.child_tags
             .retain(|key, _| !IGNORED_BEE_TAGS.contains(&key.as_ref()));
         let occupant = BeesImpl::bee_occupant(data, 0);

@@ -1,14 +1,17 @@
 use super::{
     Arc, Block, BlockBreakEvent, BlockFlags, BlockPos, BlockState, BlockStateId, CLevelEvent,
-    CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Ordering, Player,
-    RemovalReason, StructureKeys, StructureStart, VarInt, Vector2, Vector3, World, WorldEvent,
-    cause_id, load_entity_from_nbt, self_and_passengers,
+    CWorldEvent, Entity, EntityBase, EntityChunkRecords, ItemStack, LevelEvent, NbtCompound,
+    Ordering, Player, RemovalReason, StructureKeys, StructureStart, Uuid, VarInt, Vector2, Vector3,
+    World, WorldEvent, cause_id, load_entity_from_nbt, self_and_passengers,
     snapshot::{Periodic, Request, claim},
 };
 
 use std::cell::{Cell, RefCell};
 
 use pumpkin_data::entity::EntityType;
+use pumpkin_nbt::tag::NbtTag;
+use pumpkin_world::chunk::entity_record_uuids;
+use rustc_hash::FxHashSet;
 use tracing::error;
 
 use crate::entity::item::ItemEntity;
@@ -31,6 +34,131 @@ fn collect_ride(entity: &Arc<dyn EntityBase>, ride: &mut Vec<Arc<dyn EntityBase>
     for passenger in &passengers {
         collect_ride(passenger, ride);
     }
+}
+
+/// The records of [`World::keep_unread_passengers`] that a snapshot writes. The ones that it does
+/// not write go back to their world when this drops.
+pub(super) struct UnreadEntities {
+    world: Arc<World>,
+    records: Vec<(Vector2<i32>, NbtCompound)>,
+}
+
+impl UnreadEntities {
+    pub(super) const fn new(world: Arc<World>) -> Self {
+        Self {
+            world,
+            records: Vec::new(),
+        }
+    }
+
+    /// Takes the records of the chunks in `chunks` from the world. A record whose vehicle is in
+    /// `chunks` still carries it, because the vehicle was destroyed during the snapshot: it waits
+    /// for the next one.
+    /// The same for a record that the file of a player holds, as long as the snapshot does not
+    /// write this file.
+    pub(super) fn collect(
+        &mut self,
+        chunks: &EntityChunkRecords,
+        writes_file_of: impl Fn(&Uuid) -> bool,
+    ) {
+        let mut waiting = self.world.unread_entities();
+        if waiting.is_empty() {
+            return;
+        }
+        let mut written = Vec::new();
+        if let Some(server) = self.world.server.upgrade() {
+            for ride in server.player_data_storage.file_rides().iter() {
+                if !writes_file_of(ride.key()) {
+                    written.extend_from_slice(ride.value());
+                }
+            }
+        }
+        for record in chunks.values().flat_map(|(_, records)| records) {
+            entity_record_uuids(record, &mut written);
+        }
+        let written: FxHashSet<_> = written.into_iter().collect();
+        let taken = waiting.extract_if(.., |(pos, record)| {
+            chunks.contains_key(pos)
+                && record
+                    .get_uuid("UUID")
+                    .is_none_or(|uuid| !written.contains(&uuid))
+        });
+        self.records.extend(taken);
+    }
+
+    /// Gives the records of the entities in `held` back to the world: a player file that could not
+    /// be written still holds them.
+    pub(super) fn give_back(&mut self, held: &[Uuid]) {
+        let is_held = |record: &NbtCompound| {
+            let uuid = record.get_uuid("UUID");
+            uuid.is_some_and(|uuid| held.contains(&uuid))
+        };
+        let records = self.records.extract_if(.., |(_, record)| is_held(record));
+        self.world.unread_entities().extend(records);
+    }
+
+    pub(super) fn merge(&mut self, mut later: Self) {
+        self.records.append(&mut later.records);
+    }
+
+    pub(super) fn uuids(&self, pos: Vector2<i32>, uuids: &mut Vec<Uuid>) {
+        for (_, record) in self.records.iter().filter(|(chunk, _)| *chunk == pos) {
+            entity_record_uuids(record, uuids);
+        }
+    }
+
+    pub(super) fn is_in(&self, pos: Vector2<i32>) -> bool {
+        self.records.iter().any(|(chunk, _)| *chunk == pos)
+    }
+
+    pub(super) fn take(&mut self, pos: Vector2<i32>) -> Vec<NbtCompound> {
+        let taken = self.records.extract_if(.., |(chunk, _)| *chunk == pos);
+        taken.map(|(_, record)| record).collect()
+    }
+}
+
+impl Drop for UnreadEntities {
+    fn drop(&mut self) {
+        if !self.records.is_empty() {
+            self.world.unread_entities().append(&mut self.records);
+        }
+    }
+}
+
+/// Removes the record of an entity, also from the passengers of the other records.
+fn remove_record(records: &mut Vec<NbtCompound>, uuid: Uuid) {
+    fn remove_passenger(record: &mut NbtCompound, uuid: Uuid) {
+        if let Some(NbtTag::List(passengers)) = record.child_tags.get_mut("Passengers") {
+            passengers.retain_mut(|passenger| match passenger {
+                NbtTag::Compound(passenger) if passenger.get_uuid("UUID") == Some(uuid) => false,
+                NbtTag::Compound(passenger) => {
+                    remove_passenger(passenger, uuid);
+                    true
+                }
+                _ => true,
+            });
+        }
+    }
+    records.retain(|record| record.get_uuid("UUID") != Some(uuid));
+    for record in records {
+        remove_passenger(record, uuid);
+    }
+}
+
+/// Removes from `records` the entities that have a record in `fresh`.
+pub(super) fn replace_records(records: &mut Vec<NbtCompound>, fresh: &[NbtCompound]) {
+    for uuid in fresh.iter().filter_map(|record| record.get_uuid("UUID")) {
+        remove_record(records, uuid);
+    }
+}
+
+/// What became of a saved ride: see [`World::load_ride`].
+pub enum LoadedRide {
+    Joined(Arc<dyn EntityBase>),
+    /// Its type is absent, or a plugin cancelled the spawn: the save keeps it.
+    Refused,
+    /// The world has the entity already, so the saved copy goes.
+    InWorld,
 }
 
 impl World {
@@ -149,6 +277,7 @@ impl World {
             // NeoForge fires `EntityJoinLevelEvent` for each loaded entity, passengers too, and a
             // cancel keeps it out of the world, so its chunk no longer saves it.
             if self.spawn_cancelled(entity.as_ref(), true) {
+                self.keep_unread_passengers(entity.get_entity());
                 continue;
             }
 
@@ -234,25 +363,103 @@ impl World {
         }
     }
 
-    /// Loads a ride from player data and returns its root, as `EntityType.loadEntityRecursive`
-    /// with `ServerLevel.addWithUUID`: an entity that does not join leaves out its passengers.
-    pub(crate) fn load_ride(
-        self: &Arc<Self>,
-        entity_nbt: &NbtCompound,
-    ) -> Option<Arc<dyn EntityBase>> {
-        // Pos is zero since it will be read from nbt.
-        let root = load_entity_from_nbt(entity_nbt, Vector3::default(), self)?;
-        self.add_ride_entity(&root).then_some(root)
+    /// Keeps the inactive passengers of a vehicle that leaves the game. They become records of the
+    /// chunk where the vehicle was.
+    pub(crate) fn keep_unread_passengers(&self, vehicle: &Entity) {
+        // A snapshot that runs now finds them on the vehicle or in the list.
+        let mut unread = self.unread_entities();
+        let passengers = vehicle.drop_unread_passengers();
+        if !passengers.is_empty() {
+            let pos = vehicle.block_pos.load().chunk_position();
+            unread.extend(passengers.into_iter().map(|record| (pos, record)));
+        }
     }
 
-    fn add_ride_entity(self: &Arc<Self>, entity: &Arc<dyn EntityBase>) -> bool {
+    /// Forgets the waiting records of the entities in `ride`: they come back with a player file
+    /// that could not be written since.
+    fn forget_unread_entities(&self, ride: &NbtCompound) {
+        let mut uuids = Vec::new();
+        entity_record_uuids(ride, &mut uuids);
+        let is_other = |record: &NbtCompound| {
+            let uuid = record.get_uuid("UUID");
+            uuid.is_none_or(|uuid| !uuids.contains(&uuid))
+        };
+        let server = self.server.upgrade();
+        for world in server
+            .iter()
+            .flat_map(|server| server.worlds.load().to_vec())
+        {
+            world
+                .unread_entities()
+                .retain(|(_, record)| is_other(record));
+        }
+    }
+
+    /// Puts the records of a snapshot from [`UnreadEntities`] into the saved data of a chunk. A
+    /// record of a known type, whose spawn a plugin cancelled, is no live entity, so each save of a
+    /// `live` chunk adds it again.
+    pub(super) fn add_unread_records(
+        &self,
+        pos: Vector2<i32>,
+        records: Vec<NbtCompound>,
+        live: bool,
+        data: &mut Vec<NbtCompound>,
+    ) {
+        for record in records {
+            if let Some(uuid) = record.get_uuid("UUID") {
+                remove_record(data, uuid);
+            }
+            if live && !crate::content::is_inactive_record(&record) {
+                self.unread_entities().push((pos, record.clone()));
+            }
+            data.push(record);
+        }
+    }
+
+    fn unread_entities(&self) -> std::sync::MutexGuard<'_, Vec<(Vector2<i32>, NbtCompound)>> {
+        self.unread_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The chunks and the UUIDs of the records of [`Self::keep_unread_passengers`].
+    pub(super) fn unread_entity_places(&self) -> Vec<(Vector2<i32>, Vec<Uuid>)> {
+        let places = self.unread_entities();
+        let places = places.iter().map(|(pos, record)| {
+            let mut uuids = Vec::new();
+            entity_record_uuids(record, &mut uuids);
+            (*pos, uuids)
+        });
+        places.collect()
+    }
+
+    /// Loads a ride from player data and returns its root, as `EntityType.loadEntityRecursive`
+    /// with `ServerLevel.addWithUUID`: an entity that does not join leaves out its passengers.
+    /// The ride keeps the data of a passenger whose spawn a plugin cancelled.
+    pub(crate) fn load_ride(self: &Arc<Self>, entity_nbt: &NbtCompound) -> LoadedRide {
+        self.forget_unread_entities(entity_nbt);
+        if crate::content::is_inactive_record(entity_nbt) {
+            crate::content::warn_unregistered_type(entity_nbt);
+            return LoadedRide::Refused;
+        }
+        // Pos is zero since it will be read from nbt.
+        let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
+            return LoadedRide::Refused;
+        };
+        self.add_ride_entity(root)
+    }
+
+    fn add_ride_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> LoadedRide {
         match entity.get_mob() {
             Some(mob) => mob.mob_init_data_tracker(),
             None => entity.init_data_tracker(),
         }
         // NeoForge fires `EntityJoinLevelEvent` with `loadedFromDisk` false for `addWithUUID`.
-        if self.spawn_cancelled(entity.as_ref(), false) || !self.add_restored_entity(entity) {
-            return false;
+        if self.spawn_cancelled(entity.as_ref(), false) {
+            return LoadedRide::Refused;
+        }
+        if !self.add_restored_entity(&entity) {
+            return LoadedRide::InWorld;
         }
         let riders = || {
             entity
@@ -263,11 +470,19 @@ impl World {
         };
         let passengers = riders().clone();
         for passenger in passengers {
-            if !self.add_ride_entity(&passenger) {
-                riders().retain(|rider| !Arc::ptr_eq(rider, &passenger));
+            let refused = match self.add_ride_entity(passenger.clone()) {
+                LoadedRide::Joined(_) => continue,
+                LoadedRide::Refused => true,
+                LoadedRide::InWorld => false,
+            };
+            riders().retain(|rider| !Arc::ptr_eq(rider, &passenger));
+            if refused {
+                let mut nbt = NbtCompound::new();
+                passenger.save_nbt(&mut nbt);
+                entity.get_entity().keep_unread_passenger(nbt);
             }
         }
-        true
+        LoadedRide::Joined(entity)
     }
 
     /// Fires [`EntitySpawnEvent`] for `entity` and returns whether a handler cancelled it.

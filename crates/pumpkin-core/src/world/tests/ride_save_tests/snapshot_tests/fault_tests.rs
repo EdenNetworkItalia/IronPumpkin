@@ -59,17 +59,17 @@ fn viewer(
 /// The entity whose attachment a mod cannot write.
 static BROKEN: Mutex<Option<Uuid>> = Mutex::new(None);
 
-type OnWrite = Box<dyn FnMut(&Entity) + Send>;
+pub(super) type OnWrite = Box<dyn FnMut(&Entity) + Send>;
 
 /// What a mod does while an entity is written.
 static ON_WRITE: Mutex<Option<OnWrite>> = Mutex::new(None);
 
-fn on_write(action: Option<OnWrite>) {
+pub(super) fn on_write(action: Option<OnWrite>) {
     let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
     *ON_WRITE.lock().unwrap() = action;
 }
 
-fn break_entity(uuid: Option<Uuid>) {
+pub(super) fn break_entity(uuid: Option<Uuid>) {
     let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
     *BROKEN.lock().unwrap_or_else(PoisonError::into_inner) = uuid;
 }

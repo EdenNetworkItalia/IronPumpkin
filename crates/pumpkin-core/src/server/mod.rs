@@ -33,6 +33,7 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::translation;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
+use pumpkin_world::data::player_data::PlayerDataError;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
@@ -614,6 +615,9 @@ impl Server {
                 block_registry.clone(),
                 Arc::downgrade(&server),
             ));
+            if let Some(error) = world.custom_data_error() {
+                return Err(WorldInfoError::IoError(error));
+            }
             crate::plugin::attachments::load_level(&world);
             world.load_forced_chunks();
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
@@ -1277,22 +1281,13 @@ impl Server {
     fn load_player_world(
         &self,
         id: &uuid::Uuid,
-    ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
-        if self.worlds.load().is_empty() {
-            return None;
-        }
-        let respawn_world = self.find_respawn_dimension();
-        let Ok(Some(data)) = self.player_data_storage.load_data(id) else {
-            return Some((respawn_world, None));
-        };
-        let Some(dimension_key) = data.get_string("Dimension") else {
-            return Some((respawn_world, Some(data)));
-        };
-        let Some(dimension) = Dimension::from_name(dimension_key) else {
-            warn!("Invalid dimension key in player data: {dimension_key}");
-            return Some((respawn_world, Some(data)));
-        };
-        Some((self.get_world_from_dimension(dimension), Some(data)))
+    ) -> Result<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>), PlayerDataError> {
+        let data = self.player_data_storage.load_data(id)?;
+        let world = data
+            .as_ref()
+            .and_then(|data| self.world_of_saved_dimension(data.get_string("Dimension")?))
+            .unwrap_or_else(|| self.find_respawn_dimension());
+        Ok((world, data))
     }
 
     pub fn add_player(
@@ -1317,7 +1312,20 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let (world, nbt) = self.load_player_world(&profile.id)?;
+        if self.worlds.load().is_empty() {
+            return None;
+        }
+        let (world, nbt) = match self.load_player_world(&profile.id) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                warn!("Refused the join of {}: {error}", profile.name);
+                client.try_kick(
+                    DisconnectReason::Unknown,
+                    &unreadable_player_message(&error),
+                );
+                return None;
+            }
+        };
 
         let mut player = Player::new(
             client,
@@ -1522,7 +1530,7 @@ impl Server {
             player = self
                 .runtime
                 .spawn_blocking(move || {
-                    if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
+                    if let Some(mut data) = server.player_data_storage.load_data(&id)? {
                         player.read_nbt(&mut data);
                     }
                     let mut advancements = player
@@ -1533,9 +1541,11 @@ impl Server {
                         warn!("Error loading player {id}: {error}");
                     }
                     drop(advancements);
-                    player
+                    Ok::<_, PlayerDataError>(player)
                 })
                 .await
+                .map_err(|error| error.to_string())
+                .and_then(|loaded| loaded.map_err(|error| error.to_string()))
                 .map_err(|error| format!("Failed to load simulated player: {error}"))?;
         }
         if self.get_player_by_name(name).is_some() {
@@ -2354,6 +2364,19 @@ impl Server {
 
 /// Vanilla `ServerLoginPacketListenerImpl.MAX_TICKS_BEFORE_LOGIN`.
 const MAX_TICKS_BEFORE_LOGIN: u64 = 600;
+
+/// What a player sees when its saved data does not read.
+fn unreadable_player_message(error: &PlayerDataError) -> TextComponent {
+    TextComponent::text(match error {
+        PlayerDataError::Io(_) => {
+            "The server cannot read your player data at the moment. Try again in a few minutes."
+        }
+        _ => {
+            "Your player data on this server is damaged. Nothing was changed. Contact an \
+             administrator of the server."
+        }
+    })
+}
 
 /// Vanilla `PlayerList.DUPLICATE_LOGIN_DISCONNECT_MESSAGE`.
 #[must_use]

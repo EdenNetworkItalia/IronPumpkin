@@ -7,6 +7,7 @@ use crate::entity::player::Player;
 use std::time::{Duration, Instant};
 
 mod fault_tests;
+mod unread_copies_tests;
 
 const PAUSE: Duration = Duration::from_millis(500);
 

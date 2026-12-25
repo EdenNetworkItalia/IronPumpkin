@@ -232,7 +232,12 @@ impl DataAccessor for EntityDataAccessor {
         if self.entity.get_player().is_some() {
             return Err(ERROR_ENTITY_INVALID.create_without_context());
         }
-        self.entity.read_nbt_non_mut(tag);
+        // The command does not see the inactive data, so it cannot mean to change it.
+        let mut tag = tag.clone();
+        if let Some(living) = self.entity.get_living_entity() {
+            living.write_unread(&mut tag);
+        }
+        self.entity.read_nbt_non_mut(&tag);
         Ok(())
     }
 
@@ -243,6 +248,9 @@ impl DataAccessor for EntityDataAccessor {
     ) -> Result<(), CommandSyntaxError> {
         self.set_data(data)?;
         self.entity.remove_nbt(removed);
+        if let Some(living) = self.entity.get_living_entity() {
+            living.forget_unread(removed);
+        }
         Ok(())
     }
 

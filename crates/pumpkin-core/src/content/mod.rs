@@ -578,7 +578,7 @@ pub fn is_inactive_record(record: &NbtCompound) -> bool {
 static REPORTED_TYPES: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// Warns once per entity type. The start reports the placeholder types.
-fn warn_unregistered_type(record: &NbtCompound) {
+pub(crate) fn warn_unregistered_type(record: &NbtCompound) {
     let id = record.get_string("id").unwrap_or_default();
     if EntityType::from_name(id).is_some()
         || !REPORTED_TYPES
@@ -595,7 +595,7 @@ fn warn_unregistered_type(record: &NbtCompound) {
         .filter_map(NbtTag::as_numeric_double)
         .collect();
     warn!(
-        "[ironpumpkin] entity type \"{id}\" is not registered: the entity at {position:?} stays in its chunk, inactive. Other entities of this type are not logged"
+        "[ironpumpkin] entity type \"{id}\" is not registered: the entity at {position:?} stays in the save, inactive. Other entities of this type are not logged"
     );
 }
 

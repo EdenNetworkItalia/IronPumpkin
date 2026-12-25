@@ -44,7 +44,9 @@ pub mod collision_context;
 pub mod entities;
 pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
+mod custom_data;
 mod ironpumpkin;
+pub(crate) use ironpumpkin::LoadedRide;
 pub(crate) mod snapshot;
 pub(crate) use ironpumpkin::hold_back_item_drop;
 pub use ironpumpkin::{
@@ -354,24 +356,6 @@ struct PendingPortalTeleport {
     transition: portal::PortalDestination,
 }
 
-/// Pumpkin's own world data, empty when missing or unreadable.
-fn read_custom_data(level: &Level) -> NbtCompound {
-    let path = level
-        .level_folder
-        .root_folder
-        .join("pumpkin_custom_data.nbt");
-    if let Ok(bytes) = std::fs::read(path)
-        && let Ok(nbt) =
-            pumpkin_nbt::Nbt::read_unnamed(&mut pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-                &mut std::io::Cursor::new(bytes),
-            ))
-    {
-        nbt.root_tag
-    } else {
-        NbtCompound::new()
-    }
-}
-
 /// Vanilla `LevelTicks.toRunThisTick` with its lazy `toRunThisTickSet`.
 #[derive(Default)]
 struct BlockTicksThisTick {
@@ -532,8 +516,14 @@ pub struct World {
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Block ticking chunks whose post-processing marks wait for a neighbour chunk to load.
     pending_post_processing: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Inactive passengers whose vehicle was destroyed. The next save of their chunk makes them
+    /// records of their own.
+    unread_entities: std::sync::Mutex<Vec<(Vector2<i32>, NbtCompound)>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
+    custom_data_error: Option<(std::io::ErrorKind, String)>,
+    /// One save at a time, so that older plugin data never replaces a newer file.
+    custom_data_save: std::sync::Mutex<()>,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
     /// Block entities that left the world on the chunk scheduler thread.
@@ -676,7 +666,7 @@ impl World {
         let folder = &level.level_folder;
         let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
-        let custom_data = read_custom_data(&level);
+        let (custom_data, custom_data_error) = custom_data::load(&level);
 
         let scoreboard = server.upgrade().map_or_else(Arc::default, |server| {
             let _ = level.rt_handle.set(server.runtime.clone());
@@ -762,7 +752,10 @@ impl World {
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             pending_post_processing: std::sync::Mutex::default(),
+            unread_entities: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
+            custom_data_error,
+            custom_data_save: std::sync::Mutex::default(),
             custom_block_entity_data: DashMap::default(),
             unloaded_block_entities: std::sync::Mutex::default(),
             promoting_block_entities: Default::default(),
@@ -805,7 +798,9 @@ impl World {
         // Lock order: the `pass` of the saves, then their `world_change`, then the data of an
         // entity chunk, then `raids_tick_lock`, then `raids`, then
         // `full_entity_chunks`, then `chunk_loading`, then the tracker, then the ticking sets.
-        // The data lock also comes before `unloading_entity_chunks`. `full_entity_chunks` stays
+        // The data lock also comes before `unloading_entity_chunks` and before `unread_entities`,
+        // which comes before the inactive passengers of an entity and before the entries of
+        // `file_rides`. `full_entity_chunks` stays
         // held until the full chunk watchers are updated, so concurrent updates apply their
         // snapshots in order. No site takes `full_entity_chunks` under `chunk_loading` or under
         // a player's `held_chunk_ticket`, and none takes the data of an entity chunk under
@@ -1482,12 +1477,14 @@ impl World {
     async fn save_entities_by_chunk(
         self: &Arc<Self>,
         chunks: EntityChunkRecords,
+        unread: &mut ironpumpkin::UnreadEntities,
         unloading: bool,
     ) -> Vec<Vector2<i32>> {
         let mut refused = Vec::new();
         for (pos, (was_live, records)) in chunks {
+            let has_unread = unread.is_in(pos);
             loop {
-                let chunk = if records.is_empty() {
+                let chunk = if records.is_empty() && !has_unread {
                     let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                         break;
                     };
@@ -1526,7 +1523,7 @@ impl World {
                 let live = chunk.live.load(Relaxed);
                 // Activation during the snapshot can publish entities absent from this list.
                 let rebuild = live && was_live;
-                if !rebuild && records.is_empty() && !chunk.has_snapshot() {
+                if !rebuild && records.is_empty() && !has_unread && !chunk.has_snapshot() {
                     break;
                 }
                 chunk.take_snapshot(&mut data);
@@ -1534,6 +1531,8 @@ impl World {
                     chunk.mark_snapshot(records.iter().filter_map(|nbt| nbt.get_uuid("UUID")));
                 }
                 merge_entity_records(&mut data, rebuild, records);
+                // After the snapshot marks: no live entity stands for these records.
+                self.add_unread_records(pos, unread.take(pos), live && !unloading, &mut data);
                 // Vanilla `EntityStorage.storeEntities` writes an empty chunk only once.
                 if !data.is_empty() || !chunk.stored.is_empty() {
                     chunk.mark_dirty(true);
@@ -4831,7 +4830,7 @@ impl World {
             (weather.rain_level, weather.thunder_level)
         };
         let runtime_id = player.entity_id() as u64;
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if player.joins_at_saved_position() {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -5395,7 +5394,7 @@ impl World {
             client.send_packet(&packet).await;
         }
 
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if player.joins_at_saved_position() {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -6103,6 +6102,7 @@ impl World {
         if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
             return;
         }
+        player.forget_unread_position();
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
             .send_client_packet(&CRespawn::new(
@@ -6162,7 +6162,12 @@ impl World {
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
+        // A player that comes back from the End did not die, so it keeps its inactive data.
+        let unread = alive.then(|| player.living_entity.take_unread());
         player.living_entity.reset_state();
+        if let Some(unread) = unread {
+            player.living_entity.restore_unread(unread);
+        }
 
         player.send_permission_lvl_update();
 
@@ -6536,7 +6541,7 @@ impl World {
         };
         let mut claimed = false;
         // Each record whose events fired, with the entities that the handlers let in.
-        let mut fired: Vec<(NbtCompound, Vec<Arc<dyn EntityBase>>)> = Vec::new();
+        let mut fired: Vec<(NbtCompound, BuiltRecord)> = Vec::new();
         loop {
             #[cfg(test)]
             tests::activation_lock_window(chunk);
@@ -6566,7 +6571,7 @@ impl World {
             }
             // These entities are in the world, or they left it since the save that added them.
             let snapshot = chunk.take_snapshot(&mut data);
-            let entity_nbts = crate::content::take_spawnable_records(&mut data);
+            let mut entity_nbts = crate::content::take_spawnable_records(&mut data);
             if listens {
                 let mut matched = vec![false; fired.len()];
                 let unfired: Vec<NbtCompound> = entity_nbts
@@ -6590,20 +6595,22 @@ impl World {
                 }
             }
 
-            let loaded: Vec<Arc<dyn EntityBase>> = if listens {
-                let mut loaded = Vec::new();
-                for nbt in &entity_nbts {
-                    if let Some(index) = fired.iter().position(|(record, _)| record == nbt) {
-                        loaded.extend(fired.swap_remove(index).1);
-                    }
+            let mut loaded: Vec<Arc<dyn EntityBase>> = Vec::new();
+            let mut unread = Vec::new();
+            for nbt in &entity_nbts {
+                let built = if listens {
+                    let index = fired.iter().position(|(record, _)| record == nbt);
+                    index.map(|index| fired.swap_remove(index).1)
+                } else {
+                    Some(self.build_chunk_record(nbt, false))
+                };
+                if let Some(built) = built {
+                    loaded.extend(built.entities);
+                    unread.extend(built.unread);
                 }
-                loaded
-            } else {
-                entity_nbts
-                    .iter()
-                    .flat_map(|nbt| self.build_chunk_record(nbt, false))
-                    .collect()
-            };
+            }
+            ironpumpkin::replace_records(&mut entity_nbts, &unread);
+            data.extend(unread);
 
             let entities: Vec<_> = loaded
                 .into_iter()
@@ -6647,16 +6654,13 @@ impl World {
     }
 
     /// The entities of a saved chunk record, the root with its passengers, ready to add. With
-    /// `fire`, an entity whose `EntitySpawnEvent` a handler cancelled stays out.
-    fn build_chunk_record(
-        self: &Arc<Self>,
-        entity_nbt: &NbtCompound,
-        fire: bool,
-    ) -> Vec<Arc<dyn EntityBase>> {
+    /// `fire`, an entity whose `EntitySpawnEvent` a handler cancelled stays out, and its inactive
+    /// passengers become records of their own.
+    fn build_chunk_record(self: &Arc<Self>, entity_nbt: &NbtCompound, fire: bool) -> BuiltRecord {
+        let mut built = BuiltRecord::default();
         let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
-            return Vec::new();
+            return built;
         };
-        let mut entities = Vec::new();
         for entity in self_and_passengers(&root) {
             match entity.get_mob() {
                 Some(mob) => mob.mob_init_data_tracker(),
@@ -6665,11 +6669,14 @@ impl World {
 
             entity.clear_motion_on_chunk_load();
             if fire && self.spawn_cancelled(entity.as_ref(), true) {
+                built
+                    .unread
+                    .extend(entity.get_entity().drop_unread_passengers());
                 continue;
             }
-            entities.push(entity);
+            built.entities.push(entity);
         }
-        entities
+        built
     }
 
     /// Gets a `Player` by an entity id
@@ -7738,6 +7745,9 @@ impl World {
             .clone();
         for passenger in passengers {
             base_entity.remove_passenger(passenger.get_entity().entity_id);
+        }
+        if reason.should_destroy() {
+            self.keep_unread_passengers(base_entity);
         }
 
         self.spawn_state.load().remove_entity(self, entity);
@@ -11181,26 +11191,8 @@ impl World {
             error!("Failed to save the forced chunks: {e}");
         }
 
-        {
-            let custom_data = self
-                .custom_data
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !custom_data.is_empty() {
-                let custom_data_path = self
-                    .level
-                    .level_folder
-                    .root_folder
-                    .join("pumpkin_custom_data.nbt");
-                let nbt = pumpkin_nbt::Nbt::from(custom_data.clone());
-                let written = nbt
-                    .write()
-                    .map_err(std::io::Error::other)
-                    .and_then(|bytes| std::fs::write(custom_data_path, bytes));
-                if let Err(e) = written {
-                    error!("Failed to save the custom data of the world: {e}");
-                }
-            }
+        if let Err(e) = self.save_custom_data() {
+            error!("Failed to save the plugin data of the world: {e}");
         }
 
         self.level
@@ -11792,6 +11784,13 @@ type DragonFightSave = (u64, NbtCompound, Vec<Vector2<i32>>);
 struct DimensionData {
     raids: pumpkin_world::world_info::data_files::RaidsData,
     dragon_fight: Option<Result<DragonFightSave, String>>,
+}
+
+/// What a saved chunk record gives: see [`World::build_chunk_record`].
+#[derive(Default)]
+struct BuiltRecord {
+    entities: Vec<Arc<dyn EntityBase>>,
+    unread: Vec<NbtCompound>,
 }
 
 /// A live chunk's records were already spawned, so `fresh` replaces them. Otherwise the
