@@ -170,7 +170,7 @@ impl Goal for MeleeAttackGoal {
         let Some(target) = mob_entity.get_target() else {
             return false;
         };
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
         let target_pos = target.get_entity().pos.load();
@@ -188,7 +188,7 @@ impl Goal for MeleeAttackGoal {
         let Some(target) = mob_entity.get_target() else {
             return false;
         };
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
 

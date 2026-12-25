@@ -65,7 +65,7 @@ impl Behavior for LookAndFollowTradingPlayerSink {
             return false;
         };
         let entity = tick.mob.get_entity();
-        entity.is_alive()
+        tick.mob.is_entity_alive()
             && !entity.is_in_water()
             && tick
                 .mob

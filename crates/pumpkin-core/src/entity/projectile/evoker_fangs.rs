@@ -78,7 +78,7 @@ impl EntityBase for EvokerFangsEntity {
                     let cand_ent = cand.get_entity();
                     if cand.get_living_entity().is_none()
                         || cand.is_spectator()
-                        || !cand_ent.is_alive()
+                        || !cand.is_entity_alive()
                         || cand_ent.invulnerable.load(Ordering::Relaxed)
                         || owner
                             .as_ref()

@@ -117,7 +117,7 @@ impl Goal for LlamaFollowCaravanGoal {
         let Some(head) = llama.get_caravan_head() else {
             return false;
         };
-        if !head.get_entity().is_alive() || !Self::first_is_leashed(llama, 0) {
+        if !head.is_entity_alive() || !Self::first_is_leashed(llama, 0) {
             return false;
         }
 

@@ -786,11 +786,7 @@ impl Mob for FoxEntity {
     fn before_mob_ai_step(&self) {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
-        if entity.is_alive()
-            && !living.is_dead_or_dying()
-            && self.is_effective_ai()
-            && !self.mob_entity.is_no_ai()
-        {
+        if living.is_alive() && self.is_effective_ai() && !self.mob_entity.is_no_ai() {
             let ticks = self.ticks_since_eaten.fetch_add(1, Ordering::Relaxed) + 1;
             let mouth = self.main_hand_item();
             if !mouth.is_empty() && self.can_eat(&mouth) {

@@ -4108,7 +4108,7 @@ impl World {
         let root_vehicle = entity.root_vehicle_id();
         let unobstructed = |other: &dyn EntityBase| {
             let other = other.get_entity();
-            !other.is_alive() || !other.blocks_building || other.root_vehicle_id() == root_vehicle
+            other.is_removed() || !other.blocks_building || other.root_vehicle_id() == root_vehicle
         };
         self.get_entities_at_box(&bounds)
             .iter()
@@ -4123,7 +4123,7 @@ impl World {
     pub fn has_nearby_alive_player(&self, pos: Vector3<f64>, range: f64) -> bool {
         self.players.load().iter().any(|player| {
             !player.is_spectator()
-                && player.get_entity().is_alive()
+                && player.living_entity.is_alive()
                 && (range < 0.0
                     || player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range)
         })
@@ -4491,14 +4491,15 @@ impl World {
         let mut targets: Vec<BlockPos> = self
             .get_entities_at_box(&search)
             .iter()
-            .filter_map(|entity| entity.get_living_entity().map(|_| entity.get_entity()))
+            .filter_map(|entity| entity.get_living_entity())
             .chain(
                 self.get_players_at_box(&search)
                     .iter()
-                    .map(|player| &player.living_entity.entity),
+                    .map(|player| &player.living_entity),
             )
-            .filter(|entity| entity.is_alive() && self.can_see_sky(&entity.block_pos.load()))
-            .map(|entity| entity.block_pos.load())
+            .filter(|living| living.is_alive())
+            .map(|living| living.entity.block_pos.load())
+            .filter(|pos| self.can_see_sky(pos))
             .collect();
         if !targets.is_empty() {
             return targets.swap_remove(rng().random_range(0..targets.len()));
@@ -9449,7 +9450,7 @@ impl World {
             .players
             .load()
             .iter()
-            .filter(|player| player.living_entity.entity.is_alive())
+            .filter(|player| player.living_entity.is_alive())
             .cloned()
             .collect();
         players.choose(&mut rng()).cloned()

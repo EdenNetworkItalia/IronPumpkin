@@ -315,7 +315,7 @@ impl HopperBlockEntity {
         let candidates: Vec<Arc<dyn EntityBase>> = world
             .get_entities_at_box(&search_box)
             .into_iter()
-            .filter(|entity| entity.get_entity().is_alive() && entity.has_container_inventory())
+            .filter(|entity| entity.is_entity_alive() && entity.has_container_inventory())
             .collect();
         if candidates.is_empty() {
             return None;

@@ -19,7 +19,7 @@ impl TradeWithPlayerGoal {
 impl Goal for TradeWithPlayerGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let entity = &mob.get_mob_entity().living_entity.entity;
-        if !entity.is_alive()
+        if !mob.is_entity_alive()
             || entity.touching_water.load(Ordering::Relaxed)
             || !entity.on_ground.load(Ordering::Relaxed)
             || entity.velocity_dirty.load(Ordering::Relaxed)

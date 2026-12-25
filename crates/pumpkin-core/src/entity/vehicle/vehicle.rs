@@ -174,9 +174,9 @@ impl VehicleEntity {
         damage_type: &DamageType,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
-    ) -> bool {
-        if !self.entity.is_alive() {
-            return true;
+    ) -> VehicleHit {
+        if self.entity.is_removed() {
+            return VehicleHit::Hurt;
         }
         // Vanilla `VehicleEntity.hurtServer` reads `isInvulnerableToBase` first, then the creative
         // attacker from `source.getEntity()`.

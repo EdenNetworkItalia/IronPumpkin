@@ -643,7 +643,7 @@ fn can_pick_up_and_eat(item: &ItemEntity) -> bool {
         .unwrap_or_else(PoisonError::into_inner)
         .item
         .has_tag(&tag::Item::MINECRAFT_PANDA_EATS_FROM_GROUND)
-        && item.get_entity().is_alive()
+        && item.is_entity_alive()
         && item.get_pickup_delay() == 0
 }
 

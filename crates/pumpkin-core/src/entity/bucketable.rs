@@ -83,10 +83,7 @@ pub fn bucket_mob_pickup(
     mob: &dyn Bucketable,
 ) -> Option<bool> {
     let entity = mob.get_entity();
-    if stack.item != &Item::WATER_BUCKET
-        || !entity.is_alive()
-        || mob.get_mob_entity().living_entity.is_dead_or_dying()
-    {
+    if stack.item != &Item::WATER_BUCKET || !mob.is_entity_alive() {
         return None;
     }
     let world = entity.world.load();

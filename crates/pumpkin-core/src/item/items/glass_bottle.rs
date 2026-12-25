@@ -96,7 +96,7 @@ impl ItemBehaviour for GlassBottleItem {
             .expand(2.0, 2.0, 2.0);
         for candidate in world.get_entities_at_box(&search_box) {
             if let Some(cloud) = candidate.cast_any().downcast_ref::<AreaEffectCloudEntity>()
-                && cloud.entity.is_alive()
+                && !cloud.entity.is_removed()
                 && cloud
                     .owner
                     .get(&world)

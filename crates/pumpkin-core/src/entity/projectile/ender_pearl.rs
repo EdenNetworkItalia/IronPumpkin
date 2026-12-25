@@ -143,7 +143,7 @@ impl EntityBase for EnderPearlEntity {
         }
 
         if let Some(owner) = attacker
-            && owner.get_entity().is_alive()
+            && owner.is_entity_alive()
             && owner.get_living_entity().is_none_or(|living| {
                 living.health.load() > 0.0 && owner.get_entity().pose.load() != EntityPose::Sleeping
             })

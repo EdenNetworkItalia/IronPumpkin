@@ -126,10 +126,7 @@ fn tongue_target_is_current(
 }
 
 fn is_alive(entity: &dyn EntityBase) -> bool {
-    entity.get_living_entity().map_or_else(
-        || entity.get_entity().is_alive(),
-        crate::entity::living::LivingEntity::is_alive,
-    )
+    entity.is_entity_alive()
 }
 
 fn frog<'a>(tick: &BrainTick<'a>) -> Option<&'a FrogEntity> {

@@ -40,7 +40,7 @@ impl Goal for MoveTowardsTargetGoal {
             return false;
         };
 
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             self.target = None;
             return false;
         }
@@ -77,7 +77,7 @@ impl Goal for MoveTowardsTargetGoal {
             return false;
         };
 
-        if !target.get_entity().is_alive() {
+        if !target.is_entity_alive() {
             return false;
         }
 

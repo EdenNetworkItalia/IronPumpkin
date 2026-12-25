@@ -735,7 +735,7 @@ impl EntityBase for AbstractMinecart {
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         let entity = &self.vehicle.entity;
-        if !entity.is_alive() {
+        if entity.is_removed() {
             return true;
         }
         // Plugins cancel the hit before a TNT cart can prime or explode.

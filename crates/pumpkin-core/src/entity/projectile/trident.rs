@@ -302,7 +302,7 @@ impl TridentEntity {
             return true;
         };
         let owner_entity = owner.get_entity();
-        if !owner_entity.is_alive() || owner.is_spectator() {
+        if !owner.is_entity_alive() || owner.is_spectator() {
             if self.pickup.load() == ArrowPickup::Allowed {
                 entity.spawn_at_location(self.item());
             }

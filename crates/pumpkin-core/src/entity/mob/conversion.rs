@@ -271,7 +271,7 @@ impl ConversionTracker {
     /// Runs `convert` once the conversion time runs out.
     pub fn tick(&self, mob: &dyn Mob, afflicted: bool, convert: impl FnOnce()) {
         let entity = mob.get_entity();
-        if !entity.is_alive() || mob.get_mob_entity().is_no_ai() {
+        if !mob.is_entity_alive() || mob.get_mob_entity().is_no_ai() {
             return;
         }
         if !afflicted {

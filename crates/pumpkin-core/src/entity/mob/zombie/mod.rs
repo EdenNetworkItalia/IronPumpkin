@@ -313,8 +313,8 @@ impl ZombieEntityBase {
                 })
                 .into_iter()
                 .find(|chicken| {
-                    let chicken = chicken.get_entity();
-                    chicken.is_alive() && !chicken.has_passengers() && !chicken.has_vehicle()
+                    let entity = chicken.get_entity();
+                    chicken.is_entity_alive() && !entity.has_passengers() && !entity.has_vehicle()
                 });
             if let Some(chicken) = chicken {
                 set_chicken_jockey(chicken.as_ref());

@@ -933,7 +933,7 @@ mod tests {
             converting.time_in_overworld(),
             PiglinEntity::CONVERSION_TIME
         );
-        assert!(converting.get_entity().is_alive());
+        assert!(converting.is_entity_alive());
 
         // Tick 301: converts into ZombifiedPiglin with Nausea 200 ticks and drops inventory even
         // when `mob_drops` is disabled.

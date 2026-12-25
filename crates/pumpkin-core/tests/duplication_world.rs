@@ -25,41 +25,48 @@ use std::{
 use pumpkin_core::{
     block::{
         BlockBehaviour, OnScheduledTickArgs,
-        blocks::redstone::dispenser::DispenserBlock,
+        blocks::redstone::{crafter::CrafterBlock, dispenser::DispenserBlock},
         entities::{
             BlockEntity, furnace::FurnaceBlockEntity,
-            furnace_like_block_entity::CookingBlockEntityBase,
+            furnace_like_block_entity::CookingBlockEntityBase, lectern::LecternBlockEntity,
         },
     },
-    command::CommandSender,
     entity::{
-        EntityBase, experience_orb::ExperienceOrbEntity, item::ItemEntity, player::Player,
+        EntityBase,
+        experience_orb::ExperienceOrbEntity,
+        item::ItemEntity,
+        mob::{piglin::PiglinEntity, piglin_ai::PiglinAi},
+        passive::allay::AllayEntity,
+        player::Player,
         r#type::from_type,
     },
     net::java::{JavaClient, neoforge::NegotiatedState},
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload,
         block::{
-            block_dispense::BlockDispenseEvent, block_drop_item::BlockDropItemEvent,
-            block_place::BlockPlaceEvent,
+            block_cook::BlockCookEvent, block_dispense::BlockDispenseEvent,
+            block_drop_item::BlockDropItemEvent, block_place::BlockPlaceEvent,
+            crafter_craft::CrafterCraftEvent,
         },
+        entity::{entity_resurrect::EntityResurrectEvent, entity_spawn::EntitySpawnEvent},
         player::{
             player_bucket_entity::PlayerBucketEntityEvent, player_drop_item::PlayerDropItemEvent,
-            player_item_damage::PlayerItemDamageEvent,
+            player_item_damage::PlayerItemDamageEvent, player_item_mend::PlayerItemMendEvent,
+            player_pickup_arrow::PlayerPickupArrowEvent,
         },
         vehicle::vehicle_destroy::VehicleDestroyEvent,
     },
     server::Server,
 };
 use pumpkin_data::{
-    Block, BlockStateId,
+    Block, BlockDirection, BlockStateId, Enchantment,
     block_properties::{
         BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
         ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
         StickyPistonLikeProperties, TallSeagrassLikeProperties, WhiteBedLikeProperties,
     },
     damage::DamageType,
-    data_component_impl::EquipmentSlot,
+    data_component_impl::{ContainerImpl, EnchantmentsImpl, EquipmentSlot},
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -71,11 +78,12 @@ use pumpkin_protocol::{
     RawPacket,
     codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
     java::server::play::{
-        SClickSlot, SInteract, SPlayerAction, SUseItemOn, SlotActionType, Status,
+        SChatCommand, SClickSlot, SInteract, SPlayerAction, SUseItemOn, SlotActionType, Status,
     },
     packet::MultiVersionJavaPacket,
 };
 use pumpkin_util::{
+    Hand,
     math::{position::BlockPos, vector3::Vector3},
     permission::PermissionLvl,
 };
@@ -255,11 +263,20 @@ fn race(players: &[Arc<Player>; 2], action: impl Fn(&Arc<Player>) + Sync) {
 }
 
 fn use_block(player: &Arc<Player>, pos: BlockPos) {
+    use_block_face(player, pos, BlockDirection::Up, Vector3::new(0.5, 1.0, 0.5));
+}
+
+fn use_block_face(
+    player: &Arc<Player>,
+    pos: BlockPos,
+    face: BlockDirection,
+    cursor_pos: Vector3<f32>,
+) {
     let packet = SUseItemOn {
         hand: VarInt(0),
         position: pos,
-        face: VarInt(1),
-        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        face: VarInt(i32::from(face.to_index())),
+        cursor_pos,
         inside_block: false,
         is_against_world_border: false,
         sequence: VarInt(1),
@@ -309,6 +326,7 @@ fn use_rounds(
             player.inventory().clear();
             player.inventory().set_selected_slot(0);
             player.inventory().set_stack(0, tool.clone());
+            player.hunger_manager.level.store(10);
         }
         clear_ground();
         set(pos, state);
@@ -1147,4 +1165,28 @@ fn parallel_hoppers_keep_the_count() {
             && in_container(inventories[5].as_ref(), &Item::DIAMOND) > 0,
         "both hoppers moved items"
     );
+}
+
+/// The screen of a dead nautilus closes, like the one of a dead donkey.
+#[test]
+fn the_screen_of_a_dead_nautilus_closes() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_600, 150, 0);
+    load_chunk(pos);
+    let player = player_at("Diver", pos);
+    let nautilus = spawn(&EntityType::NAUTILUS, pos);
+    let mut nbt = NbtCompound::new();
+    nautilus.write_nbt(&mut nbt);
+    nbt.put_uuid("Owner", player.gameprofile.id);
+    nautilus.read_nbt_non_mut(&nbt);
+    let mob = nautilus.get_mob().unwrap();
+    assert!(mob.is_tamed(), "the owner tames it");
+    assert!(mob.mob_open_custom_inventory_screen(&player));
+    let open = |player: &Player| with_screen(player, |screen| screen.get_behaviour().sync_id) != 0;
+    assert!(open(&player), "the screen opens");
+
+    hurt(&nautilus, 10_000.0, DamageType::GENERIC_KILL, None);
+    player.tick(support::server());
+
+    assert!(!open(&player));
 }

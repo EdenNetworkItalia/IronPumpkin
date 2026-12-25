@@ -598,7 +598,7 @@ impl EntityBase for BoatEntity {
     }
 
     fn can_hit(&self) -> bool {
-        self.vehicle.entity.is_alive()
+        !self.vehicle.entity.is_removed()
     }
 
     fn is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {

@@ -274,8 +274,7 @@ pub(super) fn open_nautilus_inventory_screen(
                     return false;
                 };
                 mount.upgrade().is_some_and(|mount| {
-                    mount.get_entity().is_alive()
-                        && player.can_interact_with_entity(mount.as_ref(), 4.0)
+                    mount.is_entity_alive() && player.can_interact_with_entity(mount.as_ref(), 4.0)
                 })
             }));
             Arc::new(Mutex::new(handler))

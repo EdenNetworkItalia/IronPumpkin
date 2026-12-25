@@ -16,12 +16,12 @@ impl EntityPredicate<'_> {
     #[must_use]
     pub fn test(&self, entity: &Entity) -> bool {
         match self {
-            EntityPredicate::ValidEntity => entity.is_alive(),
+            EntityPredicate::ValidEntity => !entity.is_removed(),
             EntityPredicate::ValidLivingEntity => {
-                entity.is_alive() && entity.get_living_entity().is_some()
+                !entity.is_removed() && entity.get_living_entity().is_some()
             }
             EntityPredicate::NotMounted => {
-                entity.is_alive() && !entity.has_passengers() && !entity.has_vehicle()
+                !entity.is_removed() && !entity.has_passengers() && !entity.has_vehicle()
             }
             EntityPredicate::ValidInventories => {
                 // TODO: implement

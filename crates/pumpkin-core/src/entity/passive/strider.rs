@@ -551,7 +551,7 @@ impl Mob for StriderEntity {
 
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
         *slot != EquipmentSlot::SADDLE
-            || (self.mob_entity.living_entity.entity.is_alive() && !self.is_baby())
+            || (self.mob_entity.living_entity.is_alive() && !self.is_baby())
     }
 
     fn get_equip_sound(&self, slot: &EquipmentSlot) -> Option<Sound> {

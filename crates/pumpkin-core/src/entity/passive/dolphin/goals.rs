@@ -503,7 +503,7 @@ fn allowed_items(mob: &dyn Mob) -> Vec<Arc<dyn EntityBase>> {
         .filter(|other| {
             other.get_item_entity().is_some_and(|item| {
                 item.get_pickup_delay() == 0
-                    && item.get_entity().is_alive()
+                    && item.is_entity_alive()
                     && item.get_entity().is_in_water()
             })
         })

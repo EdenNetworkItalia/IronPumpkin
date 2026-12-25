@@ -951,7 +951,7 @@ impl Mob for SulfurCubeEntity {
 
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
         if slot == &EquipmentSlot::BODY {
-            self.get_entity().is_alive() && !AgeableMob::is_baby(self)
+            self.is_entity_alive() && !AgeableMob::is_baby(self)
         } else {
             true
         }
@@ -1455,7 +1455,7 @@ impl Goal for SulfurCubeSearchForItemsGoal {
                 let Some(item) = candidate.get_item_entity() else {
                     return false;
                 };
-                if item.get_pickup_delay() != 0 || !candidate.get_entity().is_alive() {
+                if item.get_pickup_delay() != 0 || !candidate.is_entity_alive() {
                     return false;
                 }
                 let stack = item

@@ -162,7 +162,7 @@ impl Mob for BlazeEntity {
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         let base_entity = &self.entity.living_entity.entity;
-        if !base_entity.is_alive() {
+        if !self.is_entity_alive() {
             return;
         }
 

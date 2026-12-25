@@ -211,7 +211,7 @@ impl Goal for LookAtEntityGoal {
         self.take_slot_target();
         let mob_entity = mob.get_mob_entity();
         if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
-            if !target.get_entity().is_alive() {
+            if !target.is_entity_alive() {
                 return false;
             }
             let mob_pos = mob_entity.living_entity.entity.pos.load();
@@ -237,7 +237,7 @@ impl Goal for LookAtEntityGoal {
         self.take_slot_target();
         let mob_entity = mob.get_mob_entity();
         if let Some(target) = self.target.as_ref().and_then(Weak::upgrade)
-            && target.get_entity().is_alive()
+            && target.is_entity_alive()
         {
             let target_entity = target.get_entity();
             let target_pos = target_entity.pos.load();

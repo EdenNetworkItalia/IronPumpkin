@@ -1185,12 +1185,7 @@ impl DispenserBlock {
                 None => {}
             }
 
-            // Vanilla `LivingEntity.isAlive` also needs health left, so mobs in their death animation are skipped.
-            if !entity.get_entity().is_alive()
-                || entity
-                    .get_living_entity()
-                    .is_some_and(|living| living.health.load() <= 0.0)
-            {
+            if !entity.is_entity_alive() {
                 continue;
             }
             let Some(shearable) = entity.get_mob().and_then(Mob::as_shearable) else {

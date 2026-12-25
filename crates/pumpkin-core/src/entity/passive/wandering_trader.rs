@@ -493,8 +493,7 @@ impl WanderingTraderEntity {
             .living_entity
             .get_attribute_value(&pumpkin_data::attributes::Attributes::ENTITY_INTERACTION_RANGE)
             + 4.0;
-        entity.is_alive()
-            && self.mob_entity.living_entity.health.load() > 0.0
+        self.mob_entity.living_entity.is_alive()
             && self
                 .trading_player
                 .lock()

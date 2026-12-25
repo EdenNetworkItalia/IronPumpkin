@@ -736,7 +736,7 @@ pub fn equip_on_target(mob: &dyn Mob, player: &Player, stack: &mut ItemStack) ->
     let living = &mob_entity.living_entity;
     if !mob.is_equippable_in_slot(stack, slot)
         || !mob_entity.is_slot_empty(slot)
-        || !living.entity.is_alive()
+        || !living.is_alive()
     {
         return false;
     }

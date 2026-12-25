@@ -2550,8 +2550,7 @@ impl LivingEntity {
         }
 
         if let Some(ageable) = caller.get_mob().and_then(|mob| mob.as_ageable())
-            && self.entity.is_alive()
-            && !self.is_dead_or_dying()
+            && self.is_alive()
         {
             ageable.ageable_ai_step();
         }
@@ -4554,7 +4553,7 @@ impl LivingEntity {
 
     #[must_use]
     pub fn is_alive(&self) -> bool {
-        self.entity.is_alive() && self.health.load() > 0.0
+        !self.entity.is_removed() && self.health.load() > 0.0
     }
 
     pub fn can_attack(&self, target: &dyn EntityBase) -> bool {
