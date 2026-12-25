@@ -2024,6 +2024,69 @@ mod tests {
         .await
     }
 
+    /// A skull stacks, and one of them goes on the head.
+    #[tokio::test]
+    async fn a_use_of_a_stack_of_armor_puts_one_item_on() -> TestResult {
+        use pumpkin_protocol::bedrock::{
+            network_item::NetworkItemDescriptor,
+            server::inventory_transaction::{HandSlot, UseItemTransactionData},
+        };
+        use pumpkin_util::math::vector3::Vector3;
+        with_bedrock_player(|client, player| {
+            player.set_client_loaded(true);
+            for item in [
+                &Item::ZOMBIE_HEAD,
+                &Item::CARVED_PUMPKIN,
+                &Item::IRON_HELMET,
+            ] {
+                let max = ItemStack::new(1, item).get_max_stack_size();
+                player.inventory.set_stack(0, ItemStack::new(max, item));
+                let position = Vector3::new(0.0, 0.0, 0.0);
+                client.handle_inventory_action(
+                    player,
+                    SInventoryTransaction {
+                        legacy_request_id: VarInt(0),
+                        legacy_set_item_slots: Vec::new(),
+                        has_value: true,
+                        actions: Vec::new(),
+                        transaction_type: VarUInt(2),
+                        transaction_data: TransactionData::UseItem(UseItemTransactionData {
+                            action_type: VarInt(1),
+                            trigger_type: 1,
+                            block_position: BlockPos::new(0, 0, 0),
+                            block_face: 1,
+                            hot_bar_slot: VarInt(0),
+                            hand: HandSlot::Mainhand,
+                            item_in_hand: NetworkItemDescriptor::from(&ItemStack::new(max, item)),
+                            player_position: position,
+                            click_position: position,
+                            block_runtime_id: VarUInt(0),
+                            client_prediction: 1,
+                            client_cooldown_state: 0,
+                        }),
+                    },
+                );
+                let mut equipment = player.inventory.entity_equipment.lock().unwrap();
+                let worn = equipment.get(&EquipmentSlot::HEAD);
+                equipment.put(&EquipmentSlot::HEAD, ItemStack::EMPTY.clone());
+                drop(equipment);
+                let worn = if worn.item.id == item.id {
+                    u32::from(worn.item_count)
+                } else {
+                    0
+                };
+                assert!(worn <= 1, "{} on the head", item.registry_key);
+                assert_eq!(
+                    owned(player, item) + worn,
+                    u32::from(max),
+                    "{}",
+                    item.registry_key
+                );
+            }
+        })
+        .await
+    }
+
     /// Clicks the top of `clicked` at (8, 63, 8). The player holds dirt, and the transaction of the
     /// client names a diamond block in the hand.
     fn click_with_a_named_block(
