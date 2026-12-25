@@ -504,9 +504,19 @@ pub struct MapDecoration {
 }
 
 /// `MapDecorations`: the marks of a map by name, such as the target of a treasure map.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct MapDecorationsImpl {
     pub decorations: Vec<(String, MapDecoration)>,
+}
+/// `MapDecorations` is a map, and a save or a client gives its entries in any order.
+impl PartialEq for MapDecorationsImpl {
+    fn eq(&self, other: &Self) -> bool {
+        self.decorations.len() == other.decorations.len()
+            && self
+                .decorations
+                .iter()
+                .all(|entry| other.decorations.contains(entry))
+    }
 }
 #[allow(non_upper_case_globals)]
 pub const MapDecorationsImpl: MapDecorationsImpl = MapDecorationsImpl {
