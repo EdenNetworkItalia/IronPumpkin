@@ -58,16 +58,20 @@ use pumpkin_core::{
         vehicle::vehicle_destroy::VehicleDestroyEvent,
     },
     server::Server,
+    world::ExplosionInteraction,
 };
 use pumpkin_data::{
     Block, BlockDirection, BlockStateId, Enchantment,
     block_properties::{
         BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
         ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
-        StickyPistonLikeProperties, TallSeagrassLikeProperties, WhiteBedLikeProperties,
+        RespawnAnchorLikeProperties, StickyPistonLikeProperties, TallSeagrassLikeProperties,
+        WhiteBedLikeProperties,
     },
     damage::DamageType,
-    data_component_impl::{ContainerImpl, EnchantmentsImpl, EquipmentSlot},
+    data_component_impl::{
+        BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, EnchantmentsImpl, EquipmentSlot,
+    },
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -1800,4 +1804,504 @@ fn one_thread_at_a_time_handles_the_packets_of_a_player() {
     start_digging(&players, pos);
     player.process_inbound_packets(&support::world());
     assert_eq!(*left.lock().unwrap(), Some((1, 1)), "(queued, left)");
+}
+
+/// `ServerExplosion.interactWithBlocks`: of an explosion and a player, or of two explosions, one
+/// gets the block.
+#[test]
+fn an_explosion_and_another_break_give_one_drop() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_000, 150, 8);
+    load_chunk(pos);
+    let world = support::world();
+    let players = two_players(pos);
+    let mut wrong = Vec::new();
+    for with_player in [true, false] {
+        let mut drops = 0;
+        for _ in 0..ROUNDS {
+            clear_ground();
+            set(pos.down(), Block::OBSIDIAN.default_state.id);
+            set(pos, Block::TORCH.default_state.id);
+            race(&players, |player| {
+                if with_player && player.gameprofile.name == "First" {
+                    player.break_block(&world, &pos);
+                } else {
+                    let center = pos.to_centered_f64();
+                    world.explode(center, 1.0, ExplosionInteraction::Tnt);
+                }
+            });
+            let count = on_ground(&Item::TORCH);
+            drops += count;
+            if count > 1 {
+                wrong.push((with_player, count));
+            }
+        }
+        assert!(drops > 0, "no round dropped a torch");
+    }
+    assert!(wrong.is_empty(), "(with a player, torches): {wrong:?}");
+}
+
+/// The content of a chest in an explosion scatters once.
+#[test]
+fn a_chest_in_two_explosions_scatters_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_100, 150, 8);
+    load_chunk(pos);
+    let world = support::world();
+    let players = two_players(pos);
+    let mut most = 0;
+    for _ in 0..ROUNDS / 4 {
+        clear_ground();
+        set(pos, Block::AIR.default_state.id);
+        set(pos, Block::CHEST.default_state.id);
+        let chest = world.get_block_entity(&pos).unwrap();
+        chest
+            .get_inventory()
+            .unwrap()
+            .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        race(&players, |_| {
+            world.explode(pos.to_centered_f64(), 2.0, ExplosionInteraction::Tnt);
+        });
+        most = most.max(on_ground(&Item::DIAMOND));
+    }
+    assert!((1..=64).contains(&most), "most diamonds: {most}");
+}
+
+/// Calls `take` for the spawn of the first entity of the type `kind`. The result says whether it
+/// ran.
+fn when_spawned(
+    kind: &'static EntityType,
+    take: impl Fn() + Send + Sync + 'static,
+) -> Arc<AtomicBool> {
+    let ran = Arc::new(AtomicBool::new(false));
+    let first = ran.clone();
+    on::<EntitySpawnEvent, _>(move |event| {
+        if event.entity_type == kind.id.to_string() && !first.swap(true, Ordering::Relaxed) {
+            take();
+        }
+    });
+    ran
+}
+
+/// Lets go of the held item after `ticks` of its use.
+fn release(player: &Arc<Player>, ticks: i32) {
+    let registry = &support::server().item_registry;
+    let stack = player.inventory().held_item();
+    let duration = registry.get_use_duration(stack.item.id).unwrap();
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, stack.clone(), duration);
+    player
+        .living_entity
+        .item_use_time
+        .store(duration - ticks, Ordering::Relaxed);
+    registry.on_stopped_using(&stack, player);
+}
+
+/// `BowItem.releaseUsing` and `ProjectileWeaponItem.useAmmo`: the arrow is in the inventory or in
+/// the air.
+#[test]
+fn an_arrow_taken_during_the_shot_of_a_bow_flies_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_200, 150, 8);
+    load_chunk(pos);
+    let player = player_at("Bowman", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::BOW));
+    player
+        .inventory()
+        .set_stack(9, ItemStack::new(1, &Item::ARROW));
+    let taken = Arc::new(Mutex::new(0));
+    let (total, owner) = (taken.clone(), player.clone());
+    let ran = when_spawned(&EntityType::ARROW, move || {
+        *total.lock().unwrap() += u32::from(owner.inventory().remove_stack(9).item_count);
+    });
+
+    release(&player, 30);
+
+    let flying = live_entities(&EntityType::ARROW);
+    assert_eq!(flying, 1, "the bow shot");
+    assert!(ran.load(Ordering::Relaxed), "the handler ran");
+    let taken = *taken.lock().unwrap();
+    assert_eq!(taken + flying + held_by(&player, &Item::ARROW), 1);
+}
+
+/// `CrossbowItem.performShooting`: the arrow leaves the crossbow, and the crossbow stays one.
+#[test]
+fn a_crossbow_moved_during_its_shot_stays_one() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_300, 150, 8);
+    load_chunk(pos);
+    let player = player_at("Crossbowman", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::CROSSBOW));
+    player
+        .inventory()
+        .set_stack(9, ItemStack::new(1, &Item::ARROW));
+    let loaded = |player: &Player| -> u32 {
+        (0..36)
+            .map(|slot| player.inventory().get_stack(slot))
+            .filter_map(|stack| {
+                stack
+                    .get_data_component::<ChargedProjectilesImpl>()
+                    .cloned()
+            })
+            .flat_map(|charged| charged.projectiles)
+            .map(|projectile| matching(&projectile, &Item::ARROW))
+            .sum()
+    };
+
+    release(&player, 60);
+    assert_eq!(
+        (loaded(&player), held_by(&player, &Item::ARROW)),
+        (1, 0),
+        "(loaded, in the inventory)"
+    );
+
+    let owner = player.clone();
+    let ran = when_spawned(&EntityType::ARROW, move || {
+        let crossbow = owner.inventory().remove_stack(0);
+        owner.inventory().set_stack(20, crossbow);
+    });
+    let held = player.inventory().held_item();
+    support::server()
+        .item_registry
+        .on_use(&held, &player, Hand::Right);
+
+    let flying = live_entities(&EntityType::ARROW);
+    assert!(ran.load(Ordering::Relaxed), "the handler ran");
+    assert_eq!((flying, loaded(&player)), (1, 0), "(flying, loaded)");
+    assert_eq!(held_by(&player, &Item::CROSSBOW), 1);
+}
+
+/// `TridentItem.releaseUsing`: the trident is in the hand or in the air.
+#[test]
+fn a_trident_taken_during_its_throw_flies_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_400, 150, 8);
+    load_chunk(pos);
+    let player = player_at("Thrower", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::TRIDENT));
+    let taken = Arc::new(Mutex::new(0));
+    let (total, owner) = (taken.clone(), player.clone());
+    let ran = when_spawned(&EntityType::TRIDENT, move || {
+        *total.lock().unwrap() += u32::from(owner.inventory().remove_stack(0).item_count);
+    });
+
+    release(&player, 30);
+
+    let flying = live_entities(&EntityType::TRIDENT);
+    assert_eq!(flying, 1, "the trident flies");
+    assert!(ran.load(Ordering::Relaxed), "the handler ran");
+    let taken = *taken.lock().unwrap();
+    assert_eq!(taken + flying + held_by(&player, &Item::TRIDENT), 1);
+}
+
+/// `BundleItem.dropContent`: the item is in the bundle or on the ground.
+#[test]
+fn a_bundle_moved_while_it_drops_an_item_keeps_the_count() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_500, 150, 8);
+    load_chunk(pos);
+    let player = player_at("Packer", pos);
+    player.inventory().set_selected_slot(0);
+    let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+    bundle.set_data_component(BundleContentsImpl {
+        items: vec![
+            ItemStack::new(5, &Item::DIAMOND),
+            ItemStack::new(7, &Item::DIAMOND),
+        ],
+        selected_item: -1,
+    });
+    player.inventory().set_stack(0, bundle.clone());
+    let owner = player.clone();
+    let ran = when_spawned(&EntityType::ITEM, move || {
+        let bundle = owner.inventory().remove_stack(0);
+        owner.inventory().set_stack(20, bundle);
+    });
+
+    let registry = &support::server().item_registry;
+    let duration = registry.get_use_duration(Item::BUNDLE.id).unwrap();
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, bundle.clone(), duration);
+    registry.on_use_tick(&bundle, player.as_ref(), duration);
+
+    let packed: u32 = (0..36)
+        .map(|slot| player.inventory().get_stack(slot))
+        .filter_map(|stack| stack.get_data_component::<BundleContentsImpl>().cloned())
+        .flat_map(|contents| contents.items)
+        .map(|stack| matching(&stack, &Item::DIAMOND))
+        .sum();
+    let dropped = on_ground(&Item::DIAMOND);
+    assert!(dropped > 0, "the bundle dropped an item");
+    assert!(ran.load(Ordering::Relaxed), "the handler ran");
+    assert_eq!(packed + dropped, 12);
+    assert_eq!(held_by(&player, &Item::BUNDLE), 1);
+}
+
+/// `MapItem.use`: a plugin task that takes the map from the slot at the same time has the map, or
+/// the player has the drawn one.
+#[test]
+fn a_map_taken_during_its_use_is_drawn_or_taken() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_600, 150, 8);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let owner = &players[0];
+    let (mut wrong, mut drawn) = (Vec::new(), 0);
+    for _ in 0..ROUNDS {
+        clear_ground();
+        owner.inventory().clear();
+        owner.inventory().set_selected_slot(0);
+        let map = ItemStack::new(1, &Item::MAP);
+        owner.inventory().set_stack(0, map.clone());
+        let taken = Mutex::new(ItemStack::EMPTY.clone());
+        race(&players, |player| {
+            if Arc::ptr_eq(player, owner) {
+                support::server()
+                    .item_registry
+                    .on_use(&map, player, Hand::Right);
+            } else {
+                *taken.lock().unwrap() = owner.inventory().remove_stack(0);
+            }
+        });
+        let taken = taken.into_inner().unwrap();
+        let count: u32 = [&Item::MAP, &Item::FILLED_MAP]
+            .map(|item| everywhere(&players, item) + matching(&taken, item))
+            .iter()
+            .sum();
+        drawn += everywhere(&players, &Item::FILLED_MAP) + matching(&taken, &Item::FILLED_MAP);
+        if count != 1 {
+            wrong.push(count);
+        }
+    }
+    assert!(drawn > 0, "no round drew the map");
+    assert!(wrong.is_empty(), "maps in a round: {wrong:?}");
+}
+
+/// `ShelfBlock.useItemOn` swaps the hand with a slot of the shelf.
+#[test]
+fn two_players_who_swap_with_one_shelf_slot_keep_the_count() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_700, 150, 8);
+    load_chunk(pos);
+    let world = support::world();
+    let players = two_players(pos);
+    let items = [&Item::DIAMOND, &Item::EMERALD, &Item::GOLD_INGOT];
+    let mut wrong = Vec::new();
+    let mut swapped = 0;
+    for _ in 0..ROUNDS {
+        set(pos, Block::AIR.default_state.id);
+        clear_ground();
+        set(pos, Block::OAK_SHELF.default_state.id);
+        let shelf = world
+            .get_block_entity(&pos)
+            .unwrap()
+            .get_inventory()
+            .unwrap();
+        shelf.set_stack(1, ItemStack::new(3, items[2]));
+        for (player, item) in players.iter().zip(items) {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+            player.inventory().set_stack(0, ItemStack::new(3, item));
+        }
+        race(&players, |player| {
+            use_block_face(
+                player,
+                pos,
+                BlockDirection::North,
+                Vector3::new(0.5, 0.5, 0.0),
+            );
+        });
+        let counts =
+            items.map(|item| everywhere(&players, item) + in_container(shelf.as_ref(), item));
+        swapped += u32::from(in_container(shelf.as_ref(), items[2]) == 0);
+        if counts != [3, 3, 3] {
+            wrong.push(counts);
+        }
+    }
+    assert!(swapped > 0, "no round used the shelf");
+    assert!(
+        wrong.is_empty(),
+        "[diamonds, emeralds, gold] of 3: {wrong:?}"
+    );
+}
+
+/// `CopperGolemStatueBlock.useItemOn`: an axe turns one statue into one golem.
+#[test]
+fn two_players_wake_a_copper_golem_statue_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(8_800, 150, 8);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    let world = support::world();
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        for player in &players {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+            player
+                .inventory()
+                .set_stack(0, ItemStack::new(1, &Item::IRON_AXE));
+        }
+        set(pos, Block::COPPER_GOLEM_STATUE.default_state.id);
+        race(&players, |player| use_block(player, pos));
+        let statue = u32::from(world.get_block(&pos) == &Block::COPPER_GOLEM_STATUE);
+        let count = live_entities(&EntityType::COPPER_GOLEM) + statue;
+        for entity in world.entities.load().iter() {
+            if entity.get_entity().entity_type == &EntityType::COPPER_GOLEM {
+                entity.get_entity().remove();
+            }
+        }
+        assert!(count >= 1);
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most golems)");
+}
+
+/// The block that a dispenser changes, against a player who uses the same block: each of the
+/// two items goes in the block once, or stays.
+#[test]
+fn a_dispenser_and_a_player_who_use_one_block_keep_the_count() {
+    let _serial = support::serial();
+    // The dispenser faces north.
+    let target = BlockPos::new(8_900, 150, 8);
+    let dispenser = target.add(0, 0, 1);
+    load_chunk(target);
+    let world = support::world();
+    let players = two_players(target);
+    let mut hive = BeeNestLikeProperties::default(&Block::BEEHIVE);
+    hive.honey_level = 5;
+    let hive = hive.to_state_id(&Block::BEEHIVE);
+    let anchor = Block::RESPAWN_ANCHOR.default_state.id;
+    let dirt = Block::DIRT.default_state.id;
+    // Charges of an anchor and blocks count as the item that made them.
+    let in_block = |item: &Item| -> u32 {
+        let block = world.get_block(&target);
+        if block == &Block::RESPAWN_ANCHOR && item.id == Item::GLOWSTONE.id {
+            let state = world.get_block_state_id(&target);
+            return u32::from(RespawnAnchorLikeProperties::from_state_id(state).charges);
+        }
+        u32::from(block.item_id == item.id)
+    };
+    let mut wrong = Vec::new();
+    for (state, tool, held, result, expected) in [
+        (hive, &Item::SHEARS, 1, &Item::HONEYCOMB, 3),
+        (hive, &Item::GLASS_BOTTLE, 1, &Item::HONEY_BOTTLE, 1),
+        (anchor, &Item::GLOWSTONE, 1, &Item::GLOWSTONE, 2),
+        (dirt, &Item::SHEARS, 0, &Item::DIRT, 1),
+    ] {
+        for _ in 0..ROUNDS / 4 {
+            set(target, Block::AIR.default_state.id);
+            set(dispenser, Block::AIR.default_state.id);
+            clear_ground();
+            set(target, state);
+            set(dispenser, Block::DISPENSER.default_state.id);
+            let inventory = world
+                .get_block_entity(&dispenser)
+                .unwrap()
+                .get_inventory()
+                .unwrap();
+            inventory.set_stack(0, ItemStack::new(1, tool));
+            for player in &players {
+                player.inventory().clear();
+                player.inventory().set_selected_slot(0);
+            }
+            if held > 0 {
+                players[0]
+                    .inventory()
+                    .set_stack(0, ItemStack::new(held, tool));
+            }
+            race(&players, |player| {
+                if player.gameprofile.name == "First" {
+                    use_block(player, target);
+                } else {
+                    DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+                        world: &world,
+                        block: &Block::DISPENSER,
+                        state_id: world.get_block_state_id(&dispenser),
+                        position: &dispenser,
+                    });
+                }
+            });
+            let count = everywhere(&players, result)
+                + in_container(inventory.as_ref(), result)
+                + in_block(result);
+            if count != expected {
+                wrong.push((result.registry_key, count));
+                break;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(item, count) with a copy: {wrong:?}");
+}
+
+/// A dispenser that places a shulker box where a player places a stone.
+#[test]
+fn a_dispenser_and_a_player_who_place_one_block_keep_the_count() {
+    let _serial = support::serial();
+    let target = BlockPos::new(9_000, 150, 8);
+    let dispenser = target.add(0, 0, 1);
+    load_chunk(target);
+    let world = support::world();
+    let players = two_players(target);
+    let mut wrong = Vec::new();
+    let mut boxes = 0;
+    for _ in 0..ROUNDS {
+        for pos in [target, dispenser] {
+            set(pos, Block::AIR.default_state.id);
+        }
+        clear_ground();
+        set(target.down(), Block::STONE.default_state.id);
+        set(dispenser, Block::DISPENSER.default_state.id);
+        let inventory = world
+            .get_block_entity(&dispenser)
+            .unwrap()
+            .get_inventory()
+            .unwrap();
+        inventory.set_stack(0, ItemStack::new(1, &Item::SHULKER_BOX));
+        players[0].inventory().clear();
+        players[0].inventory().set_selected_slot(0);
+        players[0]
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::COBBLESTONE));
+        race(&players, |player| {
+            if player.gameprofile.name == "First" {
+                use_block(player, target.down());
+            } else {
+                DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+                    world: &world,
+                    block: &Block::DISPENSER,
+                    state_id: world.get_block_state_id(&dispenser),
+                    position: &dispenser,
+                });
+            }
+        });
+        let block = world.get_block(&target);
+        boxes += u32::from(block == &Block::SHULKER_BOX);
+        let counts = [
+            (&Item::SHULKER_BOX, &Block::SHULKER_BOX),
+            (&Item::COBBLESTONE, &Block::COBBLESTONE),
+        ]
+        .map(|(item, placed)| {
+            everywhere(&players, item)
+                + in_container(inventory.as_ref(), item)
+                + u32::from(block == placed)
+        });
+        if counts != [1, 1] {
+            wrong.push(counts);
+        }
+    }
+    assert!(boxes > 0, "no round placed the box");
+    assert!(wrong.is_empty(), "[boxes, cobblestones] of 1: {wrong:?}");
 }
