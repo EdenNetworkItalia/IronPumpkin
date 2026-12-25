@@ -8772,11 +8772,9 @@ impl World {
         Some((previous, replacement, entity))
     }
 
-    /// Fires `BlockBreakEvent` (`NeoForge` `BlockEvent.BreakEvent`). Returns `None` when a
-    /// handler cancelled the break or changed the block, else the experience of the event: `None`
-    /// without a handler, and the loot rolls it then.
-    /// Fires the break event. `None` when a handler cancelled the break, else the experience
-    /// that a handler set, `None` for the vanilla amount.
+    /// Fires `BlockBreakEvent` (`NeoForge` `BlockEvent.BreakEvent`). `None` when a handler
+    /// cancelled the break or changed the block, else the experience that a handler set, `None`
+    /// for the vanilla amount.
     #[expect(clippy::option_option)]
     fn fire_block_break_event(
         self: &Arc<Self>,
