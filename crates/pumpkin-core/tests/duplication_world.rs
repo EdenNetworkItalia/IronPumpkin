@@ -868,8 +868,8 @@ fn a_player_who_dies_while_placing_a_shulker_box_leaves_one_box() {
     );
 }
 
-/// `/clone ... move` runs beside the tick. A hopper or a player that takes an item after the
-/// command read its container has it twice.
+/// `/clone ... move` reads its containers, and removes them later. It runs between two ticks, so
+/// no hopper and no player takes an item in between.
 #[test]
 fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
     let _serial = support::serial();
@@ -889,31 +889,37 @@ fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
             }
         }
     }
+    let operator = player_at("Operator", from.add(0, 0, 40));
     let total = u32::try_from(sources.len()).unwrap();
     let moved = AtomicBool::new(false);
 
     let taken = std::thread::scope(|scope| {
         let taker = scope.spawn(|| {
-            let mut taken = 0;
+            let (mut taken, mut passes) = (0, 0);
+            // Each pass is the part of a tick that moves items.
             while !moved.load(Ordering::Acquire) {
-                for (pos, entity, inventory) in &sources {
-                    let live = world.get_block_entity(pos);
-                    if live.is_some_and(|live| Arc::ptr_eq(&live, entity)) {
-                        taken += u32::from(inventory.remove_stack(0).item_count);
+                support::server().run_between_ticks_blocking(false, || {
+                    for (pos, entity, inventory) in sources.iter().skip(passes % 7).step_by(7) {
+                        let live = world.get_block_entity(pos);
+                        if live.is_some_and(|live| Arc::ptr_eq(&live, entity)) {
+                            taken += u32::from(inventory.remove_stack(0).item_count);
+                        }
+                        // Slower than the command, so both want the region at the same time.
+                        std::thread::sleep(Duration::from_micros(5));
                     }
-                    // Slower than the command, so both work on the region at the same time.
-                    std::thread::sleep(Duration::from_micros(5));
-                }
+                });
+                passes += 1;
             }
             taken
         });
-        let source = CommandSender::Console
-            .into_source(support::server())
-            .with_silent();
-        support::server().command_dispatcher.load().handle_command(
-            &source,
-            "clone 5808 100 0 5815 115 7 5808 100 8 replace move",
-        );
+        let command = SChatCommand {
+            command: "clone 5808 100 0 5815 115 7 5808 100 8 replace move",
+        };
+        support::RUNTIME.block_on(java(&operator).handle_chat_command(
+            &operator,
+            support::server(),
+            &command,
+        ));
         moved.store(true, Ordering::Release);
         taker.join().unwrap()
     });
