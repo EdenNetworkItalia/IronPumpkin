@@ -65,6 +65,19 @@ pub trait StructurePieceBase: Send + Sync {
     /// after the common ones.
     fn add_additional_save_data(&self, _tag: &mut NbtCompound) {}
 
+    /// Moves the piece to the ground before `place`, for a piece whose vanilla `postProcess`
+    /// reads the heights of every chunk that it reaches. `top_y` gives the first free block above
+    /// `MOTION_BLOCKING_NO_LEAVES`.
+    fn adjust_to_ground(
+        &mut self,
+        _top_y: &dyn Fn(i32, i32) -> i32,
+        _random: &mut RandomGenerator,
+    ) {
+    }
+
+    /// Takes the height of the saved piece, for a piece that finds its height at placement.
+    fn restore_height(&mut self, _min_y: i32) {}
+
     /// Places the blocks for this piece into the chunk.
     fn place(
         &mut self,
@@ -792,6 +805,10 @@ impl StructurePiecesCollector {
                         pool.pos,
                     );
                 } else {
+                    piece.adjust_to_ground(
+                        &|x, z| cache.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z),
+                        random,
+                    );
                     piece.place(
                         cache.get_center_chunk_mut(),
                         block_registry,

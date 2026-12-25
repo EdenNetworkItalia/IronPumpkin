@@ -342,9 +342,6 @@ fn differences(case: &serde_json::Value) -> Vec<String> {
     let extra = loot.iter().filter(|entry| !expected.contains(entry));
     differences.extend(extra.map(|entry| format!("  only in pumpkin: {entry:?}")));
 
-    // The suspicious sand of the desert pyramid is not at the vanilla positions.
-    differences.retain(|difference| !difference.contains("archaeology/desert_pyramid"));
-
     let expected_allays: BTreeMap<_, _> = case["allays"]
         .as_array()
         .into_iter()
