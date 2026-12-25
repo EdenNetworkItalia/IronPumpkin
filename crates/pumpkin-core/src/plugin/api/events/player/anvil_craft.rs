@@ -32,6 +32,9 @@ pub struct AnvilCraftEventPre {
     pub player: Arc<Player>,
     pub left: ItemStack,
     pub right: ItemStack,
+
+    /// The stack that the player gets. A change here has no effect, as in `NeoForge`, where
+    /// `getOutput` returns a copy.
     pub output: ItemStack,
 
     /// The stack that goes into the left slot after a cancel, empty by default. Without a cancel

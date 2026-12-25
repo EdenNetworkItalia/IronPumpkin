@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pumpkin_data::{BlockState, item_stack::ItemStack};
 use pumpkin_inventory::{
-    anvil::AnvilScreenHandler, player::player_inventory::PlayerInventory,
+    anvil::AnvilScreenHandler, player::player_inventory::PlayerInventory, result_take::OnPanic,
     screen_handler::ScreenHandler,
 };
 use pumpkin_protocol::java::client::play::MerchantOffer;
@@ -564,16 +564,23 @@ pub fn fire_anvil_take<'a>(
         return guard;
     };
     drop(guard);
-    let returned = fire_shared(player, |shared| {
-        AnvilCraftEventPre::new(
-            shared,
-            take.left.clone(),
-            take.right.clone(),
-            take.output.clone(),
-        )
-    })
-    .filter(|event| event.cancelled)
-    .map(|event| [event.new_left, event.new_right]);
+    let returned = {
+        let _undo = OnPanic(|| {
+            if let Some(anvil) = lock(handler).as_any().downcast_ref::<AnvilScreenHandler>() {
+                anvil.return_inputs(&take, player.as_ref());
+            }
+        });
+        fire_shared(player, |shared| {
+            AnvilCraftEventPre::new(
+                shared,
+                take.left.clone(),
+                take.right.clone(),
+                take.output.clone(),
+            )
+        })
+        .filter(|event| event.cancelled)
+        .map(|event| [event.new_left, event.new_right])
+    };
     let is_cancelled = returned.is_some();
     let mut guard = lock(handler);
     let Some(anvil) = guard.as_any_mut().downcast_mut::<AnvilScreenHandler>() else {

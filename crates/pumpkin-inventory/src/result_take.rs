@@ -12,8 +12,34 @@ use pumpkin_protocol::java::server::play::SlotActionType;
 use crate::{
     inventory::Inventory,
     screen_handler::{InventoryPlayer, ScreenHandler, give_back, offer_or_drop_stack},
-    slot::NormalSlot,
+    slot::{NormalSlot, Slot},
 };
+
+/// Runs its closure when the code after it panics. The handler of a plugin can panic while a taken
+/// stack is in no slot, and the closure gives that stack back.
+pub struct OnPanic<F: FnMut()>(pub F);
+
+impl<F: FnMut()> Drop for OnPanic<F> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            (self.0)();
+        }
+    }
+}
+
+/// Runs the callbacks of a take for a stack that left `slot` (`Slot.onTake` and
+/// `Item.onCraftedBy`), and returns the stack.
+pub fn finish_take<S: Slot + ?Sized>(
+    player: &dyn InventoryPlayer,
+    slot: &S,
+    mut taken: ItemStack,
+) -> ItemStack {
+    let undo = OnPanic(|| offer_or_drop_stack(player, taken.clone()));
+    slot.on_take_item(player, &taken);
+    drop(undo);
+    player.on_crafted_post_process(&mut taken);
+    taken
+}
 
 /// Where the click that takes a result puts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

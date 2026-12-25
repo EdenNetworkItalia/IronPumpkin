@@ -15,7 +15,7 @@ mod ironpumpkin;
 
 use crate::{
     player::player_inventory::PlayerInventory,
-    result_take::{ResultTarget, give_result, result_target, return_input},
+    result_take::{OnPanic, ResultTarget, give_result, result_target, return_input},
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
     slot::{NormalSlot, Slot},
     window_property::{Anvil, WindowProperty},

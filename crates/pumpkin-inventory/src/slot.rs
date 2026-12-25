@@ -23,6 +23,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
+use crate::result_take::finish_take;
 use crate::screen_handler::InventoryPlayer;
 
 use crate::inventory::Inventory;
@@ -268,13 +269,10 @@ pub trait Slot: Send + Sync {
     ///
     /// Mojang name: `safeTake`
     fn safe_take(&self, min: u8, max: u8, player: &dyn InventoryPlayer) -> ItemStack {
-        let stack = self.try_take_stack_range(min, max, player);
-
-        if let Some(stack) = &stack {
-            self.on_take_item(player, stack);
-        }
-
-        stack.unwrap_or_else(|| ItemStack::EMPTY.clone())
+        self.try_take_stack_range(min, max, player).map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |taken| finish_take(player, self, taken),
+        )
     }
 
     /// Inserts a stack into this slot.

@@ -92,6 +92,12 @@ impl GrindstoneScreenHandler {
         self.take.take()
     }
 
+    /// Gives the inputs of a take back that did not end.
+    pub fn return_inputs(&self, take: &GrindstoneTake, player: &dyn InventoryPlayer) {
+        return_input(self, Self::INPUT_SLOT, take.top.clone(), player);
+        return_input(self, Self::ADDITIONAL_SLOT, take.bottom.clone(), player);
+    }
+
     /// Ends `take` after the grindstone take event: the player gets the output. `top` and `bottom`
     /// are the inputs that the event decided.
     pub fn end_take(

@@ -28,6 +28,7 @@
 use crate::{
     container_click::MouseClick,
     player::player_inventory::PlayerInventory,
+    result_take::finish_take,
     slot::{NormalSlot, Slot},
     sync_handler::{SyncHandler, TrackedStack},
 };
@@ -865,8 +866,7 @@ pub trait ScreenHandler: Send + Sync {
             return result;
         }
         let before = result.clone();
-        source.on_take_item(player, &before);
-        player.on_crafted_post_process(&mut result);
+        result = finish_take(player, source.as_ref(), result);
         self.insert_item(&mut result, start_index, end_index, from_last);
         if !result.is_empty() {
             player.drop_item(result, false);
@@ -1450,7 +1450,7 @@ pub trait ScreenHandler: Send + Sync {
                         );
 
                         if let Some(taken) = taken {
-                            slot.on_take_item(player, &taken);
+                            let taken = finish_take(player, slot.as_ref(), taken);
                             add_to_cursor(player, slot.as_ref(), &mut cursor_stack, taken);
                         }
                     }
@@ -1475,7 +1475,7 @@ pub trait ScreenHandler: Send + Sync {
                 if !source_stack.is_empty() && can_grab && source_slot.can_take_items(player) {
                     let taken = source_slot.take_stack(source_stack.item_count);
                     if !taken.is_empty() {
-                        source_slot.on_take_item(player, &taken);
+                        let taken = finish_take(player, source_slot.as_ref(), taken);
                         give_back(player, &button_slot, taken);
                     }
                 }
@@ -1492,7 +1492,7 @@ pub trait ScreenHandler: Send + Sync {
             } else if can_grab && source_slot.can_take_items(player) {
                 let mut moving = button_slot.take_matching(&button_stack, max_count);
                 if !moving.is_empty() && source_slot.swap_stack(&source_stack, &mut moving) {
-                    source_slot.on_take_item(player, &moving);
+                    moving = finish_take(player, source_slot.as_ref(), moving);
                 }
                 // The stack that was in the slot, which gets the place of the other one.
                 if button_stack.item_count > max_count {

@@ -1,6 +1,6 @@
 use super::{
-    AnvilInputs, AnvilScreenHandler, AnvilTake, AnvilUpdate, InventoryPlayer, ItemStack, Ordering,
-    ResultTarget, ScreenHandler, give_result, return_input,
+    AnvilInputs, AnvilScreenHandler, AnvilTake, AnvilUpdate, InventoryPlayer, ItemStack, OnPanic,
+    Ordering, ResultTarget, ScreenHandler, give_result, return_input,
 };
 
 impl AnvilScreenHandler {
@@ -47,6 +47,12 @@ impl AnvilScreenHandler {
         self.craft_take.take()
     }
 
+    /// Gives the inputs of a take back that did not end.
+    pub fn return_inputs(&self, take: &AnvilTake, player: &dyn InventoryPlayer) {
+        return_input(self, 0, take.left.clone(), player);
+        return_input(self, 1, take.right.clone(), player);
+    }
+
     /// Ends `take` after `AnvilCraftEvent.Pre`. Returns whether the player got the output.
     ///
     /// `returned` is `None` for the vanilla end, which pays the levels, uses the inputs and damages
@@ -61,13 +67,13 @@ impl AnvilScreenHandler {
         player: &dyn InventoryPlayer,
         returned: Option<[ItemStack; 2]>,
     ) -> bool {
-        let (inputs, is_done) = match returned {
-            Some(returned) => (returned, true),
-            None if take.pay_after_event(player) => {
-                ([ItemStack::EMPTY.clone(), take.use_inputs(player)], true)
-            }
-            None => ([take.left, take.right], false),
-        };
+        let rest = returned.or_else(|| {
+            let _undo = OnPanic(|| self.return_inputs(&take, player));
+            take.pay_after_event(player)
+                .then(|| [ItemStack::EMPTY.clone(), take.use_inputs(player)])
+        });
+        let is_done = rest.is_some();
+        let inputs = rest.unwrap_or([take.left, take.right]);
         for (slot, input) in inputs.into_iter().enumerate() {
             return_input(self, slot, input, player);
         }

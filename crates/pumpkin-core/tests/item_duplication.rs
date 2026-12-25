@@ -898,6 +898,54 @@ fn stow(player: &Player) {
     }
 }
 
+/// A handler of the anvil event panics while the inputs are in no slot.
+#[test]
+fn a_panic_in_the_anvil_event_loses_no_input() {
+    let _serial = support::serial();
+    let player = player_at("AnvilPanics", 5300.0);
+    on::<AnvilCraftEventPre, _>(|event| {
+        assert!(!named(&event.player, "AnvilPanics"), "a mod handler");
+    });
+    let inventory = Arc::new(SimpleInventory::new(3));
+    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    sword.set_damage(1000);
+    inventory.set_stack(0, sword);
+    inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
+    open(
+        &player,
+        AnvilScreenHandler::new(1, &player.inventory, inventory.clone()),
+    );
+    player.add_experience_levels(30);
+    for _ in 0..2 {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            click(&player, 1, 2, 0, SlotActionType::Pickup);
+        }));
+    }
+    let mut swords = on_the_ground(5300.0, &Item::DIAMOND_SWORD);
+    swords += count(&inventory.get_stack(0), &Item::DIAMOND_SWORD);
+    swords += (0..41)
+        .map(|slot| count(&player.inventory.get_stack(slot), &Item::DIAMOND_SWORD))
+        .sum::<u32>();
+    let current = player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let cursor = current
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_behaviour()
+        .cursor_stack
+        .clone();
+    swords += count(
+        &cursor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        &Item::DIAMOND_SWORD,
+    );
+    assert_eq!(swords, 1);
+}
+
 /// The player drinks a milk bucket, opens its inventory and swaps the bucket for `other`: a
 /// vanilla client goes on with the use while its inventory is open.
 fn swap_while_drinking(name: &str, x: f64, other: ItemStack) -> Arc<Player> {
