@@ -849,6 +849,52 @@ async fn an_unreadable_old_copy_is_kept() -> TestResult {
     Ok(())
 }
 
+/// Vanilla `LevelDatToSavedDataFileFix` moves both out of the `level.dat` of 1.21.11 (4671).
+#[tokio::test]
+async fn the_timers_and_bars_of_an_old_level_dat_are_loaded() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    // A new world has no `level.dat` before its first save.
+    server.save_all().await?;
+    server.shutdown().await;
+    drop(server);
+    let level = folder.path().join("level.dat");
+    let bytes = std::fs::read(&level)?;
+    let mut root = pumpkin_nbt::nbt_compress::read_gzip_compound_tag(std::io::Cursor::new(bytes))?;
+    let mut data = root.get_compound("Data").cloned().ok_or("no Data")?;
+    data.put_int("DataVersion", 4671);
+    data.put_compound(
+        "CustomBossEvents",
+        compound(&[(
+            "mymod:boss",
+            NbtTag::Compound(compound(&[("Name", text("Boss"))])),
+        )]),
+    );
+    let callback = compound(&[("Type", text("minecraft:function")), ("Name", text("mymod:f"))]);
+    let event = compound(&[
+        ("Name", text("mymod:f")),
+        ("TriggerTime", NbtTag::Long(5000)),
+        ("Callback", NbtTag::Compound(callback)),
+    ]);
+    data.put(
+        "ScheduledEvents",
+        NbtTag::List(vec![NbtTag::Compound(event)]),
+    );
+    root.put_compound("Data", data);
+    let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(root)?;
+    std::fs::write(&level, bytes)?;
+    let server = test_support::server(&folder).await?;
+    assert!(server.bossbars.lock().unwrap().has_bossbar("mymod:boss"));
+    assert_eq!(server.scheduled_functions.get_event_ids(), ["mymod:f"]);
+
+    // A file that is there is not replaced by `level.dat` again.
+    run(&server, "bossbar remove mymod:boss");
+    let server = restart(&folder, server).await?;
+    assert!(!server.bossbars.lock().unwrap().has_bossbar("mymod:boss"));
+    server.shutdown().await;
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

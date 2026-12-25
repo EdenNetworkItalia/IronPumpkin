@@ -381,6 +381,17 @@ fn existing_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
     }
 }
 
+/// The `Data` compound of `level.dat`, or of its `level.dat_old` copy.
+pub(super) fn level_dat_data(level_folder: &Path) -> Option<NbtCompound> {
+    [LEVEL_DAT_FILE_NAME, LEVEL_DAT_BACKUP_FILE_NAME]
+        .iter()
+        .find_map(|name| read_level_dat_root(&level_folder.join(name)).ok())
+        .and_then(|mut root| match root.child_tags.remove(LEVEL_DATA_TAG) {
+            Some(NbtTag::Compound(data)) => Some(data),
+            _ => None,
+        })
+}
+
 /// Reads the NBT of `level.dat` or of its `level.dat_old` copy.
 fn read_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
     if path.try_exists()? {
