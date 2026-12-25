@@ -650,27 +650,15 @@ impl PumpkinServer {
         }
     }
 
-    /// Saves every player, kicks them, waits for their connection `tasks` to end, then unloads
-    /// plugins and saves the worlds.
+    /// Saves everything, kicks the players, waits for their connection `tasks` to end, then unloads
+    /// plugins and saves everything again.
     pub async fn shutdown(&self, tasks: &TaskTracker) {
         self.server.close_admission();
 
-        if let Err(e) = self
-            .server
-            .player_data_storage
-            .save_all_players(&self.server)
-            .await
-        {
-            error!("Error saving all players during shutdown: {e}");
-        }
-
-        if let Err(e) = self
-            .server
-            .advancement_manager
-            .save_all_players(&self.server.get_all_players())
-            .await
-        {
-            error!("Error saving all players advancements during shutdown: {e}");
+        // Vanilla `stopServer` saves the players here. With the worlds, a kill during the stop finds
+        // one moment on the disk.
+        if let Err(e) = self.server.save_everything(true).await.result() {
+            error!("Error saving the server during shutdown: {e}");
         }
 
         let kick_message = TextComponent::text("Server stopped");
@@ -683,6 +671,7 @@ impl PumpkinServer {
         tasks.close();
         tasks.wait().await;
 
+        self.server.fire_unload_events().await;
         self.unload_plugins().await;
 
         info!("Starting save.");

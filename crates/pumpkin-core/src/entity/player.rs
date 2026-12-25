@@ -1698,17 +1698,11 @@ impl Player {
         award
             .await
             .map_err(|e| format!("Player disconnect task failed: {e}"))?;
-        let data = server
+        server
             .player_data_storage
             .handle_player_leave(self)
             .await
-            .map_err(|e| format!("Failed to save player data: {e}"));
-        let advancements = server
-            .advancement_manager
-            .save_player(self)
-            .await
-            .map_err(|e| format!("Failed to save player advancements: {e}"));
-        data.and(advancements)
+            .map_err(|e| format!("Failed to save player data: {e}"))
     }
 
     /// Removes the [`Player`] out of the current [`World`]. `fire_event` announces the leave with

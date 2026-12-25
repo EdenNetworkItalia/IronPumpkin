@@ -1114,8 +1114,9 @@ impl GenerationSchedule {
         }
     }
 
-    /// Saves the chunks that changed since the last save of the world.
-    fn save_all_chunk(&mut self, save_proto_chunk: bool, level: &Level) {
+    /// Saves the chunks that changed since the last save of the world, and the proto chunks. The
+    /// chunk system ends after it.
+    fn save_all_chunk(&mut self, level: &Level) {
         let mut chunks = Vec::with_capacity(self.chunk_map.len());
         let hook = level.chunk_save_hook();
 
@@ -1124,8 +1125,7 @@ impl GenerationSchedule {
                 let should_save = match chunk {
                     Chunk::Level(chunk) => prepare_save(hook.as_deref(), chunk, false),
                     Chunk::Proto(proto) => {
-                        save_proto_chunk
-                            && !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
+                        !matches!(proto.stage, StagedChunkEnum::Empty | StagedChunkEnum::None)
                     }
                 };
 
@@ -1733,14 +1733,11 @@ impl GenerationSchedule {
                     });
                 }
             }
-            if level.should_save.swap(false, Relaxed) {
-                self.save_all_chunk(false, level);
-            }
             if level.shut_down_chunk_system.load(Relaxed) {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
-                self.save_all_chunk(true, level);
+                self.save_all_chunk(level);
                 break;
             }
 
@@ -1805,7 +1802,7 @@ impl GenerationSchedule {
                 if level.shut_down_chunk_system.load(Relaxed) {
                     self.queue.push(task);
                     info!("Shutdown detected during task processing, saving chunks...");
-                    self.save_all_chunk(true, level);
+                    self.save_all_chunk(level);
                     break 'out2;
                 }
 
@@ -1898,7 +1895,7 @@ impl GenerationSchedule {
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
-                            self.save_all_chunk(true, level);
+                            self.save_all_chunk(level);
                             break 'out2;
                         }
                     } else {
@@ -1910,7 +1907,7 @@ impl GenerationSchedule {
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
-                            self.save_all_chunk(true, level);
+                            self.save_all_chunk(level);
                             break 'out2;
                         }
 
@@ -2031,7 +2028,7 @@ impl GenerationSchedule {
                     .is_err()
             {
                 info!("IO read thread closed, saving remaining chunks...");
-                self.save_all_chunk(true, level);
+                self.save_all_chunk(level);
             }
 
             // 5. Wait for work or results

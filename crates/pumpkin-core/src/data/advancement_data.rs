@@ -1,23 +1,11 @@
-use crate::entity::player::Player;
-use crate::entity::player::advancement::{AdvancementDataError, PlayerAdvancement};
+use crate::entity::player::advancement::PlayerAdvancement;
 use pumpkin_data::Advancement;
 use pumpkin_util::identifier::Identifier;
-use pumpkin_world::data::safe_file::write_atomic;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
-use std::slice;
 use std::sync::Arc;
 use tracing::error;
 use uuid::Uuid;
-
-/// Replaces the advancements file of a player in one step.
-pub(crate) async fn write_file(path: PathBuf, json: String) -> Result<(), AdvancementDataError> {
-    tokio::task::spawn_blocking(move || write_atomic(&path, json.as_bytes()))
-        .await
-        .map_err(std::io::Error::from)
-        .flatten()
-        .map_err(AdvancementDataError::Io)
-}
 
 /// Manages player advancements, including data creation and saving.
 pub struct AdvancementManager {
@@ -57,46 +45,6 @@ impl AdvancementManager {
     #[must_use]
     pub fn new_player_advancement(self: Arc<Self>, owner: Uuid) -> PlayerAdvancement {
         PlayerAdvancement::new(self, owner)
-    }
-
-    /// Saves the advancements of all provided players.
-    pub async fn save_all_players(
-        &self,
-        players: &[Arc<Player>],
-    ) -> Result<(), AdvancementDataError> {
-        if !self.save_enabled {
-            return Ok(());
-        }
-        let mut to_write = Vec::with_capacity(players.len());
-        for player in players
-            .iter()
-            .filter(|player| player.client.should_persist_player_data())
-        {
-            let guard = player
-                .advancements
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(json) = guard.serialize_for_save()? {
-                to_write.push((guard.path.clone(), json));
-            }
-        }
-        if to_write.is_empty() {
-            return Ok(());
-        }
-
-        if let Err(e) = tokio::fs::create_dir_all(&self.advancement_path).await {
-            error!("Failed to create player advancement directory : {e}");
-            return Err(AdvancementDataError::Io(e));
-        }
-        for (path, json) in to_write {
-            write_file(path, json).await?;
-        }
-        Ok(())
-    }
-
-    /// Saves the advancements of a specific player.
-    pub async fn save_player(&self, player: &Arc<Player>) -> Result<(), AdvancementDataError> {
-        self.save_all_players(slice::from_ref(player)).await
     }
 }
 

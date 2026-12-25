@@ -1006,21 +1006,26 @@ async fn an_import_of_plugin_data_keeps_newer_data() -> TestResult {
     Ok(())
 }
 
-/// A save that waits for another one takes the data after the wait, so the file has the last data.
+/// Two saves that wait write in the order of their copies, so the file has the last data.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_older_save_of_plugin_data_never_wins() -> TestResult {
     let folder = tempfile::tempdir()?;
     let world = test_support::world_in_dimension(&folder, Dimension::OVERWORLD);
-    world.set_custom_data("plugin", "value", NbtTag::Int(1));
-    std::thread::scope(|scope| {
-        let running = world.custom_data_save.lock().unwrap();
-        let waiting = scope.spawn(|| world.save_custom_data());
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(!waiting.is_finished());
-        world.set_custom_data("plugin", "value", NbtTag::Int(2));
-        drop(running);
-        waiting.join().unwrap()
-    })?;
+    let saves = world.saves();
+    let running = saves.hold_writes().await;
+    let mut waiting = Vec::new();
+    for value in [1, 2] {
+        world.set_custom_data("plugin", "value", NbtTag::Int(value));
+        let world = world.clone();
+        waiting.push(tokio::spawn(async move { world.save().await }));
+        while saves.queued_writes() < waiting.len() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+    drop(running);
+    for save in waiting {
+        save.await??;
+    }
     let file = test_support::world_in_dimension(&folder, Dimension::OVERWORLD);
     assert_eq!(
         file.get_custom_data("plugin", "value"),

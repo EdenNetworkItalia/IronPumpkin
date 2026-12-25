@@ -35,11 +35,6 @@ pub(super) async fn test_simulated_player_is_ephemeral(
         .extract_data_and_save_player(&player)
         .await
         .map_err(|error| GameTestError::World(error.to_string()))?;
-    server
-        .advancement_manager
-        .save_player(&player)
-        .await
-        .map_err(|error| GameTestError::World(error.to_string()))?;
     simulated_player.disconnect().await?;
 
     let cached = server

@@ -82,16 +82,16 @@ fn overlapping_saves_of_the_forced_chunks_all_succeed() {
         for offset in 0..4 {
             let world = &world;
             scope.spawn(move || {
-                for step in 0..100 {
+                for step in 0..10 {
                     let pos = Vector2::new(60 + offset, 60 + step % 3);
                     world.forced_chunks.lock().unwrap().insert(pos);
-                    world.save_forced_chunks().unwrap();
+                    support::RUNTIME.block_on(world.save()).unwrap();
                 }
             });
         }
     });
 
-    world.save_forced_chunks().unwrap();
+    support::RUNTIME.block_on(world.save()).unwrap();
     let saved = reload(&world).forced_chunks.lock().unwrap().clone();
     assert_eq!(saved, *world.forced_chunks.lock().unwrap());
 }

@@ -2,8 +2,7 @@ use super::{
     Arc, Block, BlockBreakEvent, BlockFlags, BlockPos, BlockState, BlockStateId, CLevelEvent,
     CWorldEvent, Entity, EntityBase, EntityChunkRecords, ItemStack, LevelEvent, NbtCompound,
     Ordering, Player, RemovalReason, StructureKeys, StructureStart, Uuid, VarInt, Vector2, Vector3,
-    World, WorldEvent, cause_id, load_entity_from_nbt, self_and_passengers,
-    snapshot::{Periodic, Request, claim},
+    World, WorldEvent, cause_id, load_entity_from_nbt, self_and_passengers, snapshot::claim,
 };
 
 use std::cell::{Cell, RefCell};
@@ -12,7 +11,6 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_world::chunk::entity_record_uuids;
 use rustc_hash::FxHashSet;
-use tracing::error;
 
 use crate::entity::item::ItemEntity;
 use crate::plugin::api::events::living::ItemDrop;
@@ -291,21 +289,10 @@ impl World {
         loaded
     }
 
-    /// The periodic save of the live entities and of the world data, as `ServerLevel.save` with
-    /// `PersistentEntitySectionManager.autoSave`, for all worlds of the server.
-    pub(super) async fn autosave(self: &Arc<Self>) {
-        let Some(_save) = self.saves().start_periodic(Periodic::Entities) else {
-            return;
-        };
-        if let Err(error) = self.save_live_entities().await {
-            error!("Failed to autosave the entities: {error}");
-        }
-    }
-
-    /// Writes the live entities of all worlds of the server, with the players that ride one or
-    /// whose file holds one.
+    /// The snapshot of an autosave.
+    #[cfg(test)]
     pub(crate) async fn save_live_entities(self: &Arc<Self>) -> Result<(), String> {
-        let request = Request::of_world(self).unforced();
+        let request = super::snapshot::Request::of_world(self).unforced();
         self.saves().save(request).await.world(self)
     }
 

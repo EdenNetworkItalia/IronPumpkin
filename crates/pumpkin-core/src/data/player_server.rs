@@ -1,18 +1,13 @@
 use crate::{
     entity::player::Player,
     server::Server,
-    world::snapshot::{FileRides, Periodic, Request, ride_uuids},
+    world::snapshot::{FileRides, Request, ride_uuids},
 };
-use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
-use tracing::debug;
 
 /// Helper for managing player data in the server context.
 ///
@@ -22,18 +17,14 @@ pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     /// The entities of the ride in each file.
     file_rides: Arc<FileRides>,
-    save_interval: Duration,
-    last_save: AtomicCell<Instant>,
 }
 
 impl ServerPlayerData {
     /// Creates a new `ServerPlayerData` with specified configuration.
-    pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
+    pub fn new(data_path: impl Into<PathBuf>, enabled: bool) -> Self {
         Self {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             file_rides: Arc::default(),
-            save_interval,
-            last_save: AtomicCell::new(Instant::now()),
         }
     }
 
@@ -79,86 +70,26 @@ impl ServerPlayerData {
         }
     }
 
-    /// Performs periodic maintenance tasks.
-    ///
-    /// This function is called synchronously on the server tick loop to check
-    /// if it is time to save player data.
-    pub fn tick(&self, server: &Arc<Server>) {
-        let now = Instant::now();
-
-        // Only save players periodically based on save_interval
-        let last_save = self.last_save.load();
-        if now.duration_since(last_save) >= self.save_interval && self.storage.is_save_enabled() {
-            self.last_save.store(now);
-            if let Some(running) = server.saves.start_periodic(Periodic::Players)
-                && let Some(save) = self.save_players(server)
-            {
-                server.runtime.spawn(async move {
-                    let _ = save.await;
-                    drop(running);
-                });
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn save_at_next_tick(&self) {
-        let long_ago = Instant::now().checked_sub(self.save_interval);
-        self.last_save.store(long_ago.unwrap());
-    }
-
-    /// The online players whose data is saved.
+    /// The online players that a save writes: the data and the advancements, as the configuration
+    /// asks for each.
     pub(crate) fn saved_players(&self, server: &Server) -> Vec<Arc<Player>> {
-        if !self.storage.is_save_enabled() {
-            return Vec::new();
-        }
         let mut players = server.get_all_players();
         players.retain(|player| player.client.should_persist_player_data());
         players
     }
 
-    /// Saves all online players at the end of the tick, with the chunks that change with the rides
-    /// in the files. Returns the save, or `None` without a player to save.
+    /// Saves all online players at the end of the tick, with the chunks that change with them.
+    #[cfg(test)]
     pub(crate) fn save_players(&self, server: &Arc<Server>) -> Option<tokio::task::JoinHandle<()>> {
         let players = self.saved_players(server);
         if players.is_empty() {
             return None;
         }
-        for player in &players {
-            self.fire_save_to_file(player);
-        }
         let request = Request::of_players(server, players);
         let saves = server.saves.clone();
-        // The write logs its errors.
         Some(server.runtime.spawn(async move {
             saves.save(request).await;
-            debug!("Periodic player data save completed");
         }))
-    }
-
-    /// Saves all players' data immediately.
-    ///
-    /// This function immediately saves all online players' data to disk.
-    /// Useful for server shutdown or backup operations. The caller saves the worlds after it.
-    pub async fn save_all_players(&self, server: &Arc<Server>) -> Result<(), PlayerDataError> {
-        let players = self.saved_players(server);
-        let total_players = players.len();
-        self.save(server, players).await?;
-        debug!("Saved data for {total_players} online players");
-        Ok(())
-    }
-
-    async fn save(
-        &self,
-        server: &Arc<Server>,
-        players: Vec<Arc<Player>>,
-    ) -> Result<(), PlayerDataError> {
-        let request = Request::of_players(server, players.clone());
-        server.saves.save(request).await.players()?;
-        for player in &players {
-            self.fire_save_to_file(player);
-        }
-        Ok(())
     }
 
     /// Loads the data of a player, `None` for a new player.
@@ -190,24 +121,28 @@ impl ServerPlayerData {
         &self,
         player: &Arc<Player>,
     ) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !player.client.should_persist_player_data() {
             return Ok(());
         }
 
         let Some(server) = player.world().server.upgrade() else {
             return Ok(());
         };
-        self.save(&server, vec![player.clone()]).await
+        let request = Request::of_players(&server, vec![player.clone()]);
+        let mut outcome = server.saves.save(request).await;
+        outcome.players()?;
+        self.fire_save_to_file(player);
+        // The write logged what else failed.
+        outcome
+            .advancements_of(player)
+            .map_err(PlayerDataError::Nbt)
     }
 }
 
 #[cfg(test)]
 mod test {
-    use crate::data::player_server::ServerPlayerData;
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_world::data::player_data::PlayerDataStorage;
-    use std::time::Duration;
-    use std::time::Instant;
     use tempfile::tempdir;
     use uuid::Uuid;
 
@@ -296,20 +231,6 @@ mod test {
         let (load_success, empty_nbt) = storage.load_player_data(&uuid).unwrap();
         assert!(!load_success);
         assert_eq!(empty_nbt.child_tags.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn server_player_data_new() {
-        let temp_dir = tempdir().unwrap();
-        let path = temp_dir.path().to_path_buf();
-        let save_interval = Duration::from_mins(5);
-
-        let player_data = ServerPlayerData::new(path, save_interval, true);
-
-        assert_eq!(player_data.save_interval, save_interval);
-        assert!(
-            Instant::now().duration_since(player_data.last_save.load()) < Duration::from_secs(1)
-        );
     }
 
     #[tokio::test]

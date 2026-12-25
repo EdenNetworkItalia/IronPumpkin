@@ -4,7 +4,7 @@ mod renames;
 pub mod trigger;
 mod visibility_evaluator;
 
-use crate::data::advancement_data::{AdvancementManager, write_file};
+use crate::data::advancement_data::AdvancementManager;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::plugin::api::events::player::advancement_progress::{
@@ -22,14 +22,13 @@ use pumpkin_protocol::java::client::play::{
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::translation::Locale;
-use pumpkin_world::data::safe_file::{keep_unreadable, mark_readable};
+use pumpkin_world::data::safe_file::{keep_unreadable, mark_readable, write_atomic};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::read;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak, atomic::Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::error;
 use uuid::Uuid;
 
 #[derive(Clone, Serialize, Deserialize, Debug, Default)]
@@ -303,6 +302,23 @@ pub enum AdvancementDataError {
     Version(i32),
 }
 
+/// The progress of one moment, for its write.
+pub struct AdvancementsCopy {
+    path: PathBuf,
+    records: BTreeMap<Identifier, disk::Progress>,
+}
+
+impl AdvancementsCopy {
+    /// Replaces the file in one step.
+    pub(crate) fn write(self) -> Result<(), AdvancementDataError> {
+        let json = disk::encode(self.records)?;
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(AdvancementDataError::Io)?;
+        }
+        write_atomic(&self.path, json.as_bytes()).map_err(AdvancementDataError::Io)
+    }
+}
+
 impl PlayerAdvancement {
     /// Creates a new instance of `PlayerAdvancement`.
     #[must_use]
@@ -443,9 +459,10 @@ impl PlayerAdvancement {
         self.load()
     }
 
-    pub(crate) fn serialize_for_save(&self) -> Result<Option<String>, AdvancementDataError> {
+    /// The progress of this moment, for its write. `None` when nothing may be saved.
+    pub(crate) fn copy_for_save(&self) -> Option<AdvancementsCopy> {
         if !self.is_save_enabled() || self.load_failed {
-            return Ok(None);
+            return None;
         }
         let mut records = self.unloaded_progress.clone();
         for (&advancement, progress) in &self.progress.map {
@@ -460,22 +477,20 @@ impl PlayerAdvancement {
                 }));
             entry.done = progress.is_done();
         }
-        disk::encode(records).map(Some)
+        Some(AdvancementsCopy {
+            path: self.path.clone(),
+            records,
+        })
     }
 
     /// Saves the player's advancement progress to disk as JSON.
     pub async fn save(&self) -> Result<(), AdvancementDataError> {
-        let Some(json) = self.serialize_for_save()? else {
+        let Some(copy) = self.copy_for_save() else {
             return Ok(());
         };
-        let Some(parent) = self.path.parent() else {
-            return Ok(());
-        };
-        if let Err(e) = tokio::fs::create_dir_all(parent).await {
-            error!("Failed to create player advancement directory : {e}");
-            return Err(AdvancementDataError::Io(e));
-        }
-        write_file(self.path.clone(), json).await
+        tokio::task::spawn_blocking(move || copy.write())
+            .await
+            .map_err(|err| AdvancementDataError::Io(err.into()))?
     }
 
     /// Loads the player's advancement progress from disk.
@@ -1442,8 +1457,9 @@ mod tests {
 
         pa.load().unwrap();
 
+        pa.copy_for_save().unwrap().write().unwrap();
         let saved: serde_json::Value =
-            serde_json::from_str(&pa.serialize_for_save().unwrap().unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(&pa.path).unwrap()).unwrap();
         assert_eq!(
             saved["minecraft:adventure/adventuring_time"]["criteria"],
             serde_json::json!({"minecraft:desert": day(2)})

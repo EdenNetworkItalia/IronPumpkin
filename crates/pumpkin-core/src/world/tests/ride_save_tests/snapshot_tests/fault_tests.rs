@@ -9,6 +9,7 @@ use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::tracking::PlayerEventStartTracking;
 use crate::plugin::attachments::{ATTACHMENT_HOOKS, AttachmentHooks, Attachments};
 use crate::world::raid::Raid;
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use std::sync::PoisonError;
@@ -64,6 +65,9 @@ pub(super) type OnWrite = Box<dyn FnMut(&Entity) + Send>;
 /// What a mod does while an entity is written.
 static ON_WRITE: Mutex<Option<OnWrite>> = Mutex::new(None);
 
+/// The address of the world whose attachments panic, and whether they do it in the tick.
+static BROKEN_LEVEL: Mutex<Option<(usize, bool)>> = Mutex::new(None);
+
 pub(super) fn on_write(action: Option<OnWrite>) {
     let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
     *ON_WRITE.lock().unwrap() = action;
@@ -91,7 +95,12 @@ impl AttachmentHooks for BrokenMod {
         None
     }
     fn load_level(&self, _: &World) {}
-    fn save_level(&self, _: &World) {}
+    fn save_level(&self, world: &World) -> Option<crate::world::snapshot::SaveJob> {
+        let broken = *BROKEN_LEVEL.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, in_tick) = broken.filter(|(key, _)| *key == std::ptr::from_ref(world) as usize)?;
+        assert!(!in_tick, "the mod is broken");
+        Some(Box::new(|| panic!("the mod is broken")))
+    }
     fn clone_player(&self, _: &Player, _: bool, _: bool) -> Attachments {
         Attachments::default()
     }
@@ -581,10 +590,8 @@ async fn periodic_saves_behind_a_slow_disk_are_skipped() -> TestResult {
     let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
     let writes = server.saves.hold_writes().await;
     let tick = async || {
-        world.level_time.lock().unwrap().world_age = world.level.autosave_ticks as i64 - 1;
-        world.tick_environment();
-        server.player_data_storage.save_at_next_tick();
-        server.player_data_storage.tick(&server);
+        server.autosave_at_next_tick();
+        server.tick_saves();
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     for _ in 0..5 {
@@ -607,7 +614,7 @@ async fn periodic_saves_behind_a_slow_disk_are_skipped() -> TestResult {
     drop(writes);
     world.level.wait_for_tasks().await;
     server.shutdown().await;
-    assert_eq!((periodic, copies, later), (2, (1, 0), 1));
+    assert_eq!((periodic, copies, later), (1, (1, 0), 1));
     Ok(())
 }
 
@@ -989,5 +996,53 @@ async fn an_entity_that_a_live_copy_replaced_ends_its_removal() -> TestResult {
     server.shutdown().await;
     assert_eq!(removals, [1, 1, 1, 0], "[cow, its copy, boat, pig]");
     assert_eq!((records, live), (1, 0));
+    Ok(())
+}
+
+/// A part of a save that panics, in the tick or in the writer, is an error of this part. The other
+/// parts are on the disk, `/save-all` reports it, and the next save works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_part_that_panics_stops_no_other_part_and_no_later_save() -> TestResult {
+    let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
+    for in_tick in [true, false] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+        let store = |value| {
+            world.set_custom_data("plugin", "value", NbtTag::Int(value));
+            player
+                .inventory()
+                .set_stack(0, ItemStack::new(value as u8, &Item::DIRT));
+        };
+        *BROKEN_LEVEL.lock().unwrap() = Some((std::ptr::from_ref(&*world) as usize, in_tick));
+        store(1);
+        // The autosave has no waiter, and the next save goes on.
+        server.run_autosave().await;
+        store(2);
+        let failed = server.save_all().await;
+        let (_image, after, vault) = after_a_crash(&folder).await?;
+        let data = after
+            .player_data_storage
+            .load_data(&player.gameprofile.id)?;
+        let saved = (
+            vault.get_custom_data("plugin", "value"),
+            data.as_ref()
+                .and_then(|data| data.get_list("Inventory"))
+                .and_then(|items| items.first())
+                .and_then(NbtTag::extract_compound)
+                .and_then(|item| item.get_int("count")),
+        );
+        after.shutdown().await;
+        *BROKEN_LEVEL.lock().unwrap() = None;
+        let later = server.save_all().await;
+        server.shutdown().await;
+        let error = failed.err().ok_or("the save reported no error")?;
+        assert!(error.contains("panicked"), "{error}");
+        assert_eq!(
+            saved,
+            (Some(NbtTag::Int(2)), Some(2)),
+            "in the tick: {in_tick}"
+        );
+        later?;
+    }
     Ok(())
 }

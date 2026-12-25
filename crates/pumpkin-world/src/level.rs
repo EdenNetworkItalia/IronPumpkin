@@ -161,9 +161,6 @@ pub struct Level {
     refused_retries: ArcSwap<CancellationToken>,
 
     pub shut_down_chunk_system: AtomicBool,
-    pub should_save: AtomicBool,
-    /// Number of ticks between autosave checks. If 0, autosave is disabled.
-    pub autosave_ticks: u64,
     /// Held while a save copies chunks and queues the copies.
     terrain_copies: Mutex<()>,
     pub should_unload: AtomicBool,
@@ -501,8 +498,6 @@ impl Level {
             refused_retries: ArcSwap::from_pointee(cancel_token.child_token()),
             cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
-            should_save: AtomicBool::new(false),
-            autosave_ticks: level_config.autosave_ticks,
             terrain_copies: Mutex::default(),
             should_unload: AtomicBool::new(false),
             save_enabled: AtomicBool::new(true),

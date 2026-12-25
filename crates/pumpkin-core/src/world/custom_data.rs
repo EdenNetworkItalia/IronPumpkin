@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError, atomic::Ordering};
 
 use pumpkin_data::dimension::Dimension;
 use pumpkin_nbt::{Nbt, compound::NbtCompound};
@@ -12,7 +12,10 @@ use pumpkin_world::data::safe_file::{
 use pumpkin_world::level::Level;
 use tracing::{error, info};
 
-use super::World;
+use super::{
+    World,
+    snapshot::{SaveJob, guarded},
+};
 
 const FILE_NAME: &str = "pumpkin_dimension_data.nbt";
 /// The file in the root folder of a save that all its dimensions shared.
@@ -102,20 +105,34 @@ impl World {
             .map(|(kind, message)| io::Error::new(*kind, message.clone()))
     }
 
-    pub(super) fn save_custom_data(&self) -> io::Result<()> {
-        if let Some(error) = self.custom_data_error() {
-            return Err(error);
-        }
-        let _save = self
-            .custom_data_save
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let path = path(&self.level);
+    /// A copy of the plugin data, for its write. Each full save writes it, also without a change, so
+    /// that the older copy of the file is as good as the file.
+    pub(super) fn copy_custom_data(self: &Arc<Self>) -> SaveJob {
         let data = self
             .custom_data
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(PoisonError::into_inner);
+        let changed = self.custom_data_changed.swap(false, Ordering::AcqRel);
+        let (data, world) = (data.clone(), self.clone());
+        Box::new(move || {
+            guarded("the plugin data", || {
+                match world.custom_data_error() {
+                    // The file did not read, so nothing replaces it. Without a change, nothing is lost.
+                    Some(_) if !changed => Ok(()),
+                    Some(error) => Err(error.to_string()),
+                    None => world.write_custom_data(data).map_err(|err| err.to_string()),
+                }
+            })
+            .map_err(|err| {
+                world.custom_data_changed.store(true, Ordering::Release);
+                let path = path(&world.level);
+                format!("The plugin data in {}: {err}", path.display())
+            })
+        })
+    }
+
+    fn write_custom_data(&self, data: NbtCompound) -> io::Result<()> {
+        let path = path(&self.level);
         if data.is_empty() && !try_exists_with_old(&path)? {
             return Ok(());
         }

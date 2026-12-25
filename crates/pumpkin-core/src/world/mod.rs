@@ -476,7 +476,7 @@ pub struct World {
     /// activation makes them live meanwhile.
     unloading_entity_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, u32>>,
     /// Set when the world starts to close: no entity chunk goes live after the final save.
-    closing: std::sync::atomic::AtomicBool,
+    pub(crate) closing: std::sync::atomic::AtomicBool,
     /// Entity ticking chunks (vanilla level 31 or lower): entities, random ticks, precipitation
     /// and thunder run here.
     pub active_chunks: RwLock<Arc<FxHashSet<Vector2<i32>>>>,
@@ -499,7 +499,6 @@ pub struct World {
     /// 100000 strikes.
     pub thunder_rolls: std::sync::atomic::AtomicU64,
     /// Serializes the writes of `chunk_tickets.dat`, which share one temporary file.
-    forced_chunks_write: std::sync::Mutex<()>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
     /// Mode changes temporarily replace the block entity, so the edits run one at a time.
@@ -523,7 +522,8 @@ pub struct World {
     pub custom_data: std::sync::Mutex<NbtCompound>,
     custom_data_error: Option<(std::io::ErrorKind, String)>,
     /// One save at a time, so that older plugin data never replaces a newer file.
-    custom_data_save: std::sync::Mutex<()>,
+    /// The plugin data changed since its last write. Set and taken under the lock of the data.
+    custom_data_changed: std::sync::atomic::AtomicBool,
     /// Persistent custom data for block entities at specific positions
     pub custom_block_entity_data: DashMap<BlockPos, NbtCompound, FxBuildHasher>,
     /// Block entities that left the world on the chunk scheduler thread.
@@ -743,7 +743,6 @@ impl World {
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             forced_natural_spawning_chunks: std::sync::Mutex::new(FxHashSet::default()),
             thunder_rolls: std::sync::atomic::AtomicU64::new(0),
-            forced_chunks_write: std::sync::Mutex::new(()),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
             command_block_edits: serial_edits::SerialEdits::default(),
@@ -755,7 +754,7 @@ impl World {
             unread_entities: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_data_error,
-            custom_data_save: std::sync::Mutex::default(),
+            custom_data_changed: std::sync::atomic::AtomicBool::new(false),
             custom_block_entity_data: DashMap::default(),
             unloaded_block_entities: std::sync::Mutex::default(),
             promoting_block_entities: Default::default(),
@@ -1261,21 +1260,47 @@ impl World {
         loading.send_change();
     }
 
-    /// Writes the forced chunks to `chunk_tickets.dat`.
-    pub fn save_forced_chunks(&self) -> Result<(), pumpkin_world::world_info::WorldInfoError> {
-        let _write = self
-            .forced_chunks_write
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Copies the changed chunks for their write.
+    pub(crate) fn copy_terrain(&self, parallel: bool) -> pumpkin_world::level::QueuedTerrain {
+        let loaded = self.level.loaded_chunks.iter();
+        let chunks: Vec<_> = loaded.map(|chunk| chunk.value().clone()).collect();
+        self.level.queue_terrain(&chunks, parallel)
+    }
+
+    /// The copies of the files of the world that hold no chunk and no entity, and that
+    /// [`Self::capture_dimension_data`] does not take.
+    pub(crate) fn copy_files(self: &Arc<Self>) -> Vec<snapshot::SaveJob> {
+        use snapshot::copied;
+
+        let mut jobs = vec![
+            copied("the forced chunks", || self.copy_forced_chunks()),
+            copied("the plugin data", || self.copy_custom_data()),
+        ];
+        // The code of a mod writes the values.
+        jobs.push(copied("the level attachments", || {
+            crate::plugin::attachments::save_level(self).unwrap_or_else(|| Box::new(|| Ok(())))
+        }));
+        // The points of interest follow from the blocks.
+        let world = self.clone();
+        jobs.push(Box::new(move || {
+            portal::PortalPoiStorage::save_shared(&world.portal_poi)
+                .map_err(|err| format!("The points of interest: {err}"))
+        }));
+        jobs
+    }
+
+    /// The forced chunks go to `chunk_tickets.dat`.
+    fn copy_forced_chunks(&self) -> snapshot::SaveJob {
         let forced = self
             .forced_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        pumpkin_world::world_info::data_files::write_forced_chunks(
-            &self.level.level_folder.dim_folder,
-            forced,
-        )
+        let folder = self.level.level_folder.dim_folder.clone();
+        Box::new(move || {
+            pumpkin_world::world_info::data_files::write_forced_chunks(&folder, forced)
+                .map_err(|err| format!("The forced chunks: {err}"))
+        })
     }
 
     pub async fn shutdown(self: &Arc<Self>) -> Result<(), String> {
@@ -1323,20 +1348,11 @@ impl World {
     pub(crate) async fn prepare_to_close(&self) {
         self.closing.store(true, Ordering::Release);
         self.level.wait_for_tasks().await;
-        if let Err(e) = self.save_forced_chunks() {
-            error!("Failed to save the forced chunks: {e}");
-        }
     }
 
+    /// Ends the chunk system, which writes what changed after the last snapshot, and the chunks that
+    /// are not full.
     pub(crate) async fn close_storage(&self) {
-        self.save_live_block_entities();
-        crate::plugin::attachments::save_level(self);
-
-        // Save block POIs to disk.
-        if let Err(e) = portal::PortalPoiStorage::save_shared(&self.portal_poi) {
-            error!("Failed to save POI: {e}");
-        }
-
         self.level.shutdown().await;
     }
 
@@ -1578,6 +1594,7 @@ impl World {
         nbt
     }
 
+    /// Returns whether the chunk has new data. The caller marks the chunk then, or saves it.
     fn write_block_entities_to_chunk(
         &self,
         chunk: &ChunkData,
@@ -1720,29 +1737,6 @@ impl World {
         );
         for entity in removed {
             entity.set_removed(self);
-        }
-    }
-
-    fn save_live_block_entities(&self) {
-        let chunks: Vec<Vector2<i32>> = self
-            .block_entities
-            .iter()
-            .map(|chunk_block_entities| *chunk_block_entities.key())
-            .collect();
-        for chunk_pos in chunks {
-            self.save_block_entities(chunk_pos);
-        }
-    }
-
-    /// Serializes the live block entities of a chunk back into that chunk's block
-    /// entity data. The live map is the source of truth while a chunk is loaded -
-    /// `get_block_entity` takes the saved NBT out of the chunk when it wakes an
-    /// entity up - so this has to run before the chunk is dropped, or everything
-    /// the entity did since it was loaded is lost.
-    fn save_block_entities(&self, chunk_pos: Vector2<i32>) {
-        // Mod attachment writers run in the sync: not under the shard guard of `loaded_chunks`.
-        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
-            let _ = self.sync_block_entities_to_chunk(&chunk, false);
         }
     }
 
@@ -3488,7 +3482,7 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        let (time_of_day, autosave_now) = {
+        let time_of_day = {
             let mut level_time = self
                 .level_time
                 .lock()
@@ -3512,43 +3506,10 @@ impl World {
                         });
                     }
                 }
-                // If autosave is configured and this tick will trigger an autosave, don't double notify
-                if self.level.autosave_ticks == 0 {
-                    self.level.level_channel.notify();
-                } else {
-                    let autosave = self.level.autosave_ticks as i64;
-                    if autosave == 0 || level_time.world_age % autosave != 0 {
-                        self.level.level_channel.notify();
-                    }
-                }
+                self.level.level_channel.notify();
             }
-            let autosave = self.level.autosave_ticks as i64;
-            let autosave_now = autosave > 0
-                && self.level.save_enabled.load(Relaxed)
-                && level_time.world_age % autosave == 0;
-            (level_time.time_of_day, autosave_now)
+            level_time.time_of_day
         };
-        if autosave_now {
-            // The chunk writer reads the saved block entity data, not the live block entities.
-            self.save_live_block_entities();
-            self.level.should_save.store(true, Relaxed);
-            self.level.level_channel.notify();
-            // One save covers all worlds: the first one starts it.
-            if self.server.upgrade().is_none_or(|server| {
-                let worlds = server.worlds.load();
-                worlds.first().is_none_or(|first| Arc::ptr_eq(first, self))
-            }) {
-                let world = self.clone();
-                self.level.spawn_task(async move { world.autosave().await });
-            }
-            // The saved data belongs to the server: the overworld saves it for all worlds.
-            if self.dimension == Dimension::OVERWORLD
-                && let Some(server) = self.server.upgrade()
-            {
-                // The tick does not wait for the write, and the writer logs a failure.
-                drop(server.queue_saved_data());
-            }
-        }
 
         let should_reset_weather = {
             let mut weather = self
@@ -11028,14 +10989,6 @@ impl World {
         }
     }
 
-    pub async fn unload(self: &Arc<Self>) {
-        let event =
-            crate::plugin::api::events::world::world_load::WorldUnloadEvent::new(self.clone());
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire(&server, event).await;
-        }
-    }
-
     /// The snapshots of the server, or of this world alone without a server.
     pub(crate) fn saves(&self) -> Arc<snapshot::Saves> {
         self.server
@@ -11160,13 +11113,7 @@ impl World {
         Ok(data)
     }
 
-    async fn save_dimension_data(self: &Arc<Self>) -> Result<(), String> {
-        let request = snapshot::Request::of_world(self);
-        self.saves().save(request).await.world(self)?;
-        self.check_dragon_fight()
-    }
-
-    fn check_dragon_fight(&self) -> Result<(), String> {
+    pub(crate) fn check_dragon_fight(&self) -> Result<(), String> {
         if self.dragon_fight.is_none()
             && self.dimension.minecraft_name == Dimension::THE_END.minecraft_name
         {
@@ -11175,48 +11122,17 @@ impl World {
         Ok(())
     }
 
+    /// Saves everything of the server, as `/save-all`: an entity or an item can come from another
+    /// world. Returns the errors of this world.
     pub async fn save(self: &Arc<Self>) -> Result<(), String> {
-        let result = self.save_dimension_data().await;
-        self.save_level_data(result).await
-    }
-
-    /// The part of a save after the snapshot, whose result is `entities`.
-    pub(crate) async fn save_after_snapshot(
-        &self,
-        entities: Result<(), String>,
-    ) -> Result<(), String> {
-        self.save_level_data(entities.and_then(|()| self.check_dragon_fight()))
-            .await
-    }
-
-    async fn save_level_data(&self, result: Result<(), String>) -> Result<(), String> {
-        self.save_live_block_entities();
-
-        if let Err(e) = portal::PortalPoiStorage::save_shared(&self.portal_poi) {
-            error!("Failed to save POI: {e}");
-        }
-        crate::plugin::attachments::save_level(self);
-        if let Err(e) = self.save_forced_chunks() {
-            error!("Failed to save the forced chunks: {e}");
-        }
-
-        if let Err(e) = self.save_custom_data() {
-            error!("Failed to save the plugin data of the world: {e}");
-        }
-
-        self.level
-            .should_save
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-        self.level.level_channel.notify();
-
-        result?;
-        let save_event = crate::plugin::api::events::world::world_save::WorldSaveEvent::new(
-            format!("{:?}", self.dimension),
-        );
-        if let Some(server) = self.server.upgrade() {
-            server.plugin_manager.fire(&server, save_event).await;
-        }
-        Ok(())
+        let outcome = if let Some(server) = self.server.upgrade() {
+            server.save_everything(true).await
+        } else {
+            let request = snapshot::Request::of_world(self);
+            self.saves().save(request).await
+        };
+        outcome.world(self)?;
+        self.check_dragon_fight()
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
@@ -11224,6 +11140,7 @@ impl World {
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.custom_data_changed.store(true, Ordering::Release);
 
         let mut namespace_data = custom_data
             .child_tags
@@ -11258,6 +11175,7 @@ impl World {
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.custom_data_changed.store(true, Ordering::Release);
 
         let Some(pumpkin_nbt::tag::NbtTag::Compound(mut namespace_data)) =
             custom_data.child_tags.remove(namespace)

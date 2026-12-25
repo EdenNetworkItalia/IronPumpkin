@@ -51,8 +51,8 @@ impl PlayerEvent for PlayerEventLoadFromFile {
 
 /// `NeoForge` `PlayerEvent.SaveToFile`: the server saves the data of a player.
 ///
-/// Fires in `ServerPlayerData` when a player leaves, at each periodic save and in
-/// `save_all_players`, while the save is enabled.
+/// Fires after the file of the player is written, when the player leaves and at each save of the
+/// server.
 #[derive(Event, Clone)]
 pub struct PlayerEventSaveToFile {
     pub player: Arc<Player>,
