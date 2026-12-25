@@ -950,7 +950,10 @@ async fn a_boat_with_two_players_stays_live_when_its_chunk_unloads() -> TestResu
     let chunks = std::iter::once(HERE).collect();
     let unloaded = server.saves.unload(&world, chunks).await;
     let live = [&boat, &cow].map(|entity| live_copies(&world, entity.get_entity().entity_uuid));
+    let chunk = world.level.get_entity_chunk(HERE).await;
+    let records = [&boat, &cow].map(|entity| copies_in(&chunk, entity.get_entity().entity_uuid));
     server.shutdown().await;
     assert_eq!((live, unloaded.len()), ([1, 0], 1), "boat, cow");
+    assert_eq!(records, [1, 1], "boat, cow");
     Ok(())
 }
