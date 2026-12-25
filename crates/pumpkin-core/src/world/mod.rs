@@ -664,7 +664,8 @@ impl World {
 
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
-        let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
+        let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone())
+            .with_heights(dimension.min_y, dimension.height);
         let min_y = dimension.min_y;
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
         let (custom_data, custom_data_error) = custom_data::load(&level);

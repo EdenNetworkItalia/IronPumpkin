@@ -489,3 +489,47 @@ fn records_added_during_saves_are_written() {
     assert_eq!(read.get_in_square(FIRST, 1000, None).len(), 500);
     assert!(std::fs::read_dir(dir.path()).unwrap().count() <= 2);
 }
+
+/// The dimension was deeper. The records below it stay in the file, no query sees them, and they
+/// are there when the depth returns.
+#[test]
+fn a_poi_record_below_the_dimension_stays_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let below = BlockPos(Vector3::new(1, -100, 1));
+    let mut storage = PoiStorage::new(dir.path().to_path_buf()).with_heights(-128, 448);
+    storage.add_portal(below);
+    storage.add_portal(FIRST);
+    storage.save_all().unwrap();
+
+    let queries = |storage: &mut PoiStorage| {
+        let any: &dyn Fn(PoiType) -> bool = &|_| true;
+        let mut square = storage.get_in_square(below, 16, None);
+        square.sort_unstable_by_key(|pos| pos.0.y);
+        let mut records = storage.get_records_in_square(any, below, 16, Occupancy::Any);
+        records.sort_unstable_by_key(|record| record.pos.0.y);
+        (
+            square,
+            records
+                .into_iter()
+                .map(|record| record.pos)
+                .collect::<Vec<_>>(),
+            storage
+                .find_closest_matching(below, 16, |_| true)
+                .map(|(pos, _)| pos),
+            storage.get_type(&below).is_some(),
+        )
+    };
+    let mut storage = PoiStorage::new(dir.path().to_path_buf()).with_heights(-64, 384);
+    assert_eq!(
+        queries(&mut storage),
+        (vec![FIRST], vec![FIRST], Some(FIRST), false)
+    );
+    storage.add_portal(ADDED);
+    storage.save_all().unwrap();
+
+    let mut storage = PoiStorage::new(dir.path().to_path_buf()).with_heights(-128, 448);
+    assert_eq!(
+        queries(&mut storage),
+        (vec![below, FIRST], vec![below, FIRST], Some(below), true)
+    );
+}
