@@ -181,9 +181,9 @@ impl Saves {
     }
 
     /// Runs `job` at the end of the tick, and at once when no ticker runs or when the tick waits for
-    /// a plugin, whose handler can be the caller. A tick that does not end
-    /// delays the job for [`STUCK_TICK`]. The argument tells whether the job may use the
-    /// simulation pool. The job fires no event and waits for nothing.
+    /// a plugin, whose handler can be the caller. A tick that does not end delays the job for
+    /// [`STUCK_TICK`]. The argument tells whether the job may use the simulation pool. The job
+    /// fires no event and waits for nothing.
     pub(crate) async fn at_tick_point<R: Send + 'static>(
         &self,
         job: impl FnOnce(bool) -> R + Send + 'static,
