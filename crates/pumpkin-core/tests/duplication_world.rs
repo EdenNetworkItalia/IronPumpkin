@@ -28,7 +28,7 @@ use pumpkin_core::{
         BlockBehaviour, OnScheduledTickArgs,
         blocks::redstone::{crafter::CrafterBlock, dispenser::DispenserBlock},
         entities::{
-            BlockEntity, furnace::FurnaceBlockEntity,
+            BlockEntity, brushable_block::BrushableBlockBlockEntity, furnace::FurnaceBlockEntity,
             furnace_like_block_entity::CookingBlockEntityBase, lectern::LecternBlockEntity,
         },
     },
@@ -70,8 +70,8 @@ use pumpkin_data::{
     block_properties::{
         BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
         ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
-        RespawnAnchorLikeProperties, StickyPistonLikeProperties, TallSeagrassLikeProperties,
-        WhiteBedLikeProperties,
+        RespawnAnchorLikeProperties, StickyPistonLikeProperties, SuspiciousSandLikeProperties,
+        TallSeagrassLikeProperties, WhiteBedLikeProperties,
     },
     damage::DamageType,
     data_component_impl::{
@@ -2456,4 +2456,52 @@ fn a_snow_golem_keeps_the_block_of_a_handler() {
     for pos in placed.iter() {
         assert_eq!(support::world().get_block(pos), &Block::GOLD_BLOCK);
     }
+}
+
+/// `BrushableBlockEntity.brushingCompleted`: one brush gets the item.
+#[test]
+fn two_players_brush_one_item_out_of_a_block() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_260, 150, 8);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    let world = support::world();
+    let players = two_players(pos);
+    let mut props = SuspiciousSandLikeProperties::default(&Block::SUSPICIOUS_SAND);
+    props.dusted = 3;
+    let sand = props.to_state_id(&Block::SUSPICIOUS_SAND);
+    let mut wrong = Vec::new();
+    for has_item in [true, false] {
+        for _ in 0..ROUNDS {
+            clear_ground();
+            set(pos, Block::AIR.default_state.id);
+            set(pos, sand);
+            let entity = world.get_block_entity(&pos).unwrap();
+            let brushable = entity
+                .as_any()
+                .downcast_ref::<BrushableBlockBlockEntity>()
+                .unwrap();
+            if has_item {
+                *brushable.item.lock().unwrap() = Some(ItemStack::new(1, &Item::DIAMOND));
+            }
+            for player in &players {
+                player.inventory().clear();
+                player.inventory().set_selected_slot(0);
+                player
+                    .inventory()
+                    .set_stack(0, ItemStack::new(1, &Item::BRUSH));
+            }
+            race(&players, |player| use_block(player, pos));
+            assert_eq!(world.get_block(&pos), &Block::SAND);
+            let items = live_entities(&EntityType::ITEM);
+            let diamonds = on_ground(&Item::DIAMOND);
+            if (items, diamonds) != (u32::from(has_item), u32::from(has_item)) {
+                wrong.push((has_item, items, diamonds));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(block has an item, items, diamonds): {wrong:?}"
+    );
 }

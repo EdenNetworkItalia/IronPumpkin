@@ -1,10 +1,11 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use crate::block::entities::brushable_block::BrushableBlockBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::entity::item::ItemEntity;
 use crate::entity::player::Player;
+use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{Entity, EntityBase};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
@@ -58,72 +59,43 @@ fn roll_archaeology(
     generate_loot_from_handle_with_rng(table, random.rng(), params)
 }
 
+/// Vanilla `BrushableBlockEntity.unpackLootTable` and its item. A block that has neither an item
+/// nor a loot table gives nothing.
 fn get_archaeology_loot(
-    is_sand: bool,
+    brushable: &BrushableBlockBlockEntity,
     location: BlockPos,
     world: &World,
-    player: Option<&Player>,
+    player: &Player,
     brush: &ItemStack,
-) -> ItemStack {
-    if let Some(block_entity) = world.get_block_entity(&location)
-        && let Some(brushable) = block_entity
-            .as_any()
-            .downcast_ref::<BrushableBlockBlockEntity>()
+) -> Option<ItemStack> {
+    let item = brushable
+        .item
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(item) = item
+        && !item.is_empty()
     {
-        if let Ok(mut item_guard) = brushable.item.lock()
-            && let Some(item) = item_guard.take()
-            && !item.is_empty()
-        {
-            return item;
-        }
-        if let Ok(mut table_guard) = brushable.loot_table.lock()
-            && let Some(loot_key) = table_guard.take()
-        {
-            if let Some(p) = player {
-                p.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
-                        loot_table_id: loot_key.clone(),
-                    },
-                );
-            }
-            let seed = brushable.loot_table_seed.lock().map_or(0, |g| *g);
-            let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
-            if let Some(table) = world
-                .get_loot_table(&loot_key)
-                .or_else(|| world.get_loot_table(stripped))
-            {
-                let params = archaeology_params(world, location, player, brush);
-                let items = roll_archaeology(&table, seed, &params);
-                if let Some(first) = items.into_iter().next() {
-                    return first;
-                }
-            }
-        }
+        return Some(item);
     }
-
-    let loot_key = if is_sand {
-        "minecraft:archaeology/desert_pyramid"
-    } else {
-        "minecraft:archaeology/trail_ruins_common"
-    };
-
-    if let Some(p) = player {
-        p.trigger_advancement(
-            crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerGeneratesContainerLoot {
-                loot_table_id: loot_key.to_string(),
-            },
-        );
-    }
-
-    if let Some(table) = world.get_loot_table(loot_key) {
-        let params = archaeology_params(world, location, player, brush);
-        let items = roll_archaeology(&table, rand::random(), &params);
-        if let Some(first) = items.into_iter().next() {
-            return first;
-        }
-    }
-
-    ItemStack::new(1, &Item::SNORT_POTTERY_SHERD)
+    let loot_key = brushable
+        .loot_table
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()?;
+    player.trigger_advancement(AdvancementTrigger::PlayerGeneratesContainerLoot {
+        loot_table_id: loot_key.clone(),
+    });
+    let seed = *brushable
+        .loot_table_seed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let stripped = loot_key.strip_prefix("minecraft:").unwrap_or(&loot_key);
+    let table = world
+        .get_loot_table(&loot_key)
+        .or_else(|| world.get_loot_table(stripped))?;
+    let params = archaeology_params(world, location, Some(player), brush);
+    roll_archaeology(&table, seed, &params).into_iter().next()
 }
 
 impl ItemBehaviour for BrushItem {
@@ -199,26 +171,34 @@ impl ItemBehaviour for BrushItem {
                 &block_center,
             );
         } else {
-            let loot_item = get_archaeology_loot(is_sand, location, &world, Some(player), item);
-            world.sync_world_event(
-                WorldEvent::ParticlesAndSoundBrushBlockComplete,
-                location,
-                i32::from(current_state_id.as_u16()),
-            );
             let replacement_state_id = if is_sand {
                 Block::SAND.default_state.id
             } else {
                 Block::GRAVEL.default_state.id
             };
-
-            // The loot above left the block entity in one step.
-            world.set_block_state_if(
+            let block_entity = world.get_block_entity(&location);
+            // Of two brushes, or a brush and a break, one gets the loot.
+            if !world.change_used_block(
+                Some(player),
+                block,
                 &location,
+                current_state_id,
                 replacement_state_id,
                 BlockFlags::NOTIFY_ALL,
-                |id| id == current_state_id,
+            ) {
+                return BlockActionResult::Fail;
+            }
+            let loot_item = block_entity
+                .as_ref()
+                .and_then(|entity| entity.as_any().downcast_ref::<BrushableBlockBlockEntity>())
+                .and_then(|brushable| {
+                    get_archaeology_loot(brushable, location, &world, player, item)
+                });
+            world.sync_world_event(
+                WorldEvent::ParticlesAndSoundBrushBlockComplete,
+                location,
+                i32::from(current_state_id.as_u16()),
             );
-
             world.play_sound(
                 if is_sand {
                     Sound::ItemBrushBrushingSandComplete
@@ -229,7 +209,7 @@ impl ItemBehaviour for BrushItem {
                 &block_center,
             );
 
-            if !loot_item.is_empty() {
+            if let Some(loot_item) = loot_item {
                 let spawn_pos = Vector3::new(
                     f64::from(location.0.x) + 0.5,
                     f64::from(location.0.y) + 1.0,
