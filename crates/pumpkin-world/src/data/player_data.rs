@@ -1,7 +1,7 @@
 use super::safe_file::{ReadError, read_gzip_or_old_strict, write_replacing};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::create_dir_all;
 use std::io;
 use std::path::PathBuf;
@@ -19,7 +19,15 @@ pub struct PlayerDataStorage {
     /// Whether player data saving is enabled
     save_enabled: bool,
     /// The players whose files did not read. Nothing is written for them.
-    unreadable: Mutex<HashSet<Uuid>>,
+    unreadable: Mutex<HashMap<Uuid, Unreadable>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    /// The disk gave an error. The next save reads the file again.
+    Disk,
+    /// No copy of the file is valid. Only a load that works ends this.
+    Broken,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -52,7 +60,7 @@ impl PlayerDataStorage {
         }
     }
 
-    fn unreadable(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+    fn unreadable(&self) -> MutexGuard<'_, HashMap<Uuid, Unreadable>> {
         self.unreadable
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -93,50 +101,56 @@ impl PlayerDataStorage {
     /// `(true, data)` when a file was read, `(false, empty)` for a new player, or an error when a
     /// file exists but no copy can be read. [`PlayerDataError::Io`] can pass, any other error means
     /// that the files are broken. After an error no file is changed, and
-    /// [`Self::save_player_data`] fails for the player until a load works.
+    /// [`Self::save_player_data`] fails for the player until the file reads.
     pub fn load_player_data(&self, uuid: &Uuid) -> Result<(bool, NbtCompound), PlayerDataError> {
         // If player data saving is disabled, return empty data
         if !self.is_save_enabled() {
             return Ok((false, NbtCompound::new()));
         }
 
+        let Some(mut nbt) = self.read(uuid)? else {
+            debug!("No player data file found for {uuid}");
+            return Ok((false, NbtCompound::new()));
+        };
+        debug!("Loaded player data for {uuid} from disk");
+        // Vanilla `PlayerDataStorage.load`: a file without a version gets every fix.
+        let version = nbt.get_int("DataVersion").unwrap_or(-1);
+        pumpkin_datafix::update_to_current(
+            pumpkin_datafix::DataFixType::Player,
+            &mut nbt,
+            version,
+            &pumpkin_datafix::FixContext::default(),
+        );
+        Ok((true, nbt))
+    }
+
+    /// Reads the file of a player and notes whether a save can replace it.
+    fn read(&self, uuid: &Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         let path = self.get_player_data_path(uuid);
-        let read = read_gzip_or_old_strict(&path);
-        match &read {
-            Ok(_) => {
+        let error = match read_gzip_or_old_strict(&path) {
+            Ok(read) => {
                 self.unreadable().remove(uuid);
+                return Ok(read);
             }
-            // The player can try again and again: one line is enough.
-            Err(error) => {
-                if self.unreadable().insert(*uuid) {
-                    error!(
-                        "Failed to read the player file {} or its .dat_old copy: {error}. The \
-                         player cannot join, and the server does not change the files.",
-                        path.display()
-                    );
-                }
-            }
+            Err(error) => error,
+        };
+        let state = if matches!(error, ReadError::Io(_)) {
+            Unreadable::Disk
+        } else {
+            Unreadable::Broken
+        };
+        // The player can try again and again: one line is enough.
+        if self.unreadable().insert(*uuid, state) != Some(state) {
+            error!(
+                "Failed to read the player file {} or its .dat_old copy: {error}. Until it reads, \
+                 the player cannot join, and the server does not change the files.",
+                path.display()
+            );
         }
-        match read {
-            Ok(Some(mut nbt)) => {
-                debug!("Loaded player data for {uuid} from disk");
-                // Vanilla `PlayerDataStorage.load`: a file without a version gets every fix.
-                let version = nbt.get_int("DataVersion").unwrap_or(-1);
-                pumpkin_datafix::update_to_current(
-                    pumpkin_datafix::DataFixType::Player,
-                    &mut nbt,
-                    version,
-                    &pumpkin_datafix::FixContext::default(),
-                );
-                Ok((true, nbt))
-            }
-            Ok(None) => {
-                debug!("No player data file found for {uuid}");
-                Ok((false, NbtCompound::new()))
-            }
-            Err(ReadError::Io(error)) => Err(PlayerDataError::Io(error)),
-            Err(error) => Err(PlayerDataError::Nbt(error.to_string())),
-        }
+        Err(match error {
+            ReadError::Io(error) => PlayerDataError::Io(error),
+            error @ ReadError::Nbt(_) => PlayerDataError::Nbt(error.to_string()),
+        })
     }
 
     /// Saves player data to NBT file and updates cache.
@@ -158,8 +172,13 @@ impl PlayerDataStorage {
             return Ok(());
         }
 
-        if self.unreadable().contains(uuid) {
-            return Err(PlayerDataError::Unreadable);
+        let state = self.unreadable().get(uuid).copied();
+        match state {
+            Some(Unreadable::Broken) => return Err(PlayerDataError::Unreadable),
+            Some(Unreadable::Disk) => {
+                self.read(uuid)?;
+            }
+            None => {}
         }
 
         let path = self.get_player_data_path(uuid);

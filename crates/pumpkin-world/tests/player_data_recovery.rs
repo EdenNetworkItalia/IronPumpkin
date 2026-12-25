@@ -281,3 +281,23 @@ fn unreadable_forced_chunks_fall_back_to_the_old_copy_and_stay_on_disk() {
     write_forced_chunks(level, [Vector2::new(5, 6)]).unwrap();
     assert_eq!(read_forced_chunks(level), [Vector2::new(5, 6)]);
 }
+
+/// `Snapshot::keep_stored` reads the file of an online player. A disk error of that read that
+/// passes must not stop the later saves of this player.
+#[test]
+fn review_a_disk_error_that_passed_does_not_stop_the_saves() {
+    let dir = scratch();
+    let storage = PlayerDataStorage::new(dir.path(), true);
+    let uuid = Uuid::new_v4();
+    storage.save_player_data(&uuid, player(1)).unwrap();
+    let path = storage.get_player_data_path(&uuid);
+    let aside = path.with_extension("aside");
+    fs::rename(&path, &aside).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(storage.load_player_data(&uuid).is_err());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&aside, &path).unwrap();
+    storage
+        .save_player_data(&uuid, player(2))
+        .expect("the disk works again");
+}
