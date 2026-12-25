@@ -393,6 +393,33 @@ pub(super) fn report_unread_once((x, z): (i32, i32), kind: &'static str, name: &
     }
 }
 
+/// Reports the part of a saved chunk below its dimension, whose blocks are at `heights`.
+pub(in crate::chunk) fn report_sections_below(
+    chunk: Vector2<i32>,
+    dimension: &str,
+    heights: std::ops::Range<i32>,
+) {
+    let heights = format!(" (y {} to {})", heights.start, heights.end - 1);
+    report_unread_once((chunk.x, chunk.y), "part below", dimension, &heights);
+}
+
+/// Moves the palettes of [`PUMP_UNREAD_PALETTES_TAG`] that wait for a section up by `sections`: they
+/// count from the lowest section of the chunk.
+pub(in crate::chunk) fn move_waiting_palettes(preserved: &mut NbtCompound, sections: usize) {
+    if sections == 0 {
+        return;
+    }
+    let mut waiting = take_list(preserved, PUMP_UNREAD_PALETTES_TAG);
+    for tag in &mut waiting {
+        if let NbtTag::Compound(tag) = tag
+            && let Some(section) = tag.get_int("Section")
+        {
+            tag.put_int("Section", section.saturating_add(sections as i32));
+        }
+    }
+    keep_list(preserved, PUMP_UNREAD_PALETTES_TAG, waiting);
+}
+
 /// Reports the raw parts of a chunk that was read.
 pub(super) fn report_unread(
     chunk: Vector2<i32>,

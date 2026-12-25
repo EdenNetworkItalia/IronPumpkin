@@ -665,6 +665,7 @@ impl World {
         // POI regions are loaded from disk when queried.
         let folder = &level.level_folder;
         let portal_poi = portal::PortalPoiStorage::new(folder.poi_folder.clone());
+        let min_y = dimension.min_y;
         let poi_chunk_receiver = level.chunk_listener.add_global_chunk_listener();
         let (custom_data, custom_data_error) = custom_data::load(&level);
 
@@ -707,7 +708,7 @@ impl World {
             sleep_status: std::sync::Mutex::new(sleep_status::SleepStatus::default()),
             block_registry,
             sea_level: generation_settings.sea_level,
-            min_y: i32::from(generation_settings.shape.min_y),
+            min_y,
             synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             handling_tick: std::sync::atomic::AtomicBool::new(false),
             block_ticks_this_tick: std::sync::Mutex::default(),

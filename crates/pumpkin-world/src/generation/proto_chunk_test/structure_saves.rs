@@ -612,6 +612,72 @@ fn sections_above_the_dimension_survive_a_resume() {
     assert_eq!(biomes, [plains, plains, desert, plains]);
 }
 
+/// A chunk of a dimension that was deeper. The level chunk starts at the bottom of the dimension,
+/// and each save has the lower sections with their block entities and ticks again.
+#[test]
+fn sections_below_the_dimension_survive_a_resume() {
+    use crate::chunk::format::anvil::SingleChunkDataSerializer;
+    use crate::chunk::{ChunkData, ChunkSections};
+    use crate::chunk_system::chunk_state::Chunk;
+    use crate::tick::{ScheduledTick, TickPriority};
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_data::{Block, chunk::ChunkStatus};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+
+    let world_gen = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let stone = Block::STONE.default_state.id;
+    let mut chunk = ChunkData::empty(0, 0);
+    chunk.section = ChunkSections::new(28, -128);
+    chunk.status = ChunkStatus::Features;
+    let chest_pos = BlockPos::new(1, -100, 2);
+    for y in [-128, -65, -64, 40] {
+        chunk.set_block_absolute_y(1, y, 2, stone);
+    }
+    chunk.set_block_absolute_y(1, -100, 2, Block::CHEST.default_state.id);
+    let mut chest = NbtCompound::new();
+    chest.put_string("id", "minecraft:chest".to_string());
+    for (key, value) in [("x", 1), ("y", -100), ("z", 2)] {
+        chest.put_int(key, value);
+    }
+    let mut pending = chunk.pending_block_entities.lock().unwrap();
+    pending.insert(chest_pos, chest.clone());
+    drop(pending);
+    let tick = |y| ScheduledTick {
+        delay: 9,
+        priority: TickPriority::Normal,
+        position: BlockPos::new(1, y, 2),
+        value: &Block::STONE,
+    };
+    chunk.block_ticks.schedule_tick(&tick(-100), 0, 0);
+    chunk.block_ticks.schedule_tick(&tick(40), 0, 1);
+
+    let proto = ProtoChunk::from_chunk_data(&chunk, &world_gen);
+    let mut staged = Chunk::Proto(Box::new(proto));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(resumed) = staged else {
+        unreachable!()
+    };
+    assert_eq!((resumed.section.min_y, resumed.section.count), (-64, 24));
+    assert!(resumed.pending_block_entities.lock().unwrap().is_empty());
+    assert_eq!(resumed.block_ticks.to_vec().len(), 1);
+
+    let saved = ChunkData::from_bytes(&resumed.to_bytes().unwrap(), Vector2::new(0, 0)).unwrap();
+    let section = &saved.section;
+    assert_eq!((section.min_y, section.count), (-128, 28));
+    let blocks = [-128, -65, -64, 40].map(|y| section.get_block_absolute_y(1, y, 2));
+    assert_eq!(blocks, [Some(stone); 4]);
+    let pending = saved.pending_block_entities.lock().unwrap();
+    assert_eq!(pending.get(&chest_pos), Some(&chest));
+    assert_eq!(saved.block_ticks.to_vec().len(), 2);
+}
+
 /// The dimension starts lower than the saved chunk, so each part of a section moves up.
 #[test]
 fn a_lower_dimension_bottom_keeps_the_sections_together() {
