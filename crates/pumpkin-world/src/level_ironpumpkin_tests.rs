@@ -1103,7 +1103,7 @@ async fn a_change_during_the_save_of_a_chunk_stays_marked() {
     assert_eq!(value(&*level.chunk_saver_read(pos).await), Some(2));
     assert_eq!(
         level
-            .queue_terrain(&[chunk.clone()], false)
+            .queue_terrain(std::slice::from_ref(&chunk), false)
             .positions()
             .count(),
         0

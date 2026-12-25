@@ -29,6 +29,7 @@ use super::{
     Ordering, Player, RemovalReason, Server, Uuid, Vector2, Vector3, World,
     ironpumpkin::UnreadEntities,
 };
+use crate::data::player_server::ServerPlayerData;
 use crate::entity::player::advancement::AdvancementsCopy;
 use crate::entity::unread::place_record;
 
@@ -1080,7 +1081,7 @@ impl Request {
         Self {
             all: true,
             forced: true,
-            ..Self::of_players(server, server.player_data_storage.saved_players(server))
+            ..Self::of_players(server, ServerPlayerData::saved_players(server))
         }
     }
 
@@ -1117,7 +1118,7 @@ impl Request {
             && worlds.any(|part| part.world.custom_data_changed.load(Ordering::Acquire))
         {
             request.all = true;
-            for player in server.player_data_storage.saved_players(server) {
+            for player in ServerPlayerData::saved_players(server) {
                 if !request
                     .players
                     .iter()
@@ -2424,9 +2425,11 @@ impl Outcome {
         if self.failed {
             return Err("The save failed".to_owned());
         }
-        let players = self.players.iter().map(|(player, error)| match error {
-            Some(error) => Err(format!("The data of {player}: {error}")),
-            None => Ok(()),
+        let players = self.players.iter().map(|(player, error)| {
+            let error = error.as_ref();
+            error.map_or(Ok(()), |error| {
+                Err(format!("The data of {player}: {error}"))
+            })
         });
         let advancements = self.advancements.iter();
         let advancements = advancements.map(|(_, error)| Err(error.clone()));

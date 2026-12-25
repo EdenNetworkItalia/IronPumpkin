@@ -1270,13 +1270,11 @@ impl World {
         parallel: bool,
     ) -> pumpkin_world::level::QueuedTerrain {
         let loaded = &self.level.loaded_chunks;
-        let chunks: Vec<_> = match positions {
-            None => loaded.iter().map(|chunk| chunk.value().clone()).collect(),
-            Some(positions) => positions
-                .iter()
-                .filter_map(|pos| loaded.get(pos).map(|chunk| chunk.value().clone()))
-                .collect(),
-        };
+        let all = || loaded.iter().map(|chunk| chunk.value().clone()).collect();
+        let chunks: Vec<_> = positions.map_or_else(all, |positions| {
+            let chunks = positions.iter().filter_map(|pos| loaded.get(pos));
+            chunks.map(|chunk| chunk.value().clone()).collect()
+        });
         self.level.queue_terrain(&chunks, parallel)
     }
 
@@ -10482,10 +10480,10 @@ impl World {
             self.broadcast_to_chunk(chunk_pos, &packet);
         }
         // Mod attachment writers run in the write: not under the shard guard of `loaded_chunks`.
-        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone) {
-            if self.write_block_entities_to_chunk(&chunk, &[block_entity]) {
-                chunk.mark_dirty(true);
-            }
+        if let Some(chunk) = self.level.read_chunk_sync(&chunk_pos, Arc::clone)
+            && self.write_block_entities_to_chunk(&chunk, &[block_entity])
+        {
+            chunk.mark_dirty(true);
         }
 
         if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)

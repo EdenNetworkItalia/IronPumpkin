@@ -72,7 +72,7 @@ impl ServerPlayerData {
 
     /// The online players that a save writes: the data and the advancements, as the configuration
     /// asks for each.
-    pub(crate) fn saved_players(&self, server: &Server) -> Vec<Arc<Player>> {
+    pub(crate) fn saved_players(server: &Server) -> Vec<Arc<Player>> {
         let mut players = server.get_all_players();
         players.retain(|player| player.client.should_persist_player_data());
         players
@@ -81,7 +81,7 @@ impl ServerPlayerData {
     /// Saves all online players at the end of the tick, with the chunks that change with them.
     #[cfg(test)]
     pub(crate) fn save_players(&self, server: &Arc<Server>) -> Option<tokio::task::JoinHandle<()>> {
-        let players = self.saved_players(server);
+        let players = Self::saved_players(server);
         if players.is_empty() {
             return None;
         }

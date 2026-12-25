@@ -14,6 +14,7 @@ use tracing::error;
 use pumpkin_data::dimension::Dimension;
 
 use super::{Server, same_folder};
+use crate::data::player_server::ServerPlayerData;
 use crate::plugin::api::events::world::{
     world_load::{WorldLoadEvent, WorldUnloadEvent},
     world_save::WorldSaveEvent,
@@ -102,7 +103,7 @@ impl Server {
     }
 
     fn save_users_of_unloaded_chunks(self: &Arc<Self>) {
-        let mut players = self.player_data_storage.saved_players(self);
+        let mut players = ServerPlayerData::saved_players(self);
         players.retain(|player| player.take_unload_note());
         if !players.is_empty() {
             self.save_in_background(Request::of_players(self, players), None);
@@ -175,7 +176,7 @@ impl Server {
         let request = Request::of_server(self);
         let request = if forced { request } else { request.unforced() };
         let outcome = self.saves.save(request).await;
-        for player in self.player_data_storage.saved_players(self) {
+        for player in ServerPlayerData::saved_players(self) {
             if outcome.has_file(&player) {
                 self.player_data_storage.fire_save_to_file(&player);
             }
@@ -192,7 +193,7 @@ impl Server {
         let outcome = server.save_everything(true).await;
         let worlds = self.worlds.load_full();
         let fights = worlds.iter().map(|world| world.check_dragon_fight());
-        let result = all_of([outcome.result()].into_iter().chain(fights));
+        let result = all_of(std::iter::once(outcome.result()).chain(fights));
         match &result {
             Ok(()) => self.management_hub.broadcast_server_saved(),
             Err(err) => error!("The save failed: {err}"),
