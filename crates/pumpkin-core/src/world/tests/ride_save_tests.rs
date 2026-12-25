@@ -255,10 +255,10 @@ fn leave_during_a_save(
     })
 }
 
-/// `ServerPlayer.loadAndSpawnParentVehicle` discards the vehicle and its indirect passengers when
-/// the player could not be seated.
+/// `ServerPlayer.loadAndSpawnParentVehicle` discards the vehicle and its passengers when the player
+/// could not be seated. This server leaves them in the world, and the player file drops them.
 #[tokio::test]
-async fn an_unseated_ride_is_discarded_with_its_passengers() -> TestResult {
+async fn an_unseated_ride_stays_in_the_world_with_its_passengers() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -275,8 +275,17 @@ async fn an_unseated_ride_is_discarded_with_its_passengers() -> TestResult {
     world.announce_player_join(&player, &server).await;
     let boats = live_copies(&world, boat.get_entity().entity_uuid);
     let cows = live_copies(&world, cow.get_entity().entity_uuid);
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)
+        .await?;
+    let file = server
+        .player_data_storage
+        .load_data(&player.gameprofile.id)?
+        .ok_or("no player file")?;
     server.shutdown().await;
-    assert_eq!((boats, cows), (0, 0), "(boats, cows) left in the world");
+    assert_eq!((boats, cows), (1, 1), "(boats, cows) in the world");
+    assert!(saved_ride(&file).is_none());
     Ok(())
 }
 

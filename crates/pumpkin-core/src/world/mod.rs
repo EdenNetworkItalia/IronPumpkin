@@ -46,6 +46,7 @@ pub(crate) use entities::EntityIndex;
 pub use entities::{entity_islands, entity_tracker};
 mod custom_data;
 mod ironpumpkin;
+pub(crate) use ironpumpkin::LoadedRide;
 pub(crate) mod snapshot;
 pub(crate) use ironpumpkin::hold_back_item_drop;
 pub use ironpumpkin::{
@@ -4825,7 +4826,7 @@ impl World {
             (weather.rain_level, weather.thunder_level)
         };
         let runtime_id = player.entity_id() as u64;
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if player.joins_at_saved_position() {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -5389,7 +5390,7 @@ impl World {
             client.send_packet(&packet).await;
         }
 
-        let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
+        let (position, yaw, pitch) = if player.joins_at_saved_position() {
             let position = player.position();
             let yaw = player.get_entity().yaw.load(); //info.spawn_angle;
             let pitch = player.get_entity().pitch.load();
@@ -6097,6 +6098,7 @@ impl World {
         if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
             return;
         }
+        player.forget_unread_position();
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
             .send_client_packet(&CRespawn::new(

@@ -378,6 +378,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(living) = self.get_living_entity() {
             living.write_unread(nbt);
         }
+        if let Some(player) = self.get_player() {
+            player.write_unread(nbt);
+        }
     }
 
     #[doc(hidden)]

@@ -54,7 +54,9 @@ impl Player {
             .shoulders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(side) = shoulders.entities.iter().position(Option::is_none) else {
+        let Some(side) = (0..shoulders.entities.len())
+            .find(|side| shoulders.entities[*side].is_none() && !self.is_shoulder_taken(*side))
+        else {
             return false;
         };
         shoulders.entities[side] = Some(nbt);

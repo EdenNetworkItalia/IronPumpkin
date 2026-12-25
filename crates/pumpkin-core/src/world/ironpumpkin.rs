@@ -98,6 +98,15 @@ impl Drop for UnreadEntities {
     }
 }
 
+/// What became of a saved ride: see [`World::load_ride`].
+pub enum LoadedRide {
+    Joined(Arc<dyn EntityBase>),
+    /// Its type is absent, or a plugin cancelled the spawn: the save keeps it.
+    Refused,
+    /// The world has the entity already, so the saved copy goes.
+    InWorld,
+}
+
 impl World {
     /// Runs what `set_block_state` held back for the blocks of a capture, after no handler
     /// cancelled the placement: for each snapshot in order the `placed` callback of the block
@@ -328,23 +337,30 @@ impl World {
 
     /// Loads a ride from player data and returns its root, as `EntityType.loadEntityRecursive`
     /// with `ServerLevel.addWithUUID`: an entity that does not join leaves out its passengers.
-    pub(crate) fn load_ride(
-        self: &Arc<Self>,
-        entity_nbt: &NbtCompound,
-    ) -> Option<Arc<dyn EntityBase>> {
+    /// The ride keeps the data of a passenger whose spawn a plugin cancelled.
+    pub(crate) fn load_ride(self: &Arc<Self>, entity_nbt: &NbtCompound) -> LoadedRide {
+        if crate::content::is_inactive_record(entity_nbt) {
+            crate::content::warn_unregistered_type(entity_nbt);
+            return LoadedRide::Refused;
+        }
         // Pos is zero since it will be read from nbt.
-        let root = load_entity_from_nbt(entity_nbt, Vector3::default(), self)?;
-        self.add_ride_entity(&root).then_some(root)
+        let Some(root) = load_entity_from_nbt(entity_nbt, Vector3::default(), self) else {
+            return LoadedRide::Refused;
+        };
+        self.add_ride_entity(root)
     }
 
-    fn add_ride_entity(self: &Arc<Self>, entity: &Arc<dyn EntityBase>) -> bool {
+    fn add_ride_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> LoadedRide {
         match entity.get_mob() {
             Some(mob) => mob.mob_init_data_tracker(),
             None => entity.init_data_tracker(),
         }
         // NeoForge fires `EntityJoinLevelEvent` with `loadedFromDisk` false for `addWithUUID`.
-        if self.spawn_cancelled(entity.as_ref(), false) || !self.add_restored_entity(entity) {
-            return false;
+        if self.spawn_cancelled(entity.as_ref(), false) {
+            return LoadedRide::Refused;
+        }
+        if !self.add_restored_entity(&entity) {
+            return LoadedRide::InWorld;
         }
         let riders = || {
             entity
@@ -355,11 +371,19 @@ impl World {
         };
         let passengers = riders().clone();
         for passenger in passengers {
-            if !self.add_ride_entity(&passenger) {
-                riders().retain(|rider| !Arc::ptr_eq(rider, &passenger));
+            let refused = match self.add_ride_entity(passenger.clone()) {
+                LoadedRide::Joined(_) => continue,
+                LoadedRide::Refused => true,
+                LoadedRide::InWorld => false,
+            };
+            riders().retain(|rider| !Arc::ptr_eq(rider, &passenger));
+            if refused {
+                let mut nbt = NbtCompound::new();
+                passenger.save_nbt(&mut nbt);
+                entity.get_entity().keep_unread_passenger(nbt);
             }
         }
-        true
+        LoadedRide::Joined(entity)
     }
 
     /// Fires [`EntitySpawnEvent`] for `entity` and returns whether a handler cancelled it.

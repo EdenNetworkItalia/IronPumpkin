@@ -7,6 +7,9 @@ use ironpumpkin::{SYNCED_TASK_PACKET_ID, SyncedTask};
 mod shoulders;
 pub mod simulated_player;
 pub mod statistics;
+mod unread;
+#[cfg(test)]
+pub(crate) use unread::is_modelled_key;
 
 pub use client_move::{ClientMove, ClientMoveOutcome};
 
@@ -387,7 +390,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World};
+use crate::world::{BlockBreakingProgress, LoadedRide, World};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -824,6 +827,7 @@ pub struct Player {
     /// The `RootVehicle` data of a ride that is not in the world: it waits for the join, or it left
     /// the world with the player.
     root_vehicle: Mutex<Option<NbtCompound>>,
+    unread: Mutex<unread::UnreadPlayerData>,
     /// Set under the lock of `root_vehicle` when the player starts to leave: from then on no join
     /// takes the ride out of `root_vehicle`.
     leaving: AtomicBool,
@@ -1195,6 +1199,7 @@ impl Player {
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
             root_vehicle: Mutex::new(None),
+            unread: Mutex::default(),
             leaving: AtomicBool::new(false),
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
@@ -1887,11 +1892,24 @@ impl Player {
             return;
         };
         let world = self.world();
+        let mut ride = root_vehicle.get_compound("Entity").cloned();
+        if self.is_away_from_saved_position()
+            && let Some(ride) = &mut ride
+        {
+            crate::entity::unread::place_record(ride, entity.pos.load());
+        }
         // A save during the load finds the ride in the player data.
         world.saves().ride_joins(self);
-        let ride = root_vehicle
-            .get_compound("Entity")
-            .and_then(|ride| world.load_ride(ride));
+        let ride = match ride.map(|ride| world.load_ride(&ride)) {
+            Some(LoadedRide::Joined(root)) => Some(root),
+            Some(LoadedRide::Refused) => {
+                // The player data keeps the ride, and the next join tries again.
+                self.set_ride_waits();
+                world.saves().ride_joined(self);
+                return;
+            }
+            Some(LoadedRide::InWorld) | None => None,
+        };
         if let Some(root) = &ride {
             let attach = read_attach(&root_vehicle);
             if let Some(vehicle) = self_and_passengers(root)
@@ -1906,13 +1924,12 @@ impl Player {
                 );
             }
             if !entity.has_vehicle() {
+                // Vanilla discards the vehicle here, with everything that it carries.
                 warn!(
-                    "Could not seat {} on the saved vehicle",
-                    self.gameprofile.name
+                    "Could not seat {} on the saved vehicle, which stays in the world at {:?}",
+                    self.gameprofile.name,
+                    root.get_entity().pos.load()
                 );
-                for entity in self_and_passengers(root).iter().rev() {
-                    world.remove_entity(entity.as_ref());
-                }
             }
         }
         world.finish_ride_join(self, ride.as_ref());
@@ -2708,6 +2725,7 @@ impl Player {
             },
         );
 
+        self.forget_unread_respawn();
         *self
             .respawn_point
             .lock()
@@ -6111,6 +6129,7 @@ impl Player {
                     self.living_entity.entity.velocity.store(Vector3::default());
                 }
                 self.living_entity.entity.set_world(new_world.clone());
+                self.forget_unread_position();
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -10100,7 +10119,9 @@ impl EntityBase for Player {
         let root_vehicle = if self.living_entity.entity.get_vehicle().is_some() {
             self.root_vehicle_nbt()
         } else {
-            self.kept_ride().or_else(|| self.saved_attach())
+            self.kept_ride()
+                .filter(|_| !self.has_waiting_ride())
+                .or_else(|| self.saved_attach())
         };
         if let Some(root_vehicle) = root_vehicle {
             nbt.put_compound("RootVehicle", root_vehicle);
@@ -10249,7 +10270,9 @@ impl EntityBase for Player {
         }
 
         // Load any saved spawnpoint data (both vanilla "respawn" compound and legacy SpawnX/SpawnY/SpawnZ)
-        if let Some(respawn_compound) = nbt.get_compound("respawn") {
+        if self.absent_respawn(nbt).is_some() {
+            // `read_unread` keeps it, and the player uses the world spawn.
+        } else if let Some(respawn_compound) = nbt.get_compound("respawn") {
             let dim = respawn_compound
                 .get_string("dimension")
                 .and_then(|s| Dimension::from_name(s).cloned())
@@ -10314,6 +10337,7 @@ impl EntityBase for Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .read_nbt(nbt);
+        self.read_unread(nbt);
     }
 
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {

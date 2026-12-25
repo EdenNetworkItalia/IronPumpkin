@@ -1278,11 +1278,8 @@ impl Server {
         let data = self.player_data_storage.load_data(id)?;
         let world = data
             .as_ref()
-            .and_then(|data| Dimension::from_name(data.get_string("Dimension")?))
-            .map_or_else(
-                || self.find_respawn_dimension(),
-                |dimension| self.get_world_from_dimension(dimension),
-            );
+            .and_then(|data| self.world_of_saved_dimension(data.get_string("Dimension")?))
+            .unwrap_or_else(|| self.find_respawn_dimension());
         Ok((world, data))
     }
 

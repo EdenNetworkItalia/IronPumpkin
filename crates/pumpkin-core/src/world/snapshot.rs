@@ -19,9 +19,10 @@ use tracing::{error, warn};
 
 use super::{
     Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
-    Ordering, Player, RemovalReason, Server, Uuid, Vector2, World,
+    Ordering, Player, RemovalReason, Server, Uuid, Vector2, Vector3, World,
     ironpumpkin::UnreadEntities,
 };
+use crate::entity::unread::place_record;
 
 /// The time after which a job no longer waits for the tick. The unregister of a proxy waits 10 s
 /// for a leave, which has up to four jobs: after one that waited in vain the next do not wait.
@@ -241,7 +242,8 @@ impl Saves {
                 let parts = request.parts();
                 let forest = saves.forest(&request.worlds, &online);
                 let ride = forest.ride_of(&leaving)?;
-                if !can_save(server_storage(&request), &leaving) {
+                let file = Place::File(leaving.gameprofile.id);
+                if forest.place(ride, server_storage(&request)) != file {
                     return None;
                 }
                 let members = ride.members.iter().map(|&i| forest.nodes[i].entity.clone());
@@ -1072,7 +1074,8 @@ impl Forest {
     }
 
     /// `Entity.shouldBeSaved`: the file of its only player holds a ride. A ride that no file can
-    /// hold is in the chunk of its root.
+    /// hold is in the chunk of its root, also when a saved ride that did not join waits in the
+    /// file: it has one place.
     fn place(
         &self,
         ride: &Ride,
@@ -1080,7 +1083,9 @@ impl Forest {
     ) -> Place {
         let root = &self.nodes[ride.root];
         self.only_player(ride)
-            .filter(|player| can_save(storage, player))
+            .filter(|player| {
+                can_save(storage, player) && !self.saved.data.contains_key(&player.gameprofile.id)
+            })
             .map_or(Place::Chunk(root.world, root.chunk), |player| {
                 Place::File(player.gameprofile.id)
             })
@@ -1126,14 +1131,23 @@ impl Forest {
                 .filter(|ride| self.place(ride, storage) == Place::File(uuid))
                 .map(|ride| {
                     let root = &self.nodes[ride.root];
+                    let mut record = self.record(ride.root);
+                    let position = player.absent_position().map(|position| {
+                        place_record(&mut record, position);
+                        root.entity.get_entity().pos.load()
+                    });
                     fallback = request
                         .worlds
                         .iter()
                         .find(|world| key(world) == root.world)
-                        .map(|world| (world.clone(), root.chunk));
+                        .map(|world| Fallback {
+                            world: world.clone(),
+                            chunk: root.chunk,
+                            position,
+                        });
                     let mut root_vehicle = NbtCompound::new();
                     root_vehicle.put_uuid("Attach", self.nodes[vehicle].uuid);
-                    root_vehicle.put_compound("Entity", self.record(ride.root));
+                    root_vehicle.put_compound("Entity", record);
                     root_vehicle
                 }),
             (_, Some(saved)) => Some(saved.clone()),
@@ -1328,7 +1342,14 @@ struct PlayerPart {
     /// The entities of the ride in `data`.
     ride: Vec<Uuid>,
     /// The chunk that holds the ride when the write of the file fails.
-    fallback: Option<(Arc<World>, Vector2<i32>)>,
+    fallback: Option<Fallback>,
+}
+
+struct Fallback {
+    world: Arc<World>,
+    chunk: Vector2<i32>,
+    /// The position of the ride, when the player data has another one.
+    position: Option<Vector3<f64>>,
 }
 
 struct Snapshot {
@@ -1466,12 +1487,13 @@ fn write_players(
             .get(&part.uuid)
             .is_some_and(|held| part.ride.iter().all(|uuid| held.contains(uuid)));
         let fallback = part.fallback.filter(|_| !held);
-        let ride = fallback.and_then(|(world, chunk)| {
-            let ride = part
-                .data
-                .get_compound("RootVehicle")?
-                .get_compound("Entity")?;
-            Some((world, chunk, ride.clone()))
+        let ride = fallback.and_then(|fallback| {
+            let root_vehicle = part.data.get_compound("RootVehicle")?;
+            let mut ride = root_vehicle.get_compound("Entity")?.clone();
+            if let Some(position) = fallback.position {
+                place_record(&mut ride, position);
+            }
+            Some((fallback.world, fallback.chunk, ride))
         });
         if let Err(err) = storage.save_player_data(&part.uuid, part.data) {
             return (part.uuid, Some(err), ride);
