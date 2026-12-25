@@ -256,9 +256,9 @@ struct UnloadHolds {
 }
 
 /// Defers every chunk unload while it lives. See [`Level::hold_unloads`].
-pub struct UnloadHold<'a>(&'a Level);
+pub struct UnloadHold(Arc<Level>);
 
-impl Drop for UnloadHold<'_> {
+impl Drop for UnloadHold {
     fn drop(&mut self) {
         let mut holds = self.0.lock_unload_holds();
         holds.count -= 1;
@@ -1781,7 +1781,7 @@ impl Level {
     /// A server that is always behind has no time between two ticks. So a hold that starts after
     /// deferred unloads waits a few milliseconds for them.
     #[must_use = "unloads resume when the hold drops"]
-    pub fn hold_unloads(&self) -> UnloadHold<'_> {
+    pub fn hold_unloads(self: &Arc<Self>) -> UnloadHold {
         let mut holds = self
             .unload_pass
             .wait_timeout_while(self.lock_unload_holds(), UNLOAD_PASS_TIMEOUT, |holds| {
@@ -1790,7 +1790,7 @@ impl Level {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .0;
         holds.count += 1;
-        UnloadHold(self)
+        UnloadHold(self.clone())
     }
 
     /// Whether an [`UnloadHold`] is active.

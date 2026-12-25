@@ -60,7 +60,7 @@ use unload::{UnloadGuard, release_library};
 use crate::{
     LOGGER_IMPL,
     net::{bedrock::BedrockVersions, java::JavaVersions},
-    server::Server,
+    server::{PluginWait, Server},
 };
 
 tokio::task_local! {
@@ -2608,6 +2608,8 @@ impl PluginManager {
         handlers: &HandlerMap,
         skip_wasm: bool,
     ) -> E {
+        // The first poll runs on the thread that waits for the handlers.
+        let _wait = PluginWait::start();
         let slot = Arc::new(RwLock::new(Some(event)));
         let erased: Arc<RwLock<dyn EventSlot>> = slot.clone();
         dispatch::dispatch_slot(
@@ -2672,7 +2674,6 @@ impl PluginManager {
     fn block_on_dispatch(server: &Arc<Server>, dispatch: Pin<&mut dyn Future<Output = ()>>) {
         // Every blocking handler, native or Wasm, runs on this thread inside `block_on`.
         let _suspended = crate::world::suspend_item_drop_capture();
-        let _tick_waits = server.tick_waits_for_plugin();
         let dispatch = || server.runtime.block_on(dispatch);
         if tokio::runtime::Handle::try_current().is_ok() {
             tokio::task::block_in_place(dispatch);
@@ -2704,6 +2705,7 @@ impl PluginManager {
             target_plugin.instance.clone()
         };
         if let Some(instance) = instance {
+            let _wait = PluginWait::start();
             Ok(instance.on_ipc_message(sender, message).await)
         } else {
             Err(())

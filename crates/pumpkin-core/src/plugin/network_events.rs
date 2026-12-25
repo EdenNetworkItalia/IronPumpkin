@@ -413,6 +413,7 @@ pub(crate) fn handle_play_payload(
                 Some(player),
                 negotiated,
             );
+            let _wait = crate::server::PluginWait::start();
             handler(data, &mut context);
             context.into_actions()
         }

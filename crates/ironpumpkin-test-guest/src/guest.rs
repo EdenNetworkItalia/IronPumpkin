@@ -369,6 +369,8 @@ struct State {
     /// `(on, reply)`: the handler of `PacketSentEvent` answers a packet with the text `on` with a
     /// message `reply`.
     relay: Option<(String, String)>,
+    /// `(event, player and command)`: the first handler of `event` performs the command, once.
+    perform_on: Option<(String, String)>,
     fires: HashMap<(String, u32), u32>,
     log: Vec<String>,
 }
@@ -1098,6 +1100,19 @@ impl Guest for Component {
             }
             Err(error) => STATE.with_borrow_mut(|state| state.log.push(format!("error {error}"))),
         }
+        let call = STATE.with_borrow_mut(|state| {
+            state
+                .perform_on
+                .take_if(|(event, _)| slot == 0 && event.as_str() == name)
+        });
+        if let Some((_, words)) = call {
+            let words: Vec<&str> = words.split(' ').collect();
+            let line = match perform(&words).await {
+                Ok(reply) => format!("performed {reply}"),
+                Err(error) => format!("error {error}"),
+            };
+            STATE.with_borrow_mut(|state| state.log.push(line));
+        }
         // Only the first handler replays, so each sound causes one more sound.
         if slot == 0
             && kind == EventType::PlayLevelSoundEventAtPosition
@@ -1153,6 +1168,7 @@ impl Guest for Component {
                     state.packet_rule = None;
                     state.packet_reply = false;
                     state.relay = None;
+                    state.perform_on = None;
                 });
                 String::new()
             }
@@ -1163,6 +1179,11 @@ impl Guest for Component {
             ["log"] => STATE.with_borrow_mut(|state| std::mem::take(&mut state.log).join("\n")),
             ["spawn", rest @ ..] => spawn(rest).await?,
             ["perform", rest @ ..] => perform(rest).await?,
+            ["perform-on", event, rest @ ..] => {
+                let call = ((*event).to_owned(), rest.join(" "));
+                STATE.with_borrow_mut(|state| state.perform_on = Some(call));
+                String::new()
+            }
             ["sound", rest @ ..] => sound(rest).await?,
             ["order", rest @ ..] => order(rest).await?,
             ["import", rest @ ..] => import(rest).await?,

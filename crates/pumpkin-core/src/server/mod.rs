@@ -90,6 +90,8 @@ pub mod ticker;
 pub use pumpkin_gametest::{GameTestOutcome, GameTestOutcomeStatus, GameTestReporter};
 pub use recipe::RecipeManager;
 pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTestRunRequest};
+pub use tick_gate::PluginWait;
+pub(crate) use tick_gate::TickGate;
 
 use crate::data::advancement_data::AdvancementManager;
 use online_profiles::{OnlineProfile, OnlineProfiles};
@@ -213,8 +215,6 @@ pub struct Server {
     /// Manages scheduled tasks (e.g. from plugins)
     /// Manages scheduled datapack functions (`/schedule`)
     pub scheduled_functions: Arc<crate::server::scheduler::ScheduledFunctionQueue>,
-    /// Held by each tick, and by what runs between two ticks. See [`tick_gate`].
-    tick_gate: tokio::sync::Mutex<()>,
     tasks: TaskTracker,
     pub runtime: tokio::runtime::Handle,
     /// Dedicated Rayon thread pool for synchronous world and entity simulation (ticks).
@@ -405,10 +405,15 @@ impl Server {
         ));
 
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let saves = Arc::<crate::world::snapshot::Saves>::default();
         let simulation_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(cpus)
                 .thread_name(|i| format!("Simulation-{i}"))
+                .start_handler({
+                    let gate = saves.gate.clone();
+                    move |_| gate.mark_thread_of_ticks()
+                })
                 .build()
                 .map_err(|e| WorldInfoError::IoError(std::io::Error::other(e)))?,
         );
@@ -457,7 +462,7 @@ impl Server {
             )),
             defaultgamemode,
             player_data_storage,
-            saves: Arc::default(),
+            saves,
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
@@ -476,7 +481,6 @@ impl Server {
             perf_profiler: perf_profiler::PerfProfiler::default(),
             tasks: TaskTracker::new(),
             stop_token: crate::STOP_INTERRUPT.child_token(),
-            tick_gate: tokio::sync::Mutex::new(()),
             admission_closed: std::sync::RwLock::new(false),
             runtime: tokio::runtime::Handle::current(),
             simulation_pool,
@@ -1176,13 +1180,6 @@ impl Server {
     #[must_use]
     pub fn is_feature_enabled(&self, feature: &str) -> bool {
         DatapackManager::is_feature_enabled(self, feature)
-    }
-
-    /// Call it before a thread that can be part of the tick blocks on a plugin, and drop the result
-    /// after: a save that the plugin starts meanwhile does not wait for the end of the tick.
-    #[must_use]
-    pub fn tick_waits_for_plugin(&self) -> impl Drop + use<> {
-        self.saves.tick_waits()
     }
 
     /// This server as the worlds hold it.
@@ -2159,7 +2156,7 @@ impl Server {
     /// Main server tick method. This now handles both player/network ticking (which always runs)
     /// and world/game logic ticking (which is affected by freeze state).
     pub fn tick(self: &Arc<Self>) {
-        self.run_between_ticks_blocking(false, || self.tick_inside_gate());
+        self.run_alone_blocking(|| self.tick_inside_gate());
     }
 
     fn tick_inside_gate(self: &Arc<Self>) {
@@ -2174,6 +2171,7 @@ impl Server {
                 self.tick_players_and_network();
             }
             self.flush_pending_block_updates();
+            self.saves.gate.wait_for_joined_calls();
             self.saves.serve();
             Self::resume_player_flushes(&suspended);
         });

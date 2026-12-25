@@ -1,5 +1,7 @@
 use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
+use crate::server::PluginWait;
+use pumpkin_command::node::attached::AttachedNode;
 
 pub use pumpkin_command::node::*;
 
@@ -53,6 +55,18 @@ pub trait CommandExecutor: Sync + Send {
     fn execute(&self, context: &CommandContext) -> pumpkin_command::node::CommandExecutorResult;
 }
 
+/// Runs an executor. The server waits for a plugin when the command belongs to one.
+fn run(
+    executor: &(impl CommandExecutor + ?Sized),
+    context: &CommandContext,
+) -> pumpkin_command::node::CommandExecutorResult {
+    let of_plugin = context.nodes.first().is_some_and(|parsed| {
+        matches!(&context.tree[parsed.node], AttachedNode::Command(node) if node.meta.source.is_some())
+    });
+    let _wait = of_plugin.then(PluginWait::start);
+    executor.execute(context)
+}
+
 pub struct CommandExecutorAdapter<T>(pub T);
 
 impl<T: CommandExecutor> pumpkin_command::node::CommandExecutor<CommandSource>
@@ -62,7 +76,7 @@ impl<T: CommandExecutor> pumpkin_command::node::CommandExecutor<CommandSource>
         &self,
         context: &pumpkin_command::context::command_context::CommandContext<'_, CommandSource>,
     ) -> pumpkin_command::node::CommandExecutorResult {
-        self.0.execute(context)
+        run(&self.0, context)
     }
 }
 
@@ -73,6 +87,6 @@ impl pumpkin_command::node::CommandExecutor<CommandSource> for ArcCommandExecuto
         &self,
         context: &pumpkin_command::context::command_context::CommandContext<'_, CommandSource>,
     ) -> pumpkin_command::node::CommandExecutorResult {
-        self.0.execute(context)
+        run(self.0.as_ref(), context)
     }
 }

@@ -1325,6 +1325,7 @@ impl World {
     /// from now on: the next save is the last one.
     pub(crate) async fn prepare_to_close(&self) {
         self.closing.store(true, Ordering::Release);
+        self.saves().gate.recheck_joins();
         self.level.wait_for_tasks().await;
         if let Err(e) = self.save_forced_chunks() {
             error!("Failed to save the forced chunks: {e}");
@@ -7859,7 +7860,11 @@ impl World {
             }
         };
         match self.server.upgrade() {
-            Some(server) => server.run_between_ticks(unload_block_entities).await,
+            // A plugin can close this world inside a tick, and the close waits for this unload.
+            Some(server) => {
+                let closes = || self.closing.load(Ordering::Acquire);
+                server.run_or_join(closes, unload_block_entities).await;
+            }
             None => unload_block_entities(),
         }
         // The loader of a chunk that became full again found it unloading and left it.

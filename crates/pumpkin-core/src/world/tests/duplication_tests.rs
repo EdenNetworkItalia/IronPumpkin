@@ -210,7 +210,7 @@ async fn an_item_taken_while_its_chunk_unloads_is_not_saved_too()
             let taker = scope.spawn(|| {
                 let mut taken = 0;
                 while !unloaded.load(Ordering::Relaxed) {
-                    server.run_between_ticks_blocking(false, || {
+                    server.run_alone_blocking(|| {
                         let Some(chest) = world
                             .get_block_entity(&pos)
                             .and_then(BlockEntity::get_inventory)

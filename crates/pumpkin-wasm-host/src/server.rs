@@ -885,9 +885,8 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             Ok((server, native_sender))
         })?;
 
-        let inside = server.is_inside_tick();
         run_blocking(accessor, move || {
-            server.run_between_ticks_blocking(inside, || {
+            server.run_between_ticks_blocking(|| {
                 server
                     .command_dispatcher
                     .load()

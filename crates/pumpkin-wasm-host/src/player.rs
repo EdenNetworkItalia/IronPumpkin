@@ -3235,10 +3235,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
 
         // `CommandEvent` can reach a Wasm handler, so the dispatch must not hold the store of the
         // caller: `run_blocking` hands it back, as `execute_command` does.
-        let inside = server.is_inside_tick();
         run_blocking(accessor, move || {
             let command_str = command.strip_prefix('/').unwrap_or(&command);
-            server.run_between_ticks_blocking(inside, || {
+            server.run_between_ticks_blocking(|| {
                 let source = player.get_command_source(&server);
                 server
                     .command_dispatcher
@@ -3265,10 +3264,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
 
         // The command fires `CommandEvent`, and the broadcast fires the chat events: both can
         // reach a Wasm handler, so both run through `run_blocking`.
-        let inside = server.is_inside_tick();
         run_blocking(accessor, move || {
             if let Some(command) = message.strip_prefix('/') {
-                server.run_between_ticks_blocking(inside, || {
+                server.run_between_ticks_blocking(|| {
                     let source = player.get_command_source(&server);
                     server
                         .command_dispatcher

@@ -30,7 +30,7 @@ impl JavaClient {
             'after: {
                 let command = event.command;
                 server
-                    .run_between_ticks(|| {
+                    .run_alone(|| {
                         server
                             .command_dispatcher
                             .load()

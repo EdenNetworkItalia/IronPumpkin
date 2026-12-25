@@ -871,7 +871,7 @@ fn setup_stdin_console(server: &Arc<Server>) {
                 crate::plugin::server_events::console_command(&server_clone, command).await
             {
                 server_clone
-                    .run_between_ticks(|| {
+                    .run_alone(|| {
                         server_clone.command_dispatcher.load().handle_command(
                             &command::CommandSender::Console.into_source(&server_clone),
                             command.as_str(),
@@ -947,7 +947,7 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
                     crate::plugin::server_events::console_command(&server, line).await
                 {
                     server
-                        .run_between_ticks(|| {
+                        .run_alone(|| {
                             server.command_dispatcher.load().handle_command(
                                 &command::CommandSender::Console.into_source(&server),
                                 &line,

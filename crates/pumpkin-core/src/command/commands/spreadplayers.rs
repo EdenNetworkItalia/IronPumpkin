@@ -430,7 +430,7 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 ));
             }
             server
-                .run_between_ticks(|| {
+                .run_alone(|| {
                     for (target, destination) in targets.iter().zip(destinations) {
                         if let Some(destination) = crate::plugin::entity_events::spread_players(
                             target,

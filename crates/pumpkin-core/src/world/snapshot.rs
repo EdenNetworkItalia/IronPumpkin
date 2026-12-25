@@ -18,7 +18,8 @@ use rayon::prelude::*;
 use tokio::sync::oneshot;
 use tracing::{error, warn};
 
-use crate::plugin::player_events::Deferral;
+use crate::plugin::{guest_call, player_events::Deferral};
+use crate::server::TickGate;
 
 use super::{
     Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
@@ -74,14 +75,13 @@ impl Ticker {
 struct Jobs {
     ticker: Option<Ticker>,
     waiting: Vec<Slot>,
-    /// How many threads of the tick wait for a plugin.
-    in_plugins: usize,
 }
 
 /// The snapshots of a server: when they run, and the order of their writes. A world without a
 /// server has its own.
 #[derive(Default)]
 pub struct Saves {
+    pub(crate) gate: Arc<TickGate>,
     jobs: Mutex<Jobs>,
     /// Held by each pass, so no pass sees another one half done.
     pass: Mutex<()>,
@@ -118,17 +118,6 @@ const BLOCKS: u8 = 2;
 impl Drop for PeriodicSave {
     fn drop(&mut self) {
         self.0.periodic[self.1 as usize].store(IDLE, Ordering::Release);
-    }
-}
-
-/// The time in which a thread of the tick waits for a plugin.
-pub struct TickWaits(Option<Arc<Saves>>);
-
-impl Drop for TickWaits {
-    fn drop(&mut self) {
-        if let Some(saves) = &self.0 {
-            lock(&saves.jobs).in_plugins -= 1;
-        }
     }
 }
 
@@ -175,19 +164,10 @@ impl Saves {
         }
     }
 
-    /// Marks that this thread waits for a plugin. A Wasm guest runs its calls on another thread, so
-    /// a save that comes from it must not wait for the end of this tick.
-    pub(crate) fn tick_waits(self: &Arc<Self>) -> TickWaits {
-        let mut jobs = lock(&self.jobs);
-        let in_tick = jobs.ticker.as_ref().is_some_and(Ticker::is_current);
-        jobs.in_plugins += usize::from(in_tick);
-        TickWaits(in_tick.then(|| self.clone()))
-    }
-
-    /// Runs `job` at the end of the tick, and at once when no ticker runs or when the tick waits for
-    /// a plugin, whose handler can be the caller. A tick that does not end delays the job for
-    /// [`STUCK_TICK`]. The argument tells whether the job may use the simulation pool. The job
-    /// fires no event and waits for nothing.
+    /// Runs `job` at the end of the tick, and at once when no ticker runs, when a command calls it,
+    /// or when the tick or a command waits for a plugin, whose handler can be the caller. A tick
+    /// that does not end delays the job for [`STUCK_TICK`]. The argument tells whether the job may
+    /// use the simulation pool. The job fires no event and waits for nothing.
     pub(crate) async fn at_tick_point<R: Send + 'static>(
         &self,
         job: impl FnOnce(bool) -> R + Send + 'static,
@@ -199,10 +179,16 @@ impl Saves {
         let job = Arc::new(Mutex::new(Some(job)));
         let failed = |_| "The snapshot failed".to_owned();
         if let Some(deadline) = self.wait_for_tick(&job) {
-            if let Ok(result) = tokio::time::timeout_at(deadline.into(), &mut result).await {
-                return result.map_err(failed);
+            // The tick can wait for the admission that the guest call of this save holds.
+            let from_guest = guest_call::current().is_some();
+            tokio::select! {
+                biased;
+                result = &mut result => return result.map_err(failed),
+                () = self.gate.plugin_wait(), if from_guest => {}
+                () = tokio::time::sleep_until(deadline.into()) => {
+                    warn!("The tick has not ended for {STUCK_TICK:?}, a save runs beside it");
+                }
             }
-            warn!("The tick has not ended for {STUCK_TICK:?}, a save runs beside it");
         }
         self.run(&job, false);
         result.await.map_err(failed)
@@ -213,7 +199,8 @@ impl Saves {
         let mut jobs = lock(&self.jobs);
         let ticker = jobs.ticker.as_ref()?;
         let deadline = ticker.served + STUCK_TICK;
-        if jobs.in_plugins > 0 || ticker.is_current() || deadline <= Instant::now() {
+        let holds_gate = self.gate.is_inside() || self.gate.waits_for_plugin();
+        if holds_gate || ticker.is_current() || deadline <= Instant::now() {
             return None;
         }
         jobs.waiting.push(job.clone());

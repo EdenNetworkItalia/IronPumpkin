@@ -36,6 +36,7 @@ pub fn guarded_call<R>(f: impl FnOnce() -> R) -> Result<R> {
     }
     DEPTH.with(|depth| depth.set(depth.get() + 1));
     let _scope = Scope;
+    let _wait = crate::server::PluginWait::start();
     catch_unwind(AssertUnwindSafe(f))
 }
 

@@ -3114,3 +3114,105 @@ fn a_stop_then_a_start_of_a_jukebox_keep_their_order() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+/// Runs `task` on a thread of its own. `None` when it does not end in time.
+fn ends<R: Send + 'static>(task: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(task());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(60)).ok()
+}
+
+/// A handler of an event that a command fires performs a command. The first command waits for the
+/// handler, so the second one must not wait for the gate.
+#[test]
+fn a_wasm_handler_performs_a_command_while_the_gate_is_held() {
+    let _serial = setup();
+    let pos = spot(300);
+    load(pos);
+    let player = player_at("TickPerformer", 40.5);
+    set(pos, &Block::STONE);
+    ipc(GUEST, "perform-on BlockBreakEvent TickPerformer seed");
+
+    let ended = ends(move || {
+        support::server().run_between_ticks_blocking(|| {
+            support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
+        });
+    });
+    assert!(ended.is_some(), "the command never ends");
+    assert!(ipc(GUEST, "log").contains("performed true"));
+}
+
+/// The same in a real tick: a native handler of the tick breaks a block, and the Wasm handler of
+/// that event performs a command.
+#[test]
+fn a_wasm_handler_performs_a_command_inside_a_tick() {
+    use pumpkin_core::plugin::world::level_tick::LevelTickEventPost;
+
+    let _serial = setup();
+    let pos = spot(302);
+    load(pos);
+    let player = player_at("RealPerformer", 40.5);
+    set(pos, &Block::STONE);
+    ipc(GUEST, "perform-on BlockBreakEvent RealPerformer seed");
+    let breaker = Mutex::new(Some(player));
+    on_native::<LevelTickEventPost, _>(move |_| {
+        let player = breaker.lock().unwrap().take();
+        if let Some(player) = player {
+            support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
+        }
+    });
+
+    let ended = ends(|| support::server().tick());
+    assert!(ended.is_some(), "the tick never ends");
+    assert!(ipc(GUEST, "log").contains("performed true"));
+}
+
+/// A plugin performs a command for a message. It holds the admission of its store while it waits
+/// for the gate, and the holder of the gate fires an event at the same plugin.
+#[test]
+fn a_plugin_performs_a_command_while_a_tick_fires_an_event() {
+    let _serial = setup();
+    let pos = spot(304);
+    load(pos);
+    let player = player_at("OutsidePerformer", 40.5);
+    set(pos, &Block::STONE);
+    let (inside, ticks) = std::sync::mpsc::channel();
+    let tick = std::thread::spawn(move || {
+        ends(move || {
+            support::server().run_between_ticks_blocking(|| {
+                inside.send(()).unwrap();
+                // The plugin calls in the meantime.
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                support::world().break_block(&pos, Some(&player), BlockFlags::NOTIFY_ALL);
+            });
+        })
+    });
+    ticks.recv().unwrap();
+    let reply = ends(|| ipc(GUEST, "perform OutsidePerformer seed"));
+    let tick = tick.join().unwrap();
+    assert!(
+        tick.is_some() && reply.is_some(),
+        "tick ended: {}, plugin call ended: {}",
+        tick.is_some(),
+        reply.is_some()
+    );
+}
+
+/// Native code inside a tick sends a message to a plugin, which performs a command.
+#[test]
+fn a_plugin_that_gets_a_message_inside_a_tick_performs_a_command() {
+    let _serial = setup();
+    load(spot(306));
+    let _player = player_at("InsidePerformer", 40.5);
+    let outside = ends(|| ipc(GUEST, "perform InsidePerformer seed"));
+    let inside = ends(|| {
+        support::server().run_between_ticks_blocking(|| ipc(GUEST, "perform InsidePerformer seed"))
+    });
+    assert_eq!(
+        (outside.as_deref(), inside.as_deref()),
+        (Some("true"), Some("true")),
+        "(outside a tick, inside a tick), `None` never ends"
+    );
+}
