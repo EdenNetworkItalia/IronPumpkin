@@ -224,6 +224,7 @@ pub mod cookie_response;
 pub mod debug_sample_subscription;
 pub mod debug_subscription_request;
 pub mod edit_book;
+pub(crate) mod hidden_stacks;
 pub mod interact;
 pub mod jigsaw_generate;
 pub mod keep_alive;

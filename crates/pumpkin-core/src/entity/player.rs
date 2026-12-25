@@ -7709,7 +7709,11 @@ impl Player {
         self.spawn_dropped_item(item_stack, true);
     }
 
-    fn spawn_dropped_item(&self, item_stack: ItemStack, thrown_from_hand: bool) {
+    pub(crate) fn spawn_dropped_item(
+        &self,
+        item_stack: ItemStack,
+        thrown_from_hand: bool,
+    ) -> Arc<ItemEntity> {
         if thrown_from_hand {
             self.increment_stat(
                 statistics::StatisticCategory::Dropped,
@@ -7722,7 +7726,9 @@ impl Player {
         if thrown_from_hand {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
-        self.world().spawn_entity(Arc::new(item));
+        let item = Arc::new(item);
+        self.world().spawn_entity(item.clone());
+        item
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {

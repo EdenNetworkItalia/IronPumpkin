@@ -255,6 +255,8 @@ pub struct JavaClient {
     pub last_vehicle_id: AtomicCell<Option<i32>>,
     /// Vanilla `dropSpamThrottler`: creative item drops, raised per drop and lowered each tick.
     pub drop_spam_count: AtomicI32,
+    /// The stacks with hidden data that creative packets took out of slots.
+    pub(crate) hidden_stacks: std::sync::Mutex<play::hidden_stacks::HiddenStacks>,
     /// Vanilla `vehicleFirstGood*`: the controlled vehicle's position at the start of the tick.
     pub vehicle_first_good_pos: AtomicCell<pumpkin_util::math::vector3::Vector3<f64>>,
     /// Whether the player was floating on their last move packet.
@@ -319,6 +321,7 @@ impl JavaClient {
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
             drop_spam_count: AtomicI32::new(0),
+            hidden_stacks: std::sync::Mutex::default(),
             vehicle_first_good_pos: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),

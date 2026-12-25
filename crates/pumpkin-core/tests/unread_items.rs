@@ -285,22 +285,6 @@ fn a_shulker_box_keeps_its_items_as_an_item() {
     assert_same_entries("placed", saved(&*placed).get_list("Items"), &expected);
 }
 
-/// A bee of an absent mod stays in the hive that the item places and that a break gives back.
-#[test]
-fn a_hive_keeps_an_unknown_bee_as_an_item() {
-    let _serial = start();
-    let bees = r#"[{entity_data:{id:"gone:bee",a:1},ticks_in_hive:1,min_ticks_in_hive:2},{entity_data:{id:"minecraft:bee",active_effects:[{id:"gone:glow"}]},ticks_in_hive:3,min_ticks_in_hive:4}]"#;
-    let stack = read(&format!(
-        r#"id:"minecraft:bee_nest",count:1,components:{{"minecraft:bees":{bees}}}"#
-    ));
-    let placed = block_entity("beehive", Vec::new());
-    placed.apply_item_components(&stack);
-    assert_eq!(saved(&*placed).get("bees"), parse_snbt(bees).as_ref());
-    let mut broken = ItemStack::new(1, &Item::BEE_NEST);
-    placed.collect_item_components(&mut broken);
-    assert_eq!(broken.to_nbt(), stack.to_nbt());
-}
-
 /// A Bedrock client gets item names in the actor data of a pot, and has none for an unknown item.
 #[test]
 fn a_bedrock_client_gets_the_display_item_of_an_unknown_sherd() {
@@ -317,6 +301,22 @@ fn a_bedrock_client_gets_the_display_item_of_an_unknown_sherd() {
     );
     assert!(actor.contains("minecraft:debug_stick"), "{actor}");
     assert!(actor.contains("minecraft:arms_up_pottery_sherd"), "{actor}");
+}
+
+/// A bee of an absent mod stays in the hive that the item places and that a break gives back.
+#[test]
+fn a_hive_keeps_an_unknown_bee_as_an_item() {
+    let _serial = start();
+    let bees = r#"[{entity_data:{id:"gone:bee",a:1},ticks_in_hive:1,min_ticks_in_hive:2},{entity_data:{id:"minecraft:bee",active_effects:[{id:"gone:glow"}]},ticks_in_hive:3,min_ticks_in_hive:4}]"#;
+    let stack = read(&format!(
+        r#"id:"minecraft:bee_nest",count:1,components:{{"minecraft:bees":{bees}}}"#
+    ));
+    let placed = block_entity("beehive", Vec::new());
+    placed.apply_item_components(&stack);
+    assert_eq!(saved(&*placed).get("bees"), parse_snbt(bees).as_ref());
+    let mut broken = ItemStack::new(1, &Item::BEE_NEST);
+    placed.collect_item_components(&mut broken);
+    assert_eq!(broken.to_nbt(), stack.to_nbt());
 }
 
 #[test]
@@ -370,27 +370,193 @@ fn click_creative(player: &Arc<Player>, slot: i16, stack: ItemStack) {
     }
 }
 
+fn creative_player(name: &str) -> Arc<Player> {
+    let player = support::player(name);
+    player.gamemode.store(GameMode::Creative);
+    assert_eq!(player.negotiated_state().content_ids, ContentIds::Display);
+    player
+}
+
+/// What a client sees of a stack.
+fn shown(stack: &ItemStack) -> ItemStack {
+    let shown = for_client(|| stack.to_nbt()).unwrap();
+    ItemStack::read_item_stack(&shown).unwrap()
+}
+
+/// The stacks that the entities of the world with the item of `stack` hold.
+fn dropped(stack: &ItemStack) -> Vec<ItemStack> {
+    let mut stacks = Vec::new();
+    for entity in support::world().entities.load().iter() {
+        if let Some(item) = entity.get_item_entity() {
+            item.insert_into(|stack| {
+                stacks.push(stack.clone());
+                stack
+            });
+        }
+    }
+    stacks.retain(|other| shown(other).item == shown(stack).item);
+    stacks
+}
+
+fn clear_drops() {
+    for entity in support::world().entities.load().iter() {
+        if entity.get_item_entity().is_some() {
+            entity.get_entity().remove();
+        }
+    }
+}
+
+/// Slot 36 of the player screen is the first slot of the hotbar.
+const HOTBAR: i16 = 36;
+
+fn hotbar(player: &Player, index: usize) -> ItemStack {
+    player.inventory().get_stack(index)
+}
+
+fn empty() -> ItemStack {
+    ItemStack::EMPTY.clone()
+}
+
 /// A creative client sends the slot back as it sees it.
 #[test]
 fn a_creative_client_keeps_an_unknown_item_in_its_slot() {
     let _serial = start();
-    let player = support::player("unread_creative");
-    player.gamemode.store(GameMode::Creative);
-    // Slot 36 of the player screen is the first slot of the hotbar.
+    let player = creative_player("unread_creative");
     for (item, count) in [(BACKPACK, 1), (STONE, 2)] {
         let stack = read(item);
+        let shown = shown(&stack);
         player.inventory().set_stack(0, stack.clone());
-        let shown = for_client(|| stack.to_nbt()).unwrap();
-        let shown = ItemStack::read_item_stack(&shown).unwrap();
         assert_eq!(shown.item_count, count);
-        click_creative(&player, 36, shown.clone());
-        assert!(player.inventory().get_stack(0).are_equal(&stack), "{item}");
+        click_creative(&player, HOTBAR, shown.clone());
+        assert!(hotbar(&player, 0).are_equal(&stack), "{item}");
         // Another slot gets what the client has.
-        click_creative(&player, 37, shown.clone());
-        assert!(player.inventory().get_stack(1).are_equal(&shown), "{item}");
-        // Another item replaces it.
-        click_creative(&player, 36, ItemStack::new(1, &Item::DIRT));
-        assert_eq!(player.inventory().get_stack(0).item, &Item::DIRT);
+        click_creative(&player, HOTBAR + 1, shown.clone());
+        assert!(hotbar(&player, 1).are_equal(&shown), "{item}");
+        assert!(hotbar(&player, 0).are_equal(&stack), "{item}");
+        for slot in [HOTBAR + 1, HOTBAR] {
+            click_creative(&player, slot, empty());
+        }
     }
-    assert_eq!(player.negotiated_state().content_ids, ContentIds::Display);
+}
+
+/// A creative client moves a stack with one packet per slot. A swap and a shift-click send them in
+/// the order of the slots, so the new place can come first.
+#[test]
+fn a_creative_client_moves_the_data_that_it_does_not_see() {
+    let _serial = start();
+    let player = creative_player("unread_mover");
+    for item in [BACKPACK, STONE] {
+        let stack = read(item);
+        let shown = shown(&stack);
+        player.inventory().set_stack(0, stack.clone());
+        for (from, to, new_place_first) in [(0, 1, false), (1, 2, true), (2, 0, false)] {
+            let mut packets = [(HOTBAR + from, empty()), (HOTBAR + to, shown.clone())];
+            if new_place_first {
+                packets.reverse();
+            }
+            for (slot, stack) in packets {
+                click_creative(&player, slot, stack);
+            }
+            assert!(hotbar(&player, usize::try_from(from).unwrap()).is_empty());
+            let moved = hotbar(&player, usize::try_from(to).unwrap());
+            assert!(moved.are_equal(&stack), "{item} from {from} to {to}");
+        }
+        // There is only one: each other place gets what the client has.
+        for slot in [HOTBAR + 1, HOTBAR + 2] {
+            click_creative(&player, slot, shown.clone());
+        }
+        for index in [1, 2] {
+            assert!(hotbar(&player, index).are_equal(&shown), "{item}");
+        }
+        for slot in [HOTBAR, HOTBAR + 1, HOTBAR + 2] {
+            click_creative(&player, slot, empty());
+        }
+        // The stack left the last slot that had it, and it comes back once.
+        click_creative(&player, HOTBAR, shown.clone());
+        click_creative(&player, HOTBAR + 1, shown);
+        let hidden = [0, 1].map(|index| hotbar(&player, index).are_equal(&stack));
+        assert_eq!(hidden.iter().filter(|hidden| **hidden).count(), 1, "{item}");
+        for slot in [HOTBAR, HOTBAR + 1] {
+            click_creative(&player, slot, empty());
+        }
+    }
+}
+
+/// `CreativeModeInventoryScreen` sends a throw before the change of the slot, and the throw of a
+/// stack on the cursor after it.
+#[test]
+fn a_creative_client_drops_the_data_that_it_does_not_see() {
+    let _serial = start();
+    let player = creative_player("unread_dropper");
+    for item in [BACKPACK, STONE] {
+        let stack = read(item);
+        let shown = shown(&stack);
+        for drop_first in [false, true] {
+            clear_drops();
+            player.inventory().set_stack(0, stack.clone());
+            let mut packets = [(HOTBAR, empty()), (-1, shown.clone())];
+            if drop_first {
+                packets.reverse();
+            }
+            for (slot, stack) in packets {
+                click_creative(&player, slot, stack);
+            }
+            let dropped = dropped(&stack);
+            assert_eq!(dropped.len(), 1, "{item}");
+            assert!(dropped[0].are_equal(&stack), "{item} {drop_first}");
+            // A second drop is only what the client has.
+            click_creative(&player, -1, shown.clone());
+            let stacks = self::dropped(&stack);
+            let hidden = stacks.iter().filter(|other| other.are_equal(&stack));
+            assert_eq!((stacks.len(), hidden.count()), (2, 1), "{item}");
+        }
+    }
+    clear_drops();
+}
+
+/// The hidden data belongs to the items that had it: more items in the slot do not get it, and
+/// a part of the stack takes its share along.
+#[test]
+fn a_creative_client_does_not_multiply_the_data_that_it_does_not_see() {
+    let _serial = start();
+    let player = creative_player("unread_multiplier");
+    let stone = |count| read(STONE).copy_with_count(count);
+    let clean = |count| ItemStack::new(count, &Item::STONE);
+    player.inventory().set_stack(0, stone(2));
+    click_creative(&player, HOTBAR, clean(64));
+    assert!(hotbar(&player, 0).are_equal(&clean(64)));
+    // The two stones are not lost.
+    click_creative(&player, HOTBAR + 1, clean(2));
+    assert!(hotbar(&player, 1).are_equal(&stone(2)));
+
+    click_creative(&player, HOTBAR + 1, clean(1));
+    assert!(hotbar(&player, 1).are_equal(&stone(1)));
+    click_creative(&player, HOTBAR + 2, clean(1));
+    assert!(hotbar(&player, 2).are_equal(&stone(1)));
+    click_creative(&player, HOTBAR + 3, clean(1));
+    assert!(hotbar(&player, 3).are_equal(&clean(1)));
+}
+
+/// The store has a bound, so the oldest of many removed stacks is gone.
+#[test]
+fn a_creative_client_gets_back_the_newest_removed_stacks() {
+    let _serial = start();
+    let player = creative_player("unread_collector");
+    let stone = |charge: u8| {
+        read(&format!(
+            r#"id:"minecraft:stone",count:{},components:{{"gone:charge":1}}"#,
+            charge + 1
+        ))
+    };
+    for charge in 0..17 {
+        player.inventory().set_stack(0, stone(charge));
+        click_creative(&player, HOTBAR, empty());
+    }
+    for charge in 0..17 {
+        let stack = stone(charge);
+        click_creative(&player, HOTBAR, shown(&stack));
+        let is_back = hotbar(&player, 0).are_equal(&stack);
+        assert_eq!(is_back, charge != 0, "{charge}");
+        player.inventory().set_stack(0, empty());
+    }
 }
