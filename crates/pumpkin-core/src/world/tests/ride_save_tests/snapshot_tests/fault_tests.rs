@@ -503,3 +503,47 @@ async fn a_save_of_a_wasm_handler_inside_the_tick_does_not_stop_the_tick() -> Te
     assert!(waits_after);
     Ok(())
 }
+
+/// `Server::unload_world` leaves the world usable when the last save fails, as with entities that do
+/// not load. The retries of these entities go on: for a reader that comes later, and for the full
+/// chunk that waited for them before.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_world_whose_unload_fails_still_retries_its_refused_entities() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (folder, server, world) = started(&[HERE, THERE]).await?;
+    let stored = entity(&world, &EntityType::COW);
+    let uuid = stored.get_entity().entity_uuid;
+    assert!(world.spawn_entity(stored.clone()));
+    stored.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
+    server.save_all().await?;
+    server.shutdown().await;
+
+    let (_folder, server, world) = after_a_crash(&folder).await?;
+    let region = world.level.level_folder.entities_folder.join("r.0.0.mca");
+    let mode = std::fs::metadata(&region)?.permissions();
+    std::fs::set_permissions(&region, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::read(&region).is_ok() {
+        // No mode stops root.
+        return Ok(());
+    }
+    load_test_chunks(&world, &[HERE, THERE]);
+    let live = entity(&world, &EntityType::PIG);
+    assert!(world.spawn_entity(live.clone()));
+    live.get_entity().set_pos(Vector3::new(24.5, 64.0, 8.5));
+    let result = world.save_for_shutdown().await;
+    let mut receiver = world.level.receive_entity_chunks(vec![THERE]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::set_permissions(&region, mode)?;
+    let deadline = Instant::now() + Duration::from_secs(13);
+    let read = tokio::time::timeout_at(deadline.into(), receiver.recv()).await;
+    while live_copies(&world, uuid) == 0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let copies = live_copies(&world, uuid);
+    server.shutdown().await;
+    assert!(result.is_err());
+    assert!(matches!(read, Ok(Some(_))), "the later reader gets nothing");
+    assert_eq!(copies, 1, "the entities of the full chunk stay dormant");
+    Ok(())
+}
