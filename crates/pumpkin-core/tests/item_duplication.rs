@@ -1,0 +1,475 @@
+//! Counts the items over the packets of players: the crafting result after a close, two players on
+//! one container, and a save, a death or an event handler between the two steps of a move.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails on the first missing value"
+)]
+
+mod support;
+
+use std::{
+    marker::PhantomData,
+    sync::{Arc, Barrier, Mutex},
+    time::{Duration, Instant},
+};
+
+use pumpkin_core::{
+    entity::{EntityBase, item::ItemEntity, player::Player},
+    net::java::JavaClient,
+    plugin::{
+        BoxFuture, EventHandler, EventPriority, Payload,
+        living::DamageSource,
+        player::{anvil_craft::AnvilCraftEventPre, player_drop_item::PlayerDropItemEvent},
+    },
+    server::Server,
+};
+use pumpkin_data::{
+    Block,
+    damage::DamageType,
+    data_component_impl::{BundleContentsImpl, EquipmentSlot},
+    item::Item,
+    item_stack::ItemStack,
+};
+use pumpkin_inventory::{
+    SimpleInventory, anvil::AnvilScreenHandler,
+    generic_container_screen_handler::create_generic_9x3, inventory::Inventory,
+    screen_handler::ScreenHandler,
+};
+use pumpkin_protocol::{
+    codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
+    java::server::play::{SClickSlot, SUseItem, SUseItemOn, SlotActionType},
+};
+use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl, text::TextComponent};
+use pumpkin_world::world::BlockFlags;
+
+/// A blocking handler that runs a closure on the event.
+struct Blocking<E, F>(F, PhantomData<fn() -> E>);
+
+impl<E, F> EventHandler<E> for Blocking<E, F>
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync,
+{
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut E,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+/// Registers a blocking handler for `E` with priority `Normal`.
+fn on<E, F>(handler: F)
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync + 'static,
+{
+    support::server().plugin_manager.register_with::<E, _>(
+        Arc::new(Blocking(handler, PhantomData)),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+}
+
+fn named(player: &Player, name: &str) -> bool {
+    player.gameprofile.name == name
+}
+
+/// Joins a player at its own spot, away from the drops of the other tests.
+fn player_at(name: &str, x: f64) -> Arc<Player> {
+    let player = support::player(name);
+    player.set_client_loaded(true);
+    player
+        .living_entity
+        .entity
+        .set_pos(Vector3::new(x, 120.0, 0.0));
+    player
+}
+
+fn click(player: &Arc<Player>, sync_id: i32, slot: i16, button: i8, mode: SlotActionType) {
+    let packet = SClickSlot {
+        sync_id: VarInt(sync_id),
+        revision: VarInt(0),
+        slot,
+        button,
+        mode,
+        length_of_array: VarInt(0),
+        array_of_changed_slots: Vec::new(),
+        carried_item: OptionalItemStackHash(None),
+    };
+    player.on_slot_click(packet, support::server());
+}
+
+/// The number of `item` in the stack, with the content of a bundle.
+fn count(stack: &ItemStack, item: &Item) -> u32 {
+    if stack.is_empty() {
+        0
+    } else if let Some(bundle) = stack.get_data_component::<BundleContentsImpl>()
+        && !bundle.items.is_empty()
+    {
+        bundle.items.iter().map(|stack| count(stack, item)).sum()
+    } else if stack.get_item().id == item.id {
+        u32::from(stack.item_count)
+    } else {
+        0
+    }
+}
+
+/// The items on the inventory slots, on the cursor and in the crafting grid of the player.
+fn carried(player: &Player, item: &Item) -> u32 {
+    let inventory: &dyn Inventory = player.inventory.as_ref();
+    let slots: u32 = (0..inventory.size())
+        .map(|slot| count(&inventory.get_stack(slot), item))
+        .sum();
+    let own = player.player_screen_handler.lock().unwrap();
+    let grid: u32 = own.get_behaviour().slots[1..5]
+        .iter()
+        .map(|slot| count(&slot.get_cloned_stack(), item))
+        .sum();
+    let own_cursor = own.get_behaviour().cursor_stack.clone();
+    drop(own);
+    let current = player.current_screen_handler.lock().unwrap().clone();
+    let cursor = current.lock().unwrap().get_behaviour().cursor_stack.clone();
+    let mut held = count(&own_cursor.lock().unwrap(), item);
+    if !Arc::ptr_eq(&own_cursor, &cursor) {
+        held += count(&cursor.lock().unwrap(), item);
+    }
+    slots + grid + held
+}
+
+/// The items that lie within 5 blocks of `x`.
+fn on_the_ground(x: f64, item: &Item) -> u32 {
+    support::world()
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| (entity.get_entity().pos.load().x - x).abs() < 5.0)
+        .filter_map(|entity| {
+            entity
+                .cast_any()
+                .downcast_ref::<ItemEntity>()
+                .map(|entity| count(&entity.get_item_stack().lock().unwrap(), item))
+        })
+        .sum()
+}
+
+fn open(player: &Player, menu: impl ScreenHandler + 'static) {
+    *player.current_screen_handler.lock().unwrap() = Arc::new(Mutex::new(menu));
+}
+
+/// A client sends the close packet of its inventory and a click on the result slot in one tick. The
+/// close gave the diamond block back, so the result has no ingredient any more.
+#[test]
+fn a_close_packet_takes_the_crafting_result_away() {
+    let _serial = support::serial();
+    let player = player_at("CloseThenCraft", 3000.0);
+    let client = java_client(&player);
+    for round in 1..=3 {
+        player
+            .inventory
+            .set_stack(9, ItemStack::new(1, &Item::DIAMOND_BLOCK));
+        for slot in [0, 1, 10, 11] {
+            player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        }
+        // The clicks of an honest client: the block goes from the inventory to the grid.
+        click(&player, 0, 9, 0, SlotActionType::Pickup);
+        click(&player, 0, 1, 0, SlotActionType::Pickup);
+        client.handle_close_container(&player);
+        assert_eq!(carried(&player, &Item::DIAMOND_BLOCK), 1);
+        click(&player, 0, 0, 0, SlotActionType::QuickMove);
+        let blocks = carried(&player, &Item::DIAMOND_BLOCK);
+        let diamonds = carried(&player, &Item::DIAMOND);
+        assert_eq!((blocks, diamonds), (1, 0), "round {round}");
+    }
+}
+
+/// `World::tick` runs the packets of the players with `par_iter`: two shift clicks on one slot.
+#[test]
+fn two_players_take_one_stack_from_a_chest() {
+    const ROUNDS: usize = 4000;
+    let _serial = support::serial();
+    let players = [
+        player_at("ChestLeft", 3100.0),
+        player_at("ChestRight", 3101.0),
+    ];
+    let chest = Arc::new(SimpleInventory::new(27));
+    for player in &players {
+        let menu = create_generic_9x3(1, &player.inventory, chest.clone(), player.as_ref());
+        open(player, menu);
+    }
+    let mut wrong = Vec::new();
+    for round in 0..ROUNDS {
+        for player in &players {
+            for slot in 0..36 {
+                player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+            }
+        }
+        chest.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for player in &players {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    click(player, 1, 0, 0, SlotActionType::QuickMove);
+                });
+            }
+        });
+        let total = count(&chest.get_stack(0), &Item::DIAMOND)
+            + players
+                .iter()
+                .map(|player| carried(player, &Item::DIAMOND))
+                .sum::<u32>();
+        if total != 64 {
+            wrong.push((round, total));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {ROUNDS} rounds, first (round, items) {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
+    );
+}
+
+/// The blow of another player kills this one while its click moves a stack: the attack packet runs
+/// on the thread of the attacker.
+#[test]
+fn a_death_during_a_click_drops_each_item_once() {
+    const ROUNDS: usize = 3000;
+    let _serial = support::serial();
+    let player = player_at("DiesInAClick", 3200.0);
+    let mut wrong = Vec::new();
+    let mut before = 0;
+    for round in 0..ROUNDS {
+        for slot in 0..36 {
+            player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        }
+        player
+            .inventory
+            .set_stack(9, ItemStack::new(64, &Item::EMERALD));
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                click(&player, 0, 9, 0, SlotActionType::QuickMove);
+            });
+            scope.spawn(|| {
+                start.wait();
+                // The kill falls on another step of the click in each round.
+                for _ in 0..(round % 300) * 20 {
+                    std::hint::spin_loop();
+                }
+                player.handle_killed(&TextComponent::text("died"), || DamageSource {
+                    damage_type: DamageType::PLAYER_ATTACK,
+                    direct_entity: None,
+                    causing_entity: None,
+                    source_position: None,
+                });
+            });
+        });
+        let ground = on_the_ground(3200.0, &Item::EMERALD);
+        let total = ground - before + carried(&player, &Item::EMERALD);
+        before = ground;
+        if total != 64 {
+            wrong.push((round, total));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {ROUNDS} rounds, first (round, items) {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(5)]
+    );
+}
+
+/// The connection ends while the tick thread runs the drop: the connection task saves the player
+/// between the read of the held stack and its removal.
+#[test]
+fn a_save_during_a_drop_does_not_keep_the_dropped_item() {
+    let _serial = support::serial();
+    let player = player_at("DropsAndLeaves", 3300.0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(64, &Item::GOLD_INGOT));
+    on::<PlayerDropItemEvent, _>(|event| {
+        if named(&event.player, "DropsAndLeaves") {
+            let leaving = event.player.clone();
+            std::thread::spawn(move || {
+                support::server()
+                    .player_data_storage
+                    .handle_player_leave(&leaving)
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
+        }
+    });
+    player.drop_held_item(true);
+    let data = support::server()
+        .player_data_storage
+        .load_data(&player.gameprofile.id)
+        .unwrap()
+        .unwrap();
+    let saved = data.get_list("Inventory").map_or(0, <[_]>::len);
+    let ground = on_the_ground(3300.0, &Item::GOLD_INGOT);
+    assert_eq!(
+        (saved, ground),
+        (0, 64),
+        "stacks in the file, items on the ground"
+    );
+}
+
+/// A handler of the drop event moves the held stack to another slot.
+#[test]
+fn a_drop_handler_that_moves_the_stack_makes_no_copy() {
+    let _serial = support::serial();
+    let player = player_at("MovesInDrop", 3400.0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(64, &Item::IRON_INGOT));
+    on::<PlayerDropItemEvent, _>(|event| {
+        if named(&event.player, "MovesInDrop") {
+            let stack = event.player.inventory.remove_stack(0);
+            event.player.inventory.set_stack(20, stack);
+        }
+    });
+    player.drop_held_item(true);
+    let total = carried(&player, &Item::IRON_INGOT) + on_the_ground(3400.0, &Item::IRON_INGOT);
+    assert_eq!(total, 64);
+}
+
+/// The screen closes while the handlers of `AnvilCraftEventPre` run: a handler closes it, or the
+/// connection ends. The close gives the inputs back, so the take must not give the result too.
+#[test]
+fn an_anvil_that_closes_in_its_event_gives_the_inputs_or_the_result() {
+    let _serial = support::serial();
+    let player = player_at("AnvilCloser", 3500.0);
+    on::<AnvilCraftEventPre, _>(|event| {
+        if named(&event.player, "AnvilCloser") {
+            event.player.on_handled_screen_closed();
+        }
+    });
+    let inventory = Arc::new(SimpleInventory::new(3));
+    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    sword.set_damage(1000);
+    inventory.set_stack(0, sword);
+    inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
+    open(
+        &player,
+        AnvilScreenHandler::new(1, &player.inventory, inventory.clone()),
+    );
+    player.add_experience_levels(30);
+    // The first click computes the result, the second takes it.
+    click(&player, 1, 2, 0, SlotActionType::Pickup);
+    click(&player, 1, 2, 0, SlotActionType::Pickup);
+    let swords = carried(&player, &Item::DIAMOND_SWORD)
+        + count(&inventory.get_stack(0), &Item::DIAMOND_SWORD)
+        + on_the_ground(3500.0, &Item::DIAMOND_SWORD);
+    assert_eq!(swords, 1);
+}
+
+fn java_client(player: &Player) -> &JavaClient {
+    player.client.java().unwrap()
+}
+
+/// The drop key on a bundle in the hand, then a right click on the hotbar slot in the inventory:
+/// the clicks of a vanilla client.
+#[test]
+fn a_bundle_dropped_from_the_hand_leaves_no_content() {
+    let _serial = support::serial();
+    let player = player_at("DropsABundle", 3600.0);
+    let mut bundle = ItemStack::new(1, &Item::BUNDLE);
+    bundle.set_data_component(BundleContentsImpl::new(vec![ItemStack::new(
+        40,
+        &Item::LAPIS_LAZULI,
+    )]));
+    player.inventory.set_selected_slot(0);
+    player.inventory.set_stack(0, bundle);
+    player.drop_held_item(false);
+    assert_eq!(on_the_ground(3600.0, &Item::LAPIS_LAZULI), 40);
+    click(&player, 0, 36, 1, SlotActionType::Pickup);
+    let total = carried(&player, &Item::LAPIS_LAZULI) + on_the_ground(3600.0, &Item::LAPIS_LAZULI);
+    assert_eq!(total, 40);
+}
+
+/// The drop key on a chestplate, then the use packet for the hand that is empty now. The player
+/// wears another chestplate, so the use swaps the two.
+#[test]
+fn a_chestplate_dropped_from_the_hand_is_not_put_on() {
+    let _serial = support::serial();
+    let player = player_at("DropsAChestplate", 3700.0);
+    player.inventory.set_selected_slot(0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::DIAMOND_CHESTPLATE));
+    player.inventory.entity_equipment.lock().unwrap().put(
+        &EquipmentSlot::CHEST,
+        ItemStack::new(1, &Item::IRON_CHESTPLATE),
+    );
+    player.drop_held_item(false);
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    java_client(&player).handle_use_item(&player, &packet, support::server());
+    let total = carried(&player, &Item::DIAMOND_CHESTPLATE)
+        + on_the_ground(3700.0, &Item::DIAMOND_CHESTPLATE);
+    assert_eq!(total, 1);
+}
+
+/// The drop key on a lava bucket, then a right click with the empty hand on a cauldron: a vanilla
+/// client sends the use packet of a block for an empty hand too.
+#[test]
+fn a_lava_bucket_dropped_from_the_hand_fills_no_cauldron() {
+    let _serial = support::serial();
+    let player = support::player("DropsABucket");
+    player.set_client_loaded(true);
+    // The block is next to the spawn.
+    player.permission_lvl.store(PermissionLvl::Four);
+    player.inventory.set_selected_slot(0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::LAVA_BUCKET));
+    player.drop_held_item(false);
+
+    let world = support::world();
+    let pos = player
+        .get_entity()
+        .block_pos
+        .load()
+        .offset(Vector3::new(-3, 0, 0));
+    let chunk = pos.chunk_position();
+    {
+        let mut loading = world.level.chunk_loading.lock().unwrap();
+        loading.add_force_ticket(chunk);
+        loading.send_change();
+    };
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    world.set_block_state(&pos, Block::CAULDRON.default_state.id, BlockFlags::empty());
+    let packet = SUseItemOn {
+        hand: VarInt(0),
+        position: pos,
+        face: VarInt(1),
+        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        inside_block: false,
+        is_against_world_border: false,
+        sequence: VarInt(1),
+    };
+    assert!(
+        java_client(&player)
+            .handle_use_item_on(&player, &packet, support::server())
+            .is_ok()
+    );
+    assert_eq!(world.get_block(&pos).id, Block::CAULDRON.id);
+    assert_eq!(carried(&player, &Item::BUCKET), 0);
+}

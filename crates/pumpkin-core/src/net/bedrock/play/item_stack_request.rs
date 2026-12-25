@@ -1906,4 +1906,328 @@ mod tests {
             Some(2)
         );
     }
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Runs `check` with a Bedrock player in survival.
+    async fn with_bedrock_player(
+        check: impl FnOnce(&Arc<BedrockClient>, &Arc<Player>),
+    ) -> TestResult {
+        use crate::{
+            data::VanillaData,
+            net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+            server::Server,
+        };
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+
+        let folder = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            ..Default::default()
+        };
+        let server = Server::new(
+            basic,
+            AdvancedConfiguration::default(),
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            Vec::new(),
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("a world")?;
+        let client = test_client(&server).await?;
+        let profile = GameProfile {
+            id: uuid::Uuid::from_u128(7),
+            name: "bedrock".to_owned(),
+            properties: arc_swap::ArcSwap::default(),
+            profile_actions: None,
+        };
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            profile,
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        ));
+        check(&client, &player);
+        client.session.close().await;
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    fn at(container_name: ContainerName, slot_id: u8) -> ItemStackRequestSlotInfo {
+        ItemStackRequestSlotInfo {
+            container_name: FullContainerName {
+                container_name,
+                dynamic_id: None,
+            },
+            slot_id,
+            stack_id: 0,
+        }
+    }
+
+    fn request(
+        client: &BedrockClient,
+        player: &Arc<Player>,
+        actions: Vec<pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction>,
+    ) {
+        use pumpkin_protocol::bedrock::server::item_stack_request::{
+            ItemStackRequest, SItemStackRequest,
+        };
+        client.handle_item_stack_request(
+            player,
+            SItemStackRequest {
+                requests: vec![ItemStackRequest {
+                    request_id: VarInt(-1),
+                    actions,
+                    filter_strings: Vec::new(),
+                    filter_cause: 0,
+                }],
+            },
+        );
+    }
+
+    /// The items named `item` in the main slots and on the cursor of the player.
+    fn owned(player: &Player, item: &Item) -> u32 {
+        let slots: u32 = (0..PlayerInventory::MAIN_SIZE)
+            .map(|slot| player.inventory.get_stack(slot))
+            .filter(|stack| stack.item.id == item.id)
+            .map(|stack| u32::from(stack.item_count))
+            .sum();
+        let menu = player.player_screen_handler.lock().unwrap();
+        let cursor = menu.get_behaviour().cursor_stack.lock().unwrap().clone();
+        slots
+            + if cursor.item.id == item.id {
+                u32::from(cursor.item_count)
+            } else {
+                0
+            }
+    }
+
+    #[tokio::test]
+    async fn a_take_from_a_slot_to_itself_makes_no_items() -> TestResult {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction::Take;
+        with_bedrock_player(|client, player| {
+            player
+                .inventory
+                .set_stack(0, ItemStack::new(8, &Item::DIAMOND));
+            // The same slot has more than one name.
+            request(
+                client,
+                player,
+                vec![Take {
+                    count: 8,
+                    source: at(ContainerName::HotBar, 0),
+                    destination: at(ContainerName::CombinedHotBarAndInventory, 0),
+                }],
+            );
+            assert_eq!(owned(player, &Item::DIAMOND), 8);
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_take_from_the_cursor_to_itself_makes_no_items() -> TestResult {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction::Take;
+        with_bedrock_player(|client, player| {
+            *player
+                .player_screen_handler
+                .lock()
+                .unwrap()
+                .get_behaviour()
+                .cursor_stack
+                .lock()
+                .unwrap() = ItemStack::new(8, &Item::DIAMOND);
+            // The cursor ignores the slot id.
+            request(
+                client,
+                player,
+                vec![Take {
+                    count: 8,
+                    source: at(ContainerName::Cursor, 0),
+                    destination: at(ContainerName::Cursor, 1),
+                }],
+            );
+            assert_eq!(owned(player, &Item::DIAMOND), 8);
+        })
+        .await
+    }
+
+    /// Puts `count` logs in the crafting grid of the player and empties its inventory.
+    fn fill_grid(player: &Player, count: u8) {
+        for slot in 0..PlayerInventory::MAIN_SIZE {
+            player.inventory.set_stack(slot, ItemStack::EMPTY.clone());
+        }
+        let mut menu = player.player_screen_handler.lock().unwrap();
+        menu.get_behaviour().slots[1].set_stack(ItemStack::new(count, &Item::OAK_LOG));
+        menu.send_content_updates();
+    }
+
+    /// The planks of the player, with four for each log that is still in the grid.
+    fn planks(player: &Player) -> u32 {
+        let logs = {
+            let menu = player.player_screen_handler.lock().unwrap();
+            menu.get_behaviour().slots[1].get_cloned_stack().item_count
+        };
+        owned(player, &Item::OAK_PLANKS) + 4 * u32::from(logs)
+    }
+
+    #[tokio::test]
+    async fn a_take_of_the_result_slot_under_a_chest_name_uses_the_ingredients() -> TestResult {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction::Take;
+        with_bedrock_player(|client, player| {
+            fill_grid(player, 2);
+            request(
+                client,
+                player,
+                vec![Take {
+                    count: 4,
+                    source: at(ContainerName::LevelEntity, 0),
+                    destination: at(ContainerName::HotBar, 0),
+                }],
+            );
+            assert_eq!(planks(player), 8);
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_take_of_the_next_result_after_a_craft_uses_the_ingredients() -> TestResult {
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction::{
+            CraftRecipe, Take,
+        };
+        with_bedrock_player(|client, player| {
+            fill_grid(player, 2);
+            request(
+                client,
+                player,
+                vec![
+                    CraftRecipe {
+                        recipe_id: VarUInt(1),
+                        repetitions: 1,
+                    },
+                    Take {
+                        count: 4,
+                        source: at(ContainerName::CraftingOutputPreview, 0),
+                        destination: at(ContainerName::HotBar, 0),
+                    },
+                    Take {
+                        count: 4,
+                        source: at(ContainerName::CreatedOutput, 0),
+                        destination: at(ContainerName::HotBar, 1),
+                    },
+                ],
+            );
+            assert_eq!(planks(player), 8);
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_locked_plugin_screen_keeps_its_items() -> TestResult {
+        use crate::plugin::api::gui::{PluginInventory, PluginScreenHandler};
+        use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction::Take;
+        with_bedrock_player(|client, player| {
+            let shop = Arc::new(PluginInventory::new(27));
+            shop.set_stack(0, ItemStack::new(8, &Item::DIAMOND));
+            let menu = PluginScreenHandler::new(
+                1,
+                WindowType::Generic9x3,
+                &player.inventory,
+                &shop,
+                false,
+                false,
+            );
+            *player.current_screen_handler.lock().unwrap() = Arc::new(Mutex::new(menu));
+            request(
+                client,
+                player,
+                vec![Take {
+                    count: 8,
+                    source: at(ContainerName::LevelEntity, 0),
+                    destination: at(ContainerName::HotBar, 0),
+                }],
+            );
+            assert_eq!(shop.get_stack(0).item_count, 8);
+            assert_eq!(owned(player, &Item::DIAMOND), 0);
+        })
+        .await
+    }
+
+    /// Clicks the top of `clicked` at (8, 63, 8). The player holds dirt, and the transaction of the
+    /// client names a diamond block in the hand.
+    fn click_with_a_named_block(
+        client: &BedrockClient,
+        player: &Arc<Player>,
+        clicked: &pumpkin_data::Block,
+    ) -> BlockPos {
+        use pumpkin_protocol::bedrock::{
+            network_item::NetworkItemDescriptor,
+            server::inventory_transaction::{HandSlot, UseItemTransactionData},
+        };
+        use pumpkin_util::math::vector3::Vector3;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let world = player.world();
+        let pos = BlockPos::new(8, 64, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(pos.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &pos.down(),
+            clicked.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 10.5));
+        player
+            .inventory
+            .set_stack(0, ItemStack::new(1, &Item::DIRT));
+        client.handle_inventory_action(
+            player,
+            SInventoryTransaction {
+                legacy_request_id: VarInt(0),
+                legacy_set_item_slots: Vec::new(),
+                has_value: true,
+                actions: Vec::new(),
+                transaction_type: VarUInt(2),
+                transaction_data: TransactionData::UseItem(UseItemTransactionData {
+                    action_type: VarInt(0),
+                    trigger_type: 1,
+                    block_position: pos.down(),
+                    block_face: 1,
+                    hot_bar_slot: VarInt(0),
+                    hand: HandSlot::Mainhand,
+                    item_in_hand: NetworkItemDescriptor::from(&ItemStack::new(
+                        1,
+                        &Item::DIAMOND_BLOCK,
+                    )),
+                    player_position: Vector3::new(8.5, 65.6, 10.5),
+                    click_position: Vector3::new(0.5, 1.0, 0.5),
+                    block_runtime_id: VarUInt(0),
+                    client_prediction: 1,
+                    client_cooldown_state: 0,
+                }),
+            },
+        );
+        pos.down()
+    }
+
+    #[tokio::test]
+    async fn a_transaction_puts_only_an_item_that_the_player_holds_in_a_pot() -> TestResult {
+        use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
+        use pumpkin_data::Block;
+        with_bedrock_player(|client, player| {
+            let clicked = click_with_a_named_block(client, player, &Block::DECORATED_POT);
+            let entity = player.world().get_block_entity(&clicked).unwrap();
+            let pot = Arc::downcast::<DecoratedPotBlockEntity>(entity)
+                .ok()
+                .unwrap();
+            let content = pot.get_item().map(|stack| stack.item.registry_key);
+            assert_ne!(content, Some(Item::DIAMOND_BLOCK.registry_key));
+        })
+        .await
+    }
 }
