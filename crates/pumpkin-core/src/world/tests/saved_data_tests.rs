@@ -418,6 +418,24 @@ async fn custom_boss_bars_are_saved() -> TestResult {
     Ok(())
 }
 
+/// Vanilla keeps the game time in `level.dat` as `Time`.
+#[tokio::test]
+async fn the_game_time_is_saved() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server
+        .get_world_from_dimension(&Dimension::OVERWORLD)
+        .level_time
+        .lock()
+        .unwrap()
+        .world_age = 1234;
+    let server = restart(&folder, server).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    assert_eq!(world.get_world_age(), 1234);
+    server.shutdown().await;
+    Ok(())
+}
+
 /// The copy takes one lock at a time, so it cannot close a lock cycle with a command.
 #[tokio::test]
 async fn the_copy_of_a_save_holds_one_lock_at_a_time() -> TestResult {

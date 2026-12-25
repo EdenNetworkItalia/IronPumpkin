@@ -103,6 +103,10 @@ pub struct LevelData {
     #[serde(skip_serializing, default)]
     pub world_gen_settings: WorldGenSettings,
 
+    /// Vanilla `Level.getGameTime`: the ticks that the world has run, in `level.dat`.
+    #[serde(rename = "Time", default)]
+    pub game_time: i64,
+
     /// In-game time of day (overworld dimension clock).
     /// Persisted to `data/minecraft/world_clocks.dat`.
     #[serde(skip_serializing, default)]
@@ -610,6 +614,7 @@ impl LevelData {
             // fields now in data/minecraft/*.dat
             game_rules: GameRuleRegistry::default(),
             world_gen_settings: WorldGenSettings::new(seed),
+            game_time: 0,
             day_time: 0,
             clear_weather_time: -1,
             wandering_trader_spawn_delay: data_files::DEFAULT_WANDERING_TRADER_SPAWN_DELAY,
