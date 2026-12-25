@@ -101,8 +101,10 @@ pub trait Slot: Send + Sync {
     /// Sets the stack with previous stack reference.
     ///
     /// Some slots (like armor) need to know the previous stack for callbacks.
-    fn set_stack_prev(&self, stack: ItemStack, _previous_stack: ItemStack) {
-        self.set_stack_no_callbacks(stack);
+    fn set_stack_prev(&self, _stack: ItemStack, _previous_stack: ItemStack) {
+        // The take emptied the slot already. A write here deletes what another thread put into the
+        // slot since then.
+        self.mark_dirty();
     }
 
     /// Sets the stack without calling callbacks.
@@ -412,10 +414,6 @@ impl Slot for ArmorSlot {
             }
             _ => true,
         }
-    }
-
-    fn set_stack_prev(&self, stack: ItemStack, _previous_stack: ItemStack) {
-        self.set_stack_no_callbacks(stack);
     }
 
     fn mark_dirty(&self) {

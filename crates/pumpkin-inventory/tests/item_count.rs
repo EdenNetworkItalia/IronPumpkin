@@ -1219,6 +1219,230 @@ fn random_clicks_in_every_menu(bundles: bool) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A container that runs an action of another thread before its change number `nth`, counted from
+/// zero. [`GatedInventory`] reaches only the first change.
+struct NthGate {
+    inner: SimpleInventory,
+    gate: Mutex<Option<(usize, Action)>>,
+}
+
+impl NthGate {
+    fn new(size: usize) -> Arc<Self> {
+        Arc::new(Self {
+            inner: SimpleInventory::new(size),
+            gate: Mutex::new(None),
+        })
+    }
+
+    fn before_change(&self) {
+        let action = {
+            let mut gate = self.gate.lock().unwrap();
+            match gate.take() {
+                Some((0, action)) => Some(action),
+                Some((nth, action)) => {
+                    *gate = Some((nth - 1, action));
+                    None
+                }
+                None => None,
+            }
+        };
+        if let Some(action) = action {
+            action();
+        }
+    }
+}
+
+impl Clearable for NthGate {
+    fn clear(&self) {
+        self.inner.clear();
+    }
+}
+
+impl Inventory for NthGate {
+    fn size(&self) -> usize {
+        self.inner.size()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    fn get_stack(&self, slot: usize) -> ItemStack {
+        self.inner.get_stack(slot)
+    }
+
+    fn remove_stack(&self, slot: usize) -> ItemStack {
+        self.before_change();
+        self.inner.remove_stack(slot)
+    }
+
+    fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
+        self.before_change();
+        self.inner.remove_stack_specific(slot, amount)
+    }
+
+    fn set_stack(&self, slot: usize, stack: ItemStack) {
+        self.before_change();
+        self.inner.set_stack(slot, stack);
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        self.before_change();
+        self.inner.update_stack(slot, update)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Moves one item between a hopper and a slot of `chest`, each side in one step.
+fn hopper_step(chest: &SimpleInventory, hopper: &Mutex<ItemStack>, slot: usize, push: bool) {
+    let mut own = hopper.lock().unwrap();
+    chest.update_stack(slot, &mut |stack| {
+        let (from, to) = if push {
+            (&mut *own, stack)
+        } else {
+            (stack, &mut *own)
+        };
+        if from.is_empty() {
+            return false;
+        }
+        if to.is_empty() {
+            *to = from.split(1);
+        } else if to.are_items_and_components_equal(from) && to.item_count < to.get_max_stack_size()
+        {
+            from.decrement(1);
+            to.increment(1);
+        } else {
+            return false;
+        }
+        true
+    });
+}
+
+/// A hopper puts an item in the clicked slot, or takes one, before each step of a click.
+#[test]
+fn a_hopper_before_each_step_of_a_click_changes_no_count() {
+    use SlotActionType::{Pickup, PickupAll, QuickMove, Swap, Throw};
+    let clicks = [
+        (0, Pickup),
+        (1, Pickup),
+        (0, Throw),
+        (1, Throw),
+        (3, Swap),
+        (40, Swap),
+        (0, QuickMove),
+        (0, PickupAll),
+    ];
+    let mut wrong = Vec::new();
+    for (button, mode) in clicks {
+        for count in [1, 5] {
+            for carried in [0, 2] {
+                for nth in 0..5 {
+                    for push in [true, false] {
+                        let chest = NthGate::new(27);
+                        chest
+                            .inner
+                            .set_stack(0, ItemStack::new(count, &Item::FEATHER));
+                        let hopper = Arc::new(Mutex::new(ItemStack::new(3, &Item::FEATHER)));
+                        let player = TestPlayer::new();
+                        let shared: Arc<dyn Inventory> = chest.clone();
+                        let mut menu = create_generic_9x3(1, &player.inventory, shared, &player);
+                        if carried > 0 {
+                            set_cursor(&menu, ItemStack::new(carried, &Item::FEATHER));
+                        }
+                        let total = |menu: &dyn ScreenHandler| {
+                            held(&player) + in_menu(menu, &player) + items(&hopper.lock().unwrap())
+                        };
+                        let before = total(&menu);
+                        let (inner, own) = (chest.clone(), hopper.clone());
+                        *chest.gate.lock().unwrap() = Some((
+                            nth,
+                            Box::new(move || hopper_step(&inner.inner, &own, 0, push)),
+                        ));
+                        click(&mut menu, &player, 0, button, mode.clone());
+                        let after = total(&menu);
+                        chest.gate.lock().unwrap().take();
+                        if after != before {
+                            wrong.push(format!(
+                                "{mode:?} {button}, {count} in the slot, {carried} on the \
+                                 cursor, hopper push {push} before change {nth}: {before} -> \
+                                 {after}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Random clicks in a chest, with a step of a hopper at a random point of each click.
+#[test]
+fn random_clicks_beside_a_hopper_keep_the_number_of_items() {
+    use SlotActionType::{Pickup, PickupAll, QuickCraft, QuickMove, Swap, Throw};
+    let mut wrong = Vec::new();
+    'seeds: for seed in 1..=200 {
+        let mut random = Random(seed * 7919 + 1);
+        let chest = NthGate::new(27);
+        let hopper = Arc::new(Mutex::new(ItemStack::new(20, &Item::FEATHER)));
+        let player = TestPlayer::new();
+        for slot in 0..27 {
+            if random.below(2) == 0 {
+                let count = 1 + u8::try_from(random.below(64)).unwrap();
+                chest
+                    .inner
+                    .set_stack(slot, ItemStack::new(count, &Item::FEATHER));
+            }
+        }
+        let shared: Arc<dyn Inventory> = chest.clone();
+        let mut menu = create_generic_9x3(1, &player.inventory, shared, &player);
+        let total = |menu: &dyn ScreenHandler| {
+            held(&player) + in_menu(menu, &player) + items(&hopper.lock().unwrap())
+        };
+        let before = total(&menu);
+        for step in 0..200 {
+            let slot = random.below(63);
+            let button = i32::try_from(random.below(2)).unwrap();
+            let mode =
+                [Pickup, QuickMove, Swap, Throw, PickupAll, QuickCraft][random.below(6)].clone();
+            let (inner, own) = (chest.clone(), hopper.clone());
+            let (at, push) = (slot.min(26), random.below(2) == 0);
+            *chest.gate.lock().unwrap() = Some((
+                random.below(4),
+                Box::new(move || hopper_step(&inner.inner, &own, at, push)),
+            ));
+            let id = i32::try_from(slot).unwrap();
+            if matches!(mode, QuickCraft) {
+                let kind = button << 2;
+                click(&mut menu, &player, -999, kind, QuickCraft);
+                for over in 0..3 {
+                    click(&mut menu, &player, (id + over) % 63, kind | 1, QuickCraft);
+                }
+                click(&mut menu, &player, -999, kind | 2, QuickCraft);
+            } else {
+                click(&mut menu, &player, id, button, mode.clone());
+            }
+            chest.gate.lock().unwrap().take();
+            let after = total(&menu);
+            if after != before {
+                wrong.push(format!(
+                    "seed {seed}, step {step}, {mode:?} {button} on {slot}: {before} -> {after}"
+                ));
+                continue 'seeds;
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 200 seeds: {}",
+        wrong.len(),
+        wrong[..wrong.len().min(6)].join("\n")
+    );
+}
+
 /// The console gives feathers while the player puts its diamond in the only slot with room.
 #[test]
 fn a_give_beside_a_click_keeps_the_kind_of_each_item() {
@@ -1292,4 +1516,58 @@ fn a_give_beside_a_click_keeps_the_kind_of_each_item() {
         wrong.len(),
         &wrong[..wrong.len().min(8)]
     );
+}
+
+/// The menus that [`random_clicks_in_every_menu`] leaves out.
+#[test]
+fn random_clicks_in_the_other_menus_keep_the_number_of_items() {
+    fn simple(size: usize) -> Arc<dyn Inventory> {
+        Arc::new(SimpleInventory::new(size))
+    }
+    let mut failures = Vec::new();
+    for name in ["furnace", "brewing stand", "crafter", "merchant", "beacon"] {
+        for seed in 1..=60 {
+            let run = std::panic::catch_unwind(|| {
+                let player = TestPlayer::new();
+                let own = &player.inventory;
+                let properties: Arc<dyn PropertyDelegate> = Arc::new(Properties);
+                let mut menu: Box<dyn ScreenHandler> = match name {
+                    "furnace" => Box::new(FurnaceLikeScreenHandler::new(
+                        1,
+                        own,
+                        simple(3),
+                        &properties,
+                        Arc::new(Properties),
+                        WindowType::Furnace,
+                    )),
+                    "brewing stand" => {
+                        Box::new(BrewingScreenHandler::new(1, own, simple(5), &properties))
+                    }
+                    "crafter" => Box::new(CrafterScreenHandler::new(
+                        1,
+                        own,
+                        Arc::new(CraftingInventory::new(3, 3)),
+                        properties,
+                        None,
+                        false,
+                    )),
+                    "merchant" => {
+                        Box::new(MerchantScreenHandler::new(1, own, simple(3), Vec::new()))
+                    }
+                    _ => Box::new(create_beacon_handler(1, own, Arc::new(Properties))),
+                };
+                random_clicks(name, seed, seed % 2 == 0, menu.as_mut(), &player);
+            });
+            if let Err(error) = run {
+                failures.push(
+                    error
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .unwrap_or_else(|| "a panic without text".to_owned()),
+                );
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
