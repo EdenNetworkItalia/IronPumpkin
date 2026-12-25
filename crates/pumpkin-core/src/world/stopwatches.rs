@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::LazyLock;
+use std::time::Instant;
 
 use crate::server::inactive::Inactive;
 use pumpkin_nbt::compound::NbtCompound;
@@ -64,12 +65,12 @@ impl Stopwatches {
         }
     }
 
+    /// Vanilla `Util.getMillis`: a clock that only goes forward, whatever the system clock does.
+    /// Only the difference of two readings counts.
     #[must_use]
     pub fn current_time() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        START.elapsed().as_millis() as u64
     }
 
     #[must_use]
