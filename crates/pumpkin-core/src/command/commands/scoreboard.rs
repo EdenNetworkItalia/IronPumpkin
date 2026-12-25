@@ -5,7 +5,10 @@ use crate::command::argument_types::client_parsed::{ClientParsed, WordArgumentTy
 use crate::command::argument_types::component::ComponentArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
-use crate::command::argument_types::objective::ObjectiveArgumentType;
+use crate::command::argument_types::objective::{
+    OBJECTIVE_NOT_FOUND_ERROR, ObjectiveArgumentType,
+};
+use crate::server::inactive::name_is_inactive;
 use crate::command::argument_types::operation::{OperationArgumentType, ScoreboardOperation};
 use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
 use crate::command::context::command_context::CommandContext;
@@ -229,6 +232,13 @@ impl CommandExecutor for ObjectivesAddExecutor {
         {
             return Err(DUPLICATE_OBJECTIVE_ERROR.create_without_context());
         }
+        if scoreboard.holds_inactive_objective(&objective_name_owned) {
+            return Err(name_is_inactive(
+                "objective",
+                &objective_name_owned,
+                "scoreboard objectives remove",
+            ));
+        }
 
         let new_objective = ScoreboardObjective::new(
             &objective_name_owned,
@@ -357,12 +367,22 @@ impl CommandExecutor for ObjectivesRemoveExecutor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let display_name =
-            ObjectiveArgumentType::objective_or_error(&scoreboard, &objective_name_owned)?
-                .display_name
-                .clone();
-
-        scoreboard.remove_objective(&world, &objective_name_owned);
+        let live = scoreboard
+            .get_objective(&objective_name_owned)
+            .map(|objective| objective.display_name.clone());
+        let display_name = match live {
+            Some(display_name) => {
+                scoreboard.remove_objective(&world, &objective_name_owned);
+                display_name
+            }
+            None if scoreboard.release_objective(&objective_name_owned) => {
+                TextComponent::text(objective_name_owned)
+            }
+            None => {
+                return Err(OBJECTIVE_NOT_FOUND_ERROR
+                    .create_without_context(TextComponent::text(objective_name_owned)));
+            }
+        };
 
         context.source.send_feedback(
             TextComponent::translate_cross(

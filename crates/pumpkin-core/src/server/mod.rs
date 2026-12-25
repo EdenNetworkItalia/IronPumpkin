@@ -66,6 +66,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+pub mod inactive;
 pub mod builtin_test_functions;
 mod connection_cache;
 pub(crate) mod debug_profiler;

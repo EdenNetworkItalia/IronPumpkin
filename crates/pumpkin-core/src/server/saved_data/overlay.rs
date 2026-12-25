@@ -76,21 +76,14 @@ impl<K: Eq + Hash + Ord + Clone> Entries<K> {
         let keys: FxHashSet<&K> = now.iter().map(|(key, _)| key).collect();
         // An entry that is gone gives nothing to a later one.
         self.read.retain(|key, _| keys.contains(key));
-        self.unread
-            .retain(|(key, _)| key.as_ref().is_none_or(|key| !keys.contains(key)));
         now.iter()
             .map(|(key, now)| NbtTag::Compound(self.value(key, now)))
             .chain(self.unread.iter().map(|(_, tag)| tag.clone()))
             .collect()
     }
 
-    /// The identities of the unused entries.
-    pub(super) fn unread_keys(&self) -> impl Iterator<Item = &K> {
-        self.unread.iter().filter_map(|(key, _)| key.as_ref())
-    }
-
     /// The list to save: the entries of the game in the order of the file, new ones after them,
-    /// then the unused ones. An unused entry that the game replaced is gone for good.
+    /// then the unused ones, which stay until [`Self::forget`] drops them.
     pub(super) fn merge(&mut self, mut now: Vec<(K, NbtCompound)>) -> Vec<NbtTag> {
         now.sort_by(|(a, _), (b, _)| {
             let place = |key| self.read.get(key).map_or(usize::MAX, |read| read.place);
@@ -106,16 +99,11 @@ impl<K: Eq + Hash + Ord + Clone> Entries<K> {
         )
     }
 
-    /// Drops the unused entries for which `gone` is true.
-    pub(super) fn forget_unread(&mut self, gone: impl Fn(&K) -> bool) {
-        self.unread
-            .retain(|(key, _)| key.as_ref().is_none_or(|key| !gone(key)));
-    }
-
     /// Drops all that the file holds of the entries for which `gone` is true.
     pub(super) fn forget(&mut self, gone: impl Fn(&K) -> bool) {
         self.read.retain(|key, _| !gone(key));
-        self.forget_unread(gone);
+        self.unread
+            .retain(|(key, _)| key.as_ref().is_none_or(|key| !gone(key)));
     }
 }
 
@@ -178,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn entries_keep_their_order_and_an_unused_one_goes_only_when_replaced() {
+    fn entries_keep_their_order_and_an_unused_one_goes_only_when_forgotten() {
         let mut entries = Entries::default();
         entries.keep_read("b", entry(&[("b", 1)]), entry(&[("b", 1)]));
         entries.keep_unread(Some("x"), NbtTag::Int(5));
@@ -194,11 +182,8 @@ mod tests {
                 NbtTag::Int(6),
             ]
         );
-        let now = vec![("x", entry(&[("x", 1)]))];
-        assert_eq!(
-            entries.merge(now),
-            [NbtTag::Compound(entry(&[("x", 1)])), NbtTag::Int(6)]
-        );
+        assert_eq!(entries.merge(Vec::new()), [NbtTag::Int(5), NbtTag::Int(6)]);
+        entries.forget(|key| *key == "x");
         assert_eq!(entries.merge(Vec::new()), [NbtTag::Int(6)]);
     }
 }

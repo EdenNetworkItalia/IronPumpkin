@@ -1,4 +1,5 @@
 use rustc_hash::{FxHashMap, FxHashSet};
+use crate::server::inactive::Inactive;
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -192,6 +193,9 @@ pub struct Scoreboard {
     teams: FxHashMap<String, Team>,
     /// What the game removed since the last save. `None`: no file holds this scoreboard.
     removed: Option<BTreeSet<Removal>>,
+    /// Objectives and teams of the file that the server cannot use.
+    pub(crate) inactive_objectives: Inactive,
+    pub(crate) inactive_teams: Inactive,
 }
 
 /// An entry that the game removed. The saved file must not give its data to a new one.
@@ -217,6 +221,35 @@ impl Scoreboard {
             removed.clear();
         }
         copy
+    }
+
+    /// Whether the saved data holds an objective of this name that no command or plugin sees.
+    #[must_use]
+    pub fn holds_inactive_objective(&self, name: &str) -> bool {
+        self.inactive_objectives.holds(name)
+    }
+
+    #[must_use]
+    pub fn holds_inactive_team(&self, name: &str) -> bool {
+        self.inactive_teams.holds(name)
+    }
+
+    /// For the remove command of an operator: drops the inactive objective with its scores and
+    /// display slots. Returns whether there was one.
+    pub(crate) fn release_objective(&mut self, name: &str) -> bool {
+        let released = self.inactive_objectives.release("objective", name) > 0;
+        if released {
+            self.record(Removal::Objective(name.to_string()));
+        }
+        released
+    }
+
+    pub(crate) fn release_team(&mut self, name: &str) -> bool {
+        let released = self.inactive_teams.release("team", name) > 0;
+        if released {
+            self.record(Removal::Team(name.to_string()));
+        }
+        released
     }
 
     pub(crate) fn removals(&self) -> impl Iterator<Item = &Removal> {
@@ -323,6 +356,13 @@ impl Scoreboard {
             warn!(
                 "Tried to create an objective which already exists: {}",
                 &objective.name
+            );
+            return;
+        }
+        if self.inactive_objectives.holds(&objective.name) {
+            warn!(
+                "The saved data holds an inactive objective named {}: none is created",
+                objective.name
             );
             return;
         }
@@ -628,6 +668,13 @@ impl Scoreboard {
     pub fn add_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
         if self.teams.contains_key(&team.name) {
             warn!("Tried to create Team which already exists, {}", team.name);
+            return;
+        }
+        if self.inactive_teams.holds(&team.name) {
+            warn!(
+                "The saved data holds an inactive team named {}: none is created",
+                team.name
+            );
             return;
         }
 

@@ -1075,6 +1075,97 @@ async fn a_removed_entry_leaves_nothing_to_a_new_one() -> TestResult {
     Ok(())
 }
 
+/// A new objective starts without scores and in no slot: it gets no name that the file holds for
+/// an absent one, until an operator removes that.
+#[tokio::test]
+async fn a_new_entry_takes_no_inactive_name() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let scoreboard = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    let entry = |entries: &[(&str, NbtTag)]| NbtTag::Compound(compound(entries));
+    let score = entry(&[
+        ("Name", text("alice")),
+        ("Objective", text("gone")),
+        ("Score", NbtTag::Int(3)),
+    ]);
+    let team = entry(&[("Name", text("odd")), ("CollisionRule", text("mymod:ghost"))]);
+    write_data(
+        &scoreboard,
+        compound(&[
+            ("PlayerScores", NbtTag::List(vec![score])),
+            ("Teams", NbtTag::List(vec![team])),
+            (
+                "DisplaySlots",
+                NbtTag::Compound(compound(&[("sidebar", text("gone"))])),
+            ),
+        ]),
+    )?;
+    let odd = entry(&[("Name", text("Odd")), ("Color", text("mymod:black"))]);
+    write_data(
+        &data_file(folder.path(), "minecraft", "custom_boss_events.dat"),
+        compound(&[("mymod:odd", odd)]),
+    )?;
+    let callback = entry(&[("type", text("mymod:callback")), ("id", text("mymod:f"))]);
+    let event = entry(&[
+        ("trigger_time", NbtTag::Long(500)),
+        ("id", text("mymod:odd")),
+        ("callback", callback),
+    ]);
+    write_data(
+        &data_file(folder.path(), "minecraft", "scheduled_events.dat"),
+        compound(&[("events", NbtTag::List(vec![event]))]),
+    )?;
+    write_data(
+        &data_file(folder.path(), "minecraft", "stopwatches.dat"),
+        compound(&[(
+            "stopwatches",
+            NbtTag::Compound(compound(&[("mymod:odd", text("soon"))])),
+        )]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    let slot = |server: &Arc<Server>| {
+        server
+            .scoreboard
+            .lock()
+            .unwrap()
+            .get_display_objective(ScoreboardDisplaySlot::Sidebar)
+            .map(str::to_string)
+    };
+    assert_eq!(slot(&server), None, "an inactive slot is hidden");
+    let cases = [
+        (
+            "scoreboard objectives add gone dummy",
+            "scoreboard objectives remove gone",
+        ),
+        ("team add odd", "team remove odd"),
+        ("bossbar add mymod:odd \"Odd\"", "bossbar remove mymod:odd"),
+        ("schedule function mymod:odd 9t", "schedule clear mymod:odd"),
+        ("stopwatch create mymod:odd", "stopwatch remove mymod:odd"),
+    ];
+    for (add, remove) in cases {
+        let refused = try_run(&server, add).expect_err(add);
+        assert!(refused.contains(&format!("/{remove}")), "{add}: {refused}");
+    }
+    for (add, remove) in cases {
+        run(&server, remove);
+        run(&server, add);
+    }
+    assert_eq!(slot(&server), None);
+    let server = restart(&folder, server).await?;
+    assert_eq!(slot(&server), None);
+    assert_eq!(
+        server
+            .scoreboard
+            .lock()
+            .unwrap()
+            .get_score_value("alice", "gone"),
+        None
+    );
+    server.shutdown().await;
+    let data = read_data(&scoreboard)?;
+    assert!(!list(&data, "Teams")[0].has("CollisionRule"));
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

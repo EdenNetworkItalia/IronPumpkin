@@ -1,4 +1,5 @@
 use crate::server::Server;
+use crate::server::inactive::Inactive;
 use pumpkin_data::dimension::Dimension;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,6 +23,8 @@ struct Queue {
     running: Option<u64>,
     /// The ids that the game removed since the last save.
     removed: BTreeSet<String>,
+    /// The timers of the file that the server cannot run.
+    inactive: Inactive,
 }
 
 impl Queue {
@@ -50,6 +53,7 @@ impl ScheduledFunctionQueue {
                 scheduled: 0,
                 running: None,
                 removed: BTreeSet::new(),
+                inactive: Inactive::new(),
             }),
         }
     }
@@ -71,6 +75,9 @@ impl ScheduledFunctionQueue {
         replace: bool,
     ) -> bool {
         let mut queue = self.lock();
+        if queue.inactive.holds(&id) {
+            return false;
+        }
         if replace {
             queue.remove(&id);
         }
@@ -97,6 +104,25 @@ impl ScheduledFunctionQueue {
 
     pub fn remove(&self, id: &str) -> usize {
         self.lock().remove(id)
+    }
+
+    #[must_use]
+    pub fn holds_inactive(&self, id: &str) -> bool {
+        self.lock().inactive.holds(id)
+    }
+
+    pub(crate) fn set_inactive(&self, inactive: Inactive) {
+        self.lock().inactive = inactive;
+    }
+
+    /// For `/schedule clear`: drops the inactive timers of this id. Returns how many.
+    pub(crate) fn release(&self, id: &str) -> usize {
+        let mut queue = self.lock();
+        let released = queue.inactive.release("timer", id);
+        if released > 0 {
+            queue.removed.insert(id.to_string());
+        }
+        released
     }
 
     /// The events that a save writes, and the ids removed since the last one.

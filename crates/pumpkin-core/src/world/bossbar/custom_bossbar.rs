@@ -1,5 +1,6 @@
 use crate::entity::player::Player;
 use crate::server::Server;
+use crate::server::inactive::Inactive;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 use pumpkin_util::text::TextComponent;
 use rustc_hash::FxHashMap;
@@ -61,6 +62,8 @@ pub struct CustomBossbars {
     pub custom_bossbars: FxHashMap<String, CustomBossbar>,
     /// The bars removed since the last save.
     removed: BTreeSet<String>,
+    /// The bars of the file that the server cannot use.
+    pub(crate) inactive: Inactive,
 }
 
 impl Default for CustomBossbars {
@@ -75,6 +78,7 @@ impl CustomBossbars {
         Self {
             custom_bossbars: FxHashMap::default(),
             removed: BTreeSet::new(),
+            inactive: Inactive::new(),
         }
     }
 
@@ -93,6 +97,9 @@ impl CustomBossbars {
     }
 
     pub fn create_bossbar(&mut self, namespace: String, bossbar_data: Bossbar) {
+        if self.inactive.holds(&namespace) {
+            return;
+        }
         self.custom_bossbars.insert(
             namespace.clone(),
             CustomBossbar::new(namespace, bossbar_data),
@@ -110,6 +117,15 @@ impl CustomBossbars {
             bossbars.push(bossbar.1);
         }
         bossbars
+    }
+
+    /// For the remove command of an operator: drops the inactive bar of this id.
+    pub(crate) fn release(&mut self, id: &str) -> bool {
+        let released = self.inactive.release("boss bar", id) > 0;
+        if released {
+            self.removed.insert(id.to_string());
+        }
+        released
     }
 
     /// The bars that a save writes, and the ids removed since the last one.

@@ -1,6 +1,7 @@
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, argument, command, literal,
 };
+use crate::server::inactive::name_is_inactive;
 use crate::command::argument_types::component::ComponentArgumentType;
 use crate::command::argument_types::core::bool::BoolArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
@@ -114,6 +115,9 @@ impl CommandExecutor for TeamAddExecutor {
         if scoreboard.get_teams().contains_key(&team_name_owned) {
             return Err(DUPLICATE_TEAM_ERROR.create_without_context());
         }
+        if scoreboard.holds_inactive_team(&team_name_owned) {
+            return Err(name_is_inactive("team", &team_name_owned, "team remove"));
+        }
 
         let new_team = Team {
             name: team_name_owned,
@@ -158,15 +162,23 @@ impl CommandExecutor for TeamRemoveExecutor {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let Some(team) = scoreboard.get_teams().get(&team_name_owned) else {
-            return Err(
-                TEAM_NOT_FOUND_ERROR.create_without_context(TextComponent::text(team_name_owned))
-            );
+        let live = scoreboard
+            .get_teams()
+            .get(&team_name_owned)
+            .map(|team| team.display_name.clone());
+        let team_display_name = match live {
+            Some(display_name) => {
+                scoreboard.remove_team(&world, &team_name_owned);
+                display_name
+            }
+            None if scoreboard.release_team(&team_name_owned) => {
+                TextComponent::text(team_name_owned)
+            }
+            None => {
+                return Err(TEAM_NOT_FOUND_ERROR
+                    .create_without_context(TextComponent::text(team_name_owned)));
+            }
         };
-
-        let team_display_name = team.display_name.clone();
-
-        scoreboard.remove_team(&world, &team_name_owned);
 
         context.source.send_feedback(
             TextComponent::translate_cross(

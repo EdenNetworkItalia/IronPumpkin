@@ -68,6 +68,7 @@ impl EventsFile {
     /// Schedules the timers of the file, in its order.
     pub(super) fn load(file: NbtCompound, queue: &ScheduledFunctionQueue) -> Self {
         let mut entries = Entries::default();
+        let mut inactive = Inactive::default();
         for saved in list_of(file.get(EVENTS)).unwrap_or_default() {
             let entry = saved.extract_compound();
             let parsed = entry.and_then(parse);
@@ -88,10 +89,14 @@ impl EventsFile {
                 }
                 _ => {
                     warn!("scheduled_events.dat: a timer {key:?} stays unused");
+                    if let Some((_, id)) = &key {
+                        inactive.keep(id.clone(), saved.clone());
+                    }
                     entries.keep_unread(key, saved.clone());
                 }
             }
         }
+        queue.set_inactive(inactive);
         Self { file, entries }
     }
 

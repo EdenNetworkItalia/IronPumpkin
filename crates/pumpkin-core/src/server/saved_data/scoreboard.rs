@@ -12,6 +12,7 @@ use tracing::warn;
 use super::codec::{CURRENT, component, component_tag, flag, list_of, number, put_nonempty};
 use super::overlay::{Entries, overlay};
 use crate::command::commands::scoreboard::DISPLAY_SLOTS;
+use crate::server::inactive::Inactive;
 use crate::world::scoreboard::{
     CollisionRule, NameTagVisibility, NoTarget, Removal, Scoreboard, ScoreboardObjective,
     ScoreboardScore, Team, is_known_criterion,
@@ -290,6 +291,9 @@ impl ScoreboardFile {
         let entries = |key| list_of(saved.file.get(key)).unwrap_or_default().to_vec();
         let (objectives, scores, teams) = (entries(OBJECTIVES), entries(SCORES), entries(TEAMS));
 
+        let mut inactive_objectives = Inactive::default();
+        let mut inactive_teams = Inactive::default();
+
         for tag in objectives {
             let entry = tag.extract_compound();
             match entry.and_then(parse_objective) {
@@ -315,6 +319,9 @@ impl ScoreboardFile {
                         "scoreboard.dat: the objective {} stays unused, {why}",
                         name.as_deref().unwrap_or("without a name")
                     );
+                    if let Some(name) = &name {
+                        inactive_objectives.keep(name.clone(), tag.clone());
+                    }
                     saved.objectives.keep_unread(name, tag);
                 }
             }
@@ -344,6 +351,12 @@ impl ScoreboardFile {
                 }
                 _ => {
                     warn!("scoreboard.dat: a score of {key:?} stays unused");
+                    // A new objective of the name would take the scores of an absent one.
+                    if let Some((_, objective)) = &key
+                        && scoreboard.get_objective(objective).is_none()
+                    {
+                        inactive_objectives.keep(objective.clone(), tag.clone());
+                    }
                     saved.scores.keep_unread(key, tag);
                 }
             }
@@ -351,11 +364,16 @@ impl ScoreboardFile {
 
         if let Some(slots) = saved.file.get_compound(SLOTS) {
             for (name, objective) in &slots.child_tags {
-                // An objective that is not there is kept in its slot: it shows when it returns.
-                if let (Some(slot), Some(objective)) =
-                    (slot_by_name(name), objective.extract_string())
-                {
-                    scoreboard.set_display_objective(&NoTarget, slot, Some(objective));
+                let (Some(slot), Some(shown)) = (slot_by_name(name), objective.extract_string())
+                else {
+                    continue;
+                };
+                // The file keeps the slot of an objective that is not there. No list and no
+                // plugin sees it before the objective returns.
+                if scoreboard.get_objective(shown).is_some() {
+                    scoreboard.set_display_objective(&NoTarget, slot, Some(shown));
+                } else {
+                    inactive_objectives.keep(shown.to_string(), objective.clone());
                 }
             }
         }
@@ -387,10 +405,15 @@ impl ScoreboardFile {
                         "scoreboard.dat: the team {} stays unused, it does not read",
                         name.as_deref().unwrap_or("without a name")
                     );
+                    if let Some(name) = &name {
+                        inactive_teams.keep(name.clone(), tag.clone());
+                    }
                     saved.teams.keep_unread(name, tag);
                 }
             }
         }
+        scoreboard.inactive_objectives = inactive_objectives;
+        scoreboard.inactive_teams = inactive_teams;
         scoreboard.track_removals();
         saved
     }
@@ -425,15 +448,6 @@ impl ScoreboardFile {
             .values()
             .map(|objective| (objective.name.clone(), objective_tag(objective)))
             .collect();
-        // An objective that replaces an unused one starts without its scores.
-        let replaced: Vec<_> = self
-            .objectives
-            .unread_keys()
-            .filter(|name| scoreboard.get_objective(name).is_some())
-            .cloned()
-            .collect();
-        self.scores
-            .forget_unread(|(_, objective)| replaced.contains(objective));
         let scores = scoreboard
             .get_scores()
             .values()

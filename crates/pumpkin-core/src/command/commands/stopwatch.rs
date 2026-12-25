@@ -1,4 +1,5 @@
 use pumpkin_data::translation;
+use crate::server::inactive::name_is_inactive;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -59,6 +60,9 @@ impl CommandExecutor for CreateExecutor {
             .stopwatches
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if stopwatches.inactive.holds(&id_str) {
+            return Err(name_is_inactive("stopwatch", &id_str, "stopwatch remove"));
+        }
         let now = Stopwatches::current_time();
         if !stopwatches.add(id_str.clone(), Stopwatch::new(now)) {
             return Err(ERROR_ALREADY_EXISTS.create_without_context(TextComponent::text(id_str)));
@@ -155,7 +159,7 @@ impl CommandExecutor for RemoveExecutor {
             .stopwatches
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !stopwatches.remove(&id_str) {
+        if !stopwatches.remove(&id_str) && !stopwatches.release(&id_str) {
             return Err(ERROR_DOES_NOT_EXIST.create_without_context(TextComponent::text(id_str)));
         }
 

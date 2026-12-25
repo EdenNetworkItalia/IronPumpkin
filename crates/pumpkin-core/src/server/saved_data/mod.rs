@@ -197,7 +197,7 @@ impl Written {
         let path = file("stopwatches.dat");
         let content = read(&path, &[], &["stopwatches"])?;
         let (mut stopwatches_file, stopwatches) = StopwatchesFile::load(content);
-        let written = stopwatches_file.content(&stopwatches.pack());
+        let written = stopwatches_file.content(&stopwatches.pack(), &BTreeSet::new());
         let stopwatches_file = (stopwatches_file, DataFile { path, written });
 
         let mut storage = StorageFiles::default();
@@ -257,7 +257,7 @@ struct Copies {
     scoreboard: Scoreboard,
     bossbars: (Vec<CustomBossbar>, BTreeSet<String>),
     events: (Vec<ScheduledFunctionEvent>, BTreeSet<String>),
-    stopwatches: HashMap<String, u64>,
+    stopwatches: (HashMap<String, u64>, BTreeSet<String>),
     command_storage: HashMap<String, NbtCompound>,
 }
 
@@ -271,7 +271,7 @@ impl Copies {
         let (kept, file) = &mut written.events;
         let events = file.write(kept.content(&self.events.0, &self.events.1));
         let (kept, file) = &mut written.stopwatches;
-        let stopwatches = file.write(kept.content(&self.stopwatches));
+        let stopwatches = file.write(kept.content(&self.stopwatches.0, &self.stopwatches.1));
 
         let mut results = vec![
             written.write_sequences(
@@ -364,7 +364,7 @@ impl Server {
             let scoreboard = lock(&self.scoreboard).save_copy();
             let bossbars = lock(&self.bossbars).save_copy();
             let events = self.scheduled_functions.save_copy();
-            let stopwatches = lock(&self.stopwatches).pack();
+            let stopwatches = lock(&self.stopwatches).save_copy();
             let command_storage = lock(&self.command_storage).clone();
             let copies = Copies {
                 sequences,

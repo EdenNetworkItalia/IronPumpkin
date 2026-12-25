@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::codec::{component, component_tag, flag, list_of, number, put_nonempty};
 use super::overlay::{Entries, MapEntries};
+use crate::server::inactive::full_id;
 use crate::world::bossbar::custom_bossbar::{CustomBossbar, CustomBossbars};
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags};
 
@@ -156,6 +157,7 @@ impl BossbarsFile {
                 bossbars.replace_bossbar(id.to_string(), bossbar);
             } else {
                 warn!("custom_boss_events.dat: the boss bar {id} stays unused, it does not read");
+                bossbars.inactive.keep(full_id(id), saved.clone());
                 entries.keep_unread(Some(id.to_string()), saved.clone());
             }
         }
@@ -168,7 +170,7 @@ impl BossbarsFile {
         bossbars: &[CustomBossbar],
         removed: &BTreeSet<String>,
     ) -> NbtCompound {
-        self.0.forget(|id| removed.contains(id));
+        self.0.forget(|id| removed.contains(&full_id(id)));
         self.0.merge_map(
             bossbars
                 .iter()
