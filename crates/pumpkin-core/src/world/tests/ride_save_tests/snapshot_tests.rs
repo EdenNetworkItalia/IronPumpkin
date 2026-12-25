@@ -71,7 +71,7 @@ fn save_live(world: &Arc<World>) -> impl Future<Output = Result<(), String>> + S
 }
 
 async fn save_players(server: &Arc<Server>) -> TestResult {
-    if let Some(save) = server.player_data_storage.save_players(server) {
+    if let Some(save) = ServerPlayerData::save_players(server) {
         save.await?;
     }
     Ok(())
@@ -277,7 +277,7 @@ async fn a_save_of_the_ride_chunks_keeps_the_entities_of_the_next_chunk() -> Tes
             hold_at(
                 &pause,
                 async move {
-                    if let Some(save) = server.player_data_storage.save_players(&server) {
+                    if let Some(save) = ServerPlayerData::save_players(&server) {
                         save.await.unwrap();
                     }
                 },
@@ -742,7 +742,7 @@ async fn two_waiting_saves_of_a_player_are_written_in_their_order() -> TestResul
             boat.get_entity()
                 .remove_passenger_on_disconnect(player.entity_id());
         }
-        saves.extend(server.player_data_storage.save_players(&server));
+        saves.extend(ServerPlayerData::save_players(&server));
         wait_for_snapshots(&server, saves.len()).await;
     }
     drop(writes);
@@ -856,11 +856,11 @@ async fn failed_player_file(earlier_save: bool) -> TestResult {
     let writes = server.saves.hold_writes().await;
     let mut saves = Vec::new();
     if earlier_save {
-        saves.extend(server.player_data_storage.save_players(&server));
+        saves.extend(ServerPlayerData::save_players(&server));
         wait_for_snapshots(&server, 1).await;
     }
     boat.get_entity().set_pos(beyond);
-    saves.extend(server.player_data_storage.save_players(&server));
+    saves.extend(ServerPlayerData::save_players(&server));
     wait_for_snapshots(&server, saves.len()).await;
     drop(writes);
     for save in saves {

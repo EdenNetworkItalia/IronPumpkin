@@ -85,7 +85,7 @@ impl ServerPlayerData {
 
     /// Saves all online players at the end of the tick, with the chunks that change with them.
     #[cfg(test)]
-    pub(crate) fn save_players(&self, server: &Arc<Server>) -> Option<tokio::task::JoinHandle<()>> {
+    pub(crate) fn save_players(server: &Arc<Server>) -> Option<tokio::task::JoinHandle<()>> {
         let players = Self::saved_players(server);
         if players.is_empty() {
             return None;

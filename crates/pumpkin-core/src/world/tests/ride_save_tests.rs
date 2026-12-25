@@ -1,6 +1,7 @@
 //! Rides in the player files and in the entity chunks, and the autosave of live entities.
 
 use super::{board_boat, force_test_chunk, live_copies, records_of, saved_ride};
+use crate::data::player_server::ServerPlayerData;
 use crate::entity::{EntityBase, NBTStorage, ai::test_support, r#type::from_type};
 use crate::plugin::{
     BoxFuture, EventRwHandler,
@@ -18,8 +19,11 @@ use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_world::chunk::{ChunkData, ChunkLight, io::Dirtiable};
+use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::data::player_data::PlayerDataStorage;
+use std::num::NonZero;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -622,7 +626,7 @@ async fn a_player_save_that_takes_a_ride_removes_it_from_the_region_file() -> Te
         boat.get_entity()
             .add_passenger(boat.clone(), player.clone())
     );
-    if let Some(save) = server.player_data_storage.save_players(&server) {
+    if let Some(save) = ServerPlayerData::save_players(&server) {
         save.await?;
     }
     let (_image, crashed_server, crashed) = after_a_crash(&folder).await?;
@@ -660,7 +664,7 @@ fn terrain() -> Arc<ChunkData> {
         &Block::WATER,
         &Block::AIR,
     ];
-    let mut index = 0_usize;
+    let mut index = 0usize;
     for y in -64..64 {
         for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
             index = index.wrapping_mul(31).wrapping_add(7) % 1009;
@@ -685,6 +689,7 @@ fn terrain() -> Arc<ChunkData> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "a measurement, not a check"]
 #[expect(clippy::print_stdout, reason = "the measurement is the output")]
+#[expect(clippy::too_many_lines, reason = "one scenario")]
 async fn autosave_cost_with_many_entities() -> TestResult {
     const SIDE: i32 = 16;
     const ENTITIES: usize = 5_000;
@@ -719,19 +724,22 @@ async fn autosave_cost_with_many_entities() -> TestResult {
         assert!(world.spawn_entity(cow.clone()));
         cows.push(cow);
     }
-    let (mut peers, mut players) = (Vec::new(), Vec::new());
-    for index in 0..PLAYERS {
-        let name = format!("Player{index}");
-        let (player, peer) = test_support::java_sound_recipient(&server, &world, &name)?;
-        player.get_entity().set_pos(center(&chunks[index]));
-        for slot in 0..36 {
-            player
-                .inventory()
-                .set_stack(slot, ItemStack::new(64, &Item::DIRT));
+    let join = || -> Result<_, Box<dyn std::error::Error>> {
+        let (mut peers, mut players) = (Vec::new(), Vec::new());
+        for (index, chunk) in chunks.iter().take(PLAYERS).enumerate() {
+            let name = format!("Player{index}");
+            let (player, peer) = test_support::java_sound_recipient(&server, &world, &name)?;
+            player.get_entity().set_pos(center(chunk));
+            for slot in 0..36 {
+                let dirt = ItemStack::new(64, &Item::DIRT);
+                player.inventory().set_stack(slot, dirt);
+            }
+            peers.push(peer);
+            players.push(player);
         }
-        peers.push(peer);
-        players.push(player);
-    }
+        Ok((peers, players))
+    };
+    let (mut _peers, mut players) = join()?;
     let mark = |count: usize| {
         for pos in &chunks[..count] {
             let chunk = world.level.loaded_chunks.get(pos).unwrap();
@@ -804,6 +812,76 @@ async fn autosave_cost_with_many_entities() -> TestResult {
         times.sort_unstable();
         let (min, median, max) = (times[0], times[ROUNDS / 2], times[ROUNDS - 1]);
         println!("  {name}: min {min:?}, median {median:?}, max {max:?}");
+    }
+
+    // All players leave in one tick, as when a proxy restarts.
+    let mut alone = Duration::ZERO;
+    for player in &players {
+        player.touch_reach();
+        alone += save(Request::of_players(&server, vec![player.clone()]))
+            .await
+            .0;
+    }
+    println!("  {PLAYERS} player saves, each in its own pass: {alone:?}");
+    let level = &world.level;
+    // As a player that stays.
+    level.mark_chunks_as_newly_watched(&chunks);
+    for (what, rides, unloads) in [
+        ("others stay", false, false),
+        ("others stay", false, false),
+        ("each in a boat", true, false),
+        ("nobody stays", false, true),
+    ] {
+        if unloads {
+            let _ = level.mark_chunks_as_not_watched(&chunks);
+        }
+        for player in &players {
+            let pos = player.get_entity().pos.load();
+            let center = Vector2::new(pos.x as i32 >> 4, pos.z as i32 >> 4);
+            let view = Cylindrical::new(center, NonZero::new(5).unwrap());
+            player.watched_section.store(view);
+            level.mark_chunks_as_newly_watched(&view.all_chunks_within().collect::<Vec<_>>());
+            player.touch_reach();
+            if rides {
+                let boat = entity(&world, &EntityType::OAK_BOAT);
+                boat.get_entity().set_pos(pos);
+                assert!(world.spawn_entity(boat.clone()));
+                let boarded = boat
+                    .get_entity()
+                    .add_passenger(boat.clone(), player.clone());
+                assert!(boarded);
+            }
+        }
+        let start = std::time::Instant::now();
+        let leaves: Vec<_> = players
+            .drain(..)
+            .map(|player| {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    player.remove(true).await;
+                    player.save_on_disconnect(&server).await;
+                    server.remove_player(&player);
+                })
+            })
+            .collect();
+        let mut pauses = Vec::new();
+        while !leaves.iter().all(tokio::task::JoinHandle::is_finished) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if server.saves.has_waiting_job() {
+                pauses.push(pool(&|| server.saves.serve()));
+            }
+        }
+        for leave in leaves {
+            leave.await?;
+        }
+        pauses.sort_unstable();
+        println!(
+            "  {PLAYERS} leaves in one tick, {what}: longest pause {:?}, {} ticks with a pass, all saved after {:?}",
+            pauses.last(),
+            pauses.len(),
+            start.elapsed()
+        );
+        (_peers, players) = join()?;
     }
     server.shutdown().await;
     Ok(())
@@ -1226,7 +1304,7 @@ async fn a_ride_change_writes_only_the_chunks_of_the_ride() -> TestResult {
             .add_passenger(boat.clone(), player.clone())
     );
     let [boat, cow] = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
-    if let Some(save) = server.player_data_storage.save_players(&server) {
+    if let Some(save) = ServerPlayerData::save_players(&server) {
         save.await?;
     }
     let (_image, next_server, next) = after_a_crash(&folder).await?;

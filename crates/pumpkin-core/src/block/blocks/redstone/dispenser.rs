@@ -1726,6 +1726,26 @@ mod tests {
         dispenser.get_stack(0)
     }
 
+    /// The save of the player takes the chunk of the dispenser along, or a crash finds the helmet in
+    /// both.
+    #[tokio::test]
+    async fn armor_that_a_player_gets_marks_the_chunk_of_the_dispenser() -> TestResult {
+        use crate::entity::ai::test_support;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Wearer")?;
+        player.get_entity().set_pos(Vector3::new(1.5, 64.0, 0.5));
+        let helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        let left = fire_dispenser(&world, BlockPos::new(0, 64, 0), Facing::East, helmet);
+        let touched = player.touched_chunks().len();
+        server.shutdown().await;
+        assert!(left.is_empty(), "the player did not get the helmet");
+        assert!(touched > 0);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn dispenser_summons_a_sideways_wither_with_wall_skulls() -> TestResult {
         use crate::entity::boss::wither::WitherEntity;
