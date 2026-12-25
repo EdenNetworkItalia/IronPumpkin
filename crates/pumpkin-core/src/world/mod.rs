@@ -7,6 +7,7 @@ use crate::block::entities::trial_spawner::TrialSpawnerBlockEntity;
 use crate::block::entities::{
     BlockEntity, UpdateTagSource, block_entity_from_nbt, update_tag_source,
 };
+use crate::entity::experience_orb::ExperienceOrbEntity;
 use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
@@ -8227,6 +8228,16 @@ impl World {
         if let Some(entity) = change.outgoing_entity {
             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
                 entity.pre_remove_side_effects(self, replaced_block_state_id);
+                // `AbstractFurnaceBlockEntity.preRemoveSideEffects`
+                if let Some(container) = entity.clone().to_experience_container() {
+                    let experience = container.extract_experience();
+                    if let Ok(experience) = u32::try_from(experience)
+                        && experience > 0
+                    {
+                        let center = position.to_centered_f64();
+                        ExperienceOrbEntity::spawn(self, center, experience);
+                    }
+                }
                 entity.clone().on_block_replaced(self, position);
             }
             entity.set_removed(self);
