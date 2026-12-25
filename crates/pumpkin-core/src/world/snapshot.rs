@@ -1249,7 +1249,10 @@ impl Forest {
         let root = &self.nodes[ride.root];
         self.only_player(ride)
             .filter(|_| !self.is_ride_unwritable(ride))
-            .filter(|player| can_save(storage, player))
+            // The file of a player that still joins takes the saved ride.
+            .filter(|player| {
+                can_save(storage, player) && !self.saved.data.contains_key(&player.gameprofile.id)
+            })
             .map_or(Place::Chunk(root.world, root.chunk), |player| {
                 Place::File(player.gameprofile.id)
             })
