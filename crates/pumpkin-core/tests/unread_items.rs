@@ -21,11 +21,12 @@ use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::anvil::anvil_screen_handler::AnvilScreenHandler;
 use pumpkin_inventory::inventory::SimpleInventory;
+use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
-use pumpkin_protocol::java::server::play::SSetCreativeSlot;
+use pumpkin_protocol::java::server::play::{SSetCreativeSlot, SlotActionType};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -558,5 +559,26 @@ fn a_creative_client_gets_back_the_newest_removed_stacks() {
         let is_back = hotbar(&player, 0).are_equal(&stack);
         assert_eq!(is_back, charge != 0, "{charge}");
         player.inventory().set_stack(0, empty());
+    }
+}
+
+/// The middle click gives a copy, as the pick of a block does.
+#[test]
+fn a_middle_click_copies_no_raw_part() {
+    let _serial = start();
+    let player = creative_player("unread_cloner");
+    for (item, count) in [(BACKPACK, 1), (STONE, 64)] {
+        let stack = read(item);
+        player.inventory().set_stack(0, stack.clone());
+        let mut screen = player.player_screen_handler.lock().unwrap();
+        screen.on_slot_click(HOTBAR.into(), 2, SlotActionType::Clone, player.as_ref());
+        let cursor = screen.get_behaviour().cursor_stack.clone();
+        drop(screen);
+        let copy = std::mem::replace(&mut *cursor.lock().unwrap(), empty());
+        assert!(
+            copy.are_equal(&shown(&stack).copy_with_count(count)),
+            "{item}"
+        );
+        assert!(hotbar(&player, 0).are_equal(&stack), "{item}");
     }
 }
