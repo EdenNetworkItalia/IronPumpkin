@@ -6,6 +6,7 @@ use pumpkin_nbt::tag::NbtTag;
 
 use crate::data_component::DataComponent;
 use crate::data_component_impl::{DataComponentImpl, hash_ops};
+use crate::dynamic::namespaced_name;
 use crate::item_stack::partial::LostEntry;
 use crate::item_stack::{for_save, is_for_client};
 
@@ -137,8 +138,10 @@ impl PartlyRead {
         for entry in &self.entries {
             match entry {
                 KeptEntry::Key { name, saved } => {
+                    // The save can name the same entry without its namespace.
                     if let NbtTag::Compound(value) = value
                         && !value.has(name)
+                        && !value.has(&namespaced_name(name))
                     {
                         value.put(name, saved.clone());
                     }

@@ -28,6 +28,7 @@ use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::anvil::anvil_screen_handler::AnvilScreenHandler;
 use pumpkin_inventory::generic_container_screen_handler::create_generic_9x3;
+use pumpkin_inventory::grindstone_screen_handler::GrindstoneScreenHandler;
 use pumpkin_inventory::inventory::SimpleInventory;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
@@ -1075,4 +1076,72 @@ fn a_stack_that_leaves_its_slot_during_a_creative_click_stays_one() {
             assert_eq!(count, 2, "round {round}");
         }
     });
+}
+
+/// An anvil and a grindstone use both inputs and give one item, on which each enchantment is once.
+#[test]
+fn an_anvil_and_a_grindstone_double_no_unread_enchantment() {
+    let _serial = start();
+    let player = creative_player("unread_enchanter");
+    let sword = |enchantments: &str| {
+        read(&format!(
+            r#"id:"minecraft:iron_sword",count:1,components:{{"minecraft:enchantments":{enchantments}}}"#
+        ))
+    };
+    let saved = |stack: &ItemStack| {
+        let saved = stack.to_nbt().unwrap();
+        let components = saved.get_compound("components").unwrap();
+        components.get("minecraft:enchantments").cloned()
+    };
+    let take = |screen: &mut dyn ScreenHandler, slots: &SimpleInventory| {
+        screen.on_slot_click(2, 0, SlotActionType::Pickup, player.as_ref());
+        assert!((0..3).all(|slot| slots.get_stack(slot).is_empty()));
+        let cursor = screen.get_behaviour().cursor_stack.clone();
+        std::mem::replace(&mut *cursor.lock().unwrap(), empty())
+    };
+
+    let slots = Arc::new(SimpleInventory::new(3));
+    let mut anvil = AnvilScreenHandler::new(1, player.inventory(), slots.clone());
+    for (left, right, expected) in [
+        (
+            r#"{"minecraft:sharpness":1,"gone:x":4}"#,
+            r#"{"minecraft:sharpness":1,"minecraft:unbreaking":2,"gone:x":4}"#,
+            r#"{"minecraft:sharpness":2,"minecraft:unbreaking":2,"gone:x":4}"#,
+        ),
+        // A level that does not load gives way to one that the game sets, by any name.
+        (
+            r#"{"sharpness":999,"gone:x":4}"#,
+            r#"{"minecraft:sharpness":1}"#,
+            r#"{"minecraft:sharpness":1,"gone:x":4}"#,
+        ),
+    ] {
+        slots.set_stack(0, sword(left));
+        slots.set_stack(1, sword(right));
+        anvil.update_result_slot();
+        let result = take(&mut anvil, &slots);
+        assert_eq!(saved(&result), parse_snbt(expected));
+        // The next load gives the same.
+        let again = ItemStack::read_item_stack(&result.to_nbt().unwrap()).unwrap();
+        assert!(again.are_equal(&result));
+    }
+
+    let mut grindstone = GrindstoneScreenHandler::new(1, player.inventory(), slots.clone());
+    for (left, right, expected) in [
+        (
+            r#"{"minecraft:sharpness":1,"gone:x":4}"#,
+            r#"{"minecraft:sharpness":1,"gone:x":4}"#,
+            None,
+        ),
+        (
+            r#"{"minecraft:vanishing_curse":1,"gone:x":4}"#,
+            r#"{"minecraft:vanishing_curse":1,"gone:x":4}"#,
+            parse_snbt(r#"{"minecraft:vanishing_curse":1}"#),
+        ),
+    ] {
+        slots.set_stack(0, sword(left));
+        slots.set_stack(1, sword(right));
+        grindstone.create_result();
+        let result = take(&mut grindstone, &slots);
+        assert_eq!((result.item_count, saved(&result)), (1, expected));
+    }
 }
