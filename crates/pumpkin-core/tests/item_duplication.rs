@@ -403,6 +403,89 @@ fn a_dropped_book_is_not_signed() {
     assert_eq!(on_the_ground(3900.0, &Item::WRITABLE_BOOK), 1);
 }
 
+/// The recipe book button of a stick recipe (or another one with planks) in a crafting grid.
+fn place_recipe(player: &Arc<Player>, container_id: i8) {
+    let index = pumpkin_inventory::recipe_index::current();
+    let recipe = (0..10_000)
+        .find(|&id| {
+            matches!(
+                index.book().recipe(id, index.dynamic_recipes()),
+                Some(BookRecipe::Crafting(CraftingRecipeTypes::CraftingShaped { result, .. }))
+                    if result.id == "minecraft:stick"
+            )
+        })
+        .unwrap();
+    let packet = SPlaceRecipe {
+        container_id,
+        recipe_display_id: VarInt(recipe),
+        use_max_items: false,
+    };
+    java_client(player).handle_place_recipe(support::server(), player, &packet);
+}
+
+/// Vanilla `handlePlaceRecipe` takes the request only for the open menu, when that menu has a
+/// recipe book.
+#[test]
+fn a_recipe_request_changes_only_the_open_recipe_menu() {
+    let _serial = support::serial();
+    let player = player_at("PlacesARecipe", 4100.0);
+    let planks = || ItemStack::new(8, &Item::OAK_PLANKS);
+    let grid = || {
+        let menu = player.player_screen_handler.lock().unwrap();
+        let slots = &menu.get_behaviour().slots[1..5];
+        slots
+            .iter()
+            .map(|slot| count(&slot.get_cloned_stack(), &Item::OAK_PLANKS))
+            .sum::<u32>()
+    };
+    player.inventory.clear();
+    player.inventory.set_stack(9, planks());
+    place_recipe(&player, 1);
+    assert_eq!(grid(), 0, "the packet names another menu");
+    place_recipe(&player, 0);
+    assert_eq!(grid(), 2);
+    assert_eq!(carried(&player, &Item::OAK_PLANKS), 8);
+
+    // The screen of a horse has no window type, as the inventory. Its slot 1 is the armor.
+    let armor = Arc::new(SimpleInventory::new(4));
+    armor.set_stack(0, ItemStack::new(1, &Item::DIAMOND_HORSE_ARMOR));
+    let mut behaviour = ScreenHandlerBehaviour::new(0, None);
+    for slot in 0..2 {
+        behaviour
+            .slots
+            .push(Arc::new(NormalSlot::new(armor.clone(), slot)));
+    }
+    open(&player, NoRecipeBook(behaviour));
+    place_recipe(&player, 0);
+    assert_eq!(armor.get_stack(0).item, &Item::DIAMOND_HORSE_ARMOR);
+    assert!((1..4).all(|slot| armor.get_stack(slot).is_empty()));
+    assert_eq!(carried(&player, &Item::OAK_PLANKS), 8);
+}
+
+struct NoRecipeBook(ScreenHandlerBehaviour);
+
+impl ScreenHandler for NoRecipeBook {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
+        &self.0
+    }
+
+    fn get_behaviour_mut(&mut self) -> &mut ScreenHandlerBehaviour {
+        &mut self.0
+    }
+
+    fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot_index: i32) -> ItemStack {
+        ItemStack::EMPTY.clone()
+    }
+}
+
 fn java_client(player: &Player) -> &JavaClient {
     player.client.java().unwrap()
 }

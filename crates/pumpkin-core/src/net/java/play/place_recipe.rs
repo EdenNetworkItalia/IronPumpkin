@@ -1,5 +1,39 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use pumpkin_data::screen::WindowType;
+use pumpkin_inventory::{
+    player::player_screen_handler::PlayerScreenHandler, screen_handler::SharedScreenHandler,
+};
+
+/// The open menu when it takes a recipe request, as vanilla `handlePlaceRecipe`: the menu that the
+/// packet names, still valid, with a recipe book, and no spectator.
+fn open_recipe_menu(player: &Player, packet: &SPlaceRecipe) -> Option<SharedScreenHandler> {
+    let current = player
+        .current_screen_handler
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let is_open = {
+        let handler = current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let has_recipe_book = handler.as_any().is::<PlayerScreenHandler>()
+            || matches!(
+                handler.window_type(),
+                Some(
+                    WindowType::Crafting
+                        | WindowType::Furnace
+                        | WindowType::BlastFurnace
+                        | WindowType::Smoker
+                )
+            );
+        has_recipe_book
+            && !player.is_spectator()
+            && i32::from(handler.sync_id()) == i32::from(packet.container_id)
+            && handler.can_use(player)
+    };
+    is_open.then_some(current)
+}
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -14,11 +48,13 @@ impl JavaClient {
         };
         use crate::server::recipe::DynamicRecipe;
         use pumpkin_data::recipes::{CookingRecipeType, CraftingRecipeTypes};
-        use pumpkin_data::screen::WindowType;
         use pumpkin_protocol::codec::recipe::OwnedCookingRecipeType;
         use pumpkin_protocol::codec::recipe_book::BookRecipe;
 
         let use_max = packet.use_max_items;
+        if open_recipe_menu(player, packet).is_none() {
+            return;
+        }
 
         let mut click_event = crate::plugin::api::events::player::player_recipe_book_click::PlayerRecipeBookClickEvent::new(
             player.clone(),
@@ -40,11 +76,10 @@ impl JavaClient {
         };
 
         let (window_type, grid_width, crafting_inv) = {
-            let screen_handler_arc = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
+            // The handlers of the event can close the menu.
+            let Some(screen_handler_arc) = open_recipe_menu(player, packet) else {
+                return;
+            };
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -249,9 +284,16 @@ impl JavaClient {
         // Fill each grid slot with exactly `amount_to_craft` matching items.
         for (idx, ing) in ingredient_slots.iter().enumerate() {
             let Some(ingredient) = ing else { continue };
-            let taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+            let mut taken = take_n_ingredient(&player.inventory, ingredient, amount_to_craft);
+            crafting_inv.update_stack(idx, &mut |held| {
+                let is_free = held.is_empty();
+                if is_free {
+                    std::mem::swap(held, &mut taken);
+                }
+                is_free
+            });
             if !taken.is_empty() {
-                crafting_inv.set_stack(idx, taken);
+                player.inventory.offer(taken, false, player.as_ref());
             }
         }
 
