@@ -359,9 +359,10 @@ async fn entity_save_merges_into_the_reloaded_chunk_after_an_eviction()
     let save = {
         let world = world.clone();
         tokio::spawn(async move {
-            world
-                .save_entities_by_chunk(&[moved], std::iter::empty(), super::SaveScope::World)
-                .await;
+            let mut record = NbtCompound::new();
+            moved.write_nbt(&mut record);
+            let chunks = std::iter::once((pos, (false, vec![record]))).collect();
+            world.save_entities_by_chunk(chunks, false).await;
         })
     };
     entered_rx.await?;
@@ -2356,7 +2357,14 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
     let uuid = cow.get_entity().entity_uuid;
     world.spawn_entity_non_save(cow);
 
-    let save = world.dimension_data_save_lock.lock().await;
+    let saves = world.saves();
+    let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(1).build()?);
+    let ticker = {
+        let saves = saves.clone();
+        std::thread::spawn(move || saves.start_serving(pool))
+            .join()
+            .map_err(|_| "ticker")?
+    };
     let mut unload = std::pin::pin!(world.remove_entities_in_chunks([pos]));
     assert!(futures::poll!(&mut unload).is_pending());
     assert!(
@@ -2366,7 +2374,8 @@ async fn watching_during_entity_unload_restores_mobs_once() -> Result<(), Box<dy
             .iter()
             .any(|e| e.get_entity().entity_uuid == uuid)
     );
-    drop(save);
+    saves.serve();
+    drop(ticker);
 
     // Pause the unload at the first read of the uncached entity chunk. The chunk then becomes
     // full, as the full chunk watcher of `update_active_chunks` records it: vanilla 26.4
@@ -3456,10 +3465,7 @@ static UNLOAD_PAUSES: std::sync::Mutex<Vec<(usize, AsyncPause)>> =
 
 /// Runs the pause a test registered for the entity chunk of one of `chunks`, between the
 /// unload's entity snapshot and its save.
-pub(super) async fn pause_unload(
-    level: &pumpkin_world::level::Level,
-    chunks: &rustc_hash::FxHashSet<Vector2<i32>>,
-) {
+pub(super) async fn pause_unload(level: &pumpkin_world::level::Level, chunks: &[Vector2<i32>]) {
     let keys: Vec<usize> = chunks
         .iter()
         .filter_map(|pos| level.get_entity_chunk_sync(pos))
@@ -4128,7 +4134,8 @@ async fn a_vehicle_that_leaves_the_player_file_is_written_with_its_chunk()
     let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
     server
         .player_data_storage
-        .extract_data_and_save_player(&player)?;
+        .extract_data_and_save_player(&player)
+        .await?;
     let load = || server.player_data_storage.load_data(&player.gameprofile.id);
     let riding = load()?.ok_or("no player file")?;
 

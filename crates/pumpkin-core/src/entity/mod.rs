@@ -359,6 +359,12 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
 
 pub trait EntityBase: Send + Sync + std::any::Any {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
+        self.write_nbt_alone(nbt);
+        self.get_entity().write_passengers(nbt);
+    }
+
+    /// [`Self::write_nbt`] without the passengers, and without the ride of a player.
+    fn write_nbt_alone(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
         if let Some(living) = self.get_living_entity() {
             living.write_living_nbt(nbt);
@@ -367,7 +373,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             owner.write_nbt(nbt);
         }
         self.write_custom_nbt(nbt);
-        self.get_entity().write_passengers(nbt);
     }
 
     fn write_custom_nbt(&self, _nbt: &mut NbtCompound) {}
@@ -5905,14 +5910,18 @@ impl Entity {
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
-            new_entities
-        });
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }
+
+        // Until the new world has the entity, a save finds it in the list of the old one.
+        let leave_source_list = || {
+            source_world.entities.rcu(|current_entities| {
+                let mut new_entities = (**current_entities).clone();
+                new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
+                new_entities
+            });
+        };
 
         // Transfer non-player passengers recursively before spawning the new vehicle so they can
         // re-mount immediately. Defer player passengers until `new_entity` exists in `dest_world`
@@ -5951,6 +5960,7 @@ impl Entity {
         let Some(new_entity) =
             crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
         else {
+            leave_source_list();
             // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
             for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
             {
@@ -5974,7 +5984,11 @@ impl Entity {
         for new_passenger in new_passengers {
             new_base.add_passenger_silently(new_entity.clone(), new_passenger);
         }
-        let added = dest_world.add_entity_silent(new_entity.clone());
+        let added = dest_world.saves().change_world(|| {
+            let added = dest_world.add_entity_silent(new_entity.clone());
+            leave_source_list();
+            added
+        });
         for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
             if added && let Some(player) = passenger.get_player() {
                 player.teleport_world_and_mount(

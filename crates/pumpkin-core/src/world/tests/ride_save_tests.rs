@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+mod snapshot_tests;
+
 const POS: Vector3<f64> = Vector3::new(8.5, 64.0, 8.5);
 
 fn entity(world: &Arc<World>, kind: &'static EntityType) -> Arc<dyn EntityBase> {
@@ -137,7 +139,8 @@ async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
     NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
     server
         .player_data_storage
-        .extract_data_and_save_player(&player)?;
+        .extract_data_and_save_player(&player)
+        .await?;
 
     let (entered_tx, entered_rx) = oneshot::channel();
     let (release_tx, release_rx) = oneshot::channel();
@@ -184,8 +187,7 @@ async fn a_join_that_ends_during_the_leave_seats_nobody() -> TestResult {
 }
 
 /// A save of the world that meets the leave of the rider must not write the ride to the chunk
-/// too. The `vehicle` lock of the boat holds the save between its `is_removed` check and its
-/// `is_saved_with_player` check, while the real `remove_ride` claims the boat and dismounts.
+/// too. The `vehicle` lock of the boat holds the save while the leave starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_save_that_races_the_leave_writes_one_copy() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -197,49 +199,60 @@ async fn a_save_that_races_the_leave_writes_one_copy() -> TestResult {
     let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
     let boat = board_boat(&world, &player);
     let uuid = boat.get_entity().entity_uuid;
-    let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
-
-    // `leave_vehicle_on_disconnect`: the file first, then the stored data, then `remove_ride`.
-    assert!(server.player_data_storage.save_ride(&player, uuid, false));
-    let data = data_with_ride(&player, &boat, uuid);
-    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
-    let handle = tokio::runtime::Handle::current();
-    let pause = std::time::Duration::from_millis(500);
-    let (save, leave) = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let held = boat.get_entity().vehicle.lock().unwrap();
-                let save = {
-                    let world = world.clone();
-                    handle.spawn(async move { world.save().await })
-                };
-                std::thread::sleep(pause);
-                let leave = {
-                    let (world, boat, player) = (world.clone(), boat.clone(), player.clone());
-                    handle.spawn_blocking(move || world.remove_ride(&boat, &player))
-                };
-                std::thread::sleep(pause);
-                drop(held);
-                (save, leave)
-            })
-            .join()
-            .unwrap()
-    });
+    let (save, leave) = leave_during_a_save(&server, &world, &player, &boat);
     save.await??;
-    assert!(leave.await?);
-    let records = records_of(&chunk, uuid);
-    let file = server
+    leave.await?;
+    let (_image, next_server, next) = after_a_crash(&folder).await?;
+    let records = records_on_disk(&next, HERE, uuid).await;
+    let file = next_server
         .player_data_storage
         .load_data(&player.gameprofile.id)?
         .ok_or("no player file")?;
-    let in_file = saved_ride(&file).is_some();
+    next_server.shutdown().await;
     server.shutdown().await;
-    assert!(in_file);
+    assert!(saved_ride(&file).is_some());
     assert_eq!(
         records, 0,
         "the chunk and the player file both hold the boat"
     );
     Ok(())
+}
+
+/// Starts a save, which waits at the `vehicle` lock of `pause`, and then the leave of the player.
+fn leave_during_a_save(
+    server: &Arc<Server>,
+    world: &Arc<World>,
+    player: &Arc<crate::entity::player::Player>,
+    pause: &Arc<dyn EntityBase>,
+) -> (
+    tokio::task::JoinHandle<Result<(), String>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let handle = tokio::runtime::Handle::current();
+    let wait = std::time::Duration::from_millis(500);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let held = pause.get_entity().vehicle.lock().unwrap();
+                let save = {
+                    let world = world.clone();
+                    handle.spawn(async move { world.save_live_entities().await })
+                };
+                std::thread::sleep(wait);
+                let leave = {
+                    let (player, server) = (player.clone(), server.clone());
+                    handle.spawn(async move {
+                        player.remove(true).await;
+                        player.save_on_disconnect(&server).await;
+                    })
+                };
+                std::thread::sleep(wait);
+                drop(held);
+                (save, leave)
+            })
+            .join()
+            .unwrap()
+    })
 }
 
 /// `ServerPlayer.loadAndSpawnParentVehicle` discards the vehicle and its indirect passengers when
@@ -426,25 +439,26 @@ async fn a_leave_during_the_load_of_the_ride_keeps_it_in_the_file_only() -> Test
     Ok(())
 }
 
+fn copy_files(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_files(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Copies the files of a running server and starts a server on them, as after a crash.
 async fn after_a_crash(
     folder: &tempfile::TempDir,
 ) -> Result<(tempfile::TempDir, Arc<Server>, Arc<World>), Box<dyn std::error::Error>> {
-    fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            let target = to.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                copy(&entry.path(), &target)?;
-            } else {
-                std::fs::copy(entry.path(), target)?;
-            }
-        }
-        Ok(())
-    }
     let image = tempfile::tempdir()?;
-    copy(folder.path(), image.path())?;
+    copy_files(folder.path(), image.path())?;
     let server = test_support::server(&image).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
     Ok((image, server, world))
@@ -529,19 +543,20 @@ async fn a_save_writes_an_empty_chunk_only_after_its_last_entity_left() -> TestR
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-    let (used, empty) = (Vector2::new(0, 0), Vector2::new(1, 0));
-    load_test_chunks(&world, &[used, empty]);
+    load_test_chunks(&world, &[HERE, THERE]);
     world.level.wait_for_tasks().await;
     let cow = entity(&world, &EntityType::COW);
-    assert!(world.spawn_entity(cow.clone()));
-    let used = world.level.get_entity_chunk(used).await;
-    let empty = world.level.get_entity_chunk(empty).await;
+    let used = world.level.get_entity_chunk(HERE).await;
+    let empty = world.level.get_entity_chunk(THERE).await;
     let mut dirty = Vec::new();
     for step in 0..3 {
-        if step == 1 {
-            world.remove_entity(cow.as_ref());
-        }
-        world.snapshot_entities(true, &[]).await?;
+        let mut record = NbtCompound::new();
+        EntityBase::write_nbt(cow.as_ref(), &mut record);
+        let records = if step == 0 { vec![record] } else { Vec::new() };
+        let chunks = [(HERE, (true, records)), (THERE, (true, Vec::new()))];
+        world
+            .save_entities_by_chunk(chunks.into_iter().collect(), false)
+            .await;
         dirty.push((used.is_dirty(), empty.is_dirty()));
         world.level.save_dirty_entity_chunks(false).await?;
     }
@@ -625,6 +640,8 @@ async fn autosave_cost_with_many_entities() -> TestResult {
     let folder = tempfile::tempdir()?;
     let server = test_support::server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    // The snapshot uses the simulation pool as at the end of a tick.
+    let _serves = server.saves.start_serving(server.simulation_pool.clone());
     let chunks: Vec<_> = (0..SIDE * SIDE)
         .map(|i| Vector2::new(i % SIDE, i / SIDE))
         .collect();
@@ -657,19 +674,19 @@ async fn autosave_cost_with_many_entities() -> TestResult {
                 })
             };
             times[0].push(tick(0));
+            server.saves.serve();
             let whole = std::time::Instant::now();
             times[1].push(tick(world.level.autosave_ticks as i64 - 1));
-            world.level.wait_for_tasks().await;
-            times[2].push(whole.elapsed());
-            // The two parts of that tick: the start of the save, and a file that it writes.
+            while !server.saves.has_waiting_job() {
+                tokio::task::yield_now().await;
+            }
+            // The pause at the end of the tick.
             times[3].push(time(&|| {
-                let world = world.clone();
-                world
-                    .clone()
-                    .level
-                    .spawn_task(async move { world.autosave().await });
+                server.simulation_pool.install(|| server.saves.serve());
             }));
             world.level.wait_for_tasks().await;
+            times[2].push(whole.elapsed());
+            // A file that the tick writes too.
             times[4].push(time(&|| server.save_random_sequences().unwrap()));
         }
         println!(
@@ -683,7 +700,7 @@ async fn autosave_cost_with_many_entities() -> TestResult {
             "tick without a save",
             "tick with the autosave",
             "whole save, off the tick",
-            "start of the entity save alone",
+            "snapshot at the end of the tick",
             "random_sequences.dat alone",
         ]
         .iter()
@@ -998,12 +1015,25 @@ async fn cost_of_leaving_riders() -> TestResult {
         ));
         assert!(world.spawn_entity(cow));
     }
+    let phase = || {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        (snapshot_tests::ticker(&server, &stop), stop)
+    };
+    let longest = |name: &str, (ticker, stop): (std::thread::JoinHandle<Vec<_>>, Arc<_>)| {
+        std::sync::atomic::AtomicBool::store(&stop, true, std::sync::atomic::Ordering::Release);
+        let mut pauses: Vec<std::time::Duration> = ticker.join().unwrap();
+        pauses.sort_unstable_by(|a, b| b.cmp(a));
+        pauses.truncate(6);
+        println!("{name}: longest pauses at the end of a tick {pauses:?}");
+    };
+    let ticks = phase();
     let start = std::time::Instant::now();
     world.save_live_entities().await?;
     println!("first save of {ENTITIES} entities: {:?}", start.elapsed());
     let start = std::time::Instant::now();
     world.save_live_entities().await?;
     println!("one more save, same data: {:?}", start.elapsed());
+    longest("two full saves", ticks);
     for riding in [false, true] {
         let mut players = Vec::new();
         for i in 0..PLAYERS {
@@ -1014,6 +1044,7 @@ async fn cost_of_leaving_riders() -> TestResult {
             }
             players.push((player, peer));
         }
+        let ticks = phase();
         let start = std::time::Instant::now();
         let leaves: Vec<_> = players
             .iter()
@@ -1032,14 +1063,14 @@ async fn cost_of_leaving_riders() -> TestResult {
         }
         times.sort_unstable();
         println!("{PLAYERS} leaves, riding {riding}: {times:?}");
+        longest("leaves", ticks);
     }
     server.shutdown().await;
     Ok(())
 }
 
-/// The boat and the cow in it leave with the player while a save runs, between the check of the
-/// cow as a passenger and the write of the boat. The player file holds both, so the save must not
-/// write the cow that it skipped.
+/// The boat and the cow in it leave with the player while a save runs, which has visited the cow
+/// and not yet the boat. The player file holds both, so the chunk must not hold one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ride_that_leaves_during_a_save_is_not_written_to_the_chunk() -> TestResult {
     let (folder, server, world, boat) = restarted_with(&EntityType::OAK_BOAT).await?;
@@ -1063,38 +1094,11 @@ async fn a_ride_that_leaves_during_a_save_is_not_written_to_the_chunk() -> TestR
     let uuid = boat.get_entity().entity_uuid;
     let uuids = [uuid, cow.get_entity().entity_uuid];
 
-    // `leave_vehicle_on_disconnect`: the file first, then the stored data, then `remove_ride`.
-    assert!(server.player_data_storage.save_ride(&player, uuid, false));
-    let data = data_with_ride(&player, &boat, uuid);
-    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
-    let handle = tokio::runtime::Handle::current();
-    let wait = std::time::Duration::from_millis(500);
-    let (save, leave) = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let held = pause.get_entity().vehicle.lock().unwrap();
-                let save = {
-                    let world = world.clone();
-                    handle.spawn(async move { world.save_live_entities().await })
-                };
-                std::thread::sleep(wait);
-                let leave = {
-                    let (world, boat, player) = (world.clone(), boat.clone(), player.clone());
-                    handle.spawn_blocking(move || world.remove_ride(&boat, &player))
-                };
-                std::thread::sleep(wait);
-                drop(held);
-                (save, leave)
-            })
-            .join()
-            .unwrap()
-    });
+    let (save, leave) = leave_during_a_save(&server, &world, &player, &pause);
     save.await??;
-    assert!(leave.await?);
+    leave.await?;
     let chunk = world.level.get_entity_chunk(HERE).await;
     let in_chunk = uuids.map(|uuid| copies_in(&chunk, uuid));
-    player.remove(true).await;
-    player.save_on_disconnect(&server).await;
     let (_image, next_server, next) = after_a_crash(&folder).await?;
     let on_disk = next.level.get_entity_chunk(HERE).await;
     let on_disk = uuids.map(|uuid| copies_in(&on_disk, uuid));

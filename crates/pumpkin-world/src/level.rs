@@ -7,7 +7,7 @@ use crate::lighting::DynamicLightEngine;
 use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
-        ChunkData, ChunkEntityData, ChunkReadingError, entity_record_uuids,
+        ChunkData, ChunkEntityData, ChunkReadingError, entity_record, entity_record_uuids,
         io::{
             Dirtiable, FileIO, LoadedData,
             converter::{ChunkConversionError, RegionFormat, convert_folder},
@@ -31,6 +31,7 @@ use pumpkin_data::biome::Biome;
 use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
 use rayon::prelude::*;
@@ -152,6 +153,8 @@ pub struct Level {
     pub chunk_system_tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
+    /// Ends the wait for refused entity chunks when the level closes.
+    refused_retries: ArcSwap<CancellationToken>,
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
@@ -462,6 +465,7 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let cancel_token = CancellationToken::new();
         let level_ref = Arc::new(Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
@@ -488,7 +492,8 @@ impl Level {
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
-            cancel_token: CancellationToken::new(),
+            refused_retries: ArcSwap::from_pointee(cancel_token.child_token()),
+            cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
@@ -565,10 +570,17 @@ impl Level {
         }
     }
 
-    /// Waits for the tasks of this level, also those that they spawn meanwhile.
+    /// Waits for the tasks of this level before it closes, also those that they spawn meanwhile.
     pub async fn wait_for_tasks(&self) {
+        self.refused_retries.load().cancel();
         self.tasks.close();
         self.tasks.wait().await;
+    }
+
+    /// The level stays open after [`Self::wait_for_tasks`]: it retries refused entity chunks again.
+    pub fn stay_open(&self) {
+        let retries = self.cancel_token.child_token();
+        self.refused_retries.store(Arc::new(retries));
     }
 
     pub async fn shutdown(&self) {
@@ -1274,9 +1286,10 @@ impl Level {
             return;
         }
         let level = self.clone();
+        let closes = self.refused_retries.load_full();
         self.spawn_task(async move {
             select! {
-                () = level.cancel_token.cancelled() => return,
+                () = closes.cancelled() => return,
                 () = sender.closed() => return,
                 () = tokio::time::sleep(REFUSED_RETRY_DELAY) => {}
             }
@@ -1459,6 +1472,47 @@ impl Level {
         Some(chunk)
     }
 
+    /// The saved records of the entities in the loaded chunk at `pos` that `wanted` names: the ones
+    /// that wait for a write, or the ones in the region file.
+    pub async fn stored_entity_records(
+        &self,
+        pos: Vector2<i32>,
+        wanted: impl Fn(&Uuid) -> bool,
+    ) -> Result<Vec<NbtCompound>, ChunkReadingError> {
+        let Some(chunk) = self.get_entity_chunk_sync(&pos) else {
+            return Ok(Vec::new());
+        };
+        let take = |chunk: &ChunkEntityData, uuids: &mut Vec<Uuid>, found: &mut Vec<_>| {
+            let data = chunk
+                .data
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            uuids.retain(|uuid| {
+                let record = entity_record(&data, *uuid);
+                found.extend(record.cloned());
+                record.is_none()
+            });
+        };
+        let (mut uuids, mut found) = (chunk.stored.uuids(), Vec::new());
+        for record in chunk
+            .data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+        {
+            entity_record_uuids(record, &mut uuids);
+        }
+        uuids.sort_unstable();
+        uuids.dedup();
+        uuids.retain(wanted);
+        take(&chunk, &mut uuids, &mut found);
+        if !uuids.is_empty() {
+            let (stored, _) = self.load_single_entity_chunk(pos).await?;
+            take(&stored, &mut uuids, &mut found);
+        }
+        Ok(found)
+    }
+
     #[must_use]
     pub const fn biome_zoom_seed(&self) -> i64 {
         self.biome_zoom_seed
@@ -1556,10 +1610,10 @@ impl Level {
             .collect()
     }
 
-    /// The loaded entity chunks whose region file holds one of these entities, or gets it with
-    /// the next write.
+    /// The entities that the region file of each loaded entity chunk holds, or gets with the next
+    /// write.
     #[must_use]
-    pub fn entity_chunks_holding(&self, uuids: &FxHashSet<Uuid>) -> Vec<Vector2<i32>> {
+    pub fn entity_chunk_contents(&self) -> Vec<(Vector2<i32>, Vec<Uuid>)> {
         let chunks: Vec<_> = self
             .loaded_entity_chunks
             .iter()
@@ -1567,26 +1621,25 @@ impl Level {
             .collect();
         chunks
             .into_iter()
-            .filter(|(_, chunk)| {
-                chunk.stored.holds_any(uuids)
-                    || chunk.is_dirty() && {
-                        let mut queued = Vec::new();
-                        for record in chunk
-                            .data
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .iter()
-                        {
-                            entity_record_uuids(record, &mut queued);
-                        }
-                        queued.iter().any(|uuid| uuids.contains(uuid))
+            .map(|(pos, chunk)| {
+                let mut uuids = chunk.stored.uuids();
+                if chunk.is_dirty() {
+                    for record in chunk
+                        .data
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                    {
+                        entity_record_uuids(record, &mut uuids);
                     }
+                }
+                (pos, uuids)
             })
-            .map(|(pos, _)| pos)
             .collect()
     }
 
-    /// Writes the changed entity chunks at `positions` to their region files.
+    /// Writes the changed entity chunks at `positions`. Their region files are on the disk when it
+    /// returns.
     pub async fn save_entity_chunks(
         &self,
         positions: &[Vector2<i32>],
@@ -1597,7 +1650,8 @@ impl Level {
             .collect();
         self.entity_saver
             .save_chunks(&self.level_folder, chunks)
-            .await
+            .await?;
+        self.entity_saver.sync_regions(positions).await
     }
 
     /// Writes the changed entity chunks to their region files. With `sync`, the region files of all
