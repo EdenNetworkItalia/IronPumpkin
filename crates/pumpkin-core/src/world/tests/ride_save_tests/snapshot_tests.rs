@@ -6,6 +6,8 @@ use crate::entity::RemovalReason;
 use crate::entity::player::Player;
 use std::time::{Duration, Instant};
 
+mod fault_tests;
+
 const PAUSE: Duration = Duration::from_millis(500);
 
 async fn started(

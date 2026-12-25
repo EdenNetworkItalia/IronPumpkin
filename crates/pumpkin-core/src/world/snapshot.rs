@@ -17,6 +17,8 @@ use rayon::prelude::*;
 use tokio::sync::oneshot;
 use tracing::{error, warn};
 
+use crate::plugin::player_events::Deferral;
+
 use super::{
     Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
     Ordering, Player, RemovalReason, Server, Uuid, Vector2, World,
@@ -176,9 +178,10 @@ impl Saves {
         f()
     }
 
-    /// Runs `f`, which takes an entity from the list of one world to the list of another one. `f`
-    /// fires no event.
+    /// Runs `f`, which takes an entity from the list of one world to the list of another one. The
+    /// tracking events of `f` fire after the lock: a handler can save.
     pub(crate) fn change_world<R>(&self, f: impl FnOnce() -> R) -> R {
+        let _deferral = Deferral::start();
         let _change = self
             .world_change
             .read()
