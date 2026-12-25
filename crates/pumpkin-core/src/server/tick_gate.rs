@@ -2,7 +2,8 @@
 //!
 //! Vanilla runs commands on the server thread between two ticks, so nothing else moves a block, an
 //! item or an entity while a command reads and writes them. Here commands come from tasks of the
-//! runtime: each one waits for the end of the current tick and holds the next tick back.
+//! runtime: each one waits for the end of the current tick and holds the next tick back. No chunk
+//! unloads during a tick or a command, see `Level::hold_unloads`.
 
 use std::cell::Cell;
 
@@ -43,16 +44,27 @@ impl Server {
             return task();
         }
         let _gate = self.tick_gate.lock().await;
-        let _mark = InsideMark::set();
-        task()
+        self.run_with_gate(task)
     }
 
     /// [`Self::run_between_ticks`] for a thread that may block. `inside` is
     /// [`Self::is_inside_tick`] of the thread that waits for this one: a handler inside a tick
     /// that hands its work to another thread still holds the gate.
     pub fn run_between_ticks_blocking<R>(&self, inside: bool, task: impl FnOnce() -> R) -> R {
-        let _gate = (!inside && !self.is_inside_tick())
-            .then(|| futures::executor::block_on(self.tick_gate.lock()));
+        if inside || self.is_inside_tick() {
+            let _mark = InsideMark::set();
+            return task();
+        }
+        let _gate = futures::executor::block_on(self.tick_gate.lock());
+        self.run_with_gate(task)
+    }
+
+    fn run_with_gate<R>(&self, task: impl FnOnce() -> R) -> R {
+        let worlds = self.worlds.load_full();
+        let _holds: Vec<_> = worlds
+            .iter()
+            .map(|world| world.level.hold_unloads())
+            .collect();
         let _mark = InsideMark::set();
         task()
     }

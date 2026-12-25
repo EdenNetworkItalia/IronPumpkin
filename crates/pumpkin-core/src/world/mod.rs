@@ -7820,15 +7820,25 @@ impl World {
         }
         crate::plugin::entity_events::entities_left(self, &entities_to_remove).await;
 
-        for chunk_pos in &chunks_set {
-            // `set_removed` runs mod handlers: not under the shard guard of `loaded_chunks`.
-            if let Some(chunk) = self.level.read_chunk_sync(chunk_pos, Arc::clone) {
-                for entity in self.sync_block_entities_to_chunk(&chunk, true) {
-                    entity.set_removed(self);
+        // A hopper, a screen or a command that uses a block entity ends before it is saved.
+        let unload_block_entities = || {
+            // The entities took a while: a player can be back.
+            for chunk_pos in chunks_set
+                .iter()
+                .filter(|pos| !self.is_entity_chunk_full(**pos))
+            {
+                // `set_removed` runs mod handlers: not under the shard guard of `loaded_chunks`.
+                if let Some(chunk) = self.level.read_chunk_sync(chunk_pos, Arc::clone) {
+                    for entity in self.sync_block_entities_to_chunk(&chunk, true) {
+                        entity.set_removed(self);
+                    }
                 }
                 self.attachments.unload_chunk(chunk_pos);
             }
-            self.attachments.unload_chunk(chunk_pos);
+        };
+        match self.server.upgrade() {
+            Some(server) => server.run_between_ticks(unload_block_entities).await,
+            None => unload_block_entities(),
         }
         // The loader of a chunk that became full again found it unloading and left it.
         for pos in &chunks_set {

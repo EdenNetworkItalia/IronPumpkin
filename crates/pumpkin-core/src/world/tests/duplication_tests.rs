@@ -1,14 +1,22 @@
 //! Items that leave an entity while the chunk of the entity unloads.
 
 use super::SAVE_PAUSES;
+use crate::block::entities::BlockEntity;
 use crate::entity::{
     Entity, EntityBase, Teleported, ai::test_support, item::ItemEntity, r#type::from_type,
 };
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
-use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
+use pumpkin_data::{Block, entity::EntityType, item::Item, item_stack::ItemStack};
 use pumpkin_protocol::RawPacket;
-use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
-use std::sync::Arc;
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
+use pumpkin_world::world::BlockFlags;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use tokio::sync::oneshot;
 
 /// The unload writes the record of an item entity before it marks the entity as removed. A thread
@@ -126,5 +134,110 @@ async fn the_chest_of_a_minecart_that_changed_worlds_is_closed()
     assert_eq!((taken, inserted, arrived), (0, false, 64));
     old.level.shutdown().await;
     new.level.shutdown().await;
+    Ok(())
+}
+
+/// The save of an unloaded chunk has the last state of its chest: an item that a hopper or a
+/// player took is not in the chest again when the chunk loads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_taken_while_its_chunk_unloads_is_not_saved_too()
+-> Result<(), Box<dyn std::error::Error>> {
+    const ROUNDS: usize = 25;
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server
+        .worlds
+        .load()
+        .first()
+        .cloned()
+        .ok_or("no overworld")?;
+    let pos = BlockPos::new(8, 64, 8);
+    let chunk = pos.chunk_position();
+    let ticket = |forced: bool| {
+        let mut loading = world
+            .level
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if forced {
+            loading.add_force_ticket(chunk);
+        } else {
+            loading.remove_force_ticket(chunk);
+        }
+        loading.send_change();
+    };
+    let wait_until = |loaded: bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while world.level.is_chunk_loaded(&chunk) != loaded {
+            assert!(
+                Instant::now() < deadline,
+                "the chunk is not loaded: {loaded}"
+            );
+            if !loaded {
+                world.level.should_unload.store(true, Ordering::Relaxed);
+                world.level.level_channel.notify();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let count = || {
+        let chest = world.get_block_entity(&pos)?.get_inventory()?;
+        Some(
+            (0..chest.size())
+                .map(|slot| usize::from(chest.get_stack(slot).item_count))
+                .sum::<usize>(),
+        )
+    };
+
+    for round in 0..ROUNDS {
+        ticket(true);
+        wait_until(true);
+        world.set_block_state(&pos, Block::AIR.default_state.id, BlockFlags::empty());
+        world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::empty());
+        let chest = world
+            .get_block_entity(&pos)
+            .and_then(BlockEntity::get_inventory)
+            .ok_or("no chest")?;
+        for slot in 0..chest.size() {
+            chest.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+        }
+        let all = count().ok_or("no chest")?;
+        drop(chest);
+
+        let unloaded = AtomicBool::new(false);
+        let taken = std::thread::scope(|scope| {
+            // The part of a tick that moves items: look the chest up, then take.
+            let taker = scope.spawn(|| {
+                let mut taken = 0;
+                while !unloaded.load(Ordering::Relaxed) {
+                    server.run_between_ticks_blocking(false, || {
+                        let Some(chest) = world
+                            .get_block_entity(&pos)
+                            .and_then(BlockEntity::get_inventory)
+                        else {
+                            return;
+                        };
+                        for slot in 0..chest.size() {
+                            taken += usize::from(chest.remove_stack_specific(slot, 1).item_count);
+                            std::thread::sleep(Duration::from_micros(20));
+                        }
+                    });
+                }
+                taken
+            });
+            ticket(false);
+            wait_until(false);
+            unloaded.store(true, Ordering::Relaxed);
+            taker.join()
+        })
+        .map_err(|_| "the taker panicked")?;
+
+        ticket(true);
+        wait_until(true);
+        assert_eq!(taken + count().ok_or("no chest")?, all, "round {round}");
+        ticket(false);
+        wait_until(false);
+    }
+    server.shutdown().await;
     Ok(())
 }
