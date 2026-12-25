@@ -74,7 +74,9 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let position = to_data_enable_position(position);
 
         run_blocking(accessor, move || {
-            DatapackManager::enable_pack(&server, &name, position)
+            server.run_between_ticks_blocking(|| {
+                DatapackManager::enable_pack(&server, &name, position)
+            })
         })
         .await
     }
@@ -87,7 +89,7 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let server = accessor.server()?;
 
         run_blocking(accessor, move || {
-            DatapackManager::disable_pack(&server, &name)
+            server.run_between_ticks_blocking(|| DatapackManager::disable_pack(&server, &name))
         })
         .await
     }
@@ -98,7 +100,10 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
     ) -> wasmtime::Result<Result<(), String>> {
         let server = accessor.server()?;
 
-        run_blocking(accessor, move || DatapackManager::reload(&server)).await
+        run_blocking(accessor, move || {
+            server.run_between_ticks_blocking(|| DatapackManager::reload(&server))
+        })
+        .await
     }
 
     async fn execute_function(
@@ -109,7 +114,11 @@ impl HostDatapackManagerWithStore<PluginHostState> for HasSelf<PluginHostState> 
         let server = accessor.server()?;
 
         run_blocking(accessor, move || {
-            DatapackManager::execute_function_from_console(&server, &name).map(|count| count as u32)
+            server
+                .run_between_ticks_blocking(|| {
+                    DatapackManager::execute_function_from_console(&server, &name)
+                })
+                .map(|count| count as u32)
         })
         .await
     }
