@@ -1,10 +1,11 @@
 //! Counts items and entities before and after every kind of move in the world: block breaks,
 //! block uses, vehicles, mobs, mounts and containers, with two players or a death in between.
 //!
-//! The packets of the players of one world run in parallel (`World::tick`), so two players act on
-//! one block or one entity at the same time. A [`Gate`] in an event handler holds the first actor
-//! until the second one arrives. When the server runs them one after the other, the gate opens
-//! after [`GATE_TIMEOUT`] and the test passes.
+//! `World::tick` handles the packets of one world one after another. Entities, block entities and
+//! the tasks of plugins still run on other threads, so the counts must also hold when two actors use
+//! one block or one entity at the same time. These tests let two players do that. A [`Gate`] in an
+//! event handler holds the first actor until the second one arrives. When the server runs them one
+//! after the other, the gate opens after [`GATE_TIMEOUT`] and the test passes.
 #![expect(
     clippy::unwrap_used,
     reason = "a test fails on the first missing value"
@@ -367,7 +368,7 @@ fn click(player: &Arc<Player>, slot: i16, mode: SlotActionType) {
 }
 
 /// `ServerPlayerGameMode.destroyBlock` runs for one player at a time in vanilla: the second one
-/// finds air. Here the packets of both players run in one parallel phase of `World::tick`.
+/// finds air.
 #[test]
 fn two_players_who_break_a_block_in_one_tick_get_one_drop() {
     let _serial = support::serial();
@@ -849,7 +850,7 @@ fn a_player_who_dies_while_placing_a_shulker_box_leaves_one_box() {
         if event.player.gameprofile.name != "Placer" {
             return;
         }
-        // The packet of the attacker runs on another thread of the same phase.
+        // The attacker is on another thread, as an entity in the entity phase.
         let victim: Arc<dyn EntityBase> = event.player.clone();
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {
@@ -954,7 +955,7 @@ fn armor_taken_off_during_a_hit_does_not_come_back() {
         if event.player.gameprofile.name != "Second" || taken_off.swap(true, Ordering::Relaxed) {
             return;
         }
-        // The packet of the wearer runs on another thread of the same phase.
+        // The click runs on another thread, as the task of a plugin.
         let wearer = event.player.clone();
         let (done, finished) = mpsc::channel();
         std::thread::spawn(move || {

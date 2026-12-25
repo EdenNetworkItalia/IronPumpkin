@@ -2911,15 +2911,13 @@ impl World {
         block_entities
     }
 
-    /// Handles the queued packets of the players of this world, several players at once. Two of
-    /// them can use one block or one entity at the same time, so a use takes its source in one
-    /// step before it gives its result: [`Self::change_used_block`], [`Self::claim_block`],
-    /// [`Self::discard_entity`].
+    /// Handles the queued packets of the players of this world, one player after another as
+    /// vanilla does: two players who use one block or one entity in the same tick must not both
+    /// see it untouched.
     pub(crate) fn process_player_packets(&self) {
-        self.players
-            .load()
-            .par_iter()
-            .for_each(|player| player.process_inbound_packets(self));
+        for player in self.players.load().iter() {
+            player.process_inbound_packets(self);
+        }
         for player in self.players_in_credits.load().iter() {
             player.process_inbound_packets(self);
         }
