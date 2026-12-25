@@ -398,3 +398,48 @@ async fn a_ride_that_a_mod_cannot_write_moves_to_the_chunk() -> TestResult {
     );
     Ok(())
 }
+
+/// The disk is full when a player leaves. The player file holds the boat of the last save, and a cow
+/// went into the boat since: the boat goes with the file, as vanilla `PlayerList.remove`, and the cow
+/// stays in the world.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_that_cannot_replace_the_file_leaves_one_copy() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let boat = board_boat(&world, &player);
+    let cow = entity(&world, &EntityType::COW);
+    assert!(world.spawn_entity(cow.clone()));
+    let id = player.gameprofile.id;
+    let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+    let copies = async || -> Result<[(usize, usize); 2], Box<dyn std::error::Error>> {
+        Ok([
+            copies_after_a_crash(&folder, id, uuids[0]).await?,
+            copies_after_a_crash(&folder, id, uuids[1]).await?,
+        ])
+    };
+    save_players(&server).await?;
+    world.save_live_entities().await?;
+    let before = copies().await?;
+    toggle(&boat, &cow, false);
+    let path = server.player_data_storage.data_path().to_path_buf();
+    let mode = std::fs::metadata(&path)?.permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555))?;
+    if std::fs::write(path.join("probe"), b"").is_ok() {
+        // No mode stops root.
+        return Ok(());
+    }
+    leave(&server, &player).await;
+    let live = uuids.map(|uuid| live_copies(&world, uuid));
+    let rides = cow.get_entity().has_vehicle();
+    std::fs::set_permissions(&path, mode)?;
+    // The disk has space again.
+    autosave(&world).await;
+    let after = copies().await?;
+    server.shutdown().await;
+    assert_eq!(before, [(1, 0), (0, 1)], "(file, chunk) of [boat, cow]");
+    assert_eq!((live, rides), ([0, 1], false), "live [boat, cow]");
+    assert_eq!(after, [(1, 0), (0, 1)], "(file, chunk) of [boat, cow]");
+    Ok(())
+}
