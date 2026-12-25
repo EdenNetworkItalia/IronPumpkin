@@ -17,7 +17,7 @@ use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 use crate::{
     player::player_inventory::PlayerInventory,
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty},
-    slot::NormalSlot,
+    slot::{NormalSlot, Slot},
     window_property::PropertyDelegate,
 };
 
@@ -121,6 +121,32 @@ pub fn create_hopper(
     )
 }
 
+/// A slot that asks its container what it takes: a shulker box takes no shulker box
+/// (`ShulkerBoxSlot.mayPlace`).
+struct ContainerSlot(NormalSlot);
+
+impl Slot for ContainerSlot {
+    fn get_inventory(&self) -> Arc<dyn Inventory> {
+        self.0.get_inventory()
+    }
+
+    fn get_index(&self) -> usize {
+        self.0.get_index()
+    }
+
+    fn set_id(&self, id: usize) {
+        self.0.set_id(id);
+    }
+
+    fn can_insert(&self, stack: &ItemStack) -> bool {
+        self.0.inventory.is_valid_slot_for(self.0.index, stack)
+    }
+
+    fn mark_dirty(&self) {
+        self.0.mark_dirty();
+    }
+}
+
 /// Generic container screen handler.
 ///
 /// Handles simple grid-based containers without special behaviors.
@@ -186,10 +212,10 @@ impl GenericContainerScreenHandler {
     fn add_inventory_slots(&mut self) {
         for i in 0..self.rows {
             for j in 0..self.columns {
-                self.add_slot(Arc::new(NormalSlot::new(
+                self.add_slot(Arc::new(ContainerSlot(NormalSlot::new(
                     self.inventory.clone(),
                     (j + i * self.columns) as usize,
-                )));
+                ))));
             }
         }
     }

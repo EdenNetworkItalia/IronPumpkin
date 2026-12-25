@@ -19,7 +19,7 @@ use pumpkin_protocol::java::server::play::SlotActionType;
 
 #[must_use]
 pub fn is_map_item(stack: &ItemStack) -> bool {
-    stack.get_data_component::<MapIdImpl>().is_some() || stack.item.id == Item::FILLED_MAP.id
+    stack.get_data_component::<MapIdImpl>().is_some()
 }
 
 #[must_use]

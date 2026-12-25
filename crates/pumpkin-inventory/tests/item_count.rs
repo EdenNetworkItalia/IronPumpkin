@@ -430,6 +430,299 @@ fn a_change_of_another_thread_during_a_click_makes_no_copy() {
     }
 }
 
+/// Vanilla `EnchantmentMenu` slot 0 has `getMaxStackSize` 1.
+#[test]
+fn an_enchanting_table_takes_one_item_of_a_stack() {
+    for mode in [SlotActionType::Pickup, SlotActionType::QuickMove] {
+        let player = TestPlayer::new();
+        let table: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
+        let mut menu = EnchantingTableScreenHandler::new(1, &player.inventory, &table, 0, 15);
+        let books = ItemStack::new(64, &Item::BOOK);
+        let slot = if matches!(mode, SlotActionType::Pickup) {
+            set_cursor(&menu, books);
+            0
+        } else {
+            player.inventory.set_stack(9, books);
+            2
+        };
+        click(&mut menu, &player, slot, 0, mode);
+        assert_eq!(table.get_stack(0).item_count, 1);
+        assert_eq!(held(&player) + in_menu(&menu, &player), 64);
+    }
+}
+
+struct Properties;
+
+impl PropertyDelegate for Properties {
+    fn get_property(&self, _index: i32) -> i32 {
+        0
+    }
+
+    fn set_property(&self, _index: i32, _value: i32) {}
+
+    fn get_properties_size(&self) -> i32 {
+        10
+    }
+}
+
+impl ExperienceContainer for Properties {
+    fn extract_experience(&self) -> i32 {
+        0
+    }
+}
+
+impl BeaconAccess for Properties {
+    fn still_valid(&self, _player: &dyn InventoryPlayer) -> bool {
+        true
+    }
+
+    fn select_effects(
+        &self,
+        _player: &dyn InventoryPlayer,
+        _primary: Option<i32>,
+        _secondary: Option<i32>,
+    ) -> bool {
+        false
+    }
+}
+
+/// The limit and the rule of each slot (`getMaxStackSize` and `mayPlace` of the vanilla menus).
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table over all menus")]
+fn the_slots_take_what_the_vanilla_slots_take() {
+    // The slots, the number of items in a full slot, one item it takes, items it refuses.
+    type Rule = (
+        std::ops::Range<usize>,
+        u8,
+        Option<&'static Item>,
+        &'static [&'static Item],
+    );
+    const ANY: &[&Item] = &[];
+    const DIRT: &[&Item] = &[&Item::DIRT];
+    const NOTHING: &[&Item] = &[&Item::DIRT, &Item::DIAMOND_SWORD, &Item::EMERALD];
+
+    let player = TestPlayer::new();
+    let inventory = &player.inventory;
+    let simple = |size| -> Arc<dyn Inventory> { Arc::new(SimpleInventory::new(size)) };
+    let properties: Arc<dyn PropertyDelegate> = Arc::new(Properties);
+    let menus: Vec<(&str, Box<dyn ScreenHandler>, Vec<Rule>)> = vec![
+        (
+            "chest",
+            Box::new(create_generic_9x3(1, inventory, simple(27), &player)),
+            vec![(0..27, 64, Some(&Item::DIRT), ANY)],
+        ),
+        (
+            "shulker box",
+            Box::new(create_generic_9x3(
+                1,
+                inventory,
+                GatedInventory::new(27),
+                &player,
+            )),
+            vec![(0..27, 64, Some(&Item::DIRT), &[&Item::SHULKER_BOX])],
+        ),
+        (
+            "inventory",
+            Box::new(PlayerScreenHandler::new(inventory, None, 0, None)),
+            vec![
+                (0..1, 0, None, NOTHING),
+                (1..5, 64, Some(&Item::DIRT), ANY),
+                (5..6, 1, Some(&Item::CARVED_PUMPKIN), DIRT),
+                (
+                    6..7,
+                    1,
+                    Some(&Item::DIAMOND_CHESTPLATE),
+                    &[&Item::DIAMOND_HELMET],
+                ),
+                (7..8, 1, Some(&Item::DIAMOND_LEGGINGS), DIRT),
+                (8..9, 1, Some(&Item::DIAMOND_BOOTS), DIRT),
+                (9..46, 64, Some(&Item::DIRT), ANY),
+            ],
+        ),
+        (
+            "crafting table",
+            Box::new(CraftingTableScreenHandler::new(1, inventory, None)),
+            vec![
+                (0..1, 0, None, NOTHING),
+                (1..10, 64, Some(&Item::DIRT), ANY),
+            ],
+        ),
+        (
+            "crafter",
+            Box::new(CrafterScreenHandler::new(
+                1,
+                inventory,
+                Arc::new(CraftingInventory::new(3, 3)),
+                properties.clone(),
+                None,
+                false,
+            )),
+            vec![
+                (0..9, 64, Some(&Item::DIRT), ANY),
+                (45..46, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "furnace",
+            Box::new(FurnaceLikeScreenHandler::new(
+                1,
+                inventory,
+                simple(3),
+                &properties,
+                Arc::new(Properties),
+                WindowType::Furnace,
+            )),
+            vec![
+                (0..1, 64, Some(&Item::DIRT), ANY),
+                (1..2, 64, Some(&Item::COAL), DIRT),
+                (1..2, 1, Some(&Item::BUCKET), DIRT),
+                (2..3, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "brewing stand",
+            Box::new(BrewingScreenHandler::new(
+                1,
+                inventory,
+                simple(5),
+                &properties,
+            )),
+            vec![
+                (0..3, 1, Some(&Item::GLASS_BOTTLE), DIRT),
+                (3..4, 64, Some(&Item::NETHER_WART), DIRT),
+                (4..5, 64, Some(&Item::BLAZE_POWDER), DIRT),
+            ],
+        ),
+        (
+            "beacon",
+            Box::new(create_beacon_handler(1, inventory, Arc::new(Properties))),
+            vec![(0..1, 1, Some(&Item::EMERALD), DIRT)],
+        ),
+        (
+            "enchanting table",
+            Box::new(EnchantingTableScreenHandler::new(
+                1,
+                inventory,
+                &simple(2),
+                0,
+                15,
+            )),
+            vec![
+                (0..1, 1, Some(&Item::BOOK), ANY),
+                (1..2, 64, Some(&Item::LAPIS_LAZULI), DIRT),
+            ],
+        ),
+        (
+            "anvil",
+            Box::new(AnvilScreenHandler::new(1, inventory, simple(3))),
+            vec![(0..2, 64, Some(&Item::DIRT), ANY), (2..3, 0, None, NOTHING)],
+        ),
+        (
+            "grindstone",
+            Box::new(GrindstoneScreenHandler::new(1, inventory, simple(3))),
+            vec![
+                (
+                    0..2,
+                    1,
+                    Some(&Item::DIAMOND_SWORD),
+                    &[&Item::DIRT, &Item::BOOK],
+                ),
+                (2..3, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "stonecutter",
+            Box::new(StonecutterScreenHandler::new(
+                1,
+                inventory,
+                ContentIds::Real,
+            )),
+            vec![
+                (0..1, 64, Some(&Item::STONE), ANY),
+                (1..2, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "loom",
+            Box::new(LoomScreenHandler::new(1, inventory)),
+            vec![
+                (0..1, 16, Some(&Item::WHITE_BANNER), DIRT),
+                (
+                    1..2,
+                    64,
+                    Some(&Item::RED_DYE),
+                    &[&Item::DIRT, &Item::WHITE_BANNER],
+                ),
+                (2..3, 1, Some(&Item::FLOWER_BANNER_PATTERN), DIRT),
+                (3..4, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "smithing table",
+            Box::new(SmithingTableScreenHandler::new(1, inventory, None)),
+            vec![
+                (
+                    0..1,
+                    64,
+                    Some(&Item::NETHERITE_UPGRADE_SMITHING_TEMPLATE),
+                    DIRT,
+                ),
+                (1..2, 1, Some(&Item::DIAMOND_SWORD), DIRT),
+                (2..3, 64, Some(&Item::NETHERITE_INGOT), DIRT),
+                (3..4, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "cartography table",
+            Box::new(CartographyTableScreenHandler::new(1, inventory)),
+            vec![
+                // A map without a map id is no map.
+                (0..1, 0, None, &[&Item::DIRT, &Item::MAP, &Item::FILLED_MAP]),
+                (1..2, 64, Some(&Item::PAPER), DIRT),
+                (1..2, 64, Some(&Item::GLASS_PANE), DIRT),
+                (2..3, 0, None, NOTHING),
+            ],
+        ),
+        (
+            "merchant",
+            Box::new(MerchantScreenHandler::new(
+                1,
+                inventory,
+                simple(3),
+                Vec::new(),
+            )),
+            vec![(0..2, 64, Some(&Item::DIRT), ANY), (2..3, 0, None, NOTHING)],
+        ),
+    ];
+    for (name, mut menu, rules) in menus {
+        for (slots, limit, takes, refuses) in rules {
+            for slot in slots {
+                let index = i32::try_from(slot).unwrap();
+                let mut put = |item: &'static Item| {
+                    let max = ItemStack::new(1, item).get_max_stack_size();
+                    set_cursor(menu.as_ref(), ItemStack::new(max, item));
+                    menu.internal_on_slot_click(index, 0, SlotActionType::Pickup, &player);
+                    let slot = menu.get_behaviour().slots[slot].clone();
+                    let count = slot.get_cloned_stack().item_count;
+                    let left = cursor(menu.as_ref()).item_count;
+                    assert_eq!(count + left, max, "{name}, slot {index}");
+                    if count > 0 {
+                        slot.get_inventory().remove_stack(slot.get_index());
+                    }
+                    count
+                };
+                if let Some(item) = takes {
+                    let count = put(item);
+                    assert_eq!(count, limit, "{name}, {} in slot {slot}", item.registry_key);
+                }
+                for item in refuses {
+                    assert_eq!(put(item), 0, "{name}, {} in slot {slot}", item.registry_key);
+                }
+            }
+        }
+    }
+}
+
 /// The container slots of a hopper and a dispenser are not a multiple of nine.
 #[test]
 fn a_shift_click_moves_into_a_hopper_and_a_dispenser() {
