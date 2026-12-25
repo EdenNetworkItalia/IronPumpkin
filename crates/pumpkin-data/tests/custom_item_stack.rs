@@ -90,14 +90,16 @@ fn vanilla_item_stack_nbt_is_unchanged() {
     );
 }
 
-/// A name in neither the registry nor the content manifest is dropped, as in vanilla.
+/// A name in neither the registry nor the content manifest stays in the save. Vanilla drops it.
 #[test]
-fn unknown_namespaced_item_is_dropped() {
+fn unknown_namespaced_item_is_kept() {
     ruby();
     let mut compound = NbtCompound::new();
     compound.put_string("id", "test:missing".to_string());
     compound.put_int("count", 1);
-    assert!(ItemStack::read_item_stack(&compound).is_none());
+    let stack = ItemStack::read_item_stack(&compound).expect("a placeholder");
+    assert!(stack.is_unknown());
+    assert_eq!(stack.to_nbt(), Some(compound));
 }
 
 /// A stack of a placeholder item keeps its name and components through a save.

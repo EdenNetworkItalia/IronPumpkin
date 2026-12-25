@@ -110,7 +110,8 @@ fn ends(f: impl FnOnce() + Send + 'static) -> bool {
         f();
         let _ = done.send(());
     });
-    ended.recv_timeout(Duration::from_secs(10)).is_ok()
+    // Some handlers start a second server on a copy, which takes over 10 s on a slow machine.
+    ended.recv_timeout(Duration::from_secs(60)).is_ok()
 }
 
 /// The new world tells the players that see the entity, while the entity is in both lists.

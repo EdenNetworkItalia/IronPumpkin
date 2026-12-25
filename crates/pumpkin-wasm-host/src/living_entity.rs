@@ -388,17 +388,8 @@ impl HostLivingEntity for PluginHostState {
         this: Resource<WitLivingEntity>,
         attr: Attribute,
     ) -> wasmtime::Result<()> {
-        let entity = self.get(&this)?;
-        let attribute = from_wit_attribute(attr);
-        if let Some(living) = entity.get_living_entity() {
-            {
-                let mut map = living.attributes.write_ignore_poison();
-                map.remove(&attribute.id);
-            };
-            pumpkin_core::entity::attributes::send_attribute_updates_for_living(
-                living,
-                vec![attribute.clone()],
-            );
+        if let Some(living) = self.get(&this)?.get_living_entity() {
+            living.reset_attribute(from_wit_attribute(attr));
         }
         Ok(())
     }

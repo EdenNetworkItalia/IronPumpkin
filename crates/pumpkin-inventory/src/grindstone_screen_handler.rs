@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::inventory::Inventory;
+use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{EnchantmentsImpl, MaxDamageImpl, StoredEnchantmentsImpl};
 use pumpkin_data::enchantment::Enchantment;
 use pumpkin_data::item::Item;
@@ -196,6 +197,8 @@ pub fn has_any_enchantments(stack: &ItemStack) -> bool {
             .is_some_and(|e| !e.enchantment.is_empty())
 }
 
+/// Replaces the enchantments. One of an absent mod goes too: the grindstone removes each
+/// enchantment that is not a curse, and such a one counts as no curse.
 pub fn set_enchantments(result: &mut ItemStack, enchantments: Vec<(&'static Enchantment, i32)>) {
     if result.is_empty() {
         return;
@@ -208,11 +211,13 @@ pub fn set_enchantments(result: &mut ItemStack, enchantments: Vec<(&'static Ench
         let stored = StoredEnchantmentsImpl {
             enchantment: Cow::Owned(enchantments),
         };
+        result.reset_data_component(DataComponent::StoredEnchantments);
         result.set_data_component(stored);
     } else {
         let ench = EnchantmentsImpl {
             enchantment: Cow::Owned(enchantments),
         };
+        result.reset_data_component(DataComponent::Enchantments);
         result.set_data_component(ench);
     }
 }

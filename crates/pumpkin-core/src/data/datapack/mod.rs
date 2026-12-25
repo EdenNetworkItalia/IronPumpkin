@@ -470,6 +470,14 @@ impl DatapackManager {
                     .damage_types
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+                pumpkin_data::dialogs::set_loaded(
+                    registries
+                        .get("minecraft:dialog")
+                        .into_iter()
+                        .flat_map(HashMap::keys)
+                        .cloned()
+                        .collect(),
+                );
                 *self
                     .dynamic_registries
                     .write()

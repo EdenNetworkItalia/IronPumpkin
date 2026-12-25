@@ -62,6 +62,13 @@ fn drain(mut peer: DuplexStream) {
 }
 
 impl Fixture {
+    /// Generates the chunk of the world spawn, which can take longer than `without_answer` waits.
+    async fn load_world_spawn(&self) {
+        let level = self.server.level_info.load();
+        let spawn = Vector2::new(level.spawn_x >> 4, level.spawn_z >> 4);
+        self.world.level.get_or_fetch_chunk(spawn, |_| ()).await;
+    }
+
     async fn save(&self) -> Result<NbtCompound, Box<dyn std::error::Error>> {
         self.server
             .player_data_storage
@@ -472,12 +479,18 @@ async fn a_join_from_an_absent_dimension_is_at_the_world_spawn() -> TestResult {
         )
         .ok_or("the player did not join")?;
     assert_eq!(world.dimension, Dimension::OVERWORLD);
+    fixture.load_world_spawn().await;
     without_answer(world.spawn_java_player(&fixture.server.basic_config, &joined, &fixture.server))
         .await;
     let position = joined.get_entity().pos.load();
+    let level = fixture.server.level_info.load();
+    // The respawn radius is 10 blocks. The seed is random, and some seeds have a far world spawn.
+    let is_near = |place: f64, spawn: i32| (place - f64::from(spawn)).abs() < 16.0;
     assert!(
-        position.x.abs() < 900.0 && position.z.abs() < 900.0,
-        "joined at {position:?}"
+        is_near(position.x, level.spawn_x) && is_near(position.z, level.spawn_z),
+        "joined at {position:?}, the world spawn is {}, {}",
+        level.spawn_x,
+        level.spawn_z
     );
     fixture
         .server
@@ -777,6 +790,7 @@ async fn a_return_from_the_end_keeps_inactive_data_and_a_death_drops_it() -> Tes
     let mut data = fixture.save().await?;
     with_absent_effect_and_attribute(&mut data);
     fixture.read(&data);
+    fixture.load_world_spawn().await;
     without_answer(fixture.world.respawn_player(&fixture.player, true)).await;
     let saved = fixture.save().await?;
     assert!(ids(&saved, "active_effects").contains(&"gone:shock".to_string()));

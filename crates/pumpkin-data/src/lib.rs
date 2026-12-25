@@ -26,6 +26,8 @@ pub use loot_table as chest_loot_table;
 pub mod item;
 
 #[cfg(feature = "item")]
+pub mod dialogs;
+#[cfg(feature = "item")]
 pub mod item_stack;
 
 #[cfg(feature = "packet")]

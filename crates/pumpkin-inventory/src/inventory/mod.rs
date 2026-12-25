@@ -4,9 +4,11 @@ use std::sync::RwLock;
 #[expect(clippy::module_inception)]
 mod inventory;
 mod simple_inventory;
+mod unread_slots;
 
 pub use inventory::*;
 pub use simple_inventory::*;
+pub use unread_slots::{UnreadSlots, read_slot_list};
 
 /// [`Inventory::update_stack`] for slots behind one lock: the write lock is held from read to
 /// write, so a parallel write can't land in between and get overwritten.

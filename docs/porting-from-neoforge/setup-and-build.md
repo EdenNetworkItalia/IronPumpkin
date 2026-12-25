@@ -243,7 +243,7 @@ The first start writes `pumpkin.toml`, `world/`, `plugins/`, `data/` and `logs/`
 INFO Starting IronPumpkin 0.3.0+26.4.1-26.70 Java Minecraft (Protocol 779) | 1.26.70 Bedrock (Protocol 2259)
 INFO [greeter] init
 INFO [ironpumpkin] loaded 1 native mod: greeter (client_required = false)
-INFO Server is now running. Connect using port: Java Edition: 0.0.0.0:25565 | Bedrock Edition: 0.0.0.0:19132
+INFO Server is now running. Connect using port: Java Edition: 0.0.0.0:25565
 ```
 
 The line `[ironpumpkin] loaded 1 native mod` proves that the binary links the mod. The `[greeter] init` line comes from `NativeMod::init`. Press Ctrl+C to stop the server. The release binary starts the same way and logs the same two mod lines.

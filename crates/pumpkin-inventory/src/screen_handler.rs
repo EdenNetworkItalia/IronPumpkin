@@ -1075,7 +1075,10 @@ pub trait ScreenHandler: Send + Sync {
                 }
                 let slot = behaviour.slots[slot_index as usize].clone();
                 let stack = slot.get_stack();
-                *cursor_stack = stack.copy_with_count(stack.get_max_stack_size());
+                // A copy gets nothing of the data that does not load.
+                *cursor_stack = stack
+                    .copy_with_count(stack.get_max_stack_size())
+                    .without_unread();
             }
         } else if (action_type == SlotActionType::Pickup
             || action_type == SlotActionType::QuickMove)

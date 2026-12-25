@@ -23,6 +23,7 @@ const CHEST_VEHICLE_RANGE_BUFFER: f64 = 4.0;
 
 pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
+    unread_slots: pumpkin_inventory::UnreadSlots,
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
     drops_claimed: AtomicBool,
@@ -40,6 +41,7 @@ impl MinecartInventory {
     pub fn new(size: usize) -> Self {
         Self {
             items: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
+            unread_slots: pumpkin_inventory::UnreadSlots::default(),
             size,
             loot_table: Mutex::new(None),
             drops_claimed: AtomicBool::new(false),
@@ -117,9 +119,11 @@ impl MinecartInventory {
         // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
         if let Ok(mut items) = self.items.try_write() {
             items.fill_with(|| ItemStack::EMPTY.clone());
-            if !has_loot_table {
-                self.read_data(nbt, &mut items);
-            }
+            self.unread_slots.set(if has_loot_table {
+                pumpkin_nbt::unread::Unread::new()
+            } else {
+                self.read_data(nbt, &mut items)
+            });
         }
     }
 
@@ -145,6 +149,7 @@ impl MinecartInventory {
                 }
             }
             nbt.put("Items", pumpkin_nbt::tag::NbtTag::List(list));
+            self.unread_slots.write_into(nbt, "Items");
         }
     }
 
