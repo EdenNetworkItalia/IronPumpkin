@@ -15,7 +15,7 @@ use crate::command::commands::scoreboard::DISPLAY_SLOTS;
 use crate::server::inactive::Inactive;
 use crate::world::scoreboard::{
     CollisionRule, NameTagVisibility, NoTarget, Removal, Scoreboard, ScoreboardObjective,
-    ScoreboardScore, Team, is_known_criterion,
+    ScoreboardScore, Team, canonical_criterion,
 };
 
 const OBJECTIVES: &str = "Objectives";
@@ -92,14 +92,16 @@ fn parse_objective(entry: &NbtCompound) -> Option<(ScoreboardObjective, bool)> {
         None => None,
         Some(tag) => Some(parse_format(tag)?),
     };
+    let canonical = canonical_criterion(criterion);
+    let known = canonical.is_some();
     let objective = ScoreboardObjective::new(
         entry.get_string("Name")?,
         component(entry.get("DisplayName")?),
         parse_render_type(entry.get("RenderType"))?,
         format,
-        criterion,
+        canonical.as_deref().unwrap_or(criterion),
     );
-    Some((objective, is_known_criterion(criterion)))
+    Some((objective, known))
 }
 
 fn objective_tag(objective: &ScoreboardObjective) -> NbtCompound {

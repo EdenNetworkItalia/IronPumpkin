@@ -5,7 +5,7 @@ use crate::command::{CommandSender, CommandSource};
 use crate::entity::ai::test_support;
 use crate::server::Server;
 use crate::world::World;
-use crate::world::scoreboard::NoTarget;
+use crate::world::scoreboard::{NoTarget, canonical_criterion};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
@@ -1199,6 +1199,37 @@ async fn the_deepest_storage_survives() -> TestResult {
     }
     server.shutdown().await;
     Ok(())
+}
+
+/// Vanilla `ObjectiveCriteria.byName` reads both parts with `Identifier.bySeparator`.
+#[test]
+fn a_criterion_is_read_as_vanilla_reads_it() {
+    for name in [
+        "minecraft.mined:minecraft.stone",
+        "minecraft.mined:stone",
+        "mined:minecraft.stone",
+        "mined:stone",
+    ] {
+        assert_eq!(
+            canonical_criterion(name).as_deref(),
+            Some("minecraft.mined:minecraft.stone"),
+            "{name}"
+        );
+    }
+    for name in ["custom:jump", "minecraft.custom:jump"] {
+        assert_eq!(
+            canonical_criterion(name).as_deref(),
+            Some("minecraft.custom:minecraft.jump"),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        canonical_criterion("teamkill.red").as_deref(),
+        Some("teamkill.red")
+    );
+    for name in ["minecraft.custom:minecraft.nothing", "mymod.mined:stone", "custom"] {
+        assert_eq!(canonical_criterion(name), None, "{name}");
+    }
 }
 
 /// Prints the cost of the tick that starts an autosave. Run it alone:

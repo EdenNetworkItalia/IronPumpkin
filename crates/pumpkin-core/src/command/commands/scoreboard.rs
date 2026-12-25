@@ -19,7 +19,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
 use crate::world::scoreboard::{
-    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, is_known_criterion,
+    Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, canonical_criterion,
 };
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_data::translation;
@@ -216,10 +216,10 @@ impl CommandExecutor for ObjectivesAddExecutor {
         let criterion_owned = criterion.to_string();
         let display_name_clone = display_name;
 
-        if !is_known_criterion(&criterion_owned) {
+        let Some(criterion_owned) = canonical_criterion(&criterion_owned) else {
             return Err(UNKNOWN_CRITERION_ERROR
                 .create_without_context(TextComponent::text(criterion_owned)));
-        }
+        };
 
         let mut scoreboard = world
             .scoreboard
