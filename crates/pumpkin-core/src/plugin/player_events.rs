@@ -533,16 +533,6 @@ fn lock(handler: &Handler) -> Guard<'_> {
     handler.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether `handler` is still the open screen of `player`.
-fn is_open(player: &Player, handler: &Handler) -> bool {
-    let current = player
-        .current_screen_handler
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    std::ptr::addr_eq(Arc::as_ptr(&current), std::ptr::from_ref(handler))
-}
-
 /// Whether a handler listens to [`AnvilCraftEventPre`] or [`AnvilCraftEventPost`]
 /// (`InventoryPlayer::listens_to_anvil_craft`).
 pub fn listens_to_anvil_craft(player: &Player) -> bool {
@@ -556,18 +546,18 @@ pub fn listens_to_anvil_craft(player: &Player) -> bool {
 /// that the last click on `handler` left pending (`AnvilMenu#onTake` of `NeoForge`). It
 /// releases `guard` while the handlers run and returns the guard it locks again.
 ///
-/// After a Pre without a cancel, the anvil pays the levels and uses the inputs only when it is
-/// still the open screen of `player` and its inputs did not change; then the anvil update event
-/// of the new inputs and the Post fire. A cancel, a closed anvil or changed inputs leave the
-/// inputs to the handlers, and the Post does not fire.
+/// The inputs and the output are in no slot while the handlers run. After a Pre without a cancel
+/// the player pays the levels and gets the output, then the anvil update event of the new inputs
+/// and the Post fire. A cancel gives the inputs back without the output, and the Post does not
+/// fire.
 pub fn fire_anvil_take<'a>(
     player: &Arc<Player>,
     handler: &'a Handler,
-    guard: Guard<'a>,
+    mut guard: Guard<'a>,
 ) -> Guard<'a> {
     let Some(take) = guard
-        .as_any()
-        .downcast_ref::<AnvilScreenHandler>()
+        .as_any_mut()
+        .downcast_mut::<AnvilScreenHandler>()
         .and_then(AnvilScreenHandler::take_craft_event)
     else {
         return guard;
@@ -582,17 +572,16 @@ pub fn fire_anvil_take<'a>(
         )
     })
     .is_some_and(|event| event.cancelled);
-    let open = is_open(player, handler);
     let mut guard = lock(handler);
     let Some(anvil) = guard.as_any_mut().downcast_mut::<AnvilScreenHandler>() else {
         return guard;
     };
-    let applied = !cancelled && open && anvil.apply_craft_take(&take, player.as_ref());
-    if open {
+    anvil.end_take(take.clone(), player.as_ref(), !cancelled);
+    if !anvil.get_behaviour().closed {
         anvil.update_result(player.as_ref());
         anvil.send_content_updates();
     }
-    if !applied {
+    if cancelled {
         return guard;
     }
     drop(crate::plugin::container_events::fire_pending(

@@ -15,7 +15,7 @@ use pumpkin_inventory::{
     grindstone_screen_handler::{
         GrindstoneInputs, GrindstonePlace, GrindstoneScreenHandler, GrindstoneTake,
     },
-    screen_handler::{ScreenHandler, offer_or_drop_stack},
+    screen_handler::ScreenHandler,
 };
 use pumpkin_util::math::position::BlockPos;
 
@@ -189,14 +189,13 @@ fn fire_grindstone_take<'a>(
     let mut event = GrindstoneEventOnTakeItem::new(
         player.clone(),
         pos.unwrap_or(BlockPos::ZERO),
-        take.top,
-        take.bottom,
+        take.top.clone(),
+        take.bottom.clone(),
         take.xp,
     );
     event = server.plugin_manager.fire_blocking(&server, event);
-    let cancelled = event.cancelled;
-    let (top, bottom) = if cancelled {
-        (event.top, event.bottom)
+    let (top, bottom, output) = if event.cancelled {
+        (event.top, event.bottom, None)
     } else {
         // As `use_grindstone`: no orbs and no sound without a known grindstone position.
         if let Some(pos) = pos {
@@ -206,28 +205,15 @@ fn fire_grindstone_take<'a>(
             }
             world.sync_world_event(WorldEvent::SoundGrindstoneUsed, pos, 0);
         }
-        (event.new_top, event.new_bottom)
+        (
+            event.new_top,
+            event.new_bottom,
+            Some((take.target, take.output)),
+        )
     };
-    // The close path empties the grindstone before it replaces `current_screen_handler`, so the
-    // open check is the closed flag of the grindstone, read under its lock.
     let mut guard = lock(handler);
-    let applied = guard
-        .as_any_mut()
-        .downcast_mut::<GrindstoneScreenHandler>()
-        .is_some_and(|grindstone| {
-            if cancelled {
-                // `NeoForge` leaves the result empty after a cancelled take.
-                grindstone.take_update_event();
-            }
-            grindstone.apply_take_event(top.clone(), bottom.clone(), !cancelled)
-        });
-    if !applied {
-        // The grindstone is closed or has new inputs: the player keeps the stacks.
-        for stack in [top, bottom] {
-            if !stack.is_empty() {
-                offer_or_drop_stack(player.as_ref(), stack);
-            }
-        }
+    if let Some(grindstone) = guard.as_any_mut().downcast_mut::<GrindstoneScreenHandler>() {
+        grindstone.end_take(top, bottom, output, player.as_ref());
     }
     guard
 }

@@ -231,9 +231,9 @@ pub trait InventoryPlayer: Send + Sync {
     /// Performs anvil block damage and plays anvil sound events.
     fn use_anvil(&self) {}
 
-    /// Whether a handler listens to the anvil craft events. The anvil result slot then leaves the
-    /// cost and the use of the inputs to those events, which fire after the screen-handler lock
-    /// is released.
+    /// Whether a handler listens to the anvil craft events. The inputs and the result then leave
+    /// the anvil, and the take ends after those events, which fire after the screen-handler lock is
+    /// released.
     fn listens_to_anvil_craft(&self) -> bool {
         false
     }
@@ -248,8 +248,8 @@ pub trait InventoryPlayer: Send + Sync {
     /// Performs grindstone experience drop and plays grindstone sound events.
     fn use_grindstone(&self, _xp_amount: i32) {}
 
-    /// Whether a handler listens to the grindstone take event. The grindstone result slot then
-    /// leaves the experience and the inputs to that event, which fires after the screen-handler
+    /// Whether a handler listens to the grindstone take event. The inputs and the result then leave
+    /// the grindstone, and the take ends after that event, which fires after the screen-handler
     /// lock is released.
     fn listens_to_grindstone_take(&self) -> bool {
         false

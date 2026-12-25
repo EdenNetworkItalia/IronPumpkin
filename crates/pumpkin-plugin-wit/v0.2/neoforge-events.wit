@@ -611,8 +611,9 @@ interface neoforge-events {
     // native mods saw before.
 
     /// NeoForge `AnvilCraftEvent.Pre`: a player takes the result of an anvil, before the cost is
-    /// paid and the inputs are used. A cancel skips the end of the take: the player keeps the
-    /// output, pays no levels and the inputs stay.
+    /// paid. The inputs and the output are in no slot while the handlers run. A cancel gives the
+    /// inputs back, and the player pays no levels and does not get the output. In NeoForge the
+    /// player keeps the output of a cancelled take.
     record anvil-craft-event-pre-data {
         player: player,
         left: item-stack,
@@ -860,8 +861,9 @@ interface neoforge-events {
     }
 
     /// NeoForge `GrindstoneEvent.OnTakeItem`: a player takes the result of a grindstone.
-    /// Settable: `xp`, `new-top` and `new-bottom`. A cancel gives no experience and puts `top`
-    /// and `bottom` back.
+    /// Settable: `xp`, `new-top` and `new-bottom`. The inputs and the result are in no slot while
+    /// the handlers run. A cancel gives no experience and puts `top` and `bottom` back, and the
+    /// player does not get the result. In NeoForge the player keeps the result of a cancelled take.
     record grindstone-event-on-take-item-data {
         player: player,
         /// The zero position when the player has no open container.

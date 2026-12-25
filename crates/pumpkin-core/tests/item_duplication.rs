@@ -304,6 +304,37 @@ fn a_death_during_a_click_drops_each_item_once() {
     );
 }
 
+/// The screen closes while the handlers of `AnvilCraftEventPre` run: a handler closes it, or the
+/// connection ends. The close gives the inputs back, so the take must not give the result too.
+#[test]
+fn an_anvil_that_closes_in_its_event_gives_the_inputs_or_the_result() {
+    let _serial = support::serial();
+    let player = player_at("AnvilCloser", 3500.0);
+    on::<AnvilCraftEventPre, _>(|event| {
+        if named(&event.player, "AnvilCloser") {
+            event.player.on_handled_screen_closed();
+        }
+    });
+    let inventory = Arc::new(SimpleInventory::new(3));
+    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    sword.set_damage(1000);
+    inventory.set_stack(0, sword);
+    inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
+    open(
+        &player,
+        AnvilScreenHandler::new(1, &player.inventory, inventory.clone()),
+    );
+    player.add_experience_levels(30);
+    // The first click computes the result, the second takes it.
+    click(&player, 1, 2, 0, SlotActionType::Pickup);
+    click(&player, 1, 2, 0, SlotActionType::Pickup);
+    let total = |item| {
+        carried(&player, item) + count(&inventory.get_stack(0), item) + on_the_ground(3500.0, item)
+    };
+    let (swords, diamonds) = (total(&Item::DIAMOND_SWORD), total(&Item::DIAMOND));
+    assert_eq!((swords, diamonds), (1, 0), "the output without the inputs");
+}
+
 /// The drop key on a writable book, then the packet that signs the book of the empty hand.
 #[test]
 fn a_dropped_book_is_not_signed() {

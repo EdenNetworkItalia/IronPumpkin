@@ -1,0 +1,129 @@
+//! A take of a result (anvil, grindstone) that waits for the handlers of an event.
+//!
+//! The inputs and the result leave their slots before the event fires, and the player gets either
+//! the result or the inputs after it. No handler and no close of the screen can make both.
+
+use std::sync::PoisonError;
+
+use pumpkin_data::item_stack::ItemStack;
+use pumpkin_protocol::java::server::play::SlotActionType;
+
+use crate::{
+    inventory::Inventory,
+    screen_handler::{InventoryPlayer, ScreenHandler, give_back, offer_or_drop_stack},
+    slot::NormalSlot,
+};
+
+/// Where the click that takes a result puts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultTarget {
+    Cursor,
+    /// A shift click.
+    Inventory,
+    /// A number key, with the slot of the player inventory.
+    Hotbar(usize),
+    /// The drop key.
+    World,
+}
+
+/// Where a click on the slot `result` puts the result. `None` for a click that takes nothing.
+/// `inventory` is the range of the player slots of `menu`.
+pub fn result_target(
+    menu: &impl ScreenHandler,
+    result: usize,
+    inventory: (i32, i32),
+    button: i32,
+    action_type: &SlotActionType,
+    player: &dyn InventoryPlayer,
+) -> Option<ResultTarget> {
+    let behaviour = menu.get_behaviour();
+    let slot = &behaviour.slots[result];
+    let output = slot.get_stack();
+    if behaviour.closed || output.is_empty() || !slot.can_take_items(player) {
+        return None;
+    }
+    let cursor = behaviour
+        .cursor_stack
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    match action_type {
+        SlotActionType::Pickup if matches!(button, 0 | 1) => {
+            let fits = cursor.is_empty()
+                || (cursor.are_items_and_components_equal(&output)
+                    && cursor.item_count.saturating_add(output.item_count)
+                        <= output.get_max_stack_size());
+            fits.then_some(ResultTarget::Cursor)
+        }
+        SlotActionType::QuickMove if matches!(button, 0 | 1) => menu
+            .has_room(&output, inventory.0, inventory.1)
+            .then_some(ResultTarget::Inventory),
+        SlotActionType::Swap if matches!(button, 0..9 | 40) => {
+            let slot = button as usize;
+            let held = player.get_inventory().get_stack(slot);
+            held.is_empty().then_some(ResultTarget::Hotbar(slot))
+        }
+        SlotActionType::Throw => cursor.is_empty().then_some(ResultTarget::World),
+        _ => None,
+    }
+}
+
+/// Gives a result that is in no slot to the player, where the click wanted it. The player gets it
+/// in the inventory when the screen closed or the place is taken.
+pub fn give_result(
+    menu: &mut impl ScreenHandler,
+    target: ResultTarget,
+    inventory: (i32, i32),
+    mut output: ItemStack,
+    player: &dyn InventoryPlayer,
+) {
+    match target {
+        ResultTarget::World => player.drop_item(output, true),
+        ResultTarget::Hotbar(slot) => {
+            give_back(
+                player,
+                &NormalSlot::new(player.get_inventory(), slot),
+                output,
+            );
+        }
+        ResultTarget::Inventory => {
+            menu.insert_item(&mut output, inventory.0, inventory.1, true);
+            if !output.is_empty() {
+                player.drop_item(output, false);
+            }
+        }
+        ResultTarget::Cursor => {
+            let behaviour = menu.get_behaviour();
+            let mut cursor = behaviour
+                .cursor_stack
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if cursor.is_empty() && !behaviour.closed {
+                *cursor = output;
+            } else if cursor.are_items_and_components_equal(&output) {
+                cursor.increment(output.item_count);
+            } else {
+                drop(cursor);
+                offer_or_drop_stack(player, output);
+            }
+        }
+    }
+}
+
+/// Puts an input that is in no slot back into its slot.
+///
+/// The player gets it when the screen closed or the slot holds another item. The slot takes any
+/// item: a handler of the event can have replaced the input.
+pub fn return_input(
+    menu: &impl ScreenHandler,
+    slot: usize,
+    mut input: ItemStack,
+    player: &dyn InventoryPlayer,
+) {
+    let behaviour = menu.get_behaviour();
+    if !behaviour.closed {
+        behaviour.slots[slot].put_in(&mut input, u8::MAX);
+    }
+    if !input.is_empty() {
+        offer_or_drop_stack(player, input);
+    }
+}

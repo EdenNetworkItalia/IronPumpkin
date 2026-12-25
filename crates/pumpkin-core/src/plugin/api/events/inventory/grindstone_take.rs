@@ -6,14 +6,17 @@ use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::player::Player;
 
-/// Fires when a player takes the result of a grindstone, after the player released the lock of
-/// its screen handler.
+/// Fires for a click that takes the result of a grindstone, after the player released the lock of
+/// its screen handler. The inputs and the result are in no slot while the handlers run.
 ///
 /// `NeoForge`: `net.neoforged.neoforge.event.GrindstoneEvent.OnTakeItem`, fired by
-/// `CommonHooks.onGrindstoneTake` from the result slot of `GrindstoneMenu`. The player keeps the
-/// result in every case. A cancelled event gives no experience and puts `top` and `bottom` back
-/// into the grindstone. Otherwise the grindstone gives `xp` and its inputs become `new_top` and
-/// `new_bottom`. The inputs change only when the grindstone is still open with empty inputs.
+/// `CommonHooks.onGrindstoneTake` from the result slot of `GrindstoneMenu`.
+///
+/// A cancelled event gives no experience and puts `top` and `bottom` back into the grindstone, and
+/// the player does not get the result. This differs from `NeoForge`, where the player keeps the
+/// result of a cancelled take, so that a handler which does not use the inputs up makes a second
+/// copy. Otherwise the player gets the result, the grindstone gives `xp` and its inputs become
+/// `new_top` and `new_bottom`. The player gets the inputs of a grindstone that closed meanwhile.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct GrindstoneEventOnTakeItem {

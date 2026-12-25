@@ -8,14 +8,16 @@ use crate::entity::player::Player;
 
 /// `NeoForge` `AnvilCraftEvent.Pre`: a player takes the result of an anvil.
 ///
-/// Fires after a take of the anvil result, before the cost is paid and the inputs are used, after
-/// the click released the screen-handler lock. The inputs are still in the anvil, so a handler
-/// can reach them through `player.current_screen_handler` or close the screen.
+/// Fires for a click that takes the anvil result, before the cost is paid, after the click
+/// released the screen-handler lock. The inputs and the output are in no slot while the handlers
+/// run: read them from the event. A handler can close the screen.
 ///
-/// A cancel skips the vanilla end of the take, as `NeoForge` returns from `AnvilMenu#onTake`:
-/// the player keeps the output, no levels are paid, the inputs stay, the anvil takes no damage
-/// and the Post does not fire. The handler that cancels is responsible for that work. A handler
-/// that closes the anvil or changes an input without a cancel gets the same result.
+/// A cancel gives the inputs back to the anvil, or to the player when the anvil closed. The player
+/// does not get the output and pays no levels, the anvil takes no damage and the Post does not
+/// fire. This differs from `NeoForge`, where the player keeps the output of a cancelled take and
+/// the inputs stay in the anvil, so that a handler which does not use them up makes a second copy.
+///
+/// Without a cancel the player gets the output, also when a handler closed the anvil.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct AnvilCraftEventPre {

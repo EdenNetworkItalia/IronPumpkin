@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::inventory::Inventory;
 use pumpkin_data::data_component::DataComponent;
@@ -19,6 +19,7 @@ mod ironpumpkin;
 use crate::{
     anvil::anvil_screen_handler::calculate_increased_repair_cost,
     player::player_inventory::PlayerInventory,
+    result_take::{ResultTarget, give_result, result_target, return_input},
     screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, offer_or_drop_stack},
     slot::Slot,
 };
@@ -69,8 +70,6 @@ pub struct GrindstoneResultSlot {
     /// The experience a handler of the grindstone place event set for the current result, or -1
     /// for the vanilla amount (the `xp` field that `NeoForge` adds to `GrindstoneMenu`).
     pub xp: Arc<AtomicI32>,
-    /// The last take that waits for the grindstone take event.
-    pub take: Arc<Mutex<Option<GrindstoneTake>>>,
 }
 
 impl GrindstoneResultSlot {
@@ -81,7 +80,6 @@ impl GrindstoneResultSlot {
             index,
             id: AtomicU8::new(0),
             xp: Arc::new(AtomicI32::new(-1)),
-            take: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -104,13 +102,25 @@ pub enum GrindstonePlace {
     Output { output: ItemStack, xp: i32 },
 }
 
-/// The inputs and the experience of a take of the result. The grindstone take event fires with
-/// them after the player released the screen-handler lock.
+/// A take of the grindstone result: the inputs and the output, which left their slots, and the
+/// experience. The grindstone take event fires with it after the player released the
+/// screen-handler lock.
 #[derive(Clone)]
 pub struct GrindstoneTake {
     pub top: ItemStack,
     pub bottom: ItemStack,
+    pub output: ItemStack,
     pub xp: i32,
+    pub target: ResultTarget,
+}
+
+/// The experience of a take of the result of `input` and `additional`. `xp` is the amount that a
+/// handler of the grindstone place event set, or -1.
+fn take_experience(xp: &AtomicI32, input: &ItemStack, additional: &ItemStack) -> i32 {
+    match xp.load(Ordering::Relaxed) {
+        xp if xp > -1 => xp,
+        _ => GrindstoneScreenHandler::calculate_experience_amount(input, additional),
+    }
 }
 
 impl Slot for GrindstoneResultSlot {
@@ -138,33 +148,11 @@ impl Slot for GrindstoneResultSlot {
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
         let input = self
             .inventory
-            .get_stack(GrindstoneScreenHandler::INPUT_SLOT);
+            .remove_stack(GrindstoneScreenHandler::INPUT_SLOT);
         let additional = self
             .inventory
-            .get_stack(GrindstoneScreenHandler::ADDITIONAL_SLOT);
-        let xp_amount = match self.xp.load(Ordering::Relaxed) {
-            xp if xp > -1 => xp,
-            _ => GrindstoneScreenHandler::calculate_experience_amount(&input, &additional),
-        };
-
-        if player.listens_to_grindstone_take() {
-            *self.take.lock().unwrap_or_else(PoisonError::into_inner) = Some(GrindstoneTake {
-                top: input,
-                bottom: additional,
-                xp: xp_amount,
-            });
-        } else {
-            player.use_grindstone(xp_amount);
-        }
-
-        self.inventory.set_stack(
-            GrindstoneScreenHandler::INPUT_SLOT,
-            ItemStack::EMPTY.clone(),
-        );
-        self.inventory.set_stack(
-            GrindstoneScreenHandler::ADDITIONAL_SLOT,
-            ItemStack::EMPTY.clone(),
-        );
+            .remove_stack(GrindstoneScreenHandler::ADDITIONAL_SLOT);
+        player.use_grindstone(take_experience(&self.xp, &input, &additional));
         self.mark_dirty();
     }
 
@@ -232,12 +220,11 @@ pub struct GrindstoneScreenHandler {
     behaviour: ScreenHandlerBehaviour,
     /// Shared with [`GrindstoneResultSlot::xp`].
     pub xp: Arc<AtomicI32>,
-    /// Shared with [`GrindstoneResultSlot::take`].
-    pub take: Arc<Mutex<Option<GrindstoneTake>>>,
+    /// The take that waits for the grindstone take event.
+    take: Option<GrindstoneTake>,
     update_event_pending: bool,
-    /// Set by [`ScreenHandler::on_closed`]. An event that fired while the player closed the
-    /// grindstone on another thread changes nothing in it.
-    closed: bool,
+    /// The inputs of the current result.
+    result_inputs: [ItemStack; 2],
 }
 
 impl GrindstoneScreenHandler {
@@ -259,9 +246,9 @@ impl GrindstoneScreenHandler {
             inventory: inventory.clone(),
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Grindstone)),
             xp: Arc::new(AtomicI32::new(-1)),
-            take: Arc::new(Mutex::new(None)),
+            take: None,
             update_event_pending: false,
-            closed: false,
+            result_inputs: [ItemStack::EMPTY.clone(), ItemStack::EMPTY.clone()],
         };
 
         // Slot 0: Input slot
@@ -277,7 +264,6 @@ impl GrindstoneScreenHandler {
         // Slot 2: Result slot
         let result_slot = Arc::new(GrindstoneResultSlot::new(inventory, Self::RESULT_SLOT));
         handler.xp = result_slot.xp.clone();
-        handler.take = result_slot.take.clone();
         handler.add_slot(result_slot);
 
         let player_inventory: Arc<dyn Inventory> = player_inventory.clone();
@@ -287,6 +273,7 @@ impl GrindstoneScreenHandler {
     }
 
     pub fn create_result(&mut self) {
+        self.result_inputs = self.inputs();
         let input = self.inventory.get_stack(Self::INPUT_SLOT);
         let additional = self.inventory.get_stack(Self::ADDITIONAL_SLOT);
         let result = Self::compute_result(&input, &additional);
@@ -447,7 +434,6 @@ impl ScreenHandler for GrindstoneScreenHandler {
     }
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.closed = true;
         self.default_on_closed(player);
         self.inventory.on_close();
         for i in 0..2 {
@@ -490,22 +476,28 @@ impl ScreenHandler for GrindstoneScreenHandler {
         action_type: SlotActionType,
         player: &dyn InventoryPlayer,
     ) {
-        let inputs = [
-            self.inventory.get_stack(Self::INPUT_SLOT),
-            self.inventory.get_stack(Self::ADDITIONAL_SLOT),
-        ];
-        self.internal_on_slot_click(slot_index, button, action_type, player);
+        let is_result = slot_index == Self::RESULT_SLOT as i32;
+        if is_result && self.inputs_changed() {
+            // The click is for the result of other inputs.
+        } else if is_result
+            && player.listens_to_grindstone_take()
+            && let Some(target) = result_target(
+                self,
+                Self::RESULT_SLOT,
+                (Self::INV_SLOT_START, Self::USE_ROW_SLOT_END),
+                button,
+                &action_type,
+                player,
+            )
+        {
+            self.begin_take(target);
+        } else {
+            self.internal_on_slot_click(slot_index, button, action_type, player);
+        }
         // Vanilla `slotsChanged`: the result, and the place event, follow a click on the grindstone
         // slots or a change of the inputs (a shift-click from the player inventory).
         if usize::try_from(slot_index).is_ok_and(|slot| slot <= Self::RESULT_SLOT)
-            || !self
-                .inventory
-                .get_stack(Self::INPUT_SLOT)
-                .are_equal(&inputs[0])
-            || !self
-                .inventory
-                .get_stack(Self::ADDITIONAL_SLOT)
-                .are_equal(&inputs[1])
+            || self.inputs_changed()
         {
             self.update_result();
         }

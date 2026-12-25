@@ -1859,10 +1859,16 @@ fn cancel_anvil_craft_event_pre() {
     cancel.store(true, Ordering::Relaxed);
     let inventory = anvil(&player);
     click(&player, 1, 2);
+    let before = levels(&player);
     click(&player, 1, 2);
+    assert_eq!(levels(&player), before, "a cancel pays nothing");
+    assert_eq!(inventory.get_stack(0).item, &Item::DIAMOND_SWORD);
+    assert_eq!(inventory.get_stack(1).item_count, 3);
+    let screen = player.current_screen_handler.lock().unwrap().clone();
+    let cursor = screen.lock().unwrap().get_behaviour().cursor_stack.clone();
     assert!(
-        !inventory.get_stack(0).is_empty(),
-        "a cancel leaves the inputs"
+        cursor.lock().unwrap().is_empty(),
+        "the player has the inputs, so it does not get the output"
     );
     assert_eq!(entries(&seen), ["pre diamond_sword 3 diamond_sword"]);
 }
@@ -1915,16 +1921,18 @@ fn anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs() {
         }
     });
 
-    // Closed during the Pre: the anvil gave the inputs back, and nothing was paid or used.
+    // Closed during the Pre: the take goes on, so the player pays and gets the output without the
+    // inputs.
     let player = support::player("AnvilPreCloser");
     let inventory = anvil(&player);
     click(&player, 1, 2);
     let before = levels(&player);
     click(&player, 1, 2);
     assert!(inventory_screen_open(&player));
-    assert_eq!(levels(&player), before);
+    assert!(levels(&player) < before);
     assert!(inventory.get_stack(0).is_empty() && inventory.get_stack(1).is_empty());
-    assert_eq!(count_of(&player, &Item::DIAMOND), 3);
+    assert_eq!(count_of(&player, &Item::DIAMOND), 0);
+    assert_eq!(count_of(&player, &Item::DIAMOND_SWORD), 1);
 
     // Closed during the Post: the take was paid and used the inputs first.
     let player = support::player("AnvilPostCloser");
@@ -1937,23 +1945,25 @@ fn anvil_craft_events_handler_closes_the_screen_or_changes_the_inputs() {
     assert!(inventory.get_stack(0).is_empty() && inventory.get_stack(1).is_empty());
     assert_eq!(count_of(&player, &Item::DIAMOND), 0);
 
-    // The handler changed an input: the anvil leaves the inputs to it and costs nothing.
+    // The handler puts an item in the empty input slot: the anvil keeps it.
     let player = support::player("AnvilChanger");
     let inventory = anvil(&player);
     click(&player, 1, 2);
     let before = levels(&player);
     click(&player, 1, 2);
-    assert_eq!(levels(&player), before);
+    assert!(levels(&player) < before);
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
-    assert_eq!(inventory.get_stack(1).item_count, 3);
+    assert!(inventory.get_stack(1).is_empty());
 
     assert_eq!(
         entries(&seen),
         [
             "pre AnvilPreCloser",
+            "post AnvilPreCloser",
             "pre AnvilPostCloser",
             "post AnvilPostCloser",
-            "pre AnvilChanger"
+            "pre AnvilChanger",
+            "post AnvilChanger"
         ]
     );
 }

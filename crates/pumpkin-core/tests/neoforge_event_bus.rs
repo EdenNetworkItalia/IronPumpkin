@@ -1552,7 +1552,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     assert_eq!(orbs_at(changed_at), 3);
     assert_eq!(inventory.get_stack(0).item, &Item::STICK);
 
-    // Cancelled: no experience, the inputs stay, and the result stays empty.
+    // Cancelled: no experience, the inputs come back, and the player does not get the result.
     mode.store(2, Ordering::Relaxed);
     let cancelled_at = BlockPos::new(72, 100, 72);
     let (handler, inventory) = grindstone_with_result(&player, cancelled_at);
@@ -1560,7 +1560,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
     assert_eq!(orbs_at(cancelled_at), 0);
     assert_eq!(inventory.get_stack(0).item, &Item::IRON_SWORD);
     assert!(inventory.get_stack(0).has_enchantments());
-    assert!(inventory.get_stack(2).is_empty());
+    assert_eq!(inventory.get_stack(2).item, &Item::IRON_SWORD);
     let cursor = handler
         .lock()
         .unwrap()
@@ -1569,8 +1569,7 @@ fn one_event_per_fire_site_grindstone_event_on_take_item() {
         .lock()
         .unwrap()
         .clone();
-    assert_eq!(cursor.item, &Item::IRON_SWORD);
-    assert!(!cursor.has_enchantments());
+    assert!(cursor.is_empty());
 
     // The grindstone closed during the event: the new top input goes to the player.
     mode.store(3, Ordering::Relaxed);
