@@ -183,7 +183,13 @@ async fn a_player_with_two_broken_files_is_refused_and_nothing_is_written() -> T
             None,
         );
         assert!(joined.is_none(), "damage {case}: the player joined");
-        // A save of a player that is still in memory does not replace the files either.
+        // The same player is still in memory: an autosave and its leave write nothing either.
+        let _ = fixture.server.save_all().await;
+        let _ = fixture
+            .server
+            .player_data_storage
+            .handle_player_leave(&fixture.player)
+            .await;
         assert!(
             fixture
                 .server
@@ -509,11 +515,21 @@ async fn a_mount_of_an_absent_type_waits_in_the_player_file() -> TestResult {
         .world
         .announce_player_join(&fixture.player, &fixture.server)
         .await;
-    assert_eq!(saved_ride(&fixture.save().await?), Some(&ride));
+    // Only its place changes: it goes with its player.
+    let assert_waits = |saved: &NbtCompound| {
+        let Some([x, y, z]) = saved.get_list("Pos") else {
+            panic!("the player has no position");
+        };
+        let [x, y, z] = [x, y, z].map(|part| part.extract_double().unwrap());
+        let mut placed = ride.clone();
+        crate::entity::unread::place_record(&mut placed, Vector3::new(x, y, z));
+        assert_eq!(saved_ride(saved), Some(&placed));
+    };
+    assert_waits(&fixture.save().await?);
 
     let boat = board_boat(&fixture.world, &fixture.player);
     let boat = boat.get_entity().entity_uuid;
-    assert_eq!(saved_ride(&fixture.save().await?), Some(&ride));
+    assert_waits(&fixture.save().await?);
     fixture.player.remove(true).await;
     fixture.player.save_on_disconnect(&fixture.server).await;
     assert_eq!(live_copies(&fixture.world, boat), 1);
@@ -522,8 +538,38 @@ async fn a_mount_of_an_absent_type_waits_in_the_player_file() -> TestResult {
         .player_data_storage
         .load_data(&fixture.player.gameprofile.id)?
         .ok_or("no player file")?;
-    assert_eq!(saved_ride(&saved), Some(&ride));
+    assert_waits(&saved);
     assert_eq!(copies(&fixture.records().await?, boat), 1);
+    Ok(())
+}
+
+/// The ride of a player in an absent dimension keeps its place there with the player.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_ride_stays_in_the_absent_dimension_with_its_player() -> TestResult {
+    let fixture = fixture().await?;
+    let mut data = fixture.save().await?;
+    let uuid = Uuid::new_v4();
+    let mut ride = absent_entity(uuid);
+    crate::entity::unread::place_record(&mut ride, GONE);
+    put_ride(&mut data, ride.clone(), uuid);
+    data.put_string("Dimension", "gone:moon".to_string());
+    data.put_list("Pos", [GONE.x, GONE.y, GONE.z].map(NbtTag::Double).to_vec());
+    fixture.read(&data);
+    fixture.player.get_entity().set_pos(POS);
+    fixture
+        .world
+        .announce_player_join(&fixture.player, &fixture.server)
+        .await;
+    let saved = fixture.save().await?;
+    assert_eq!(saved_ride(&saved), Some(&ride));
+    assert_eq!(saved.get("Pos"), data.get("Pos"));
+
+    // The game gave the player another place, so the ride follows.
+    fixture.player.forget_unread_position();
+    let saved = fixture.save().await?;
+    let ride = saved_ride(&saved).ok_or("no ride")?;
+    assert_eq!(ride.get("Pos"), saved.get("Pos"));
+    assert_ne!(ride.get("Pos"), data.get("Pos"));
     Ok(())
 }
 
@@ -856,7 +902,7 @@ async fn plugin_world_data_survives_a_restart_and_a_broken_file() -> TestResult 
         .level
         .level_folder
         .dim_folder
-        .join("pumpkin_custom_data.nbt");
+        .join("pumpkin_dimension_data.nbt");
     let good = std::fs::read(&file)?;
     // The older copy is used, and the broken file stays under another name.
     std::fs::write(&file, &good[..good.len() / 2])?;
@@ -880,5 +926,111 @@ async fn plugin_world_data_survives_a_restart_and_a_broken_file() -> TestResult 
     unread.set_custom_data("plugin", "value", NbtTag::Int(3));
     unread.save().await?;
     assert!(file.is_dir());
+    Ok(())
+}
+
+fn shared_file(folder: &tempfile::TempDir, value: i32) -> TestResult {
+    let mut plugin = NbtCompound::new();
+    plugin.put_int("value", value);
+    let mut data = NbtCompound::new();
+    data.put_compound("plugin", plugin);
+    let bytes = pumpkin_nbt::Nbt::from(data).write()?;
+    std::fs::write(folder.path().join("pumpkin_custom_data.nbt"), bytes)?;
+    Ok(())
+}
+
+/// The file that all dimensions shared goes once to the dimensions that exist, in the old and in
+/// the new folders, also to one whose data pack is absent. A later dimension starts empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_shared_plugin_data_is_imported_once() -> TestResult {
+    let value = |world: &World| world.get_custom_data("plugin", "value");
+    for old_layout in [false, true] {
+        let folder = tempfile::tempdir()?;
+        let dimensions = folder.path().join("dimensions");
+        let (overworld, nether) = if old_layout {
+            (folder.path().to_path_buf(), folder.path().join("DIM-1"))
+        } else {
+            let vanilla = dimensions.join("minecraft");
+            (vanilla.join("overworld"), vanilla.join("the_nether"))
+        };
+        let moon = dimensions.join("gone").join("far").join("moon");
+        for dimension in [&overworld, &nether, &moon] {
+            std::fs::create_dir_all(dimension.join("region"))?;
+        }
+        shared_file(&folder, 7)?;
+        let world =
+            |dimension: &Dimension| test_support::world_in_dimension(&folder, dimension.clone());
+
+        let first = world(&Dimension::OVERWORLD);
+        assert_eq!(first.level.level_folder.dim_folder, overworld);
+        assert_eq!(value(&first), Some(NbtTag::Int(7)), "old: {old_layout}");
+        first.set_custom_data("plugin", "value", NbtTag::Int(8));
+        first.save().await?;
+        assert_eq!(value(&world(&Dimension::THE_NETHER)), Some(NbtTag::Int(7)));
+        assert_eq!(value(&world(&Dimension::THE_END)), None, "added later");
+        assert!(moon.join("pumpkin_dimension_data.nbt").exists());
+        assert_eq!(value(&world(&Dimension::OVERWORLD)), Some(NbtTag::Int(8)));
+        let imported = folder.path().join("pumpkin_custom_data.nbt_imported");
+        assert!(imported.exists(), "the original bytes stay");
+    }
+    Ok(())
+}
+
+/// The server crashed after the import to one dimension, which has newer data since.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_of_plugin_data_goes_on_after_a_crash() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = tempfile::tempdir()?;
+    let world =
+        |dimension: &Dimension| test_support::world_in_dimension(&folder, dimension.clone());
+    let overworld = world(&Dimension::OVERWORLD);
+    overworld.set_custom_data("plugin", "value", NbtTag::Int(8));
+    overworld.save().await?;
+    let nether = world(&Dimension::THE_NETHER);
+    let nether = nether.level.level_folder.dim_folder.clone();
+    shared_file(&folder, 7)?;
+
+    // The disk does not write to the second dimension: nothing says that the import is done.
+    let blocked = nether.join("pumpkin_dimension_data.nbt");
+    let shared = folder.path().join("pumpkin_custom_data.nbt");
+    let mode = std::fs::metadata(&nether)?.permissions();
+    std::fs::set_permissions(&nether, std::fs::Permissions::from_mode(0o555))?;
+    if std::fs::write(nether.join("probe"), b"").is_err() {
+        let failed = world(&Dimension::OVERWORLD);
+        assert!(failed.custom_data_error().is_some());
+        assert!(shared.exists());
+    }
+    std::fs::set_permissions(&nether, mode)?;
+    assert!(!blocked.exists());
+
+    let value = |world: &World| world.get_custom_data("plugin", "value");
+    assert_eq!(value(&world(&Dimension::OVERWORLD)), Some(NbtTag::Int(8)));
+    assert_eq!(value(&world(&Dimension::THE_NETHER)), Some(NbtTag::Int(7)));
+    assert!(!shared.exists());
+    Ok(())
+}
+
+/// A save that waits for another one takes the data after the wait, so the file has the last data.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_save_of_plugin_data_never_wins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let world = test_support::world_in_dimension(&folder, Dimension::OVERWORLD);
+    world.set_custom_data("plugin", "value", NbtTag::Int(1));
+    std::thread::scope(|scope| {
+        let running = world.custom_data_save.lock().unwrap();
+        let waiting = scope.spawn(|| world.save_custom_data());
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!waiting.is_finished());
+        world.set_custom_data("plugin", "value", NbtTag::Int(2));
+        drop(running);
+        waiting.join().unwrap()
+    })?;
+    let file = test_support::world_in_dimension(&folder, Dimension::OVERWORLD);
+    assert_eq!(
+        file.get_custom_data("plugin", "value"),
+        Some(NbtTag::Int(2))
+    );
     Ok(())
 }
