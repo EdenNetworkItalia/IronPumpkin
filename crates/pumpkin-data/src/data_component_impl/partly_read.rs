@@ -3,7 +3,8 @@ use std::any::Any;
 use pumpkin_nbt::tag::NbtTag;
 
 use crate::data_component::DataComponent;
-use crate::data_component_impl::DataComponentImpl;
+use crate::data_component_impl::{DataComponentImpl, hash_ops};
+use crate::item_stack::{for_save, is_for_client};
 
 /// A component whose saved form did not load in full: the value of the parts that did, and the
 /// saved form. The server uses the value and a client gets it. A save writes the saved form back
@@ -11,24 +12,33 @@ use crate::data_component_impl::DataComponentImpl;
 pub(crate) struct PartlyRead {
     value: Box<dyn DataComponentImpl>,
     saved: NbtTag,
-    /// The hash of the value that `saved` belongs to.
-    hash: i32,
+    /// The hash of what the value that `saved` belongs to would save. It covers the parts that the
+    /// component hash leaves out, such as the kept parts of a stack inside the value.
+    written: u32,
 }
 
 impl PartlyRead {
     pub(crate) fn new(value: Box<dyn DataComponentImpl>, saved: NbtTag) -> Self {
-        let hash = value.get_hash();
-        Self { value, saved, hash }
+        let written = for_save(|| hash_ops::nbt(&value.write_data()));
+        Self {
+            value,
+            saved,
+            written,
+        }
     }
 }
 
 impl DataComponentImpl for PartlyRead {
     fn write_data(&self) -> NbtTag {
+        if is_for_client() {
+            return self.value.write_data();
+        }
         self.saved_form()
             .map_or_else(|| self.value.write_data(), Clone::clone)
     }
     fn saved_form(&self) -> Option<&NbtTag> {
-        (self.value.get_hash() == self.hash).then_some(&self.saved)
+        let written = for_save(|| hash_ops::nbt(&self.value.write_data()));
+        (written == self.written).then_some(&self.saved)
     }
     fn get_hash(&self) -> i32 {
         self.value.get_hash()
@@ -53,7 +63,7 @@ impl DataComponentImpl for PartlyRead {
         Box::new(Self {
             value: self.value.clone_dyn(),
             saved: self.saved.clone(),
-            hash: self.hash,
+            written: self.written,
         })
     }
     /// The typed value, which `get` and `get_mut` cast to.

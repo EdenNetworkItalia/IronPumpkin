@@ -15,6 +15,7 @@ use crate::tag::Taggable;
 use crate::{Block, Enchantment};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_nbt::unread::Unread;
 use pumpkin_util::GameMode;
 use rand;
 use std::borrow::Cow;
@@ -27,6 +28,10 @@ pub mod nesting;
 pub mod partial;
 
 mod ironpumpkin;
+mod unread;
+
+pub(crate) use unread::{client_item_name, for_save};
+pub use unread::{for_client, is_for_client};
 
 pub use ironpumpkin::{
     AttributeModifiersHook, EnchantmentLevelHook, EnchantmentLevels, set_attribute_modifiers_hook,
@@ -59,6 +64,8 @@ pub struct ItemStack {
     /// [`crate::dynamic_registries`], in the NBT form of their codec. A mod component has no
     /// default on the item, so the stack only adds values.
     pub custom_components: Vec<(u16, NbtTag)>,
+    /// The parts of the saved stack that the server cannot use, see [`Self::is_unknown`].
+    unread: Unread<NbtCompound>,
 
     // unique ID for Bedrock network; don't serialize
     // Should always be a positive value for non-empty stacks
@@ -127,6 +134,7 @@ impl ItemStack {
             item,
             patch: Vec::new(),
             custom_components: Vec::new(),
+            unread: Unread::new(),
 
             uid: ITEM_STACK_ID_GEN.next_id(),
         }
@@ -145,6 +153,7 @@ impl ItemStack {
             item,
             patch: apply_patch(item, component),
             custom_components: Vec::new(),
+            unread: Unread::new(),
 
             uid: ITEM_STACK_ID_GEN.next_id(),
         }
@@ -160,6 +169,7 @@ impl ItemStack {
             item,
             patch: Vec::new(),
             custom_components: Vec::new(),
+            unread: Unread::new(),
 
             uid: match NonZero::new(1) {
                 Some(v) => v,
@@ -216,6 +226,7 @@ impl ItemStack {
             item: target_item,
             patch: apply_patch(target_item, self.patch.clone()),
             custom_components: self.custom_components.clone(),
+            unread: self.unread_components(),
             uid: ITEM_STACK_ID_GEN.next_id(),
         }
     }
@@ -254,7 +265,8 @@ impl ItemStack {
         edit: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
         let id = T::get_enum();
-        let index = if let Some(index) = self.patch.iter().position(|(entry, _)| *entry == id) {
+        let entry = self.patch.iter().position(|(entry, _)| *entry == id);
+        let index = if let Some(index) = entry {
             index
         } else {
             let default = default_component(self.item, id)?;
@@ -263,8 +275,12 @@ impl ItemStack {
         };
         let component = self.patch[index].1.as_mut()?;
         let result = edit(get_mut::<T>(component.as_mut()));
-        if is_redundant(self.item, id, Some(component.as_ref())) {
+        let is_default = is_redundant(self.item, id, Some(component.as_ref()));
+        if is_default {
             self.patch.remove(index);
+        }
+        if entry.is_some() || !is_default {
+            self.forget_unread(id.to_name());
         }
         Some(result)
     }
@@ -328,12 +344,14 @@ impl ItemStack {
         id: DataComponent,
         component: Box<dyn DataComponentImpl>,
     ) {
+        self.forget_unread(id.to_name());
         put_patch_entry(self.item, &mut self.patch, id, Some(component));
     }
 
     /// Vanilla `PatchedDataComponentMap.remove`: the patch records a removal only for a
     /// component that the item has by default.
     pub fn remove_data_component(&mut self, to_remove_id: DataComponent) {
+        self.forget_unread(to_remove_id.to_name());
         put_patch_entry(self.item, &mut self.patch, to_remove_id, None);
     }
 
@@ -350,6 +368,7 @@ impl ItemStack {
         item: &Item::AIR,
         patch: Vec::new(),
         custom_components: Vec::new(),
+        unread: Unread::new(),
 
         uid: NonZero::<i32>::MIN, // white lie - Bedrock `uid` is never sent if the stack is empty
     };
@@ -842,7 +861,7 @@ impl ItemStack {
         if self.is_empty() || other.is_empty() {
             return self.is_empty() && other.is_empty();
         }
-        if self.item != other.item {
+        if self.item != other.item || self.unread != other.unread {
             return false;
         }
 
@@ -949,8 +968,11 @@ impl ItemStack {
             );
             return None;
         }
+        if let Some(record) = self.unknown_record() {
+            return Some(record);
+        }
         let mut compound = NbtCompound::new();
-        compound.put_string("id", namespaced_name(self.item.registry_key).into_owned());
+        compound.put_string("id", self.written_id());
         compound.put_int("count", i32::from(self.item_count));
 
         let mut tag = NbtCompound::new();
@@ -972,6 +994,7 @@ impl ItemStack {
                 tag.put(entry.name, value.clone());
             }
         }
+        self.write_unread_components(&mut tag);
         compound.put_compound("components", tag);
         Some(compound)
     }
@@ -1008,17 +1031,30 @@ impl ItemStack {
         partial::whole(|| Self::read_item_stack(compound))
     }
 
-    /// One level of [`Self::read_item_stack_with`]. A component that does not load is left out and the
-    /// stack keeps the others, as the partial result of vanilla `DataComponentPatch.CODEC`.
+    /// One level of [`Self::read_item_stack_with`]. The stack has the components that load, as the
+    /// partial result of vanilla `DataComponentPatch.CODEC`, and keeps the others for the next save.
     fn read_item_stack_level(compound: &NbtCompound, clean: bool) -> Option<Self> {
         // Get ID, which is a string like "minecraft:diamond_sword"
-        let full_id = compound.get_string("id")?;
+        let Some(full_id) = compound.get_string("id").filter(|id| !id.is_empty()) else {
+            // Nothing to keep in an empty compound, which some holders save for an empty slot.
+            return compound
+                .has("components")
+                .then(|| Self::read_unknown(compound))
+                .flatten();
+        };
 
         // Remove the "minecraft:" prefix if present
         let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
 
         // Try to get item by registry key
-        let item = Item::from_registry_key(registry_key)?;
+        let Some(item) = Item::from_registry_key(registry_key) else {
+            return Self::read_unknown(compound);
+        };
+        let components = match compound.get("components") {
+            Some(NbtTag::Compound(components)) => Some(components),
+            Some(_) => return Self::read_unknown(compound),
+            None => None,
+        };
 
         // Vanilla `ItemStack.CODEC`: `count` is within 1..=99, and an absent or invalid one is 1.
         let count = partial::field(compound, "count", |tag| {
@@ -1033,13 +1069,7 @@ impl ItemStack {
         let mut patch = Vec::new();
 
         // Process any additional data in the components compound
-        if let Some(components) = compound.get("components") {
-            let Some(tag) = components.extract_compound() else {
-                partial::left_out(|| {
-                    format!("the components of a saved {full_id} are not a compound")
-                });
-                return Some(item_stack);
-            };
+        if let Some(tag) = components {
             for (name, data) in &tag.child_tags {
                 let read = |id: DataComponent| {
                     let (value, lost_a_part) =
@@ -1054,20 +1084,9 @@ impl ItemStack {
                     };
                     Some((id, Some(value)))
                 };
-                let left_out = || {
-                    partial::left_out(|| {
-                        format!("a saved {full_id} loses {name}, which does not load")
-                    });
-                };
                 if is_custom_component_name(name) {
-                    // The value of a mod component type; the type of a mod that is gone is dropped.
-                    if let Some(entry) =
-                        crate::dynamic_registries::data_component_type_by_name(name)
-                        && entry.persistent
-                    {
-                        item_stack.set_custom_component(entry.id, data.clone());
-                    } else {
-                        left_out();
+                    if !item_stack.read_custom_component(name, data) {
+                        item_stack.keep_unread(name, data);
                     }
                     continue;
                 }
@@ -1087,7 +1106,7 @@ impl ItemStack {
                             } else if let Some(entry) = read(id) {
                                 patch.push(entry);
                             } else {
-                                left_out();
+                                item_stack.keep_unread(name, data);
                             }
                         }
                         continue;
@@ -1096,17 +1115,17 @@ impl ItemStack {
                 }
                 let removed = name.strip_prefix('!');
                 let Some(id) = DataComponent::try_from_name(removed.unwrap_or(name)) else {
-                    left_out();
+                    item_stack.keep_unread(name, data);
                     continue;
                 };
                 if !id.is_persistent() {
-                    left_out();
+                    item_stack.keep_unread(name, data);
                 } else if removed.is_some() {
                     patch.push((id, None));
                 } else if let Some(entry) = read(id) {
                     patch.push(entry);
                 } else {
-                    left_out();
+                    item_stack.keep_unread(name, data);
                 }
             }
         }
@@ -1122,8 +1141,11 @@ impl ItemStack {
     /// Encodes a non-empty stack as vanilla `ItemStackTemplate.MAP_CODEC`.
     #[must_use]
     pub fn write_item_stack_template(&self) -> NbtTag {
+        if let Some(record) = self.unknown_record() {
+            return NbtTag::Compound(record);
+        }
         let mut compound = NbtCompound::new();
-        compound.put_string("id", namespaced_name(self.item.registry_key).into_owned());
+        compound.put_string("id", self.written_id());
         if self.item_count != 1 {
             compound.put_int("count", i32::from(self.item_count));
         }
@@ -1147,6 +1169,7 @@ impl ItemStack {
                 tag.put(entry.name, value.clone());
             }
         }
+        self.write_unread_components(&mut tag);
         if !tag.child_tags.is_empty() {
             compound.put_compound("components", tag);
         }
@@ -1160,7 +1183,11 @@ impl ItemStack {
         match tag {
             NbtTag::String(full_id) => {
                 let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
-                let item = Item::from_registry_key(registry_key)?;
+                let Some(item) = Item::from_registry_key(registry_key) else {
+                    let mut record = NbtCompound::new();
+                    record.put_string("id", full_id.to_string());
+                    return Self::read_unknown(&record);
+                };
                 if item == &Item::AIR {
                     return None;
                 }

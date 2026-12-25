@@ -560,11 +560,15 @@ fn with_component(name: &str, value: &str) -> ItemStack {
     read(&format!(r#"{{id:"stone",components:{{{name}:{value}}}}}"#))
 }
 
-/// Asserts that the next save has the component as it was saved.
+/// Asserts that the next save has the component as it was saved. One that does not load at all
+/// also keeps the name that it was saved with.
 fn assert_saved(stack: &ItemStack, name: &str, value: &str) {
     let saved = stack.to_nbt().unwrap();
+    let components = components(&saved);
     assert_eq!(
-        components(&saved).get(&format!("minecraft:{name}")),
+        components
+            .get(&format!("minecraft:{name}"))
+            .or_else(|| components.get(name)),
         Some(&parse_snbt(value).unwrap()),
         "{name}:{value}"
     );

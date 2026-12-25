@@ -22,9 +22,14 @@ pub struct MerchantOffer {
 }
 
 impl MerchantOffer {
+    /// Whether nobody can use the offer now. An offer with an unknown item stays with its merchant,
+    /// closed, until the item is back.
     #[must_use]
-    pub const fn is_out_of_stock(&self) -> bool {
+    pub fn is_out_of_stock(&self) -> bool {
         self.uses >= self.max_uses
+            || self.base_cost_a.0.is_unknown()
+            || self.output.0.is_unknown()
+            || self.cost_b.as_ref().is_some_and(|cost| cost.0.is_unknown())
     }
 
     #[must_use]

@@ -44,11 +44,17 @@ const _: () = assert!(size_of::<Unread<NbtCompound>>() == size_of::<usize>());
 
 impl<T> Default for Unread<T> {
     fn default() -> Self {
-        Self(None)
+        Self::new()
     }
 }
 
 impl<T> Unread<T> {
+    /// An empty store.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
     /// Whether the store holds no entry.
     #[must_use]
     pub const fn is_empty(&self) -> bool {

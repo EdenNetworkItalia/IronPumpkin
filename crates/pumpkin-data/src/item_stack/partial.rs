@@ -1,6 +1,7 @@
 //! What a reader of saved data does with a part that does not load. A saved stack keeps its
 //! other parts, as `error.partialValue()` in vanilla `TagValueInput.read`, and the part that is
-//! left out is logged. The component keeps its saved form too, so a save loses nothing. A codec
+//! left out is logged. The component keeps its saved form too, so a save loses nothing. An item or
+//! a component that does not load at all stays on the stack, see `ItemStack::read_unknown`. A codec
 //! that has to decode the whole value, such as the one of a predicate, runs the same readers with
 //! [`whole`].
 
@@ -77,7 +78,8 @@ pub fn left_out(part: impl FnOnce() -> String) {
         return;
     }
     LOST_PART.set(true);
-    if !super::nesting::lost_the_next_level() {
+    // The form for a client reads data that was logged when it was loaded.
+    if !super::is_for_client() && !super::nesting::lost_the_next_level() {
         let part = part();
         match PLACE.get() {
             Some((item, component)) => {

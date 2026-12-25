@@ -358,7 +358,7 @@ impl AnvilScreenHandler {
         let mut tax: i64 = 0;
         let mut naming_cost: i32 = 0;
 
-        if !input.is_empty() && can_store_enchantments(&input) {
+        if !input.is_empty() && !input.is_unknown() && can_store_enchantments(&input) {
             let mut result = input.clone();
             let addition = self.inventory.get_stack(1);
             let mut enchantments = get_enchantments_for_crafting(&result);

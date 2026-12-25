@@ -1,0 +1,273 @@
+//! Saved items and components that this server cannot use stay on their stack. The registries
+//! freeze once per process, so this file is its own test binary.
+#![expect(clippy::unwrap_used, reason = "test assertions")]
+
+use std::sync::Once;
+
+use pumpkin_data::Enchantment;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{
+    BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, DamageImpl, DataComponentImpl,
+    EnchantmentsImpl,
+};
+use pumpkin_data::dynamic;
+use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::{ItemStack, for_client};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::snbt::parse_snbt;
+use pumpkin_nbt::tag::NbtTag;
+
+const BACKPACK: &str =
+    r#"{id:"gone:backpack",count:3,components:{"gone:charge":5,"minecraft:custom_data":{a:1}}}"#;
+const POUCH: &str = r#"{id:"gone:pouch"}"#;
+
+fn frozen() {
+    static FREEZE: Once = Once::new();
+    FREEZE.call_once(|| {
+        dynamic_registries::register_data_component_type(DataComponentTypeDefinition {
+            name: "here:level".to_owned(),
+            persistent: true,
+            validate: |value| value.extract_int().is_some(),
+            raw: None,
+        })
+        .unwrap();
+        dynamic::freeze().unwrap();
+    });
+}
+
+fn compound(snbt: &str) -> NbtCompound {
+    parse_snbt(snbt)
+        .unwrap()
+        .extract_compound()
+        .unwrap()
+        .clone()
+}
+
+fn read(snbt: &str) -> ItemStack {
+    frozen();
+    ItemStack::read_item_stack(&compound(snbt)).unwrap()
+}
+
+/// A stone with these components.
+fn stone(components: &str) -> ItemStack {
+    read(&format!(
+        r#"{{id:"minecraft:stone",count:1,components:{{{components}}}}}"#
+    ))
+}
+
+fn saved_components(stack: &ItemStack) -> NbtCompound {
+    stack
+        .to_nbt()
+        .unwrap()
+        .get_compound("components")
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn an_unknown_item_is_a_placeholder_with_its_record() {
+    let stack = read(BACKPACK);
+    assert!(stack.is_unknown());
+    assert_eq!(stack.item_count, 1);
+    assert_eq!(stack.get_max_stack_size(), 1);
+    assert!(stack.patch.is_empty() && stack.custom_components.is_empty());
+    assert_eq!(stack.to_nbt(), Some(compound(BACKPACK)));
+
+    // It moves as a whole, also with a count that a plugin or a command sets.
+    let mut source = stack;
+    let mut moved = source.split(1);
+    assert!(source.is_empty() && source.to_nbt().is_none());
+    moved.item_count = 7;
+    assert_eq!(moved.to_nbt(), Some(compound(BACKPACK)));
+
+    // The slot number belongs to the list of the holder.
+    let mut listed = compound(BACKPACK);
+    listed.put_byte("Slot", 4);
+    let listed = ItemStack::read_item_stack(&listed).unwrap();
+    assert_eq!(listed.to_nbt(), Some(compound(BACKPACK)));
+
+    // A command and a plugin get no placeholder.
+    assert!(ItemStack::read_whole_item_stack(&compound(BACKPACK)).is_none());
+}
+
+#[test]
+fn a_record_that_is_no_item_stays() {
+    for saved in [
+        "{id:5,count:2,components:{}}",
+        r#"{count:2,components:{"minecraft:damage":1}}"#,
+        r#"{id:"minecraft:stone",count:2,components:"nope"}"#,
+    ] {
+        assert_eq!(read(saved).to_nbt(), Some(compound(saved)), "{saved}");
+    }
+    // An empty slot has nothing to keep.
+    for saved in ["{}", r#"{id:""}"#, "{Slot:3b}"] {
+        assert!(ItemStack::read_item_stack(&compound(saved)).is_none());
+    }
+}
+
+#[test]
+fn an_unknown_item_stays_inside_a_component() {
+    let bundle = format!(r#""minecraft:bundle_contents":[{BACKPACK},{{id:"minecraft:dirt"}}]"#);
+    let mut stack = stone(&bundle);
+    assert_eq!(saved_components(&stack), compound(&format!("{{{bundle}}}")));
+    // A change of the bundle keeps it.
+    stack
+        .edit_data_component(|bundle: &mut BundleContentsImpl| {
+            assert!(bundle.items[0].is_unknown());
+            bundle.items.truncate(1);
+        })
+        .unwrap();
+    let expected = format!(r#"{{"minecraft:bundle_contents":[{BACKPACK}]}}"#);
+    assert_eq!(saved_components(&stack), compound(&expected));
+
+    let container = format!(r#""minecraft:container":[{{slot:3,item:{BACKPACK}}}]"#);
+    let stack = stone(&container);
+    let slots = stack.get_data_component::<ContainerImpl>().unwrap();
+    assert!(slots.items[0].0 == 3 && slots.items[0].1.is_unknown());
+    assert_eq!(
+        saved_components(&stack),
+        compound(&format!("{{{container}}}"))
+    );
+
+    let crossbow = format!(r#""minecraft:charged_projectiles":[{BACKPACK}]"#);
+    let stack = stone(&crossbow);
+    let loaded = stack
+        .get_data_component::<ChargedProjectilesImpl>()
+        .unwrap();
+    assert!(loaded.item_copies()[0].is_unknown());
+    assert_eq!(
+        saved_components(&stack),
+        compound(&format!("{{{crossbow}}}"))
+    );
+
+    // The short form of a template is the same stack.
+    let stack = stone(r#""minecraft:bundle_contents":["gone:pouch"]"#);
+    let expected = format!(r#"{{"minecraft:bundle_contents":[{POUCH}]}}"#);
+    assert_eq!(saved_components(&stack), compound(&expected));
+}
+
+/// The entry `5` is no stack, so the bundle keeps its saved form until its value changes. Both
+/// unknown items look the same to a client.
+#[test]
+fn another_unknown_item_changes_a_partly_read_bundle() {
+    let mut stack = stone(&format!(r#""minecraft:bundle_contents":[{BACKPACK},5]"#));
+    let pouch = read(POUCH);
+    stack
+        .edit_data_component(|bundle: &mut BundleContentsImpl| bundle.items[0] = pouch)
+        .unwrap();
+    let expected = format!(r#"{{"minecraft:bundle_contents":[{POUCH}]}}"#);
+    assert_eq!(saved_components(&stack), compound(&expected));
+}
+
+#[test]
+fn a_component_that_does_not_load_stays_until_the_game_replaces_it() {
+    let unread = r#""gone:charge":{a:1},"!gone:mark":{},"minecraft:gone":2,"minecraft:damage":-1,"here:level":"high""#;
+    let stack = stone(&format!(r#"{unread},"minecraft:repair_cost":4"#));
+    assert_eq!(stack.get_repair_cost(), 4);
+    assert_eq!(stack.patch.len(), 1);
+    assert!(stack.custom_components.is_empty());
+    let expected = compound(&format!(r#"{{{unread},"minecraft:repair_cost":4}}"#));
+    assert_eq!(saved_components(&stack), expected);
+    let again = ItemStack::read_item_stack(&stack.to_nbt().unwrap()).unwrap();
+    assert!(again.are_equal(&stack));
+
+    let has = |stack: &ItemStack, name: &str| saved_components(stack).get(name).cloned();
+    let mut set = stack.clone();
+    set.set_data_component(DamageImpl { damage: 3 });
+    assert_eq!(has(&set, "minecraft:damage"), Some(NbtTag::Int(3)));
+    set.remove_data_component(DataComponent::Damage);
+    assert_eq!(has(&set, "minecraft:damage"), None);
+    assert!(has(&set, "gone:charge").is_some());
+
+    let mut removed = stack.clone();
+    removed.remove_data_component(DataComponent::Damage);
+    assert_eq!(has(&removed, "minecraft:damage"), None);
+
+    let level = dynamic_registries::data_component_type_by_name("here:level").unwrap();
+    let mut mod_value = stack;
+    mod_value.set_custom_component(level.id, NbtTag::Int(2));
+    assert_eq!(has(&mod_value, "here:level"), Some(NbtTag::Int(2)));
+    mod_value.remove_custom_component(level.id);
+    assert_eq!(has(&mod_value, "here:level"), None);
+}
+
+#[test]
+fn an_edit_replaces_an_unread_component_only_when_it_changes_the_value() {
+    let sword = r#"{id:"minecraft:diamond_sword",count:1,components:{"minecraft:enchantments":7}}"#;
+    let mut stack = read(sword);
+    stack.edit_data_component(|value: &mut EnchantmentsImpl| value.enchantment.to_mut().clear());
+    assert_eq!(stack.to_nbt(), Some(compound(sword)));
+    stack.enchant(&Enchantment::SHARPNESS, 2);
+    let expected = compound(r#"{"minecraft:enchantments":{"minecraft:sharpness":2}}"#);
+    assert_eq!(saved_components(&stack), expected);
+}
+
+#[test]
+fn stacks_with_other_raw_parts_do_not_merge() {
+    let one = stone(r#""gone:charge":1"#);
+    let two = stone(r#""gone:charge":2"#);
+    let none = stone("");
+    assert!(one.are_items_and_components_equal(&one.clone()));
+    assert!(!one.are_items_and_components_equal(&two));
+    assert!(!one.are_items_and_components_equal(&none));
+    assert!(!none.are_items_and_components_equal(&one));
+    assert!(!read(BACKPACK).are_items_and_components_equal(&read(POUCH)));
+}
+
+#[test]
+fn a_raw_part_does_not_reach_a_new_stack() {
+    let stack = stone(r#""gone:charge":1,"minecraft:repair_cost":4"#);
+    let kept = Some(NbtTag::Int(1));
+    // All components go to the new item, and with them the ones that did not load.
+    let transmuted = stack.transmute_copy(&Item::DIRT, 1);
+    assert_eq!(
+        saved_components(&transmuted).get("gone:charge").cloned(),
+        kept
+    );
+    let part = stack.copy_with_count(1);
+    assert_eq!(saved_components(&part).get("gone:charge").cloned(), kept);
+    // A stack from an item and a patch gets none.
+    let built = ItemStack::new_with_component(1, stack.item, stack.patch.clone());
+    assert_eq!(saved_components(&built).get("gone:charge"), None);
+}
+
+#[test]
+fn the_nbt_for_a_client_has_no_raw_part() {
+    let inner = r#"{id:"minecraft:dirt",components:{"gone:charge":1,"minecraft:repair_cost":2}}"#;
+    let stack = stone(&format!(
+        r#""gone:charge":1,"minecraft:enchantments":{{"gone:x":1,"minecraft:sharpness":2}},"minecraft:bundle_contents":[{inner},{BACKPACK}]"#
+    ));
+    let shown = for_client(|| stack.to_nbt()).unwrap();
+    let expected = compound(
+        r#"{id:"minecraft:stone",count:1,components:{"minecraft:enchantments":{"minecraft:sharpness":2},"minecraft:bundle_contents":[{id:"minecraft:dirt",components:{"minecraft:repair_cost":2}},{id:"minecraft:debug_stick"}]}}"#,
+    );
+    assert_eq!(shown, expected);
+    assert!(saved_components(&stack).has("gone:charge"));
+}
+
+/// The hash of a nested stack names the item that the client has.
+#[test]
+fn an_unknown_item_has_the_hash_of_its_display_item() {
+    frozen();
+    let hash = |item: &str| {
+        let bundle = stone(&format!(r#""minecraft:bundle_contents":[{item}]"#));
+        bundle
+            .get_data_component::<BundleContentsImpl>()
+            .unwrap()
+            .get_hash()
+    };
+    assert_eq!(hash(BACKPACK), hash(r#"{id:"minecraft:debug_stick"}"#));
+}
+
+#[test]
+fn a_copy_of_a_picked_block_gets_no_raw_part() {
+    let container = format!(
+        r#""minecraft:container":[{{slot:3,item:{BACKPACK}}},{{slot:4,item:{{id:"minecraft:dirt",components:{{"gone:charge":1,"minecraft:repair_cost":2}}}}}}]"#
+    );
+    let copy = stone(&container).without_unread();
+    let expected = r#"{"minecraft:container":[{slot:3,item:{id:"minecraft:debug_stick"}},{slot:4,item:{id:"minecraft:dirt",components:{"minecraft:repair_cost":2}}}]}"#;
+    assert_eq!(saved_components(&copy), compound(expected));
+    let plain = stone(r#""minecraft:repair_cost":4"#);
+    assert!(plain.clone().without_unread().are_equal(&plain));
+}

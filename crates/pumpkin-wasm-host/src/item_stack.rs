@@ -742,9 +742,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
     ) -> wasmtime::Result<()> {
         let stack = accessor.get_res(&res)?;
         let mut stack = stack.lock().await;
-        stack
-            .patch
-            .retain(|(id, _)| *id != DataComponent::AttributeModifiers);
+        stack.reset_data_component(DataComponent::AttributeModifiers);
         Ok(())
     }
 
@@ -819,9 +817,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         if let Some(name) = name {
             stack.set_data_component(CustomNameImpl { name });
         } else {
-            stack
-                .patch
-                .retain(|(id, _)| *id != DataComponent::CustomName);
+            stack.remove_data_component(DataComponent::CustomName);
         }
         Ok(())
     }

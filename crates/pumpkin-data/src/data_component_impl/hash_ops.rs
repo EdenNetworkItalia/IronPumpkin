@@ -5,7 +5,7 @@
 use crate::data_component_impl::basic::SoundEvent;
 use crate::data_component_impl::{IDSet, IDSetContent, IdOr};
 use crate::dynamic::namespaced_name;
-use crate::item_stack::ItemStack;
+use crate::item_stack::{ItemStack, client_item_name};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
@@ -332,7 +332,7 @@ pub fn is_registry_sound(sound: &IdOr<SoundEvent>, name: &str) -> bool {
 #[must_use]
 pub fn item_stack_template(stack: &ItemStack) -> u32 {
     let mut fields = MapHasher::new();
-    fields.put("id", string(&namespaced_name(stack.item.registry_key)));
+    fields.put("id", string(&client_item_name(stack.item)));
     if stack.item_count != 1 {
         fields.put("count", int(i32::from(stack.item_count)));
     }

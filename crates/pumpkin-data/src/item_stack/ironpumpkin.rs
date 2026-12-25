@@ -145,6 +145,7 @@ impl ItemStack {
 
     /// Sets the value of the mod data component type `id`, in NBT form.
     pub fn set_custom_component(&mut self, id: u16, value: NbtTag) {
+        self.forget_unread_custom(id);
         if let Some((_, old)) = self
             .custom_components
             .iter_mut()
@@ -158,11 +159,18 @@ impl ItemStack {
 
     /// Removes the value of the mod data component type `id` and returns it.
     pub fn remove_custom_component(&mut self, id: u16) -> Option<NbtTag> {
+        self.forget_unread_custom(id);
         let index = self
             .custom_components
             .iter()
             .position(|(component, _)| *component == id)?;
         Some(self.custom_components.swap_remove(index).1)
+    }
+
+    fn forget_unread_custom(&mut self, id: u16) {
+        if let Some(entry) = crate::dynamic_registries::data_component_type(id) {
+            self.forget_unread(entry.name);
+        }
     }
 
     /// Whether a client in mode `ids` sees this stack differently, and `incoming` is the stack it
@@ -183,6 +191,7 @@ impl ItemStack {
         };
         let mut shown = self.clone();
         shown.item = item;
+        shown.unread = Unread::new();
         if hides_components {
             shown.custom_components.clear();
         }
