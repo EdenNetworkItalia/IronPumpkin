@@ -529,6 +529,12 @@ impl EntityBase for BoatEntity {
         self.inventory.is_some()
     }
 
+    fn close_container(&self) {
+        if let Some(container) = &self.inventory {
+            container.leave_world();
+        }
+    }
+
     fn get_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
         let container = self.inventory.as_ref()?;
         if container.has_loot_table() {

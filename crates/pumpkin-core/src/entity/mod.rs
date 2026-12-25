@@ -654,6 +654,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
+    /// Closes the container of a vehicle for changes, before its copy enters another world.
+    fn close_container(&self) {}
+
     /// Players are tracked by profile name, every other entity by its UUID.
     fn get_scoreboard_name(&self) -> String {
         self.get_player().map_or_else(
@@ -5858,6 +5861,8 @@ impl Entity {
         for passenger in &old_passengers {
             self.remove_passenger_on_disconnect(passenger.get_entity().entity_id);
         }
+
+        old_arc.close_container();
 
         // Snapshot entity state into NBT before tearing down source-world links.
         let mut nbt = NbtCompound::new();

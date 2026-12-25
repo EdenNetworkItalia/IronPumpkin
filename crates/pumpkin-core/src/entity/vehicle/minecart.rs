@@ -645,6 +645,12 @@ impl EntityBase for AbstractMinecart {
         self.container().is_some()
     }
 
+    fn close_container(&self) {
+        if let Some(container) = self.container() {
+            container.leave_world();
+        }
+    }
+
     fn get_container_inventory(&self) -> Option<Arc<dyn Inventory>> {
         let container = self.container()?;
         self.unpack_container_loot(container);

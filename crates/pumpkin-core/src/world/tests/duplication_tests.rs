@@ -1,7 +1,10 @@
 //! Items that leave an entity while the chunk of the entity unloads.
 
 use super::SAVE_PAUSES;
-use crate::entity::{Entity, EntityBase, ai::test_support, item::ItemEntity};
+use crate::entity::{
+    Entity, EntityBase, Teleported, ai::test_support, item::ItemEntity, r#type::from_type,
+};
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_data::{entity::EntityType, item::Item, item_stack::ItemStack};
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use std::sync::Arc;
@@ -56,5 +59,42 @@ async fn an_item_taken_during_the_unload_of_its_chunk_is_not_saved_too()
         .len();
     world.level.shutdown().await;
     assert_eq!((taken, records), if taken == 0 { (0, 1) } else { (64, 0) });
+    Ok(())
+}
+
+/// `Entity.teleport` copies a chest minecart into the other world. A hopper that looked its chest
+/// up before gets nothing out of it, and puts nothing in it.
+#[tokio::test]
+async fn the_chest_of_a_minecart_that_changed_worlds_is_closed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folders = [tempfile::tempdir()?, tempfile::tempdir()?];
+    let [old, new] = [&folders[0], &folders[1]].map(test_support::world);
+    let pos = Vector3::new(8.5, 64.0, 8.5);
+    let minecart = from_type(&EntityType::CHEST_MINECART, pos, &old, uuid::Uuid::new_v4());
+    assert!(old.add_entity_silent(minecart.clone()));
+    let chest = minecart.get_container_inventory().ok_or("no chest")?;
+    chest.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+
+    let Some(Teleported::ToWorld(moved)) =
+        minecart
+            .get_entity()
+            .teleport_and_return(pos, None, None, &new, TeleportCause::Command)
+    else {
+        return Err("the minecart did not move".into());
+    };
+    let taken = chest.remove_stack_specific(0, 10).item_count;
+    let inserted = chest.update_stack(1, &mut |stack| {
+        *stack = ItemStack::new(1, &Item::DIAMOND);
+        true
+    });
+
+    let arrived = moved
+        .get_container_inventory()
+        .ok_or("no chest")?
+        .get_stack(0)
+        .item_count;
+    assert_eq!((taken, inserted, arrived), (0, false, 64));
+    old.level.shutdown().await;
+    new.level.shutdown().await;
     Ok(())
 }
