@@ -615,7 +615,9 @@ interface neoforge-events {
     /// the handlers run, and the player gets the output after them. A cancel skips the end of the
     /// take: no levels, no damage of the anvil and no Post. The inputs are used up then, unless a
     /// handler puts stacks back with `new-left` and `new-right`. In NeoForge the inputs stay in the
-    /// anvil after a cancel. The original inputs together with the output are a copy.
+    /// anvil after a cancel. The original inputs together with the output are a copy. When the
+    /// player leaves the server during the event and no handler cancels, the take is undone: the
+    /// inputs fall to the ground, with no output, no levels and no Post.
     record anvil-craft-event-pre-data {
         player: player,
         left: item-stack,
@@ -859,7 +861,7 @@ interface neoforge-events {
 
     /// NeoForge `PlayerEnchantItemEvent`: an enchanting table applied enchantments to an item.
     /// The host takes back `enchanted-item`; the table takes it only when its slot did not change
-    /// while the event fired.
+    /// while the event fired. The levels and the lapis lazuli are paid before the event.
     record player-enchant-item-event-data {
         player: player,
         enchanted-item: item-stack,

@@ -306,8 +306,9 @@ pub fn on_button_click<'a>(
         return guard;
     };
     let enchanted = table.enchant_item(player.as_ref(), &request);
-    // `NeoForge` fires `onPlayerEnchantItem` on the item in the table, before the lapis is
-    // consumed.
+    // `NeoForge` fires `onPlayerEnchantItem` on the item in the table, before it consumes the lapis.
+    // It also consumes the lapis that a close during the event gave back to the player. Here the
+    // lapis is paid before the event.
     if let Some(server) = listening::<PlayerEnchantItemEvent>(player) {
         drop(guard);
         let mut event = PlayerEnchantItemEvent::new(

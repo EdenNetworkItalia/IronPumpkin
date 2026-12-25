@@ -127,16 +127,18 @@ pub fn return_input(
     mut input: ItemStack,
     player: &dyn InventoryPlayer,
 ) {
-    let behaviour = menu.get_behaviour();
-    if !behaviour.closed {
-        behaviour.slots[slot].put_in(&mut input, u8::MAX);
-    }
     if input.is_empty() {
         return;
     }
     if player.is_leaving() {
         player.drop_item(input, false);
-    } else {
+        return;
+    }
+    let behaviour = menu.get_behaviour();
+    if !behaviour.closed {
+        behaviour.slots[slot].put_in(&mut input, u8::MAX);
+    }
+    if !input.is_empty() {
         offer_or_drop_stack(player, input);
     }
 }

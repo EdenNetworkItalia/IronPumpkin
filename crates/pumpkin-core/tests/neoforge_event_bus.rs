@@ -1411,7 +1411,11 @@ fn enchanting_events_handler_closes_the_screen() {
     assert!(player_screen(&player));
 
     // The table closed before the enchantments apply: nothing is enchanted or paid.
-    for (name, enchanted, levels) in [("EnchantCloser", false, 40), ("AppliedCloser", true, 37)] {
+    // Closed after that, it keeps the whole cost.
+    for (name, enchanted, levels, lapis) in [
+        ("EnchantCloser", false, 40, 3),
+        ("AppliedCloser", true, 37, 0),
+    ] {
         let player = support::player(name);
         player.experience_level.store(40, Ordering::Relaxed);
         let (table, inventory) =
@@ -1424,6 +1428,8 @@ fn enchanting_events_handler_closes_the_screen() {
         assert!(player_screen(&player), "{name}");
         let sword = held(&player, &Item::DIAMOND_SWORD).unwrap();
         assert_eq!(sword.has_enchantments(), enchanted, "{name}");
+        let left = held(&player, &Item::LAPIS_LAZULI).map_or(0, |stack| stack.item_count);
+        assert_eq!(left, lapis, "{name}");
         assert_eq!(
             player.experience_level.load(Ordering::Relaxed),
             levels,
@@ -1433,7 +1439,7 @@ fn enchanting_events_handler_closes_the_screen() {
 }
 
 #[test]
-fn player_enchant_item_event_lapis_change_still_pays() {
+fn player_enchant_item_event_fires_after_the_lapis_is_paid() {
     let _serial = support::serial();
     let player = support::player("LapisChanger");
     player.experience_level.store(40, Ordering::Relaxed);
@@ -1444,6 +1450,8 @@ fn player_enchant_item_event_lapis_change_still_pays() {
         .register_with::<PlayerEnchantItemEvent, _>(
             blocking(move |event: &mut PlayerEnchantItemEvent| {
                 if event.player.gameprofile.name == "LapisChanger" {
+                    // Row 2 costs 3 lapis lazuli.
+                    assert_eq!(lapis_slot.get_stack(1).item_count, 2);
                     lapis_slot.set_stack(1, ItemStack::new(4, &Item::LAPIS_LAZULI));
                 }
             }),
@@ -1455,10 +1463,10 @@ fn player_enchant_item_event_lapis_change_still_pays() {
     let rows = table.lock().unwrap().level_requirements;
     assert!(rows[2] > 0, "{rows:?}");
 
-    // Row 2 costs 3 lapis lazuli, taken from the 4 the handler left.
     enchant(&player, 2);
     assert!(inventory.get_stack(0).has_enchantments());
-    assert_eq!(inventory.get_stack(1).item_count, 1);
+    // The table takes nothing of what the handler put there.
+    assert_eq!(inventory.get_stack(1).item_count, 4);
 }
 
 /// Opens a grindstone for `player` with an enchanted sword in the top slot and a vanilla result.

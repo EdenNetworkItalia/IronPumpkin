@@ -426,8 +426,11 @@ impl BedrockClient {
                         &server;
                         event;
                         'after: {
-                            // A handler can have moved the stack.
-                            if player.inventory().get_stack_in_hand(hand).are_equal(&held) {
+                            // A handler can have moved the stack, and the saved data of a player
+                            // that left holds it.
+                            if !player.is_leaving()
+                                && player.inventory().get_stack_in_hand(hand).are_equal(&held)
+                            {
                                 server.item_registry.on_use(&stack_for_use, player, hand);
                             }
                         }

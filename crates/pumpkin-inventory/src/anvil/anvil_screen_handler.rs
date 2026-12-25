@@ -64,12 +64,30 @@ pub struct AnvilTake {
 }
 
 impl AnvilTake {
-    /// The vanilla end of a take (`AnvilMenu#onTake`): pays the levels, uses the inputs and
-    /// damages the anvil. Returns the rest of the right input.
-    fn pay(&self, player: &dyn InventoryPlayer) -> ItemStack {
+    /// Pays the levels of a take that waited for its event. Returns `false`, without a change, for
+    /// a player that left: its data can be saved already, so the levels cannot be paid any more.
+    fn pay_after_event(&self, player: &dyn InventoryPlayer) -> bool {
+        if player.is_leaving() {
+            return false;
+        }
+        let before = player.experience_level();
+        self.pay_levels(player);
+        // The change of the levels fires an event of its own, and the player can leave during it.
+        if player.is_leaving() {
+            player.add_experience_levels(before - player.experience_level());
+            return false;
+        }
+        true
+    }
+
+    fn pay_levels(&self, player: &dyn InventoryPlayer) {
         if !player.has_infinite_materials() {
             player.add_experience_levels(-self.cost);
         }
+    }
+
+    /// Uses the inputs and damages the anvil. Returns the rest of the right input.
+    fn use_inputs(&self, player: &dyn InventoryPlayer) -> ItemStack {
         let mut rest = self.right.clone();
         if self.repair_item_count_cost > 0 {
             rest.decrement(u8::try_from(self.repair_item_count_cost).unwrap_or(u8::MAX));
@@ -118,7 +136,8 @@ impl Slot for AnvilResultSlot {
             only_renaming: self.only_renaming.load(Ordering::Relaxed),
             target: ResultTarget::Cursor,
         };
-        self.inventory.set_stack(1, take.pay(player));
+        take.pay_levels(player);
+        self.inventory.set_stack(1, take.use_inputs(player));
         self.mark_dirty();
     }
 

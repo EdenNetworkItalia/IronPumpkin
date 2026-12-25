@@ -75,7 +75,7 @@ A cancellable event SHALL carry `cancelled` (the Pumpkin `Cancellable` trait). W
 - **THEN** the block stays and no later handler without receive-canceled runs
 
 ### Requirement: Cancel of an anvil or grindstone take
-The inputs and the result of a take SHALL be in no slot while the handlers of `AnvilCraftEventPre` or `GrindstoneEventOnTakeItem` run. The player SHALL get the result once, with or without a cancel. A cancel SHALL skip the vanilla end of the take: the levels, the damage of the anvil and `AnvilCraftEventPost`, or the experience and the sound of the grindstone. After a cancel the inputs SHALL become the stacks that the handlers set in the event (`new_left` and `new_right`, `new_top` and `new_bottom`), which are empty by default. When the menu closed meanwhile, the result and these stacks SHALL go to the player, and to the ground when the player left the server. Status: supported (#287).
+The inputs and the result of a take SHALL be in no slot while the handlers of `AnvilCraftEventPre` or `GrindstoneEventOnTakeItem` run. The player SHALL get the result once, with or without a cancel. A cancel SHALL skip the vanilla end of the take: the levels, the damage of the anvil and `AnvilCraftEventPost`, or the experience and the sound of the grindstone. After a cancel the inputs SHALL become the stacks that the handlers set in the event (`new_left` and `new_right`, `new_top` and `new_bottom`), which are empty by default. When the menu closed meanwhile, the result and these stacks SHALL go to the player. When the player left the server, they SHALL fall to the ground, except for an anvil take that no handler cancelled: the player cannot pay the levels any more, so the original inputs SHALL fall to the ground, and there SHALL be no output, no cost and no `AnvilCraftEventPost`. Status: supported (#287).
 
 #### Scenario: A handler cancels and sets nothing
 - **WHEN** an `AnvilCraftEventPre` handler sets `cancelled` to true and changes nothing else
@@ -88,6 +88,10 @@ The inputs and the result of a take SHALL be in no slot while the handlers of `A
 #### Scenario: The menu closes during the event
 - **WHEN** a handler of a cancelled take sets a stack to put back and closes the menu
 - **THEN** the player gets the result and that stack in its inventory
+
+#### Scenario: The player leaves during an anvil take
+- **WHEN** the connection of the player ends while the `AnvilCraftEventPre` handlers run, and no handler cancels
+- **THEN** the inputs lie on the ground once, there is no output, and the saved levels are those from before the take
 
 ### Requirement: Results
 An event with a NeoForge result setter SHALL carry the result as a settable field of an enum type (`TriState`, `InteractionResult` or the event's own result enum), and the host SHALL apply the set value as NeoForge does. Status: supported (the `TriState` and `InteractionResult` events, #112; `MobEffectEvent.Applicable`, #137; the despawn and spawn checks, #138).

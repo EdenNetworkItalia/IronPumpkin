@@ -47,22 +47,34 @@ impl AnvilScreenHandler {
         self.craft_take.take()
     }
 
-    /// Ends `take` after `AnvilCraftEvent.Pre`: the player gets the output.
+    /// Ends `take` after `AnvilCraftEvent.Pre`. Returns whether the player got the output.
     ///
     /// `returned` is `None` for the vanilla end, which pays the levels, uses the inputs and damages
     /// the anvil. A cancelled event skips that end, and `returned` holds the stacks that its
     /// handlers put back into the left and the right slot.
+    ///
+    /// The vanilla end is undone for a player that left, which cannot pay the levels: the inputs
+    /// fall to the ground and the output vanishes.
     pub fn end_take(
         &mut self,
         take: AnvilTake,
         player: &dyn InventoryPlayer,
         returned: Option<[ItemStack; 2]>,
-    ) {
-        let inputs = returned.unwrap_or_else(|| [ItemStack::EMPTY.clone(), take.pay(player)]);
+    ) -> bool {
+        let (inputs, is_done) = match returned {
+            Some(returned) => (returned, true),
+            None if take.pay_after_event(player) => {
+                ([ItemStack::EMPTY.clone(), take.use_inputs(player)], true)
+            }
+            None => ([take.left, take.right], false),
+        };
         for (slot, input) in inputs.into_iter().enumerate() {
             return_input(self, slot, input, player);
         }
-        give_result(self, take.target, (3, 39), take.output, player);
+        if is_done {
+            give_result(self, take.target, (3, 39), take.output, player);
+        }
+        is_done
     }
 
     /// The current inputs and result for the anvil update event. `None` when the left input is

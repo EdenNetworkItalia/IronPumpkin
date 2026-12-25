@@ -549,7 +549,8 @@ pub fn listens_to_anvil_craft(player: &Player) -> bool {
 /// The inputs and the output are in no slot while the handlers run, and the player gets the output
 /// after them. Without a cancel the player pays the levels, then the anvil update event of the new
 /// inputs and the Post fire. After a cancel the player pays nothing, the handlers of the Pre decide
-/// what goes back into the input slots, and the Post does not fire.
+/// what goes back into the input slots, and the Post does not fire. A player that left without a
+/// cancel gets the inputs back on the ground, without the output, the cost and the Post.
 pub fn fire_anvil_take<'a>(
     player: &Arc<Player>,
     handler: &'a Handler,
@@ -573,17 +574,17 @@ pub fn fire_anvil_take<'a>(
     })
     .filter(|event| event.cancelled)
     .map(|event| [event.new_left, event.new_right]);
-    let cancelled = returned.is_some();
+    let is_cancelled = returned.is_some();
     let mut guard = lock(handler);
     let Some(anvil) = guard.as_any_mut().downcast_mut::<AnvilScreenHandler>() else {
         return guard;
     };
-    anvil.end_take(take.clone(), player.as_ref(), returned);
+    let is_done = anvil.end_take(take.clone(), player.as_ref(), returned);
     if !anvil.get_behaviour().closed {
         anvil.update_result(player.as_ref());
         anvil.send_content_updates();
     }
-    if cancelled {
+    if is_cancelled || !is_done {
         return guard;
     }
     drop(crate::plugin::container_events::fire_pending(

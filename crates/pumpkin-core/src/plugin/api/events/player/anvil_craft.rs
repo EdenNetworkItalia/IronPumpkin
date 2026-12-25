@@ -11,7 +11,7 @@ use crate::entity::player::Player;
 /// Fires for a click that takes the anvil result, before the cost is paid, after the click
 /// released the screen-handler lock. The inputs and the output are in no slot while the handlers
 /// run: read them from the event. The player gets the output after the event, with or without a
-/// cancel.
+/// cancel, except when it left the server (see below).
 ///
 /// A cancel skips the vanilla end of the take, as in `NeoForge`: the player pays no levels, the
 /// anvil takes no damage and the Post does not fire. The handler does that work itself. The inputs
@@ -21,8 +21,11 @@ use crate::entity::player::Player;
 /// What a handler puts back is its own decision, like each item that a plugin creates: the
 /// original inputs together with the output are a copy.
 ///
-/// A handler can close the screen. The output and the returned stacks go to the player then, and
-/// to the ground when the player left the server.
+/// A handler can close the screen. The output and the returned stacks go to the player then.
+///
+/// The player can leave the server during the event. After a cancel the output and the returned
+/// stacks fall to the ground. Without a cancel the take is undone, because the player cannot pay
+/// any more: the inputs fall to the ground, there is no output, and the Post does not fire.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct AnvilCraftEventPre {

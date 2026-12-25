@@ -10,7 +10,10 @@ mod support;
 use std::{
     any::Any,
     marker::PhantomData,
-    sync::{Arc, Barrier, Mutex},
+    sync::{
+        Arc, Barrier, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -19,11 +22,15 @@ use pumpkin_core::{
     net::java::JavaClient,
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, Payload,
+        enchantment::PlayerEnchantItemEvent,
         inventory::inventory_open::InventoryOpenEvent,
         living::DamageSource,
         player::{
-            anvil_craft::AnvilCraftEventPre, player_drop_item::PlayerDropItemEvent,
-            player_edit_book::PlayerEditBookEvent, player_item_consume::PlayerItemConsumeEvent,
+            anvil_craft::{AnvilCraftEventPost, AnvilCraftEventPre},
+            player_drop_item::PlayerDropItemEvent,
+            player_edit_book::PlayerEditBookEvent,
+            player_item_consume::PlayerItemConsumeEvent,
+            player_level_change::PlayerLevelChangeEvent,
         },
     },
     server::Server,
@@ -32,6 +39,7 @@ use pumpkin_data::{
     Block,
     damage::DamageType,
     data_component_impl::{BundleContentsImpl, EquipmentSlot},
+    entity::EntityType,
     item::Item,
     item_stack::ItemStack,
     recipes::CraftingRecipeTypes,
@@ -40,6 +48,7 @@ use pumpkin_inventory::{
     Clearable, SimpleInventory,
     anvil::AnvilScreenHandler,
     crafting::crafting_screen_handler::CraftingTableScreenHandler,
+    enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     generic_container_screen_handler::create_generic_9x3,
     inventory::Inventory,
     player::player_inventory::PlayerInventory,
@@ -54,7 +63,8 @@ use pumpkin_protocol::{
         item_stack_seralizer::OptionalItemStackHash, recipe_book::BookRecipe, var_int::VarInt,
     },
     java::server::play::{
-        SClickSlot, SEditBook, SPlaceRecipe, SUseItem, SUseItemOn, SlotActionType,
+        SClickSlot, SContainerButtonClick, SEditBook, SPlaceRecipe, SUseItem, SUseItemOn,
+        SlotActionType,
     },
 };
 use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl, text::TextComponent};
@@ -158,8 +168,8 @@ fn carried(player: &Player, item: &Item) -> u32 {
     slots + grid + held
 }
 
-/// The items that lie within 5 blocks of `x`.
-fn on_the_ground(x: f64, item: &Item) -> u32 {
+/// The stacks that lie within 5 blocks of `x`.
+fn stacks_on_the_ground(x: f64) -> Vec<ItemStack> {
     support::world()
         .entities
         .load()
@@ -169,8 +179,16 @@ fn on_the_ground(x: f64, item: &Item) -> u32 {
             entity
                 .cast_any()
                 .downcast_ref::<ItemEntity>()
-                .map(|entity| count(&entity.get_item_stack().lock().unwrap(), item))
+                .map(|entity| entity.get_item_stack().lock().unwrap().clone())
         })
+        .collect()
+}
+
+/// The items that lie within 5 blocks of `x`.
+fn on_the_ground(x: f64, item: &Item) -> u32 {
+    stacks_on_the_ground(x)
+        .iter()
+        .map(|stack| count(stack, item))
         .sum()
 }
 
@@ -361,24 +379,51 @@ fn a_player_that_leaves_during_a_drop_has_the_stack_once() {
     assert_eq!((saved, ground), (64, 0));
 }
 
-/// The connection ends while a handler of the anvil event runs, and the file is saved then. The
-/// output falls to the ground, with the stack that a cancelled event puts back.
+/// The levels in the player file.
+fn saved_levels(player: &Player) -> Option<i32> {
+    let data = support::server()
+        .player_data_storage
+        .load_data(&player.gameprofile.id)
+        .unwrap()
+        .unwrap();
+    data.get_int("XpLevel")
+}
+
+/// The connection ends while a handler of the anvil event runs, and the file is saved then, so the
+/// player cannot pay any more. The take is undone. The handler of a cancelled event pays itself:
+/// the output falls to the ground, with the stack that the handler puts back.
 #[test]
-fn a_player_that_leaves_during_an_anvil_take_drops_the_output() {
+fn a_player_that_leaves_during_an_anvil_take_does_not_get_a_free_output() {
+    const NAMES: [&str; 3] = ["AnvilAndLeaves", "AnvilCancelsLeaves", "AnvilPaysLeaves"];
     let _serial = support::serial();
     on::<AnvilCraftEventPre, _>(|event| {
-        let cancels = named(&event.player, "AnvilCancelsLeaves");
-        if cancels {
+        if named(&event.player, NAMES[0]) {
+            leave(&event.player);
+        } else if named(&event.player, NAMES[1]) {
             event.set_cancelled(true);
             event.new_right = event.right.copy_with_count(2);
+            leave(&event.player);
+        } else if named(&event.player, NAMES[2]) {
+            event.player.close_handled_screen();
         }
-        if cancels || named(&event.player, "AnvilAndLeaves") {
+    });
+    // The player leaves between the read and the write of its levels.
+    on::<PlayerLevelChangeEvent, _>(|event| {
+        if named(&event.player, NAMES[2]) && event.new_level < event.old_level {
             leave(&event.player);
         }
     });
-    for (name, x, diamonds) in [
-        ("AnvilAndLeaves", 3550.0, 0),
-        ("AnvilCancelsLeaves", 3570.0, 2),
+    let posts = Arc::new(AtomicUsize::new(0));
+    let seen = posts.clone();
+    on::<AnvilCraftEventPost, _>(move |event| {
+        if NAMES.iter().any(|name| named(&event.player, name)) {
+            seen.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    for (name, x, damage, diamonds) in [
+        (NAMES[0], 3550.0, Some(1000), 3),
+        (NAMES[1], 3570.0, None, 2),
+        (NAMES[2], 3590.0, Some(1000), 3),
     ] {
         let player = player_at(name, x);
         let inventory = Arc::new(SimpleInventory::new(3));
@@ -392,13 +437,92 @@ fn a_player_that_leaves_during_an_anvil_take_drops_the_output() {
         );
         player.add_experience_levels(30);
         click(&player, 1, 2, 0, SlotActionType::Pickup);
+        let levels = player.experience_level.load(Ordering::Relaxed);
         click(&player, 1, 2, 0, SlotActionType::Pickup);
         for (item, count) in [(&Item::DIAMOND_SWORD, 1), (&Item::DIAMOND, diamonds)] {
             assert_eq!(on_the_ground(x, item), count, "{name}");
             let kept = saved(&player, item) + carried(&player, item);
             assert_eq!(kept, 0, "{name}, {}", item.registry_key);
         }
+        if let Some(damage) = damage {
+            let sword = stacks_on_the_ground(x)
+                .into_iter()
+                .find(|stack| stack.item == &Item::DIAMOND_SWORD)
+                .unwrap();
+            assert_eq!(
+                sword.get_damage(),
+                damage,
+                "{name}: the input, not repaired"
+            );
+        }
+        assert_eq!(saved_levels(&player), Some(levels), "{name}");
+        assert_eq!(player.experience_level.load(Ordering::Relaxed), levels);
     }
+    assert_eq!(posts.load(Ordering::Relaxed), 0);
+}
+
+/// The connection ends while a handler of the enchant event runs. The close of the table gives the
+/// enchanted sword back, and the file has neither the levels nor the lapis lazuli of the cost.
+#[test]
+fn a_player_that_leaves_during_an_enchantment_has_paid_for_it() {
+    let _serial = support::serial();
+    let player = player_at("EnchantsAndLeaves", 4200.0);
+    on::<PlayerEnchantItemEvent, _>(|event| {
+        if named(&event.player, "EnchantsAndLeaves") {
+            leave(&event.player);
+        }
+    });
+    let inventory: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
+    inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND_SWORD));
+    inventory.set_stack(1, ItemStack::new(3, &Item::LAPIS_LAZULI));
+    open(
+        &player,
+        EnchantingTableScreenHandler::new(1, &player.inventory, &inventory, 42, 15),
+    );
+    player.experience_level.store(40, Ordering::Relaxed);
+    // The clicks take the sword out and put it back, which updates the rows.
+    click(&player, 1, 0, 0, SlotActionType::Pickup);
+    click(&player, 1, 0, 0, SlotActionType::Pickup);
+    player.on_container_button_click(&SContainerButtonClick {
+        window_id: VarInt(1),
+        button_id: VarInt(2),
+    });
+    assert_eq!(saved_levels(&player), Some(37));
+    assert_eq!(saved(&player, &Item::DIAMOND_SWORD), 1);
+    let lapis = saved(&player, &Item::LAPIS_LAZULI)
+        + carried(&player, &Item::LAPIS_LAZULI)
+        + on_the_ground(4200.0, &Item::LAPIS_LAZULI);
+    assert_eq!(lapis, 0);
+}
+
+/// The connection ends while a handler of the use event runs. The file holds the snowball then, so
+/// the player does not throw it.
+#[test]
+fn a_player_that_leaves_during_a_use_does_not_use_the_item() {
+    let _serial = support::serial();
+    let player = player_at("UsesAndLeaves", 4300.0);
+    player.inventory.set_selected_slot(0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::SNOWBALL));
+    on::<PlayerItemConsumeEvent, _>(|event| {
+        if named(&event.player, "UsesAndLeaves") {
+            leave(&event.player);
+        }
+    });
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    java_client(&player).handle_use_item(&player, &packet, support::server());
+    assert_eq!(saved(&player, &Item::SNOWBALL), 1);
+    let thrown = support::world().entities.load().iter().any(|entity| {
+        let entity = entity.get_entity();
+        entity.entity_type == &EntityType::SNOWBALL && (entity.pos.load().x - 4300.0).abs() < 5.0
+    });
+    assert!(!thrown);
 }
 
 /// A handler of the drop event moves the held stack to another slot.
