@@ -5,6 +5,7 @@ use super::*;
 use crate::block::entities::BlockEntity;
 use crate::entity::Entity;
 use crate::plugin::api::events::Payload;
+use crate::plugin::api::events::entity::entity_teleport::EntityTeleportEvent;
 use crate::plugin::api::events::player::tracking::PlayerEventStartTracking;
 use crate::plugin::attachments::{ATTACHMENT_HOOKS, AttachmentHooks, Attachments};
 use crate::world::raid::Raid;
@@ -58,6 +59,16 @@ fn viewer(
 /// The entity whose attachment a mod cannot write.
 static BROKEN: Mutex<Option<Uuid>> = Mutex::new(None);
 
+pub(super) type OnWrite = Box<dyn FnMut(&Entity) + Send>;
+
+/// What a mod does while an entity is written.
+static ON_WRITE: Mutex<Option<OnWrite>> = Mutex::new(None);
+
+pub(super) fn on_write(action: Option<OnWrite>) {
+    let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
+    *ON_WRITE.lock().unwrap() = action;
+}
+
 pub(super) fn break_entity(uuid: Option<Uuid>) {
     let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
     *BROKEN.lock().unwrap_or_else(PoisonError::into_inner) = uuid;
@@ -69,6 +80,9 @@ impl AttachmentHooks for BrokenMod {
     fn write_entity(&self, entity: &Entity, _nbt: &mut NbtCompound) {
         let broken = *BROKEN.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(broken != Some(entity.entity_uuid), "the mod is broken");
+        if let Some(action) = &mut *ON_WRITE.lock().unwrap() {
+            action(entity);
+        }
     }
     fn read_entity(&self, _: &Entity, _: &NbtCompound) {}
     fn write_block_entity(&self, _: &World, _: &Arc<dyn BlockEntity>, _: &mut NbtCompound) {}
@@ -628,5 +642,352 @@ async fn a_vehicle_that_a_join_handler_gives_is_saved() -> TestResult {
         [[(0, 1), (1, 0)]; 2],
         "(file, chunk) of [boat of the handler, saved boat]: online, left"
     );
+    Ok(())
+}
+
+/// Where the entity is after a crash now: in the player file, and in the chunk `HERE` of the
+/// overworld and of the arena.
+async fn places_after_a_crash(
+    folder: &tempfile::TempDir,
+    player: Uuid,
+    uuids: [Uuid; 2],
+) -> Result<[[usize; 3]; 2], Box<dyn std::error::Error>> {
+    let (_image, server, world) = after_a_crash(folder).await?;
+    let arena = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+    let file = server.player_data_storage.load_data(&player)?;
+    let mut places = [[0; 3]; 2];
+    for (uuid, place) in uuids.into_iter().zip(&mut places) {
+        let ride = file.as_ref().and_then(saved_ride);
+        *place = [
+            usize::from(ride.is_some_and(|ride| holds(ride, uuid))),
+            copies_in(&world.level.get_entity_chunk(HERE).await, uuid),
+            copies_in(&arena.level.get_entity_chunk(HERE).await, uuid),
+        ];
+    }
+    server.shutdown().await;
+    Ok(places)
+}
+
+fn arena(server: &Arc<Server>) -> Arc<World> {
+    let arena = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+    load_test_chunks(&arena, &[HERE]);
+    arena
+}
+
+/// A leave or an unload meets a ride whose root or passenger is on its way to another world, and the
+/// change of the world waits for it, as on the same thread. It must not wait for the change, and each
+/// entity stays once.
+async fn a_removal_during_a_world_change(leaves: bool) -> TestResult {
+    for root_moves in [false, true] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let other = arena(&server);
+        other.level.wait_for_tasks().await;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        let id = player.gameprofile.id;
+        let boat = if leaves {
+            board_boat(&world, &player)
+        } else {
+            let boat = entity(&world, &EntityType::OAK_BOAT);
+            assert!(world.spawn_entity(boat.clone()));
+            boat
+        };
+        let [cow, pig] = [&EntityType::COW, &EntityType::PIG].map(|kind| entity(&world, kind));
+        assert!(world.spawn_entity(cow.clone()));
+        assert!(world.spawn_entity(pig.clone()));
+        toggle(&boat, &cow, false);
+        let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+        server.save_all().await?;
+        let before = places_after_a_crash(&folder, id, uuids).await?;
+
+        // `Entity::transfer_to_world` marks the entity first.
+        let reason = &(if root_moves { &boat } else { &cow })
+            .get_entity()
+            .removal_reason;
+        reason.store(Some(RemovalReason::ChangedDimension));
+        let ended = {
+            let (server, world, player) = (server.clone(), world.clone(), player.clone());
+            ends(move || {
+                server.runtime.block_on(async {
+                    if leaves {
+                        leave(&server, &player).await;
+                    } else {
+                        let chunks = std::iter::once(HERE).collect();
+                        assert_eq!(
+                            server.saves.unload(&world, chunks).await.len(),
+                            1,
+                            "the pig"
+                        );
+                    }
+                });
+            })
+        };
+        assert!(ended, "it waits for the change, root moves: {root_moves}");
+        let live = uuids.map(|uuid| live_copies(&world, uuid));
+        let during = places_after_a_crash(&folder, id, uuids).await?;
+
+        // The change goes on.
+        reason.store(None);
+        boat.teleport(POS, None, None, other.clone());
+        let moved = uuids.map(|uuid| [live_copies(&world, uuid), live_copies(&other, uuid)]);
+        // The chunk goes live again before the next save: its records are not live copies.
+        let chunk = world.level.get_entity_chunk(HERE).await;
+        world.activate_entity_chunk(&chunk);
+        let again = uuids.map(|uuid| [live_copies(&world, uuid), live_copies(&other, uuid)]);
+        server.save_all().await?;
+        let after = places_after_a_crash(&folder, id, uuids).await?;
+        let pigs = live_copies(&world, pig.get_entity().entity_uuid);
+        server.shutdown().await;
+        let what = format!("[boat, cow], root moves: {root_moves}");
+        let saved = if leaves { [1, 0, 0] } else { [0, 1, 0] };
+        assert_eq!(before, [saved; 2], "[file, chunk, arena] of {what}, before");
+        assert_eq!(live, [1, 1], "live {what}");
+        assert_eq!(
+            during,
+            [[0, 1, 0]; 2],
+            "[file, chunk, arena] of {what}, during"
+        );
+        assert_eq!(moved, [[0, 1]; 2], "live [here, arena] of {what}");
+        assert_eq!(
+            again,
+            [[0, 1]; 2],
+            "live [here, arena] of {what}, chunk live again"
+        );
+        assert_eq!(
+            after,
+            [[0, 0, 1]; 2],
+            "[file, chunk, arena] of {what}, after"
+        );
+        assert_eq!(pigs, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leave_during_the_world_change_of_its_ride_ends() -> TestResult {
+    a_removal_during_a_world_change(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unload_during_the_world_change_of_a_ride_ends() -> TestResult {
+    a_removal_during_a_world_change(false).await
+}
+
+/// Kicks the player, or unloads the chunk, when the passenger of a boat follows it to another world.
+struct RemoveOnTeleport {
+    passenger: i32,
+    kick: Option<Arc<Player>>,
+    world: Arc<World>,
+    folder: Arc<tempfile::TempDir>,
+    player: Uuid,
+    uuids: [Uuid; 2],
+    during: Mutex<Option<[[usize; 3]; 2]>>,
+}
+
+impl EventRwHandler<EntityTeleportEvent> for RemoveOnTeleport {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut EntityTeleportEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id != self.passenger {
+                return;
+            }
+            if let Some(player) = &self.kick {
+                leave(server, player).await;
+            } else {
+                let chunks = std::iter::once(HERE).collect();
+                server.saves.unload(&self.world, chunks).await;
+            }
+            let places = places_after_a_crash(&self.folder, self.player, self.uuids).await;
+            *self.during.lock().unwrap() = places.ok();
+        })
+    }
+}
+
+/// The same inside a real change of the world, from a handler of the event for the passenger: the
+/// boat is marked, and has let go of its passengers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handler_that_kicks_or_unloads_during_a_world_change_makes_no_copy() -> TestResult {
+    for kicks in [true, false] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let folder = Arc::new(folder);
+        let other = arena(&server);
+        other.level.wait_for_tasks().await;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        let id = player.gameprofile.id;
+        let boat = board_boat(&world, &player);
+        if !kicks {
+            boat.get_entity()
+                .remove_passenger_on_disconnect(player.entity_id());
+        }
+        let cow = entity(&world, &EntityType::COW);
+        assert!(world.spawn_entity(cow.clone()));
+        toggle(&boat, &cow, false);
+        let uuids = [&boat, &cow].map(|entity| entity.get_entity().entity_uuid);
+        server.save_all().await?;
+        let handler = Arc::new(RemoveOnTeleport {
+            passenger: cow.get_entity().entity_id,
+            kick: kicks.then(|| player.clone()),
+            world: world.clone(),
+            folder: folder.clone(),
+            player: id,
+            uuids,
+            during: Mutex::new(None),
+        });
+        server
+            .plugin_manager
+            .register_blocking::<EntityTeleportEvent, _>(
+                handler.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let ended = {
+            let other = other.clone();
+            ends(move || {
+                boat.teleport(POS, None, None, other);
+            })
+        };
+        assert!(ended, "the change of the world hangs, kicks: {kicks}");
+        let live = uuids.map(|uuid| [live_copies(&world, uuid), live_copies(&other, uuid)]);
+        server.save_all().await?;
+        let after = places_after_a_crash(&folder, id, uuids).await?;
+        let players = world.players.load().len() + other.players.load().len();
+        server.shutdown().await;
+        let what = format!("[boat, cow], kicks: {kicks}");
+        let during = handler.during.lock().unwrap().take();
+        assert_eq!(
+            during,
+            Some([[0, 1, 0]; 2]),
+            "[file, chunk, arena] of {what}"
+        );
+        if kicks {
+            assert_eq!(live, [[0, 1]; 2], "live [here, arena] of {what}");
+            assert_eq!(after, [[0, 0, 1]; 2], "[file, chunk, arena] of {what}");
+            assert_eq!(players, 0);
+        } else {
+            // The unload has the cow, so it cannot follow.
+            assert_eq!(live, [[0, 1], [0, 0]], "live [here, arena] of {what}");
+            assert_eq!(
+                after,
+                [[0, 0, 1], [0, 1, 0]],
+                "[file, chunk, arena] of {what}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Something removes one more cow in each read of a leave or of an unload. Both give up, and what is
+/// left stays in the world and in the chunk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removal_that_never_gets_all_its_entities_takes_none() -> TestResult {
+    for leaves in [true, false] {
+        let (folder, server, world) = started(&[HERE]).await?;
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+        let id = player.gameprofile.id;
+        let boat = board_boat(&world, &player);
+        if !leaves {
+            boat.get_entity()
+                .remove_passenger_on_disconnect(player.entity_id());
+        }
+        let cows = [(); 6].map(|()| entity(&world, &EntityType::COW));
+        for cow in &cows {
+            assert!(world.spawn_entity(cow.clone()));
+            toggle(&boat, cow, false);
+        }
+        let uuids = cows.each_ref().map(|cow| cow.get_entity().entity_uuid);
+        let boat = boat.get_entity().entity_uuid;
+        server.save_all().await?;
+
+        let mut victims = cows[..3].to_vec();
+        let removed = Arc::new(AtomicUsize::new(0));
+        let (count, there) = (removed.clone(), world.clone());
+        on_write(Some(Box::new(move |entity| {
+            if entity.entity_uuid == boat
+                && let Some(cow) = victims.pop()
+            {
+                assert!(there.discard_entity(cow.as_ref()));
+                count.fetch_add(1, SeqCst);
+            }
+        })));
+        let ended = {
+            let (server, world, player) = (server.clone(), world.clone(), player.clone());
+            ends(move || {
+                server.runtime.block_on(async {
+                    if leaves {
+                        leave(&server, &player).await;
+                    } else {
+                        let chunks = std::iter::once(HERE).collect();
+                        assert!(server.saves.unload(&world, chunks).await.is_empty());
+                    }
+                });
+            })
+        };
+        assert!(ended);
+        on_write(None);
+        let live = uuids.map(|uuid| live_copies(&world, uuid));
+        let boats = live_copies(&world, boat);
+        let mut copies = Vec::new();
+        for uuid in uuids.into_iter().chain([boat]) {
+            copies.push(copies_after_a_crash(&folder, id, uuid).await?);
+        }
+        server.shutdown().await;
+        assert_eq!(removed.load(SeqCst), 3);
+        assert_eq!((live, boats), ([0, 0, 0, 1, 1, 1], 1), "leaves: {leaves}");
+        assert_eq!(
+            copies,
+            [(0, 0), (0, 0), (0, 0), (0, 1), (0, 1), (0, 1), (0, 1)],
+            "(file, chunk) of the cows and the boat, leaves: {leaves}"
+        );
+    }
+    Ok(())
+}
+
+/// An unload claims a cow, something else removed a pig, and a copy of the cow with its UUID went
+/// live meanwhile. The unload ends the removal of the first cow too, and the chunk has one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entity_that_a_live_copy_replaced_ends_its_removal() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let [cow, pig, boat] = [&EntityType::COW, &EntityType::PIG, &EntityType::OAK_BOAT]
+        .map(|kind| entity(&world, kind));
+    for entity in [&cow, &pig, &boat] {
+        assert!(world.spawn_entity(entity.clone()));
+    }
+    let uuid = cow.get_entity().entity_uuid;
+    let mut record = NbtCompound::new();
+    cow.write_nbt(&mut record);
+    let copy =
+        crate::entity::r#type::load_entity_from_nbt(&record, POS, &world).ok_or("no copy")?;
+    let trigger = boat.get_entity().entity_uuid;
+    let mut change = Some((world.clone(), pig.clone(), copy.clone()));
+    on_write(Some(Box::new(move |entity| {
+        if entity.entity_uuid == trigger
+            && let Some((world, pig, copy)) = change.take()
+        {
+            assert!(world.discard_entity(pig.as_ref()));
+            world.entities.rcu(|entities| {
+                let mut entities = (**entities).clone();
+                entities.push(copy.clone());
+                entities
+            });
+        }
+    })));
+    let unloaded = server
+        .saves
+        .unload(&world, std::iter::once(HERE).collect())
+        .await;
+    on_write(None);
+    let removals = [&cow, &copy, &boat, &pig].map(|entity| {
+        unloaded
+            .iter()
+            .filter(|other| Arc::ptr_eq(other, entity))
+            .count()
+    });
+    let records = copies_in(&world.level.get_entity_chunk(HERE).await, uuid);
+    let live = live_copies(&world, uuid);
+    server.shutdown().await;
+    assert_eq!(removals, [1, 1, 1, 0], "[cow, its copy, boat, pig]");
+    assert_eq!((records, live), (1, 0));
     Ok(())
 }
