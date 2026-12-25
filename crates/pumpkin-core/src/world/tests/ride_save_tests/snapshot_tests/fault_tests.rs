@@ -588,3 +588,37 @@ async fn periodic_saves_behind_a_slow_disk_are_skipped() -> TestResult {
     assert_eq!((periodic, copies, later), (2, (1, 0), 1));
     Ok(())
 }
+
+/// A `PlayerJoinEvent` handler seats the player on a boat while the saved ride of the player still
+/// waits for the end of the join. The player file takes the saved ride, so the boat of the handler
+/// belongs to its chunk, also when the player leaves then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vehicle_that_a_join_handler_gives_is_saved() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    let saved = entity(&world, &EntityType::OAK_BOAT);
+    let data = data_with_ride(&player, &saved, saved.get_entity().entity_uuid);
+    NBTStorage::read_nbt_non_mut(player.as_ref(), &data);
+    let id = player.gameprofile.id;
+    let given = board_boat(&world, &player);
+    let uuids = [&given, &saved].map(|entity| entity.get_entity().entity_uuid);
+    let mut seen = Vec::new();
+    for leaves in [false, true] {
+        if leaves {
+            leave(&server, &player).await;
+        }
+        world.save_live_entities().await?;
+        save_players(&server).await?;
+        seen.push([
+            copies_after_a_crash(&folder, id, uuids[0]).await?,
+            copies_after_a_crash(&folder, id, uuids[1]).await?,
+        ]);
+    }
+    server.shutdown().await;
+    assert_eq!(
+        seen,
+        [[(0, 1), (1, 0)]; 2],
+        "(file, chunk) of [boat of the handler, saved boat]: online, left"
+    );
+    Ok(())
+}
