@@ -87,7 +87,30 @@ impl Player {
             written = Some(stack);
             true
         });
+        if written.is_none() && after.item_count < before.item_count {
+            self.shrink_moved_stack(before, before.item_count - after.item_count);
+        }
         written
+    }
+
+    /// A handler moved the used stack to another slot. Vanilla shrinks the stack object, wherever
+    /// it is.
+    fn shrink_moved_stack(&self, used: &ItemStack, count: u8) {
+        let equipment = self.inventory.equipment_slots.keys().copied();
+        (0..PlayerInventory::MAIN_SIZE)
+            .chain(equipment)
+            .any(|slot| {
+                self.update_slot(slot, |current| {
+                    if !current.are_equal(used) {
+                        return false;
+                    }
+                    current.decrement(count);
+                    if current.is_empty() {
+                        current.clear();
+                    }
+                    true
+                })
+            });
     }
 
     /// Takes `count` items out of a slot that still holds the items of `expected`.

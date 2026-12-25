@@ -438,6 +438,8 @@ fn sync_used_hand_item(
     let inventory = player.inventory();
     let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
     else {
+        // The stack can be in another slot now.
+        player.commit_used_slot(slot_index, before, after);
         return;
     };
 

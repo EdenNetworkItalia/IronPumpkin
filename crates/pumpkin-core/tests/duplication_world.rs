@@ -47,8 +47,9 @@ use pumpkin_core::{
         BoxFuture, EventHandler, EventPriority, Payload,
         block::{
             block_cook::BlockCookEvent, block_dispense::BlockDispenseEvent,
-            block_drop_item::BlockDropItemEvent, block_place::BlockPlaceEvent,
-            crafter_craft::CrafterCraftEvent, entity_block_form::EntityBlockFormEvent,
+            block_drop_item::BlockDropItemEvent, block_fertilize::BlockFertilizeEvent,
+            block_place::BlockPlaceEvent, crafter_craft::CrafterCraftEvent,
+            entity_block_form::EntityBlockFormEvent,
         },
         entity::{
             entity_change_block::EntityChangeBlockEvent, entity_resurrect::EntityResurrectEvent,
@@ -2589,4 +2590,41 @@ fn a_key_taken_during_its_use_opens_no_vault() {
     }
     assert!(opened > 0, "no round opened the vault");
     assert!(wrong.is_empty(), "(keys, vault opened): {wrong:?}");
+}
+
+/// `BoneMealItem.useOn` shrinks the stack, also when a handler moved it to another slot.
+#[test]
+fn a_stack_moved_during_its_use_is_used_up() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_500, 150, 8);
+    load_chunk(pos);
+    let player = player_at("Farmer", pos);
+    player.inventory().set_selected_slot(0);
+    let moved = Arc::new(AtomicBool::new(false));
+    let (first, owner) = (moved.clone(), player.clone());
+    on::<BlockFertilizeEvent, _>(move |event| {
+        if event.block_pos == pos && !first.swap(true, Ordering::Relaxed) {
+            let stack = owner.inventory().remove_stack(0);
+            owner.inventory().set_stack(20, stack);
+        }
+    });
+    for (count, left) in [(10, 9), (1, 0)] {
+        moved.store(false, Ordering::Relaxed);
+        player.inventory().clear();
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(count, &Item::BONE_MEAL));
+        set(pos.down(), Block::FARMLAND.default_state.id);
+        set(pos, Block::WHEAT.default_state.id);
+
+        use_block(&player, pos);
+
+        assert!(moved.load(Ordering::Relaxed), "the handler ran");
+        assert_ne!(
+            support::world().get_block_state_id(&pos),
+            Block::WHEAT.default_state.id,
+            "the crop grew"
+        );
+        assert_eq!(held_by(&player, &Item::BONE_MEAL), left);
+    }
 }
