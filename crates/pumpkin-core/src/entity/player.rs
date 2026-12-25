@@ -395,7 +395,10 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, LoadedRide, World, snapshot::ChunkPlace};
+use crate::world::{
+    BlockBreakingProgress, LoadedRide, World,
+    snapshot::{ChunkPlace, Touched},
+};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -760,6 +763,8 @@ pub struct Player {
     pub stats: std::sync::Mutex<statistics::Statistics>,
     /// The chunks that the player changed since its last write, see [`Player::touch_reach`].
     touched_chunks: std::sync::Mutex<rustc_hash::FxHashSet<ChunkPlace>>,
+    /// The entities that the player used, see [`Player::touch_entity`].
+    touched_entities: std::sync::Mutex<rustc_hash::FxHashSet<Uuid>>,
     /// One of these chunks unloaded, see [`Player::note_unload`].
     touched_chunk_unloaded: AtomicBool,
     /// The current stage of block destruction of the block the player is breaking.
@@ -1154,6 +1159,7 @@ impl Player {
             abilities: std::sync::Mutex::new(abilities),
             stats: std::sync::Mutex::new(statistics::Statistics::default()),
             touched_chunks: std::sync::Mutex::default(),
+            touched_entities: std::sync::Mutex::default(),
             touched_chunk_unloaded: AtomicBool::new(false),
             gamemode: AtomicCell::new(gamemode),
             previous_gamemode: AtomicCell::new(None),
@@ -6830,13 +6836,17 @@ impl Player {
     /// chunks in its reach now. The next write of the player takes these chunks along, and a save of
     /// one of them the player: see [`snapshot`](crate::world::snapshot).
     pub(crate) fn touch_reach(&self) {
-        /// More than the reach of a container, which can be a double chest.
-        const REACH: f64 = 9.0;
+        // A screen stays open up to 4 blocks past the interaction range. An attribute can raise the
+        // range.
+        let range = self
+            .block_interaction_range()
+            .max(self.entity_interaction_range());
+        let reach = (range + 4.5).max(9.0);
         let world = crate::world::snapshot::key(&self.world());
         let pos = self.position();
         let chunks = |at: f64| {
             let chunk = |at: f64| pumpkin_util::math::get_section_cord(at.floor() as i32);
-            chunk(at - REACH)..=chunk(at + REACH)
+            chunk(at - reach)..=chunk(at + reach)
         };
         let mut touched = self
             .touched_chunks
@@ -6856,6 +6866,31 @@ impl Player {
             .collect()
     }
 
+    /// [`Self::touch_reach`] for the use of an entity, which can end it: a pickup, or an attack on a
+    /// boat. The entity can have moved since its last save, so the next write of the player also
+    /// takes along the chunk that stores it.
+    pub(crate) fn touch_entity(&self, entity: &dyn EntityBase) {
+        self.touch_reach();
+        self.touched_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(entity.get_entity().entity_uuid);
+    }
+
+    pub(crate) fn touched(&self) -> Touched {
+        let entities = self
+            .touched_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect();
+        Touched {
+            chunks: self.touched_chunks(),
+            entities,
+        }
+    }
+
     /// The unload of a chunk writes it. When the player touched the chunk, the server saves the
     /// player within a second: a crash with its old file copies or loses what it moved there.
     pub(crate) fn note_unload(&self, chunk: &ChunkPlace) {
@@ -6872,14 +6907,22 @@ impl Player {
         self.touched_chunk_unloaded.swap(false, Ordering::AcqRel)
     }
 
-    /// A save writes the player with these chunks.
-    pub(crate) fn forget_touched_chunks(&self, chunks: &[ChunkPlace]) {
-        let mut touched = self
+    /// A save writes the player with these chunks and entities.
+    pub(crate) fn forget_touched(&self, touched: &Touched) {
+        let mut chunks = self
             .touched_chunks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for chunk in chunks {
-            touched.remove(chunk);
+        for chunk in &touched.chunks {
+            chunks.remove(chunk);
+        }
+        drop(chunks);
+        let mut entities = self
+            .touched_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entity in &touched.entities {
+            entities.remove(entity);
         }
     }
 
@@ -7510,6 +7553,8 @@ impl Player {
         death_msg: &TextComponent,
         source: impl FnOnce() -> crate::plugin::api::events::living::DamageSource,
     ) {
+        // The experience of the player goes to the ground.
+        self.touch_reach();
         self.release_shoulders();
         self.trigger_advancement(
             crate::entity::player::advancement::trigger::AdvancementTrigger::PlayerKilled,
@@ -7870,13 +7915,13 @@ impl Player {
         item_stack: ItemStack,
         thrown_from_hand: bool,
     ) -> Option<Arc<ItemEntity>> {
-        self.touch_reach();
         let (item_id, count) = (item_stack.item.id, item_stack.item_count);
         let item = self.create_dropped_item(item_stack);
         if thrown_from_hand {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
         let item = Arc::new(item);
+        self.touch_entity(item.as_ref());
         let spawned = self.world().spawn_entity(item.clone());
         if spawned && thrown_from_hand {
             self.increment_stat(

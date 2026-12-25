@@ -38,6 +38,7 @@ impl JavaClient {
             if !player.can_interact_with_entity(target.as_ref(), 1.0) {
                 return;
             }
+            player.touch_entity(target.as_ref());
             if player.gamemode.load() == GameMode::Spectator {
                 player.camera_target_id.store(Some(entity_id.0));
                 player.try_send_client_packet(&CSetCamera::new(entity_id));

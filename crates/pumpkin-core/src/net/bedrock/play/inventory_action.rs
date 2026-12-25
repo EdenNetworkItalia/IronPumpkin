@@ -467,6 +467,7 @@ impl BedrockClient {
                 if !player.can_interact_with_entity(target.as_ref(), 1.0) {
                     return;
                 }
+                player.touch_entity(target.as_ref());
                 let Some(server) = world.server.upgrade() else {
                     return;
                 };

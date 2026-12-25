@@ -56,7 +56,14 @@ pub type ChunkPlace = (usize, Vector2<i32>);
 type Job = Box<dyn FnOnce(bool) + Send>;
 type Queue = VecDeque<(Snapshot, oneshot::Sender<Outcome>)>;
 
-ype Slot = Arc<Mutex<Option<Job>>>;
+/// What a player can have changed since its last write.
+#[derive(Default)]
+pub struct Touched {
+    pub chunks: Vec<ChunkPlace>,
+    /// A chunk out of its reach can hold the record of an entity that the player took.
+    pub entities: Vec<Uuid>,
+}
+type Slot = Arc<Mutex<Option<Job>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -969,7 +976,10 @@ impl Saves {
         let writes_chunks = written
             .iter()
             .any(|place| matches!(place, Place::Chunk(..)));
+        let taken = selection.touched.iter();
+        let taken: Vec<_> = taken.flat_map(|(_, touched)| &touched.entities).collect();
         if !writes_chunks
+            && taken.is_empty()
             && !elsewhere
             && now == of_written(&held[current..on_disk])
             && of_written(&held[on_disk..]).is_subset(&now)
@@ -998,6 +1008,10 @@ impl Saves {
                 holders.entry(*uuid).or_default().push(place);
             }
             contents.entry(place).or_default().extend(uuids);
+        }
+        for uuid in taken {
+            // An item that the player took is still in the chunk that stored it last.
+            written.extend(holders.remove(uuid).unwrap_or_default());
         }
         let mut open: Vec<_> = written.iter().copied().collect();
         while let Some(place) = open.pop() {
@@ -1179,14 +1193,15 @@ impl Request {
 }
 
 /// What a save writes that does not write everything: the requested players and chunks, each chunk
-/// that such a player touched since its last write, and each player that touched such a chunk. One
-/// without the other is a copy or a loss of what the player took or gave.
+/// that such a player touched since its last write, and each player that touched such a chunk or the
+/// same entity, as a thrown stack. One without the other is a copy or a loss of what the player took
+/// or gave.
 #[derive(Default)]
 struct Selection {
     players: Vec<Arc<Player>>,
     chunks: FxHashSet<ChunkPlace>,
     /// The chunks that this save writes with their players.
-    touched: Vec<(Arc<Player>, Vec<ChunkPlace>)>,
+    touched: Vec<(Arc<Player>, Touched)>,
 }
 
 impl Selection {
@@ -1210,15 +1225,16 @@ impl Selection {
             .iter()
             .filter(|player| player.client.should_persist_player_data())
             .filter_map(|player| {
-                let mut touched = player.touched_chunks();
-                touched.retain(|(world, _)| worlds.contains(world));
-                (!touched.is_empty()).then(|| (player.clone(), touched))
+                let mut touched = player.touched();
+                touched.chunks.retain(|(world, _)| worlds.contains(world));
+                (!touched.chunks.is_empty()).then(|| (player.clone(), touched))
             })
             .collect();
         if request.all {
             selection.touched = open;
             return selection;
         }
+        let mut entities = FxHashSet::default();
         loop {
             let Self {
                 players, chunks, ..
@@ -1226,14 +1242,19 @@ impl Selection {
             let joined: Vec<_> = open
                 .extract_if(.., |(player, touched)| {
                     players.iter().any(|other| Arc::ptr_eq(other, player))
-                        || touched.iter().any(|chunk| chunks.contains(chunk))
+                        || touched.chunks.iter().any(|chunk| chunks.contains(chunk))
+                        || touched
+                            .entities
+                            .iter()
+                            .any(|entity| entities.contains(entity))
                 })
                 .collect();
             if joined.is_empty() {
                 return selection;
             }
             for (player, touched) in joined {
-                selection.chunks.extend(&touched);
+                selection.chunks.extend(&touched.chunks);
+                entities.extend(touched.entities.iter().copied());
                 if !selection.has(&player) {
                     selection.players.push(player.clone());
                 }
@@ -1950,7 +1971,7 @@ struct Snapshot {
     /// The players whose advancements the save writes.
     players_to_save: Vec<Arc<Player>>,
     advancements: Vec<(Uuid, Result<AdvancementsCopy, String>)>,
-    touched: Vec<(Arc<Player>, Vec<ChunkPlace>)>,
+    touched: Vec<(Arc<Player>, Touched)>,
     /// Set when the save writes everything.
     server: Option<Arc<Server>>,
     files: Vec<SaveJob>,
@@ -2020,8 +2041,8 @@ impl Snapshot {
                 PartKind::Unload => QueuedTerrain::default(),
             };
         }
-        for (player, chunks) in std::mem::take(&mut self.touched) {
-            player.forget_touched_chunks(&chunks);
+        for (player, touched) in std::mem::take(&mut self.touched) {
+            player.forget_touched(&touched);
         }
     }
 

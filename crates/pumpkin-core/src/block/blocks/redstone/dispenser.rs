@@ -1503,6 +1503,9 @@ impl DispenserBlock {
             let stack = item.split(1);
             equipment.put(slot, stack);
             drop(equipment);
+            if let Some(player) = entity.get_player() {
+                player.touch_reach();
+            }
 
             let pos = entity.get_entity().pos.load();
             ctx.world
