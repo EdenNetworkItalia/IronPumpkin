@@ -2,11 +2,15 @@
 //! or written.
 
 use super::*;
+use crate::block::entities::BlockEntity;
+use crate::entity::Entity;
 use crate::plugin::api::events::Payload;
 use crate::plugin::api::events::player::tracking::PlayerEventStartTracking;
+use crate::plugin::attachments::{ATTACHMENT_HOOKS, AttachmentHooks, Attachments};
 use crate::world::raid::Raid;
 use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// Saves the server when the first event comes.
@@ -49,6 +53,40 @@ fn viewer(
         .unwrap()
         .mark_sent_out_of_band(HERE);
     Ok((player, peer))
+}
+
+/// The entity whose attachment a mod cannot write.
+static BROKEN: Mutex<Option<Uuid>> = Mutex::new(None);
+
+fn break_entity(uuid: Option<Uuid>) {
+    let _ = ATTACHMENT_HOOKS.set(&BrokenMod);
+    *BROKEN.lock().unwrap_or_else(PoisonError::into_inner) = uuid;
+}
+
+struct BrokenMod;
+
+impl AttachmentHooks for BrokenMod {
+    fn write_entity(&self, entity: &Entity, _nbt: &mut NbtCompound) {
+        let broken = *BROKEN.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(broken != Some(entity.entity_uuid), "the mod is broken");
+    }
+    fn read_entity(&self, _: &Entity, _: &NbtCompound) {}
+    fn write_block_entity(&self, _: &World, _: &Arc<dyn BlockEntity>, _: &mut NbtCompound) {}
+    fn read_block_entity(&self, _: &World, _: &Arc<dyn BlockEntity>, _: &NbtCompound) {}
+    fn readable_block_entity(&self, _: &dyn BlockEntity, _: &NbtCompound) -> Option<NbtCompound> {
+        None
+    }
+    fn load_level(&self, _: &World) {}
+    fn save_level(&self, _: &World) {}
+    fn clone_player(&self, _: &Player, _: bool, _: bool) -> Attachments {
+        Attachments::default()
+    }
+    fn copy_on_conversion(&self, _: &Entity, _: &Entity) {}
+    fn sync_player(&self, _: &Arc<Player>) {}
+    fn sync_level(&self, _: &World, _: &Arc<Player>) {}
+    fn sync_entity(&self, _: &Entity, _: &Arc<Player>) {}
+    fn sync_chunks(&self, _: &World, _: &[Vector2<i32>], _: &Arc<Player>) {}
+    fn flush_block_entities(&self, _: &World) {}
 }
 
 /// Runs `f` on its own thread and returns whether it ended in 10 s.
@@ -149,5 +187,35 @@ async fn a_handler_that_saves_when_a_raid_wave_spawns_ends() -> TestResult {
     server.shutdown().await;
     assert!(raiders > 0 && raiders == spawned, "{raiders} of {spawned}");
     assert!(health > 0.0 && full && leader);
+    Ok(())
+}
+
+/// The records of the other entities of the chunk are part of the snapshot of a leave. A mod that
+/// panics for a cow there must not lose the boat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ride_survives_a_mod_that_panics_during_the_leave() -> TestResult {
+    let (folder, server, world) = started(&[HERE]).await?;
+    let boat = entity(&world, &EntityType::OAK_BOAT);
+    let cow = entity(&world, &EntityType::COW);
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(world.spawn_entity(cow.clone()));
+    world.save_live_entities().await?;
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Rower")?;
+    player.get_entity().set_pos(POS);
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), player.clone())
+    );
+    let (id, uuid) = (player.gameprofile.id, boat.get_entity().entity_uuid);
+    break_entity(Some(cow.get_entity().entity_uuid));
+    leave(&server, &player).await;
+    let live = live_copies(&world, uuid);
+    // The mod works again.
+    break_entity(None);
+    autosave(&world).await;
+    let copies = copies_after_a_crash(&folder, id, uuid).await?;
+    server.shutdown().await;
+    assert_eq!(live, 1);
+    assert_eq!(copies.0 + copies.1, 1, "(file, chunk): {copies:?}");
     Ok(())
 }

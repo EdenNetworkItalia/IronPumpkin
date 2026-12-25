@@ -3,7 +3,7 @@ use super::{
     CWorldEvent, Entity, EntityBase, ItemStack, LevelEvent, NbtCompound, Ordering, Player,
     RemovalReason, StructureKeys, StructureStart, VarInt, Vector2, Vector3, World, WorldEvent,
     cause_id, load_entity_from_nbt, self_and_passengers,
-    snapshot::{Request, claim_ride},
+    snapshot::{Request, claim},
 };
 
 use std::cell::{Cell, RefCell};
@@ -193,7 +193,7 @@ impl World {
 
     /// Takes a ride and its only player apart and the ride out of the world, as
     /// `PlayerList.remove` does. An entity that rides the player stays in the world. `ride` comes
-    /// from [`claim_ride`](super::snapshot::claim_ride).
+    /// from [`claim`](super::snapshot::claim).
     pub(crate) fn finish_ride_removal(ride: &[Arc<dyn EntityBase>], player: &Player) {
         if let Some(vehicle) = player.get_entity().get_vehicle() {
             vehicle
@@ -224,7 +224,7 @@ impl World {
             if let Some(root) = root {
                 collect_ride(root, &mut ride);
             }
-            claim_ride(ride)
+            claim(ride, RemovalReason::UnloadedWithPlayer)
         });
         if !ride.is_empty() {
             Self::finish_ride_removal(&ride, player);
