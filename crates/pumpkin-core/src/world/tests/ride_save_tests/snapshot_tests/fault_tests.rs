@@ -443,3 +443,63 @@ async fn a_leave_that_cannot_replace_the_file_leaves_one_copy() -> TestResult {
     assert_eq!(after, [(1, 0), (0, 1)], "(file, chunk) of [boat, cow]");
     Ok(())
 }
+
+/// Saves the server from another thread, as a Wasm guest: its calls run on the driver task of its
+/// store.
+struct SaveLikeWasm;
+
+impl EventRwHandler<EntitySpawnEvent> for SaveLikeWasm {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        _event: &'a mut EntitySpawnEvent,
+    ) -> BoxFuture<'a, ()> {
+        let server = server.clone();
+        Box::pin(async move {
+            let driver = tokio::spawn(async move { server.save_all().await });
+            driver.await.unwrap().unwrap();
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_save_of_a_wasm_handler_inside_the_tick_does_not_stop_the_tick() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(
+            Arc::new(SaveLikeWasm),
+            EventPriority::Normal,
+            None,
+        );
+    let cow = entity(&world, &EntityType::COW);
+    let (time, waits_after) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let serves = server.saves.start_serving(server.simulation_pool.clone());
+                let start = Instant::now();
+                server.simulation_pool.install(|| world.spawn_entity(cow));
+                let time = start.elapsed();
+                // A job after the handler waits for the end of the tick again.
+                let job = {
+                    let saves = server.saves.clone();
+                    server
+                        .runtime
+                        .spawn(async move { saves.at_tick_point(|_| ()).await })
+                };
+                std::thread::sleep(PAUSE);
+                let waits_after = !job.is_finished();
+                drop(serves);
+                (time, waits_after)
+            })
+            .join()
+            .unwrap()
+    });
+    server.shutdown().await;
+    assert!(
+        time < Duration::from_secs(2),
+        "the handler stopped the tick for {time:?}"
+    );
+    assert!(waits_after);
+    Ok(())
+}
