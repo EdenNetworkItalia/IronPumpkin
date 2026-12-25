@@ -2,6 +2,8 @@
 
 use super::light;
 use pumpkin_data::block_properties::{TrialSpawnerLikeProperties, TrialSpawnerState};
+use pumpkin_data::data_component_impl::strip_unknown;
+use pumpkin_data::item_stack::for_client;
 use pumpkin_data::packet::clientbound::play::LEVEL_CHUNK_WITH_LIGHT;
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
@@ -118,7 +120,9 @@ impl<'a> CChunkData<'a> {
             let tag = saved
                 .and_then(|nbt| {
                     let entity = block_entity_from_nbt(&nbt)?;
-                    let mut tag = entity.update_tag(tag_state(chunk, type_id, position))?;
+                    let state = tag_state(chunk, type_id, position);
+                    let mut tag = for_client(|| entity.update_tag(state))?;
+                    strip_unknown(&mut tag);
                     if update_tag_source(entity.resource_location()) == UpdateTagSource::SavedData
                         && let Some(attachments) = nbt.get_compound(ATTACHMENTS_NBT_KEY)
                     {

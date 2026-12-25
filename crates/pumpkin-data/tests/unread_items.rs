@@ -260,6 +260,68 @@ fn an_unknown_item_has_the_hash_of_its_display_item() {
     assert_eq!(hash(BACKPACK), hash(r#"{id:"minecraft:debug_stick"}"#));
 }
 
+/// The data of a mob with an effect, an attribute, a passenger and an item of an absent mod.
+const MOB: &str = r#"HasNectar:1b,active_effects:[{id:"gone:glow",duration:9},{id:"minecraft:speed",duration:5,hidden_effect:{id:"gone:slow",duration:7}}],attributes:[{id:"gone:luck",base:1d},{id:"minecraft:armor",base:2d}],Passengers:[{id:"gone:rider"},{id:"minecraft:cow"}],equipment:{mainhand:{id:"minecraft:stone",count:2,components:{"gone:charge":1}},head:{id:"gone:hat",count:1}},plugin:{id:"gone:free",a:1}"#;
+/// [`MOB`] for a client.
+const SHOWN_MOB: &str = r#"HasNectar:1b,active_effects:[{id:"minecraft:speed",duration:5}],attributes:[{id:"minecraft:armor",base:2d}],Passengers:[{id:"minecraft:cow"}],equipment:{mainhand:{id:"minecraft:stone",count:2,components:{}},head:{id:"minecraft:debug_stick",count:1,components:{}}},plugin:{id:"gone:free",a:1}"#;
+
+/// Components with saved data of entities and block entities, and what a client gets of them.
+fn holders() -> [(String, String); 5] {
+    let occupant =
+        |entity: &str| format!("{{entity_data:{{{entity}}},ticks_in_hive:1,min_ticks_in_hive:2}}");
+    let bee = |mob: &str| occupant(&format!(r#"id:"minecraft:bee",{mob}"#));
+    let absent = occupant(r#"id:"gone:bee",a:1"#);
+    [
+        (
+            format!(r#""minecraft:entity_data":{{id:"minecraft:pig",{MOB}}}"#),
+            format!(r#""minecraft:entity_data":{{id:"minecraft:pig",{SHOWN_MOB}}}"#),
+        ),
+        (
+            format!(r#""minecraft:bucket_entity_data":{{{MOB}}}"#),
+            format!(r#""minecraft:bucket_entity_data":{{{SHOWN_MOB}}}"#),
+        ),
+        (
+            format!(r#""minecraft:bees":[{},{absent}]"#, bee(MOB)),
+            format!(r#""minecraft:bees":[{}]"#, bee(SHOWN_MOB)),
+        ),
+        (
+            format!(
+                r#""minecraft:block_entity_data":{{id:"minecraft:beehive",bees:[{absent},{}]}}"#,
+                bee(MOB)
+            ),
+            format!(
+                r#""minecraft:block_entity_data":{{id:"minecraft:beehive",bees:[{}]}}"#,
+                bee(SHOWN_MOB)
+            ),
+        ),
+        (
+            r#""minecraft:block_entity_data":{id:"minecraft:mob_spawner",SpawnData:{entity:{id:"gone:mob"}},SpawnPotentials:[{weight:1,data:{entity:{id:"gone:mob"}}},{weight:2,data:{entity:{id:"minecraft:pig"}}}],Items:[{Slot:3b,id:"gone:backpack",count:3},{Slot:4b,id:"minecraft:dirt"}],components:{"gone:charge":1,"minecraft:enchantments":{"gone:x":1,"minecraft:sharpness":2}}}"#.to_owned(),
+            r#""minecraft:block_entity_data":{id:"minecraft:mob_spawner",SpawnPotentials:[{weight:2,data:{entity:{id:"minecraft:pig"}}}],Items:[{Slot:3b,id:"minecraft:debug_stick",count:1,components:{}},{Slot:4b,id:"minecraft:dirt"}],components:{"minecraft:enchantments":{"minecraft:sharpness":2}}}"#.to_owned(),
+        ),
+    ]
+}
+
+/// The save keeps the whole data, a client gets none of the entries of an absent mod, also when
+/// the item is inside of another one, and the hash is the one that the client computes.
+#[test]
+fn holder_data_in_an_item_reaches_a_client_without_the_entries_of_an_absent_mod() {
+    for (saved, shown) in holders() {
+        let nest = |component: &str| {
+            format!(
+                r#""minecraft:container":[{{slot:0,item:{{id:"minecraft:stone",components:{{{component}}}}}}}]"#
+            )
+        };
+        for (saved, shown) in [(saved.clone(), shown.clone()), (nest(&saved), nest(&shown))] {
+            let stack = stone(&saved);
+            assert_eq!(saved_components(&stack), compound(&format!("{{{saved}}}")));
+            let written = for_client(|| saved_components(&stack));
+            assert_eq!(written, compound(&format!("{{{shown}}}")), "{saved}");
+            let hash = |stack: &ItemStack| stack.patch[0].1.as_ref().unwrap().get_hash();
+            assert_eq!(hash(&stack), hash(&stone(&shown)), "{saved}");
+        }
+    }
+}
+
 #[test]
 fn a_copy_of_a_picked_block_gets_no_raw_part() {
     let container = format!(

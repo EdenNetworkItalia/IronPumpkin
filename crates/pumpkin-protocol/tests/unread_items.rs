@@ -41,8 +41,29 @@ fn forms(stack: &ItemStack, ids: ContentIds) -> [Vec<u8>; 3] {
 }
 
 /// A stack with parts that do not load, and the stack that a client has for it.
-fn pairs() -> [(ItemStack, ItemStack); 3] {
+fn pairs() -> [(ItemStack, ItemStack); 5] {
+    let bee =
+        |entity: &str| format!("{{entity_data:{{{entity}}},ticks_in_hive:1,min_ticks_in_hive:2}}");
+    let hive = |bees: &str| {
+        read(&format!(
+            r#"{{id:"bee_nest",components:{{bees:[{bees}]}}}}"#
+        ))
+    };
+    let egg = |effects: &str| {
+        read(&format!(
+            r#"{{id:"pig_spawn_egg",components:{{entity_data:{{id:"pig",active_effects:[{effects}]}}}}}}"#
+        ))
+    };
     [
+        (
+            hive(&format!(
+                "{},{}",
+                bee(r#"id:"gone:bee""#),
+                bee(r#"id:"bee",active_effects:[{id:"gone:glow"}]"#)
+            )),
+            hive(&bee(r#"id:"bee",active_effects:[]"#)),
+        ),
+        (egg(r#"{id:"gone:glow"}"#), egg("")),
         (read(BACKPACK), ItemStack::new(1, &Item::DEBUG_STICK)),
         (
             read(r#"{id:"stone",count:5,components:{"gone:charge":5,damage:-1,repair_cost:4}}"#),

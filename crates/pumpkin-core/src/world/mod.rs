@@ -10089,7 +10089,8 @@ impl World {
         block_entity: &Arc<dyn BlockEntity>,
         state: BlockStateId,
     ) -> Option<NbtCompound> {
-        let mut tag = block_entity.update_tag(state)?;
+        let mut tag = pumpkin_data::item_stack::for_client(|| block_entity.update_tag(state))?;
+        pumpkin_data::data_component_impl::strip_unknown(&mut tag);
         if update_tag_source(block_entity.resource_location()) == UpdateTagSource::SavedData {
             crate::plugin::attachments::write_block_entity(self, block_entity, &mut tag);
         }

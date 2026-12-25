@@ -285,6 +285,46 @@ fn a_shulker_box_keeps_its_items_as_an_item() {
     assert_same_entries("placed", saved(&*placed).get_list("Items"), &expected);
 }
 
+/// A bee of an absent mod stays in the hive that the item places and that a break gives back.
+#[test]
+fn a_hive_keeps_an_unknown_bee_as_an_item() {
+    let _serial = start();
+    let bees = r#"[{entity_data:{id:"gone:bee",a:1},ticks_in_hive:1,min_ticks_in_hive:2},{entity_data:{id:"minecraft:bee",active_effects:[{id:"gone:glow"}]},ticks_in_hive:3,min_ticks_in_hive:4}]"#;
+    let stack = read(&format!(
+        r#"id:"minecraft:bee_nest",count:1,components:{{"minecraft:bees":{bees}}}"#
+    ));
+    let placed = block_entity("beehive", Vec::new());
+    placed.apply_item_components(&stack);
+    assert_eq!(saved(&*placed).get("bees"), parse_snbt(bees).as_ref());
+    let mut broken = ItemStack::new(1, &Item::BEE_NEST);
+    placed.collect_item_components(&mut broken);
+    assert_eq!(broken.to_nbt(), stack.to_nbt());
+}
+
+#[test]
+fn an_update_tag_has_no_raw_part() {
+    let _serial = start();
+    let world = support::world();
+    for id in ["shelf", "campfire"] {
+        let block_entity = block_entity(id, items(3));
+        let state = pumpkin_data::Block::AIR.default_state.id;
+        let tag = world.block_entity_update_tag(&block_entity, state).unwrap();
+        let tag = to_snbt(&NbtTag::Compound(tag));
+        assert!(
+            !tag.contains("gone:") && !tag.contains("damage"),
+            "{id}: {tag}"
+        );
+        assert!(tag.contains("minecraft:debug_stick"), "{id}: {tag}");
+    }
+    let spawner = block_entity_from_nbt(&parse(
+        r#"{id:"minecraft:mob_spawner",x:0,y:0,z:0,SpawnData:{entity:{id:"gone:mob",a:1}}}"#,
+    ));
+    let state = pumpkin_data::Block::SPAWNER.default_state.id;
+    let tag = world.block_entity_update_tag(&spawner.unwrap(), state);
+    let tag = to_snbt(&NbtTag::Compound(tag.unwrap()));
+    assert!(!tag.contains("gone:"), "{tag}");
+}
+
 #[test]
 fn unknown_items_do_not_merge_and_are_no_ingredient() {
     let _serial = start();

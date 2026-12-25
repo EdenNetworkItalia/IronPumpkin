@@ -38,6 +38,8 @@ impl JavaClient {
                     );
                 }
                 block_entity.collect_pick_item_components(&mut stack);
+                // The new item is a copy, so it gets nothing of the data that does not load.
+                stack = stack.without_unread();
             }
         } else if block.has_block_entity()
             && let Some(entity) = world.get_block_entity(&pick_item.pos)

@@ -775,6 +775,7 @@ pub mod adventure_predicate;
 pub mod basic;
 pub mod block_entity;
 pub mod book;
+mod client_data;
 pub mod combat;
 pub mod component_predicate;
 pub mod entity_variant;
@@ -791,6 +792,7 @@ pub use adventure_predicate::{
 pub use basic::*;
 pub use block_entity::*;
 pub use book::*;
+pub use client_data::strip_unknown;
 pub use combat::*;
 pub use entity_variant::*;
 pub use food::*;
