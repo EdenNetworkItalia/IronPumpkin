@@ -3503,15 +3503,7 @@ impl World {
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
                 let cleaned_chunks = self.entity_chunks_to_clean();
-                if !cleaned_chunks.is_empty() {
-                    let world_clone = self.clone();
-                    if let Some(server) = self.server.upgrade() {
-                        server.spawn_task(async move {
-                            world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
-                            world_clone.level.clean_entity_chunks(&cleaned_chunks);
-                        });
-                    }
-                }
+                self.queue_unload(cleaned_chunks);
                 // If autosave is configured and this tick will trigger an autosave, don't double notify
                 if self.level.autosave_ticks == 0 {
                     self.level.level_channel.notify();
@@ -6075,7 +6067,7 @@ impl World {
                             return;
                         }
                         let watched = player.watched_section.load();
-                        player.unload_watched_chunks(self).await;
+                        player.unload_watched_chunks(self);
                         crate::plugin::level_events::chunk_unwatch(
                             player,
                             self,
@@ -6363,13 +6355,7 @@ impl World {
         loaded: Vec<Vector2<i32>>,
     ) {
         // The tasks run on the level: a world without a server (unit tests) loads entities too.
-        if !chunks_to_clean.is_empty() {
-            let world = self.clone();
-            self.level.spawn_task(async move {
-                world.remove_entities_in_chunks(&chunks_to_clean).await;
-                world.level.clean_entity_chunks(&chunks_to_clean);
-            });
-        }
+        self.queue_unload(chunks_to_clean);
         if loaded.is_empty() || self.closing.load(Ordering::Acquire) {
             return;
         }
@@ -7890,6 +7876,21 @@ impl World {
                 }
             }
         }
+    }
+
+    /// [`Self::remove_entities_in_chunks`] in a task of the level. An unload waits for the end of a
+    /// tick, so a teleport, a respawn or a leave, which can run inside one, must not wait for it.
+    /// Each unload keeps the chunks that a player watches again when it starts. A world that
+    /// closes waits for these tasks.
+    pub(crate) fn queue_unload(self: &Arc<Self>, chunks: Vec<Vector2<i32>>) {
+        if chunks.is_empty() {
+            return;
+        }
+        let world = self.clone();
+        self.level.spawn_task(async move {
+            world.remove_entities_in_chunks(&chunks).await;
+            world.level.clean_entity_chunks(&chunks);
+        });
     }
 
     /// Forces a chunk with its ticket, or frees it. The ticket gives the loading level that

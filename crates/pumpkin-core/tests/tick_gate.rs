@@ -24,12 +24,15 @@ use pumpkin_core::{
         context::command_context::CommandContext,
         node::{CommandExecutor, CommandExecutorResult, detached::CommandDetachedNode},
     },
+    net::java::neoforge::NegotiatedState,
     plugin::{
         BoxFuture, EventHandler, EventPriority, Payload, level::tick::PlayerTickEventPost,
         world::level_tick::LevelTickEventPost,
     },
     server::{Server, ticker::Ticker},
 };
+use pumpkin_data::dimension::Dimension;
+use pumpkin_util::math::vector3::Vector3;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -280,6 +283,73 @@ fn two_plugins_command_each_other() {
     });
 
     assert_eq!(runs.load(Ordering::Relaxed), ROUNDS * (DEPTH + 2));
+}
+
+/// Runs `call` once inside a tick as the import of a Wasm guest does: a worker of the runtime
+/// runs it, and the handler waits for its end.
+fn import_inside_a_tick<F>(what: &str, call: impl Fn() -> F + Send + Sync + 'static)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let ran = Arc::new(AtomicBool::new(false));
+    let first = ran.clone();
+    on::<LevelTickEventPost, _>(move |_| {
+        if !first.swap(true, Ordering::Relaxed) {
+            let (done, end) = mpsc::channel();
+            let call = call();
+            support::RUNTIME.spawn(async move {
+                call.await;
+                done.send(()).unwrap();
+            });
+            end.recv().unwrap();
+        }
+    });
+    within(what, || support::server().tick());
+    assert!(ran.load(Ordering::Relaxed), "{what} ran");
+}
+
+/// A teleport to another world and a respawn unload the chunks that the player leaves, and an
+/// unload waits for the end of the tick.
+#[test]
+fn a_handler_inside_a_tick_moves_a_player_to_another_world() {
+    let _serial = support::serial();
+    let _runtime = support::RUNTIME.enter();
+    let home = support::world();
+    let other =
+        support::server().create_world("tick_gate_nether".to_owned(), Dimension::THE_NETHER);
+    // The respawn packet waits for the writer of the client.
+    let (player, mut peer) = support::player_with_peer("Traveller", NegotiatedState::default());
+    support::RUNTIME.spawn(async move {
+        let _ = tokio::io::copy(&mut peer, &mut tokio::io::sink()).await;
+    });
+    player.set_client_loaded(true);
+    let place = Vector3::new(8.5, 100.0, 8.5);
+    player.get_entity().set_pos(place);
+
+    let (traveller, target) = (player.clone(), other.clone());
+    import_inside_a_tick("the teleport", move || {
+        let (player, world) = (traveller.clone(), target.clone());
+        async move { player.teleport_world(world, place, None, None).await }
+    });
+    assert!(Arc::ptr_eq(&player.world(), &other));
+
+    let traveller = player.clone();
+    import_inside_a_tick("the respawn", move || {
+        let player = traveller.clone();
+        async move { player.respawn().await }
+    });
+    assert!(Arc::ptr_eq(&player.world(), &home));
+
+    // The world has the unloads of the player that left, and its close waits for them.
+    import_inside_a_tick("the unload of the world", || async {
+        let unloaded = support::server().unload_world("tick_gate_nether").await;
+        assert_eq!(unloaded, Ok(()));
+    });
+    assert!(
+        support::server()
+            .get_world_by_name("tick_gate_nether")
+            .is_none()
+    );
 }
 
 /// `/stop` from a handler inside a tick, while another plugin always has a call that waits.

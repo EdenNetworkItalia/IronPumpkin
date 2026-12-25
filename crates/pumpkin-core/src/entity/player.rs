@@ -1807,19 +1807,12 @@ impl Player {
         // Decrement the value of watched chunks
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
         // Remove chunks with no watchers from the cache
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
+        world.queue_unload(chunks_to_clean);
         crate::plugin::level_events::chunk_unwatch(self, &world, cylindrical.all_chunks_within());
         // Remove left over entries from all possiblily loaded chunks
         // The full chunk watcher keeps the entities of raid and captured chunks (fork c46361110),
         // so no raid retention here.
-        let cleaned_chunks = world.entity_chunks_to_clean();
-        if !cleaned_chunks.is_empty() {
-            world.remove_entities_in_chunks(&cleaned_chunks).await;
-            level.clean_entity_chunks(&cleaned_chunks);
-        }
+        world.queue_unload(world.entity_chunks_to_clean());
 
         debug!(
             "Removed player id {} from world {} ({} chunks remain cached)",
@@ -5823,18 +5816,13 @@ impl Player {
         closest_entity
     }
 
-    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
+    pub fn unload_watched_chunks(&self, world: &Arc<World>) {
         let radial_chunks = self.watched_section.load().all_chunks_within();
-        let level = &world.level;
-        let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
-        if !chunks_to_clean.is_empty() {
-            world.remove_entities_in_chunks(&chunks_to_clean).await;
-            level.clean_entity_chunks(&chunks_to_clean);
-        }
+        let chunks_to_clean = world.level.mark_chunks_as_not_watched(radial_chunks);
         for chunk in &chunks_to_clean {
-            self.send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y))
-                .await;
+            self.try_send_client_packet(&CUnloadChunk::new(chunk.x, chunk.y));
         }
+        world.queue_unload(chunks_to_clean);
 
         self.watched_section.store(Cylindrical::new(
             Vector2::new(0, 0),
@@ -6175,7 +6163,7 @@ impl Player {
                 });
                 new_world.update_sleeping_player_list();
                 let watched = self.watched_section.load();
-                self.unload_watched_chunks(&current_world).await;
+                self.unload_watched_chunks(&current_world);
                 crate::plugin::level_events::chunk_unwatch(
                     &player,
                     &current_world,

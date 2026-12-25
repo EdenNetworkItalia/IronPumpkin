@@ -122,17 +122,7 @@ pub fn update_position(player: &Arc<Player>) {
     if !loading_chunks.is_empty() || !unloading_chunks.is_empty() {
         world.level.mark_chunks_as_newly_watched(&loading_chunks);
         let chunks_to_clean = world.level.mark_chunks_as_not_watched(&unloading_chunks);
-        if !chunks_to_clean.is_empty()
-            && let Some(server) = world.server.upgrade()
-        {
-            let world_clone = world.clone();
-            server.spawn_task(async move {
-                world_clone
-                    .remove_entities_in_chunks(&chunks_to_clean)
-                    .await;
-                world_clone.level.clean_entity_chunks(&chunks_to_clean);
-            });
-        }
+        world.queue_unload(chunks_to_clean);
     }
 
     if !loading_chunks.is_empty() {
