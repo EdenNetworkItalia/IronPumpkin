@@ -18,27 +18,34 @@ use std::{
 };
 
 use pumpkin_core::{
-    entity::{EntityBase, item::ItemEntity, player::Player},
+    entity::{EntityBase, item::ItemEntity, player::Player, r#type::from_type},
     net::java::JavaClient,
     plugin::{
         BoxFuture, Cancellable, EventHandler, EventPriority, Payload,
+        block::block_place::BlockPlaceEvent,
         enchantment::PlayerEnchantItemEvent,
-        inventory::inventory_open::InventoryOpenEvent,
+        inventory::{
+            grindstone_take::GrindstoneEventOnTakeItem, inventory_open::InventoryOpenEvent,
+        },
         living::DamageSource,
         player::{
+            InventoryCloseEvent, PlayerInteractEntityEvent, PlayerInteractEvent,
             anvil_craft::{AnvilCraftEventPost, AnvilCraftEventPre},
             player_drop_item::PlayerDropItemEvent,
             player_edit_book::PlayerEditBookEvent,
             player_item_consume::PlayerItemConsumeEvent,
+            player_item_damage::PlayerItemDamageEvent,
+            player_item_mend::PlayerItemMendEvent,
             player_level_change::PlayerLevelChangeEvent,
         },
     },
     server::Server,
 };
 use pumpkin_data::{
-    Block,
+    Block, Enchantment,
     damage::DamageType,
-    data_component_impl::{BundleContentsImpl, EquipmentSlot},
+    data_component::DataComponent,
+    data_component_impl::{BundleContentsImpl, EquipmentSlot, StoredEnchantmentsImpl},
     entity::EntityType,
     item::Item,
     item_stack::ItemStack,
@@ -50,6 +57,7 @@ use pumpkin_inventory::{
     crafting::crafting_screen_handler::CraftingTableScreenHandler,
     enchanting::enchanting_screen_handler::EnchantingTableScreenHandler,
     generic_container_screen_handler::create_generic_9x3,
+    grindstone_screen_handler::GrindstoneScreenHandler,
     inventory::Inventory,
     player::player_inventory::PlayerInventory,
     screen_handler::{
@@ -63,11 +71,15 @@ use pumpkin_protocol::{
         item_stack_seralizer::OptionalItemStackHash, recipe_book::BookRecipe, var_int::VarInt,
     },
     java::server::play::{
-        SClickSlot, SContainerButtonClick, SEditBook, SPlaceRecipe, SUseItem, SUseItemOn,
-        SlotActionType,
+        SClickSlot, SContainerButtonClick, SEditBook, SInteract, SPlaceRecipe, SUseItem,
+        SUseItemOn, SlotActionType,
     },
 };
-use pumpkin_util::{math::vector3::Vector3, permission::PermissionLvl, text::TextComponent};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    permission::PermissionLvl,
+    text::TextComponent,
+};
 use pumpkin_world::world::BlockFlags;
 
 /// A blocking handler that runs a closure on the event.
@@ -875,5 +887,99 @@ fn a_lava_bucket_dropped_from_the_hand_fills_no_cauldron() {
             .is_ok()
     );
     assert_eq!(world.get_block(&pos).id, Block::CAULDRON.id);
+    assert_eq!(carried(&player, &Item::BUCKET), 0);
+}
+
+/// Moves the stack of hotbar slot 0 to slot 20, as a plugin that saves a tool before it breaks.
+fn stow(player: &Player) {
+    let stack = player.inventory.remove_stack(0);
+    if !stack.is_empty() {
+        player.inventory.set_stack(20, stack);
+    }
+}
+
+/// The player drinks a milk bucket, opens its inventory and swaps the bucket for `other`: a
+/// vanilla client goes on with the use while its inventory is open.
+fn swap_while_drinking(name: &str, x: f64, other: ItemStack) -> Arc<Player> {
+    let player = player_at(name, x);
+    player.gamemode.store(pumpkin_util::GameMode::Survival);
+    player.inventory.set_selected_slot(0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::MILK_BUCKET));
+    player.inventory.set_stack(9, other);
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    java_client(&player).handle_use_item(&player, &packet, support::server());
+    let use_time = || {
+        player
+            .living_entity
+            .item_use_time
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert!(use_time() > 0, "the player drinks");
+    // The number key 1 over the first slot of the main inventory.
+    click(&player, 0, 9, 0, SlotActionType::Swap);
+    for _ in 0..80 {
+        if use_time() <= 0 {
+            break;
+        }
+        EntityBase::tick(&player.living_entity, player.as_ref(), support::server());
+    }
+    assert!(use_time() <= 0, "the use ends");
+    player
+}
+
+#[test]
+fn a_drink_that_leaves_the_hand_makes_no_bucket() {
+    let _serial = support::serial();
+    let player = swap_while_drinking("DrinksAndSwaps", 5500.0, ItemStack::new(64, &Item::DIRT));
+    let found = [&Item::MILK_BUCKET, &Item::BUCKET, &Item::DIRT].map(|item| carried(&player, item));
+    assert_eq!(found, [1, 0, 64], "milk buckets, buckets, dirt");
+}
+
+#[test]
+fn a_drink_that_leaves_the_hand_uses_up_no_other_item() {
+    let _serial = support::serial();
+    let player = swap_while_drinking(
+        "DrinksAndLoses",
+        5600.0,
+        ItemStack::new(1, &Item::DIAMOND_SWORD),
+    );
+    let found = [&Item::MILK_BUCKET, &Item::BUCKET, &Item::DIAMOND_SWORD]
+        .map(|item| carried(&player, item));
+    assert_eq!(found, [1, 0, 1], "milk buckets, buckets, swords");
+}
+
+/// The swap key moves the milk to the other hand, and the drink stops
+/// (`handlePlayerAction`, `stopUsingItem`).
+#[test]
+fn a_hand_swap_stops_a_drink() {
+    let _serial = support::serial();
+    let player = player_at("SwapsHands", 5100.0);
+    player.gamemode.store(pumpkin_util::GameMode::Survival);
+    player.inventory.set_selected_slot(0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(1, &Item::MILK_BUCKET));
+    let packet = SUseItem {
+        hand: VarInt(0),
+        sequence: VarInt(1),
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    java_client(&player).handle_use_item(&player, &packet, support::server());
+    let use_time = || player.living_entity.item_use_time.load(Ordering::Relaxed);
+    assert!(use_time() > 0, "the player drinks");
+    player.swap_item();
+    assert!(use_time() <= 0, "the use stops");
+    for _ in 0..40 {
+        EntityBase::tick(&player.living_entity, player.as_ref(), support::server());
+    }
+    assert_eq!(carried(&player, &Item::MILK_BUCKET), 1);
     assert_eq!(carried(&player, &Item::BUCKET), 0);
 }

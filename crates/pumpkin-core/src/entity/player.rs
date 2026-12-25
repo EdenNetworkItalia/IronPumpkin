@@ -7918,7 +7918,7 @@ impl Player {
             }
         }
         self.inventory.swap_item();
-        // todo this.player.stopUsingItem();
+        self.living_entity.clear_active_hand();
     }
 
     #[must_use]
