@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use crate::{
     block::{
-        blocks::{falling::FallingBlock, speleothem},
+        blocks::{anvil::AnvilBlock, falling::FallingBlock, speleothem},
         entities::block_entity_from_nbt,
         placement::can_replace_with_other_block,
     },
@@ -347,9 +347,13 @@ impl EntityBase for FallingEntity {
             return false;
         }
 
-        let block = Block::from_state_id(self.block_state_id.load());
+        let state_id = self.block_state_id.load();
+        let block = Block::from_state_id(state_id);
+        let is_anvil = block.has_tag(&tag::Block::MINECRAFT_ANVIL);
         let damage_type = if block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
             DamageType::FALLING_STALACTITE
+        } else if is_anvil {
+            DamageType::FALLING_ANVIL
         } else {
             DamageType::FALLING_BLOCK
         };
@@ -371,6 +375,20 @@ impl EntityBase for FallingEntity {
                 Some(self),
                 Some(self),
             );
+        }
+        if is_anvil
+            && damage > 0.0
+            && rand::random::<f32>() < (fall_distance as f32).mul_add(0.05, 0.05)
+        {
+            match AnvilBlock::damage(state_id) {
+                Some(damaged) => {
+                    self.block_state_id.store(damaged);
+                    self.entity
+                        .data
+                        .store(i32::from(damaged.as_u16()), Ordering::Relaxed);
+                }
+                None => self.disable_drop(),
+            }
         }
         false
     }
