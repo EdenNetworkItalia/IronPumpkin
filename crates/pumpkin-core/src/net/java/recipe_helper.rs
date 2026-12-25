@@ -20,6 +20,15 @@ impl GenericIngredient<'_> {
     }
 }
 
+/// Vanilla `Inventory.isUsableForCrafting`: the recipe book leaves damaged, enchanted and named
+/// items alone.
+fn is_usable_for_crafting(stack: &ItemStack) -> bool {
+    !stack.is_empty()
+        && stack.get_damage() == 0
+        && !stack.has_enchantments()
+        && !stack.has_custom_name()
+}
+
 pub fn take_n_ingredient(
     inventory: &PlayerInventory,
     ingredient: &GenericIngredient<'_>,
@@ -33,7 +42,7 @@ pub fn take_n_ingredient(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter_mut() {
-        if !stack.is_empty() && ingredient.match_item(stack.item) {
+        if is_usable_for_crafting(stack) && ingredient.match_item(stack.item) {
             if let Some(existing) = &result
                 && !existing.are_items_and_components_equal(stack)
             {
@@ -73,7 +82,7 @@ pub fn compute_biggest_craftable(
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for stack in main_inventory.iter() {
-        if !stack.is_empty() {
+        if is_usable_for_crafting(stack) {
             let max_stack = stack.get_max_stack_size();
             if let Some(e) = available
                 .iter_mut()

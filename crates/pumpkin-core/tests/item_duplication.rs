@@ -718,6 +718,15 @@ fn a_recipe_request_changes_only_the_open_recipe_menu() {
     assert_eq!(grid(), 2);
     assert_eq!(carried(&player, &Item::OAK_PLANKS), 8);
 
+    // `Inventory.isUsableForCrafting`: the recipe book leaves a named stack alone.
+    java_client(&player).handle_close_container(&player);
+    player.inventory.clear();
+    let mut keepsake = planks();
+    keepsake.set_custom_name("keepsake".to_owned());
+    player.inventory.set_stack(9, keepsake);
+    place_recipe(&player, 0);
+    assert_eq!(grid(), 0);
+
     // The screen of a horse has no window type, as the inventory. Its slot 1 is the armor.
     let armor = Arc::new(SimpleInventory::new(4));
     armor.set_stack(0, ItemStack::new(1, &Item::DIAMOND_HORSE_ARMOR));
