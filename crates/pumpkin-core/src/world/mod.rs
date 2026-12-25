@@ -798,7 +798,9 @@ impl World {
         // Lock order: the `pass` of the saves, then their `world_change`, then the data of an
         // entity chunk, then `raids_tick_lock`, then `raids`, then
         // `full_entity_chunks`, then `chunk_loading`, then the tracker, then the ticking sets.
-        // The data lock also comes before `unloading_entity_chunks`. `full_entity_chunks` stays
+        // The data lock also comes before `unloading_entity_chunks` and before `unread_entities`,
+        // which comes before the inactive passengers of an entity and before the entries of
+        // `file_rides`. `full_entity_chunks` stays
         // held until the full chunk watchers are updated, so concurrent updates apply their
         // snapshots in order. No site takes `full_entity_chunks` under `chunk_loading` or under
         // a player's `held_chunk_ticket`, and none takes the data of an entity chunk under

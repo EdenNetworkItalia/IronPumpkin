@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use pumpkin_data::entity::EntityType;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_world::chunk::entity_record_uuids;
+use rustc_hash::FxHashSet;
 use tracing::error;
 
 use crate::entity::item::ItemEntity;
@@ -75,6 +76,7 @@ impl UnreadEntities {
         for record in chunks.values().flat_map(|(_, records)| records) {
             entity_record_uuids(record, &mut written);
         }
+        let written: FxHashSet<_> = written.into_iter().collect();
         let taken = waiting.extract_if(.., |(pos, record)| {
             chunks.contains_key(pos)
                 && record

@@ -1785,7 +1785,8 @@ impl Snapshot {
             }
             for (uuid, error, kept) in written {
                 if error.is_some()
-                    && let Some(held) = storage.1.get(&uuid)
+                    // A copy: the records of a world lock before an entry of the map.
+                    && let Some(held) = storage.1.get(&uuid).map(|held| held.clone())
                 {
                     for part in &mut self.worlds {
                         part.unread.give_back(&held);
