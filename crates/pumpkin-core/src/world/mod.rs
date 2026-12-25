@@ -7790,14 +7790,6 @@ impl World {
         drop(unloading);
 
         for entity in &entities_to_remove {
-            let base = entity.get_entity();
-            if base
-                .removal_reason
-                .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
-                .is_ok()
-            {
-                base.removed.store(true, Ordering::Release);
-            }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
             if let Some(mob) = entity.get_mob() {

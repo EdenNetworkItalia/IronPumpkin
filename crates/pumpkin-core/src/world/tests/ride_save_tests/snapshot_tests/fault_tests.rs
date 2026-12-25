@@ -219,3 +219,32 @@ async fn a_ride_survives_a_mod_that_panics_during_the_leave() -> TestResult {
     assert_eq!(copies.0 + copies.1, 1, "(file, chunk): {copies:?}");
     Ok(())
 }
+
+/// The record of a cow that unloads is in the snapshot, so nothing else can remove the cow, as
+/// vanilla `Entity.setRemoved` with `UNLOADED_TO_CHUNK` in the same step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cow_that_dies_while_its_unload_waits_does_not_come_back() -> TestResult {
+    let (_folder, server, world) = started(&[HERE]).await?;
+    let cow = entity(&world, &EntityType::COW);
+    let uuid = cow.get_entity().entity_uuid;
+    assert!(world.spawn_entity(cow.clone()));
+    let writes = server.saves.hold_writes().await;
+    let unload = {
+        let (server, world) = (server.clone(), world.clone());
+        tokio::spawn(async move {
+            let chunks = std::iter::once(HERE).collect();
+            server.saves.unload(&world, chunks).await.len()
+        })
+    };
+    while live_copies(&world, uuid) != 0 {
+        tokio::task::yield_now().await;
+    }
+    // A mob whose target it is, or a plugin that holds it.
+    let removed = world.discard_entity(cow.as_ref());
+    drop(writes);
+    let unloaded = unload.await?;
+    let records = copies_in(&world.level.get_entity_chunk(HERE).await, uuid);
+    server.shutdown().await;
+    assert_eq!((removed, records, unloaded), (false, 1, 1));
+    Ok(())
+}
