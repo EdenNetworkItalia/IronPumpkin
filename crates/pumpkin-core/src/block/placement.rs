@@ -185,7 +185,7 @@ impl BlockRegistry {
         })
     }
 
-    #[expect(clippy::too_many_lines)]
+    /// [`Self::place_block_from_slot`] for a stack that is in no slot.
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -193,6 +193,28 @@ impl BlockRegistry {
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_from_slot(
+            player,
+            placed_block,
+            server,
+            place_context,
+            held_stack,
+            None,
+        )
+    }
+
+    /// Places `held_stack`. With a `slot`, a player who is not in creative mode loses one item of
+    /// it before the block appears, and has it back when the place is taken.
+    #[expect(clippy::too_many_lines)]
+    pub fn place_block_from_slot(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        place_context: &BlockPlaceContext,
+        held_stack: &ItemStack,
+        slot: Option<usize>,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let location = place_context.clicked_pos;
@@ -349,6 +371,17 @@ impl BlockRegistry {
             return Ok(None);
         }
 
+        let taken = if let Some(slot) = slot
+            && player.gamemode.load() != GameMode::Creative
+        {
+            let Some(item) = player.take_from_slot(slot, held_stack, 1) else {
+                return Err(BlockPlacingError::Cancelled);
+            };
+            Some((slot, item))
+        } else {
+            None
+        };
+
         // A placement callback may have replaced the validated target, even with the same block.
         if world
             .set_block_state_if(
@@ -359,6 +392,9 @@ impl BlockRegistry {
             )
             .is_none()
         {
+            if let Some((slot, item)) = taken {
+                player.give_back(slot, item);
+            }
             return Ok(None);
         }
 

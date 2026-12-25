@@ -3,6 +3,7 @@ pub mod advancement;
 pub mod client_move;
 pub mod client_push;
 mod ironpumpkin;
+mod live_slot;
 use ironpumpkin::{SYNCED_TASK_PACKET_ID, SyncedTask};
 mod shoulders;
 pub mod simulated_player;
@@ -2599,7 +2600,8 @@ impl Player {
     }
 
     fn damage_inventory_slot(&self, slot: &EquipmentSlot, slot_index: usize, amount: i32) -> bool {
-        let mut stack = self.inventory.get_slot(slot_index);
+        let before = self.inventory.get_slot(slot_index);
+        let mut stack = before.clone();
         let original_item = stack.item;
         let break_sound = stack
             .get_data_component::<pumpkin_data::data_component_impl::BreakSoundImpl>()
@@ -2611,7 +2613,10 @@ impl Player {
         let updated = (result != DamageResult::Untouched).then_some((result, stack.clone()));
 
         if let Some((result, updated_stack)) = updated {
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            // The player can have moved the item during the damage event.
+            if !self.replace_slot(slot_index, &before, updated_stack.clone()) {
+                return false;
+            }
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -7726,20 +7731,23 @@ impl Player {
         self.spawn_dropped_item(item_stack, true);
     }
 
-    fn spawn_dropped_item(&self, item_stack: ItemStack, thrown_from_hand: bool) {
-        if thrown_from_hand {
-            self.increment_stat(
-                statistics::StatisticCategory::Dropped,
-                item_stack.item.id as i32,
-                item_stack.item_count as i32,
-            );
-            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
-        }
+    /// Returns whether the item entered the world.
+    fn spawn_dropped_item(&self, item_stack: ItemStack, thrown_from_hand: bool) -> bool {
+        let (item_id, count) = (item_stack.item.id, item_stack.item_count);
         let item = self.create_dropped_item(item_stack);
         if thrown_from_hand {
             item.set_thrower(self.living_entity.entity.entity_uuid);
         }
-        self.world().spawn_entity(Arc::new(item));
+        let spawned = self.world().spawn_entity(Arc::new(item));
+        if spawned && thrown_from_hand {
+            self.increment_stat(
+                statistics::StatisticCategory::Dropped,
+                item_id as i32,
+                i32::from(count),
+            );
+            self.increment_custom_stat(statistics::CustomStatistic::Drop, 1);
+        }
+        spawned
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {
@@ -7789,14 +7797,13 @@ impl Player {
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
-        let mut item_stack = self.inventory().held_item();
-
-        if item_stack.is_empty() {
+        let slot = self.hand_slot(Hand::Right);
+        let held = self.inventory.get_slot(slot);
+        if held.is_empty() {
             return;
         }
 
-        let drop_amount = if drop_stack { item_stack.item_count } else { 1 };
-        let dropped_stack = item_stack.copy_with_count(drop_amount);
+        let drop_amount = if drop_stack { held.item_count } else { 1 };
 
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
@@ -7804,8 +7811,8 @@ impl Player {
             let mut event =
                 crate::plugin::api::events::player::player_drop_item::PlayerDropItemEvent::new(
                     player_arc,
-                    dropped_stack.item.registry_key.to_string(),
-                    dropped_stack.item_count,
+                    held.item.registry_key.to_string(),
+                    drop_amount,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
@@ -7813,11 +7820,15 @@ impl Player {
             }
         }
 
-        item_stack.decrement(drop_amount);
-        let updated_stack = item_stack.clone();
-        self.inventory().set_held_item(updated_stack.clone());
-
-        self.throw_item(dropped_stack);
+        // `Inventory.removeFromSelected`, before the item appears.
+        let Some(dropped) = self.take_from_slot(slot, &held, drop_amount) else {
+            self.sync_hand_slot(slot, self.inventory.get_slot(slot));
+            return;
+        };
+        let kept = dropped.clone();
+        if !self.spawn_dropped_item(dropped, true) {
+            self.give_back(slot, kept);
+        }
 
         let inv: Arc<dyn Inventory> = self.inventory.clone();
         let screen_binding = self
@@ -7827,9 +7838,8 @@ impl Player {
         let mut screen_handler = screen_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected_slot = self.inventory.get_selected_slot();
-        if let Some(slot_index) = screen_handler.get_slot_index(&inv, selected_slot as usize) {
-            screen_handler.set_received_stack(slot_index, updated_stack);
+        if let Some(slot_index) = screen_handler.get_slot_index(&inv, slot) {
+            screen_handler.set_received_stack(slot_index, self.inventory.get_slot(slot));
             screen_handler.send_content_updates();
         }
     }
@@ -8380,9 +8390,12 @@ impl Player {
                 }
             }
 
+            let before = stack.clone();
             stack.repair_item(repair);
             let updated_stack = stack.clone();
-            self.inventory.set_slot(slot_index, updated_stack.clone());
+            if !self.replace_slot(slot_index, &before, updated_stack.clone()) {
+                return xp;
+            }
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
                 (slot_index as i32).into(),
@@ -9422,26 +9435,9 @@ impl Player {
     }
 
     /// Consume one arrow from the specified slot
-    pub fn consume_arrow(&self, slot: usize) -> bool {
-        let gamemode = self.gamemode.load();
-        if gamemode == GameMode::Creative {
-            return true; // Don't consume in creative
-        }
-
-        let inventory = &self.inventory;
-        let mut stack = inventory.get_slot(slot);
-        match stack.item_count {
-            2.. => {
-                stack.item_count -= 1;
-                inventory.set_slot(slot, stack);
-                true
-            }
-            1 => {
-                inventory.set_slot(slot, ItemStack::EMPTY.clone());
-                true
-            }
-            _ => false,
-        }
+    pub fn consume_arrow(&self, slot: usize, projectile: &ItemStack) -> bool {
+        self.gamemode.load() == GameMode::Creative
+            || self.take_from_slot(slot, projectile, 1).is_some()
     }
 
     pub fn get_command_source(self: &Arc<Self>, server: &Arc<Server>) -> CommandSource {

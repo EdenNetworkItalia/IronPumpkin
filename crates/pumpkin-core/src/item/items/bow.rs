@@ -94,6 +94,7 @@ impl BowItem {
         }
 
         let projectile = projectile.copy_with_count(1);
+        let used_projectile = projectile.clone();
         let infinite_projectile = projectile.item.id == Item::ARROW.id;
 
         // Calculate power and fire
@@ -113,16 +114,17 @@ impl BowItem {
             return;
         }
 
-        let is_crit = (power - 1.0).abs() < f32::EPSILON;
-        Self::shoot(player, weapon, &fired_projectiles, power, 1.0, is_crit);
-
-        // Consume arrow (if not creative and no Infinity)
+        // The arrow leaves its slot before it flies (not in creative mode or with Infinity).
         if let Some(slot) = arrow_slot
             && !is_creative
             && !(has_infinity && infinite_projectile)
+            && !player.consume_arrow(slot, &used_projectile)
         {
-            player.consume_arrow(slot);
+            return;
         }
+
+        let is_crit = (power - 1.0).abs() < f32::EPSILON;
+        Self::shoot(player, weapon, &fired_projectiles, power, 1.0, is_crit);
 
         // Damage bow
         let active_hand = *player

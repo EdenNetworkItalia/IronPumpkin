@@ -270,10 +270,26 @@ fn apply_sulfur_cube_content(bucket_stack: &ItemStack, mob: &dyn EntityBase) {
     }
 }
 
-fn give_player_bucket_item(player: &Player, hand: Hand, item: &'static Item) {
-    let mut held_stack = player.inventory.get_stack_in_hand(hand);
-    fill_bucket_stack(&mut held_stack, player, item);
-    player.inventory.set_stack_in_hand(hand, held_stack);
+/// Exchanges the used bucket `held` of `hand` for `result`: the used one leaves the slot first.
+fn exchange_bucket(
+    player: &Player,
+    hand: Hand,
+    held: &ItemStack,
+    result: ItemStack,
+    limit_creative_stack_size: bool,
+) {
+    if player.gamemode.load() == GameMode::Creative {
+        give_filled_bucket_stack(&mut held.clone(), player, result, limit_creative_stack_size);
+        return;
+    }
+    let item_id = result.item.registry_key.to_string();
+    if player.exchange_used_item(player.hand_slot(hand), held, result) {
+        player.trigger_advancement(
+            crate::entity::player::advancement::trigger::AdvancementTrigger::FilledBucket {
+                item_id,
+            },
+        );
+    }
 }
 
 fn resync_bucket_hand(player: &Player, hand: Hand) {
@@ -746,6 +762,7 @@ impl ItemBehaviour for EmptyBucketItem {
 
     fn normal_use_with_hand(&self, item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) {
         let world = player.world();
+        let held = player.inventory.get_stack_in_hand(hand);
         let (start_pos, end_pos) = self.get_start_and_end_pos_with_rotation(player, yaw, pitch);
 
         let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
@@ -804,7 +821,7 @@ impl ItemBehaviour for EmptyBucketItem {
         );
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
-        give_player_bucket_item(player, hand, filled_item);
+        exchange_bucket(player, hand, &held, ItemStack::new(1, filled_item), true);
     }
 
     fn use_on_entity(
@@ -865,22 +882,16 @@ impl FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
+        let bucket_stack = player.inventory.get_stack_in_hand(hand);
         let place_pos = try_place_liquid(&world, item, pos, direction, is_sneaking, Some(player))?;
 
-        let bucket_stack = player.inventory.get_stack_in_hand(hand);
         finish_empty_filled_bucket(&world, &bucket_stack, place_pos, Some(player));
 
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
 
         if player.gamemode.load() != GameMode::Creative {
-            let mut updated_stack = bucket_stack;
-            give_filled_bucket_stack(
-                &mut updated_stack,
-                player,
-                ItemStack::new(1, &Item::BUCKET),
-                false,
-            );
-            player.inventory.set_stack_in_hand(hand, updated_stack);
+            let empty = ItemStack::new(1, &Item::BUCKET);
+            exchange_bucket(player, hand, &bucket_stack, empty, false);
         }
 
         Some(direction)

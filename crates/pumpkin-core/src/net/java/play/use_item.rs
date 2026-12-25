@@ -120,35 +120,30 @@ impl JavaClient {
                 return;
             }
 
+            let before = held.clone();
             // `Equippable.swapWithEquipmentSlot` awards `Stats.ITEM_USED` for the swap.
             player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
 
-            let equipped = if held.item_count <= 1 {
-                let swapped_to_eq = if gamemode == GameMode::Creative {
-                    held.clone()
-                } else {
-                    held.copy_with_count(1)
-                };
-                if gamemode != GameMode::Creative || !current_equipped.is_empty() {
-                    *held = current_equipped;
-                }
-                swapped_to_eq
-            } else {
-                let swapped_to_eq = held.copy_with_count(1);
-                held.decrement_unless_creative(gamemode, 1);
-                if !current_equipped.is_empty() {
-                    inventory.offer(current_equipped, false, player.as_ref());
-                }
-                swapped_to_eq
-            };
-
+            let hand_slot = player.hand_slot(hand);
+            let equipped = held.copy_with_count(1);
+            // The item leaves the hand, then the old equipment leaves its slot, then it goes to
+            // the hand. In creative mode the hand keeps the item, unless something replaces it.
+            let keeps_item = gamemode == GameMode::Creative
+                && (held.item_count > 1 || current_equipped.is_empty());
+            if !keeps_item && player.take_from_slot(hand_slot, &before, 1).is_none() {
+                player.sync_hands();
+                return;
+            }
             player.enqueue_equipment_change(&slot, &equipped);
-            inventory
+            let replaced = inventory
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .put(&slot, equipped);
-            inventory.set_stack_in_hand(hand, held.clone());
+            if !replaced.is_empty() {
+                player.give_back(hand_slot, replaced);
+            }
+            *held = inventory.get_slot(hand_slot);
             player
                 .player_screen_handler
                 .lock()

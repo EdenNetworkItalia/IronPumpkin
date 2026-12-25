@@ -108,7 +108,8 @@ impl JavaClient {
                             let Ok(hand) = pumpkin_util::Hand::from_packet_id(packet_hand) else {
                                 return;
                             };
-                            let mut stack = player.inventory().get_stack_in_hand(hand);
+                            let slot = player.hand_slot(hand);
+                            let mut stack = player.inventory().get_slot(slot);
                             let group = stack
                                 .get_use_cooldown()
                                 .and_then(|c| c.cooldown_group.clone())
@@ -150,7 +151,7 @@ impl JavaClient {
                                     );
                                 }
                             }
-                            player.inventory().set_stack_in_hand(hand, stack);
+                            player.commit_used_slot(slot, &before, &stack);
                         }
                     }
                 }

@@ -77,7 +77,7 @@ impl ItemBehaviour for FireworkRocketItem {
         hand: pumpkin_util::Hand,
     ) {
         if player.get_entity().is_fall_flying() {
-            let mut held = match hand {
+            let held = match hand {
                 pumpkin_util::Hand::Right => player.inventory().held_item(),
                 pumpkin_util::Hand::Left => player.inventory().off_hand_item(),
             };
@@ -101,7 +101,7 @@ impl ItemBehaviour for FireworkRocketItem {
             }
 
             let entity = Entity::new(
-                world.clone(),
+                world,
                 player.get_entity().pos.load(),
                 &EntityType::FIREWORK_ROCKET,
             );
@@ -110,17 +110,10 @@ impl ItemBehaviour for FireworkRocketItem {
                 &player.living_entity.entity,
                 held.copy_with_count(1),
             );
-            world.spawn_entity(Arc::new(entity));
-
-            let item_id = held.item.id;
-            held.decrement_unless_creative(player.gamemode.load(), 1);
-            match hand {
-                pumpkin_util::Hand::Right => player.inventory().set_held_item(held),
-                pumpkin_util::Hand::Left => player
-                    .inventory()
-                    .set_stack_in_hand(pumpkin_util::Hand::Left, held),
+            if !player.use_item_to_spawn(hand, &held, Arc::new(entity)) {
+                return;
             }
-            player.increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
+            player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
         }
     }
 

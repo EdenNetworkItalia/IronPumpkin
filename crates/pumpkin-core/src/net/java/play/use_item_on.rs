@@ -207,6 +207,8 @@ impl JavaClient {
             server, player, hand, &before, &mut item, position, face, cursor_pos, block,
         );
 
+        let mut in_slot = before.clone();
+
         // use_on_block may have moved the player, skip placement and old-world reads
         let still_in_world = Arc::ptr_eq(&player.world(), &world);
 
@@ -219,16 +221,26 @@ impl JavaClient {
                     clicked_face: face,
                     cursor_pos,
                 };
-                should_try_decrement =
-                    Self::run_is_block_place(player, hand, block, server, &place_context, &item)?;
+                should_try_decrement = Self::run_is_block_place(
+                    player,
+                    hand,
+                    slot_index,
+                    block,
+                    server,
+                    &place_context,
+                    &item,
+                )?;
             }
         }
 
         if should_try_decrement {
             // TODO: Config
             // Decrease block count
+            // The placement took the item out of the slot, so only its copies shrink here.
             if player.gamemode.load() != GameMode::Creative {
                 item.decrement(1);
+                in_slot.decrement(1);
+                player.sync_hand_slot(slot_index, inventory.get_stack(slot_index));
             }
         }
 
@@ -251,7 +263,7 @@ impl JavaClient {
             player.swing_and_reset_attack_strength(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, &item);
+        sync_used_hand_item(player, hand, slot_index, &in_slot, &item);
 
         Ok(())
     }
@@ -331,16 +343,21 @@ impl JavaClient {
     fn run_is_block_place(
         player: &Arc<Player>,
         hand: Hand,
+        slot_index: usize,
         block: &'static Block,
         server: &Arc<Server>,
         place_context: &BlockPlaceContext,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
         let placement_world = player.world();
-        match server
-            .block_registry
-            .place_block(player, block, server, place_context, held_stack)
-        {
+        match server.block_registry.place_block_from_slot(
+            player,
+            block,
+            server,
+            place_context,
+            held_stack,
+            Some(slot_index),
+        ) {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,
@@ -441,11 +458,9 @@ fn sync_used_hand_item(
     }
 
     // the Broken statistic event may change the slot
-    let Some(stack) = Player::used_hand_stack(&inventory.get_stack(slot_index), before, after)
-    else {
+    let Some(stack) = player.commit_used_slot(slot_index, before, after) else {
         return;
     };
-    inventory.set_stack(slot_index, stack.clone());
     player.sync_hand_slot(slot_index, stack);
 }
 

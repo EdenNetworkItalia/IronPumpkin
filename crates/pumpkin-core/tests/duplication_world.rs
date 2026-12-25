@@ -1358,6 +1358,94 @@ fn two_hits_on_an_admiring_piglin_drop_its_item_once() {
     assert_eq!((copies, most), (0, 1), "(rounds with a copy, most ingots)");
 }
 
+/// The totem that saves a player is the one in the hand, not a copy of it.
+#[test]
+fn a_totem_moved_during_the_death_saves_nobody() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_900, 150, 0);
+    load_chunk(pos);
+    let player = player_at("Undying", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::TOTEM_OF_UNDYING));
+    let id = player.entity_id();
+    let owner = player.clone();
+    on::<EntityResurrectEvent, _>(move |event| {
+        if event.entity_id == id {
+            let totem = owner.inventory().remove_stack(0);
+            owner.inventory().set_stack(20, totem);
+        }
+    });
+
+    let target: Arc<dyn EntityBase> = player.clone();
+    hurt(&target, 10_000.0, DamageType::PLAYER_ATTACK, None);
+
+    assert_eq!(
+        everywhere(std::slice::from_ref(&player), &Item::TOTEM_OF_UNDYING),
+        1
+    );
+    assert!(player.living_entity.health.load() <= 0.0, "the totem stays");
+}
+
+/// `ExperienceOrb.repairPlayerItems` repairs the live stack.
+#[test]
+fn an_item_moved_during_its_mending_does_not_come_back() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_000, 150, 0);
+    load_chunk(pos);
+    let player = player_at("Mender", pos);
+    player.inventory().set_selected_slot(0);
+    let mut pickaxe = ItemStack::new(1, &Item::DIAMOND_PICKAXE);
+    pickaxe.set_data_component(EnchantmentsImpl {
+        enchantment: vec![(&Enchantment::MENDING, 1)].into(),
+    });
+    let _ = pickaxe.damage_item(100);
+    player.inventory().set_stack(0, pickaxe);
+    on::<PlayerItemMendEvent, _>(|event| {
+        if event.player.gameprofile.name == "Mender" {
+            let inventory = event.player.inventory();
+            let pickaxe = inventory.remove_stack(0);
+            inventory.set_stack(20, pickaxe);
+        }
+    });
+
+    player.apply_mending_from_xp(10);
+
+    assert_eq!(everywhere(&[player], &Item::DIAMOND_PICKAXE), 1);
+}
+
+/// The use of an entity writes the hand back. A handler that moved the stack keeps it.
+#[test]
+fn a_bucket_moved_during_a_pickup_does_not_come_back() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(7_100, 150, 0);
+    load_chunk(pos);
+    let player = player_at("Scooper", pos);
+    player.inventory().set_selected_slot(0);
+    player
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::WATER_BUCKET));
+    on::<PlayerBucketEntityEvent, _>(|event| {
+        if event.player.gameprofile.name == "Scooper" {
+            let inventory = event.player.inventory();
+            let bucket = inventory.remove_stack(0);
+            inventory.set_stack(20, bucket);
+        }
+    });
+
+    let axolotl = spawn(&EntityType::AXOLOTL, pos);
+    interact(&player, axolotl.get_entity().entity_id);
+
+    let players = [player];
+    let found = [
+        everywhere(&players, &Item::WATER_BUCKET),
+        everywhere(&players, &Item::AXOLOTL_BUCKET),
+    ];
+    assert_eq!(found, [1, 0], "[water buckets, axolotl buckets]");
+    assert!(!axolotl.get_entity().is_removed(), "the axolotl stays");
+}
+
 /// `AbstractArrow.playerTouch` and `ThrownTrident.playerTouch` pick up what is in the world.
 #[test]
 fn a_projectile_removed_during_its_pickup_is_not_picked_up() {

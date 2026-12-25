@@ -63,14 +63,14 @@ impl JavaClient {
                 resolved: false,
             };
             written_book.set_data_component(content);
-            player.inventory().set_held_item(written_book);
+            player.replace_slot(slot as usize, &held_stack, written_book);
         } else {
-            let mut writable_book = held_stack;
+            let mut writable_book = held_stack.clone();
             let content = WritableBookContentImpl {
                 pages: pages.into_iter().map(Into::into).collect(),
             };
             writable_book.set_data_component(content);
-            player.inventory().set_held_item(writable_book);
+            player.replace_slot(slot as usize, &held_stack, writable_book);
         }
     }
 }

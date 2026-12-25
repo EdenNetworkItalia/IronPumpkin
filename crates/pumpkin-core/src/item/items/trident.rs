@@ -54,9 +54,11 @@ impl TridentItem {
         }
     }
 
+    /// Throws `stack`, the damaged copy of the trident `held` in the slot.
     fn throw_trident(
         player: &Player,
-        mut stack: ItemStack,
+        held: &ItemStack,
+        stack: &ItemStack,
         slot_index: usize,
         is_creative: bool,
         sound: Sound,
@@ -64,16 +66,11 @@ impl TridentItem {
         let world = player.world();
         let thrown_stack = stack.copy_with_count(1);
         if !is_creative {
-            stack.decrement(1);
-            let remaining_stack = if stack.is_empty() {
-                ItemStack::EMPTY.clone()
-            } else {
-                stack
-            };
-            player
-                .inventory()
-                .set_slot(slot_index, remaining_stack.clone());
-            player.sync_hand_slot(slot_index, remaining_stack);
+            let taken = player.take_from_slot(slot_index, held, 1).is_some();
+            player.sync_hand_slot(slot_index, player.inventory().get_slot(slot_index));
+            if !taken {
+                return;
+            }
         }
 
         let (yaw, pitch) = player.rotation();
@@ -98,7 +95,12 @@ impl TridentItem {
             1.0,
         );
         let trident_arc = Arc::new(trident);
-        world.spawn_entity(trident_arc.clone());
+        if !world.spawn_entity(trident_arc.clone()) {
+            if !is_creative {
+                player.give_back(slot_index, thrown_stack);
+            }
+            return;
+        }
         trident_arc.apply_on_projectile_spawned(&thrown_stack);
 
         world.play_sound_at_entity(
@@ -111,8 +113,10 @@ impl TridentItem {
         );
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn activate_riptide(
         player: &Player,
+        held: &ItemStack,
         stack: ItemStack,
         slot: EquipmentSlot,
         slot_index: usize,
@@ -121,7 +125,9 @@ impl TridentItem {
         sound: Sound,
     ) {
         if damage_result != DamageResult::Untouched {
-            player.inventory().set_slot(slot_index, stack.clone());
+            if !player.replace_slot(slot_index, held, stack.clone()) {
+                return;
+            }
             player.sync_hand_slot(slot_index, stack.clone());
         }
 
@@ -245,13 +251,15 @@ impl ItemBehaviour for TridentItem {
         let sound = Self::trident_sound(&stack);
         player.increment_stat(StatisticCategory::Used, i32::from(Item::TRIDENT.id), 1);
         let is_creative = player.gamemode.load() == GameMode::Creative;
+        let held = stack.clone();
         let damage_result = player.hurt_item_stack_without_breaking(&mut stack, 1);
 
         if riptide_strength == 0.0 {
-            Self::throw_trident(player, stack, slot_index, is_creative, sound);
+            Self::throw_trident(player, &held, &stack, slot_index, is_creative, sound);
         } else {
             Self::activate_riptide(
                 player,
+                &held,
                 stack,
                 slot,
                 slot_index,

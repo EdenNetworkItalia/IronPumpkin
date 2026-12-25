@@ -221,7 +221,7 @@ impl SimulatedPlayer {
             Hand::Left => (EquipmentSlot::OFF_HAND, PlayerInventory::OFF_HAND_SLOT),
         };
         let mut held = inventory.get_stack(slot_index);
-        let before = held.clone();
+        let mut before = held.clone();
         let result = server.block_registry.use_with_item(
             block,
             &self.player,
@@ -266,22 +266,26 @@ impl SimulatedPlayer {
                 };
                 let placed = server
                     .block_registry
-                    .place_block(&self.player, placed_block, &server, &place_context, &held)
+                    .place_block_from_slot(
+                        &self.player,
+                        placed_block,
+                        &server,
+                        &place_context,
+                        &held,
+                        Some(slot_index),
+                    )
                     .map_err(|error| format!("Block placement at {position:?} failed: {error:?}"))?
                     .is_some();
                 if placed && self.gamemode() != GameMode::Creative {
                     held.decrement(1);
+                    before.decrement(1);
                 }
                 placed
             } else {
                 item_result.consumes_action()
             }
         };
-        if let Some(stack) =
-            Player::used_hand_stack(&inventory.get_stack(slot_index), &before, &held)
-        {
-            inventory.set_stack(slot_index, stack);
-        }
+        self.player.commit_used_slot(slot_index, &before, &held);
         if handled {
             Ok(())
         } else {

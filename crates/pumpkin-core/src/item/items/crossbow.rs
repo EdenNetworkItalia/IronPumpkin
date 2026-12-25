@@ -657,18 +657,24 @@ impl CrossbowItem {
 
         let projectile = projectile.copy_with_count(1);
 
+        let unloaded = stack.clone();
         if !Self::load_projectiles_into_stack(stack, &projectile, is_creative) {
             return false;
         }
-        player.inventory().set_stack_in_hand(hand, stack.clone());
-
-        if let Some(slot) = arrow_slot
-            && !is_creative
-        {
-            player.consume_arrow(slot);
+        // The arrow leaves its slot before the crossbow holds it.
+        let arrow_slot = arrow_slot.filter(|_| !is_creative);
+        if arrow_slot.is_some_and(|slot| !player.consume_arrow(slot, &projectile)) {
+            *stack = unloaded;
+            return false;
         }
-
-        true
+        if player.replace_slot(player.hand_slot(hand), &unloaded, stack.clone()) {
+            return true;
+        }
+        if let Some(slot) = arrow_slot {
+            player.give_back(slot, projectile);
+        }
+        *stack = unloaded;
+        false
     }
 
     fn fire_projectiles(player: &Player, hand: Hand) {
@@ -680,6 +686,13 @@ impl CrossbowItem {
         if let Some(projectiles) = charged_opt
             && !projectiles.is_empty()
         {
+            // The projectiles leave the crossbow before they fly.
+            let loaded = held.clone();
+            let slot_index = player.hand_slot(hand);
+            Self::clear_charged_projectiles(&mut held);
+            if !player.replace_slot(slot_index, &loaded, held.clone()) {
+                return;
+            }
             let world = player.world();
             for index in 0..projectiles.len() {
                 let pitch = Self::shot_sound_pitch(index);
@@ -705,7 +718,7 @@ impl CrossbowItem {
             ProjectileWeaponItem::shoot_projectiles(
                 &world,
                 player.get_entity(),
-                &held,
+                &loaded,
                 &projectiles,
                 power,
                 1.0,
@@ -722,8 +735,6 @@ impl CrossbowItem {
 
             let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
 
-            Self::clear_charged_projectiles(&mut held);
-            player.inventory().set_stack_in_hand(hand, held.clone());
             let slot = if hand == Hand::Left {
                 EquipmentSlot::OFF_HAND
             } else {
