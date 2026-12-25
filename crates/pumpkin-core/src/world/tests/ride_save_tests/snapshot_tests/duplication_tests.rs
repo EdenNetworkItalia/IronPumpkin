@@ -875,6 +875,8 @@ async fn a_hopper_during_the_unload_of_its_world_makes_no_copy() -> TestResult {
 }
 
 const NEXT: Vector2<i32> = Vector2::new(1, 0);
+/// While this chunk is forced, `NEXT` stays loaded at the last ticket level, and `HERE` can unload.
+const ANCHOR: Vector2<i32> = Vector2::new(8, 0);
 
 /// Hoppers with 64 diamonds on the east border of the chunk `HERE`, and their chests in the chunk
 /// `NEXT`.
@@ -906,6 +908,7 @@ impl UnloadsMeanwhile {
     /// Whether the chunk unloads in the time.
     fn unload(&self) -> bool {
         let level = &self.0.level;
+        self.0.set_chunk_forced_for_test(NEXT, false);
         force(&self.0, false);
         let start = Instant::now();
         while level.is_chunk_loaded(&HERE) && start.elapsed() < Duration::from_secs(3) {
@@ -940,6 +943,7 @@ async fn a_chunk_that_unloads_while_its_hopper_moves_an_item_makes_no_copy() -> 
     let world = empty_world(&server)?;
     load_here(&world).await;
     world.set_chunk_forced_for_test(NEXT, true);
+    world.set_chunk_forced_for_test(ANCHOR, true);
     world.level.chunk_loading.lock().unwrap().send_change();
     wait_until("the next chunk loads", || {
         world.level.is_chunk_loaded(&NEXT)
@@ -957,13 +961,16 @@ async fn a_chunk_that_unloads_while_its_hopper_moves_an_item_makes_no_copy() -> 
     })
     .await;
     ticker.stop();
-    let mut counts = (in_terrain(&world).await, in_chests(&chests));
+    let next_stays = world.level.is_chunk_loaded(&NEXT);
+    // An eager save can have written the chunk before, so wait for the write of the unload.
     let start = Instant::now();
-    while counts.0 == 0 && start.elapsed() < DEADLINE {
+    let mut counts = (0, 0);
+    while counts.0 + counts.1 != 16 * 64 && start.elapsed() < Duration::from_secs(10) {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        counts.0 = in_terrain(&world).await;
+        counts = (in_terrain(&world).await, in_chests(&chests));
     }
     server.shutdown().await;
+    assert!(next_stays, "the chests are in a chunk that stays");
     assert_eq!(counts.0 + counts.1, 16 * 64, "(saved, moved): {counts:?}");
     Ok(())
 }
