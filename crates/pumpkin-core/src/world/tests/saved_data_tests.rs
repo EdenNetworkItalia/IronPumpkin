@@ -1434,6 +1434,28 @@ async fn a_scoreboard_that_vanilla_1_20_1_wrote_is_converted() -> TestResult {
     Ok(())
 }
 
+/// A failed write is not marked as written: the next save writes the same content.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_write_is_tried_again() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server.save_all().await?;
+    let data = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    let parent = data.parent().ok_or("no folder")?;
+    let set = |mode| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(mode));
+    run(&server, "scoreboard objectives add kills dummy");
+    set(0o555)?;
+    let failed = server.save_saved_data().await;
+    set(0o755)?;
+    assert!(failed.is_err(), "the write did not fail");
+    server.save_saved_data().await?;
+    assert!(data.exists());
+    server.shutdown().await;
+    Ok(())
+}
+
 /// Prints the cost of the tick that starts an autosave. Run it alone:
 /// `nextest run -p pumpkin-core --lib --run-ignored only -E 'test(saved_data_autosave_cost)' --no-capture`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
