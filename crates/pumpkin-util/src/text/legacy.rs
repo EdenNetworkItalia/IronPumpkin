@@ -266,6 +266,7 @@ impl TextComponent {
         // 3. Resolve Content
         match &*self.0.content {
             TextContent::Text { text: t } => text.push_str(t),
+            TextContent::Number(number) => text.push_str(&number.to_string()),
             TextContent::Translate {
                 translate,
                 fallback,

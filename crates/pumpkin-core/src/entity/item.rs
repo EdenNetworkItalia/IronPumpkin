@@ -200,6 +200,19 @@ impl ItemEntity {
         &self.entity
     }
 
+    /// Puts `new` in the place of the stack when it still equals `old`. Returns whether it did.
+    pub(crate) fn exchange_stack(&self, old: &ItemStack, new: &ItemStack) -> bool {
+        let mut stack = self
+            .item_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_same = !self.entity.removed.load(Ordering::SeqCst) && stack.are_equal(old);
+        if is_same {
+            *stack = new.clone();
+        }
+        is_same
+    }
+
     /// Vanilla `HopperBlockEntity.addItem(Container, ItemEntity)`, locked throughout. True once the whole stack moved.
     pub fn insert_into(&self, insert: impl FnOnce(ItemStack) -> ItemStack) -> bool {
         let mut stack = self

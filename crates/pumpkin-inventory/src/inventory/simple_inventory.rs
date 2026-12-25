@@ -1,4 +1,4 @@
-use crate::inventory::{Clearable, Inventory};
+use crate::inventory::{Clearable, Inventory, UnreadSlots};
 use pumpkin_data::item_stack::ItemStack;
 use std::any::Any;
 use std::sync::RwLock;
@@ -6,6 +6,7 @@ use std::sync::RwLock;
 pub struct SimpleInventory {
     pub stacks: RwLock<Vec<ItemStack>>,
     size: usize,
+    pub unread_slots: UnreadSlots,
 }
 
 impl SimpleInventory {
@@ -14,6 +15,7 @@ impl SimpleInventory {
         Self {
             stacks: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
             size,
+            unread_slots: UnreadSlots::default(),
         }
     }
 }

@@ -636,7 +636,8 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
             .items
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sync_read_items_from_nbt(nbt, items);
+        let unread = sync_read_items_from_nbt(nbt, items);
+        entity.metadata.unread_slots.set(unread);
 
         // If there's an ingredient in slot 3, remember its base item for matching
         let ingredient_item = (!items[3].is_empty()).then(|| items[3].get_item());
@@ -689,7 +690,7 @@ impl crate::block::entities::BlockEntity for BrewingStandBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::apply_container_items_to_slice(stack, &mut *items);
+        super::apply_container_items_to_slice(stack, &mut *items, &self.metadata.unread_slots);
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {

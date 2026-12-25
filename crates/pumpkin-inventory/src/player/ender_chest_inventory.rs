@@ -14,7 +14,7 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::{
-    inventory::{Clearable, Inventory},
+    inventory::{Clearable, Inventory, UnreadSlots},
     viewer::ViewerCountTracker,
 };
 use pumpkin_data::item_stack::ItemStack;
@@ -31,6 +31,7 @@ pub struct EnderChestInventory {
     ///
     /// Tracks how many players have the ender chest open to animate the lid.
     pub tracker: Mutex<Option<Arc<ViewerCountTracker>>>,
+    pub unread_slots: UnreadSlots,
 }
 
 impl Default for EnderChestInventory {
@@ -49,6 +50,7 @@ impl EnderChestInventory {
         Self {
             items: RwLock::new(std::array::from_fn(|_| ItemStack::EMPTY.clone())),
             tracker: Mutex::new(None),
+            unread_slots: UnreadSlots::default(),
         }
     }
 

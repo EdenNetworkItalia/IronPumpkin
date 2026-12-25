@@ -2725,10 +2725,8 @@ impl DataComponentCodec<Self> for EntityDataImpl {
         let entity_type = self
             .get_entity_type()
             .ok_or_else(|| WritingError::Message("entity_data has no entity type".into()))?;
-        let mut nbt = self.nbt.clone().unwrap_or_default();
-        nbt.child_tags.remove("id");
         seq.write_var_int(&VarInt(i32::from(entity_type.to_java_network_id(ids))))?;
-        seq.write_nbt(NbtTag::Compound(nbt))
+        seq.write_nbt(NbtTag::Compound(self.client_nbt()))
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
@@ -2752,7 +2750,7 @@ impl DataComponentCodec<Self> for EntityDataImpl {
 
 impl DataComponentCodec<Self> for BucketEntityDataImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_nbt(NbtTag::Compound(self.nbt.clone().unwrap_or_default()))
+        seq.write_nbt(NbtTag::Compound(self.client_nbt()))
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
@@ -2771,7 +2769,7 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
             .block_entity_type()
             .ok_or_else(|| WritingError::Message("Unknown block entity type".into()))?
             as i32;
-        let mut nbt = self.nbt.clone();
+        let mut nbt = self.client_nbt();
         nbt.child_tags.remove("id");
         seq.write_var_int(&VarInt(type_id))?;
         seq.write_nbt(NbtTag::Compound(nbt))
@@ -3306,24 +3304,26 @@ impl DataComponentCodec<Self> for BlockStateImpl {
 
 impl DataComponentCodec<Self> for BeesImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.bees.len() as i32))?;
-        for bee in &self.bees {
+        let bees = self.client_bees();
+        seq.write_var_int(&VarInt::from(bees.len() as i32))?;
+        for bee in &bees {
             let comp = bee.extract_compound();
-            let nbt = comp.and_then(|c| c.get_compound("entity_data"));
-            // Legacy or unknown occupant IDs must not prevent an inventory resync.
+            let mut nbt = comp
+                .and_then(|c| c.get_compound("entity_data"))
+                .cloned()
+                .unwrap_or_default();
+            // `client_bees` leaves only occupants of a known type.
             let entity_type = nbt
-                .and_then(|tag| tag.get_string("id"))
+                .get_string("id")
                 .and_then(EntityType::from_name)
-                .unwrap_or(&EntityType::BEE);
-            let entity_data = EntityDataImpl {
-                entity_type: Some(entity_type),
-                nbt: nbt.cloned(),
-            };
+                .ok_or_else(|| WritingError::Message("a bee has no entity type".into()))?;
+            nbt.child_tags.remove("id");
             let ticks = comp.and_then(|c| c.get_int("ticks_in_hive")).unwrap_or(0);
             let min_ticks = comp
                 .and_then(|c| c.get_int("min_ticks_in_hive"))
                 .unwrap_or(0);
-            entity_data.serialize(seq)?;
+            seq.write_var_int(&VarInt(i32::from(entity_type.id)))?;
+            seq.write_nbt(NbtTag::Compound(nbt))?;
             seq.write_var_int(&VarInt(ticks))?;
             seq.write_var_int(&VarInt(min_ticks))?;
         }
@@ -3891,7 +3891,8 @@ mod tests {
             bees.bees[0] = NbtTag::Compound(legacy.clone());
             encoded.clear();
             bees.serialize(&mut encoded).unwrap();
-            assert_eq!(encoded, bytes);
+            // Vanilla leaves out an occupant without a known type.
+            assert_eq!(encoded, [0]);
         }
     }
 

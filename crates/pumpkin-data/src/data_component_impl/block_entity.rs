@@ -1,4 +1,7 @@
-use crate::data_component_impl::{DataComponentImpl, hash_ops};
+use crate::data_component_impl::client_data::{client_data, keep_bee};
+use crate::data_component_impl::{CustomDataImpl, DataComponentImpl, hash_ops};
+use crate::dynamic::namespaced_name;
+use crate::item_stack::is_for_client;
 use crate::item_stack::partial::{entries, field, left_out};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
@@ -18,23 +21,35 @@ impl BlockEntityDataImpl {
             .position(|&name| name == id)
     }
 
+    /// `TypedEntityData.codec`: a value needs a known type, and its id has the namespace.
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let data = Self {
-            nbt: tag.extract_compound()?.clone(),
+        let mut data = Self {
+            nbt: CustomDataImpl::read_data(tag)?.data,
         };
-        if data.block_entity_type().is_none() {
-            left_out(|| "the data has no known block entity type".to_owned());
-        }
+        let name = crate::block_properties::BLOCK_ENTITY_TYPES[data.block_entity_type()?];
+        data.nbt
+            .put_string("id", namespaced_name(name).into_owned());
         Some(data)
+    }
+}
+impl BlockEntityDataImpl {
+    /// The data that a client gets, with its `id`.
+    #[must_use]
+    pub fn client_nbt(&self) -> NbtCompound {
+        client_data(&self.nbt)
     }
 }
 impl DataComponentImpl for BlockEntityDataImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(self.nbt.clone())
+        NbtTag::Compound(if is_for_client() {
+            self.client_nbt()
+        } else {
+            self.nbt.clone()
+        })
     }
     /// `TypedEntityData.codec` encodes the tag with its `id` as `CustomData`.
     fn get_hash(&self) -> i32 {
-        hash_ops::nbt_compound(&self.nbt) as i32
+        hash_ops::nbt_compound(&self.client_nbt()) as i32
     }
     default_impl!(BlockEntityData);
 }
@@ -68,13 +83,10 @@ impl EntityDataImpl {
     }
 
     pub fn read_data(tag: &NbtTag) -> Option<Self> {
-        let NbtTag::Compound(c) = tag else {
-            return None;
-        };
-        let id = c.get_string("id")?;
+        let mut nbt = CustomDataImpl::read_data(tag)?.data;
+        let id = nbt.get_string("id")?;
         let entity_type =
             crate::entity_type::EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id))?;
-        let mut nbt = c.clone();
         nbt.child_tags.remove("id");
         Some(Self {
             entity_type: Some(entity_type),
@@ -82,10 +94,40 @@ impl EntityDataImpl {
         })
     }
 }
+impl EntityDataImpl {
+    /// The entity type that a client has: the display type of a placeholder.
+    fn client_type(&self) -> Option<&'static crate::entity_type::EntityType> {
+        let entity_type = self.get_entity_type()?;
+        if !entity_type.is_placeholder() {
+            return Some(entity_type);
+        }
+        let ids = crate::dynamic::ContentIds::Display;
+        crate::entity_type::EntityType::from_raw(entity_type.to_java_network_id(ids))
+    }
+
+    /// The data that a client gets, without its `id`. The data of a placeholder type belongs to a
+    /// mod that is absent.
+    #[must_use]
+    pub fn client_nbt(&self) -> NbtCompound {
+        let entity_type = self.get_entity_type();
+        let is_placeholder = entity_type.is_some_and(|entity| entity.is_placeholder());
+        let nbt = self.nbt.as_ref().filter(|_| !is_placeholder);
+        let mut nbt = nbt.map(client_data).unwrap_or_default();
+        if entity_type.is_some() {
+            nbt.child_tags.remove("id");
+        }
+        nbt
+    }
+}
 impl DataComponentImpl for EntityDataImpl {
     fn write_data(&self) -> NbtTag {
-        let mut out = self.nbt.clone().unwrap_or_default();
-        if let Some(et) = self.get_entity_type() {
+        let (entity_type, mut out) = if is_for_client() {
+            (self.client_type(), self.client_nbt())
+        } else {
+            let nbt = self.nbt.clone().unwrap_or_default();
+            (self.get_entity_type(), nbt)
+        };
+        if let Some(et) = entity_type {
             out.put_string(
                 "id",
                 crate::dynamic::namespaced_name(et.resource_name).into_owned(),
@@ -100,11 +142,12 @@ impl DataComponentImpl for EntityDataImpl {
     /// `TypedEntityData.codec` encodes the tag with its `id` as `CustomData`.
     fn get_hash(&self) -> i32 {
         let id = self
-            .get_entity_type()
+            .client_type()
             .map(|entity| crate::dynamic::namespaced_name(entity.resource_name));
-        let tags = self.nbt.iter().flat_map(|nbt| nbt.child_tags.iter());
-        let mut entries: Vec<(u32, u32)> = tags
-            .filter(|(key, _)| id.is_none() || &***key != "id")
+        let nbt = self.client_nbt();
+        let mut entries: Vec<(u32, u32)> = nbt
+            .child_tags
+            .iter()
             .map(|(key, value)| (hash_ops::string(key), hash_ops::nbt(value)))
             .collect();
         match id {
@@ -145,14 +188,23 @@ impl BucketEntityDataImpl {
         }
     }
 }
+impl BucketEntityDataImpl {
+    /// The data that a client gets.
+    #[must_use]
+    pub fn client_nbt(&self) -> NbtCompound {
+        self.nbt.as_ref().map(client_data).unwrap_or_default()
+    }
+}
 impl DataComponentImpl for BucketEntityDataImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::Compound(self.nbt.clone().unwrap_or_default())
+        NbtTag::Compound(if is_for_client() {
+            self.client_nbt()
+        } else {
+            self.nbt.clone().unwrap_or_default()
+        })
     }
     fn get_hash(&self) -> i32 {
-        self.nbt
-            .as_ref()
-            .map_or_else(|| hash_ops::map(Vec::new()), hash_ops::nbt_compound) as i32
+        hash_ops::nbt_compound(&self.client_nbt()) as i32
     }
     default_impl!(BucketEntityData);
 }
@@ -330,22 +382,50 @@ impl BeesImpl {
         NbtTag::Compound(occupant)
     }
 
+    /// `BeehiveBlockEntity.Occupant.LIST_CODEC`. An occupant that does not load stays as it is
+    /// saved, so that it also gets into the hive that the item places.
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let bees = if let NbtTag::List(list) = data {
-            list.clone()
-        } else {
-            Vec::new()
+        let read = |(index, entry): (usize, &NbtTag)| {
+            Self::occupant(entry).unwrap_or_else(|| {
+                left_out(|| format!("bee {index} stays as it is saved"));
+                entry.clone()
+            })
         };
+        let bees = data.extract_list()?.iter().enumerate().map(read).collect();
         Some(Self { bees })
+    }
+
+    /// `BeehiveBlockEntity.Occupant.CODEC`: a known entity type and two ints.
+    fn occupant(entry: &NbtTag) -> Option<NbtTag> {
+        let entry = entry.extract_compound()?;
+        let mut occupant = NbtCompound::new();
+        let entity = EntityDataImpl::read_data(entry.get("entity_data")?)?;
+        occupant.put("entity_data", entity.write_data());
+        for name in ["ticks_in_hive", "min_ticks_in_hive"] {
+            occupant.put_int(name, entry.get_numeric_int(name)?);
+        }
+        Some(NbtTag::Compound(occupant))
+    }
+
+    /// The occupants that a client gets: those that load and whose entity type is not absent.
+    #[must_use]
+    pub fn client_bees(&self) -> Vec<NbtTag> {
+        let mut bees = self.bees.clone();
+        bees.retain_mut(keep_bee);
+        bees
     }
 }
 impl DataComponentImpl for BeesImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::List(self.bees.clone())
+        NbtTag::List(if is_for_client() {
+            self.client_bees()
+        } else {
+            self.bees.clone()
+        })
     }
     /// Each occupant has the `CustomData` form of its entity and two ints.
     fn get_hash(&self) -> i32 {
-        hash_ops::list(self.bees.iter().map(hash_ops::nbt)) as i32
+        hash_ops::list(self.client_bees().iter().map(hash_ops::nbt)) as i32
     }
     default_impl!(Bees);
 }

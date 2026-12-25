@@ -536,7 +536,8 @@ fn a_default_value_that_did_not_load_in_full_stays_in_the_patch() {
     }
 }
 
-/// An edit that changes nothing keeps the saved form, and an edit to another value drops it.
+/// An edit that changes nothing keeps the saved form, and an edit to another value keeps the
+/// entries that did not load.
 #[test]
 fn an_edit_keeps_the_saved_form_of_an_unchanged_default_value() {
     use crate::data_component_impl::EnchantmentsImpl;
@@ -546,7 +547,8 @@ fn an_edit_keeps_the_saved_form_of_an_unchanged_default_value() {
     stack.edit_data_component(|_: &mut EnchantmentsImpl| ());
     assert_eq!(saved_value(&stack, name), Some(saved));
     stack.enchant(&Enchantment::SHARPNESS, 2);
-    let changed = pumpkin_nbt::snbt::parse_snbt(r#"{"minecraft:sharpness":2}"#).unwrap();
+    let changed =
+        pumpkin_nbt::snbt::parse_snbt(r#"{"minecraft:sharpness":2,"mymod:gone":1}"#).unwrap();
     assert_eq!(saved_value(&stack, name), Some(changed));
 }
 

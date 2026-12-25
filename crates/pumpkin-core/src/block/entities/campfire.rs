@@ -7,7 +7,7 @@ use pumpkin_data::block_properties::CampfireLikeProperties;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::recipes::CookingRecipeKind;
-use pumpkin_inventory::recipe_index;
+use pumpkin_inventory::{UnreadSlots, inventory::read_slot_list, recipe_index};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
@@ -23,6 +23,7 @@ pub struct CampfireBlockEntity {
     pub cooking_total_times: [Mutex<i32>; Self::SLOT_COUNT],
     /// The recipe hint of vanilla `CampfireBlock` `quickCheck`, one per block entity.
     pub last_recipe: Mutex<Option<String>>,
+    pub unread_slots: UnreadSlots,
 }
 
 impl BlockEntity for CampfireBlockEntity {
@@ -41,16 +42,13 @@ impl BlockEntity for CampfireBlockEntity {
         let mut entity = Self::new(position);
 
         if let Some(list) = nbt.get_list("Items") {
-            for tag in list {
-                if let Some(compound) = tag.extract_compound() {
-                    let slot = compound.get_byte("Slot").unwrap_or(0) as usize;
-                    if slot < Self::SLOT_COUNT
-                        && let Some(stack) = ItemStack::read_item_stack(compound)
-                    {
-                        entity.items[slot] = Arc::new(Mutex::new(stack));
-                    }
-                }
-            }
+            let unread = read_slot_list(list, |slot, stack| {
+                let target = entity.items.get_mut(usize::from(slot));
+                target
+                    .map(|target| *target = Arc::new(Mutex::new(stack)))
+                    .is_some()
+            });
+            entity.unread_slots.set(unread);
         }
 
         if let Some(arr) = nbt.get_int_array("CookingTimes") {
@@ -194,8 +192,11 @@ impl BlockEntity for CampfireBlockEntity {
                     *cell
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone().create();
+                } else {
+                    self.unread_slots.keep(*slot, item);
                 }
             }
+            super::keep_unread_items(stack, &self.unread_slots);
         }
     }
 
@@ -314,6 +315,7 @@ impl CampfireBlockEntity {
             cooking_times: std::array::from_fn(|_| Mutex::new(0)),
             cooking_total_times: std::array::from_fn(|_| Mutex::new(0)),
             last_recipe: Mutex::new(None),
+            unread_slots: UnreadSlots::default(),
         }
     }
 
@@ -355,6 +357,7 @@ impl CampfireBlockEntity {
             }
         }
         nbt.put_list("Items", items);
+        self.unread_slots.write_into(nbt, "Items");
     }
 
     fn cool_down(&self) -> bool {

@@ -153,9 +153,13 @@ interface item-stack {
         remove-component: async func(component: data-component);
 
         /// Serializes this item stack into an NBT compound tree, returning none if the stack is empty.
+        /// This is the saved form of the stack. It also carries the items and components of an absent
+        /// mod, which no other function shows. Store it unchanged and pass it to `from-nbt` to get
+        /// them back.
         to-nbt: async func() -> result<option<nbt-tree>, string>;
 
-        /// Deserializes an item stack from an NBT compound tree.
+        /// Deserializes an item stack from an NBT compound tree. A component that does not load stays
+        /// in the stack without effect, and an unknown item is a placeholder that keeps its data.
         from-nbt: static func(nbt-data: nbt-tree) -> option<item-stack>;
 
         /// Returns the `minecraft:custom_data` NBT compound tree, if present.

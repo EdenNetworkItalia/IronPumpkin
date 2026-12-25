@@ -1,7 +1,7 @@
 use pumpkin_data::BlockDirection;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use std::any::Any;
 use std::{
     hash::{Hash, Hasher},
@@ -106,8 +106,10 @@ pub trait Inventory: Send + Sync + Clearable {
 
     fn mark_dirty(&self) {}
 
-    fn read_data(&self, nbt: &NbtCompound, stacks: &mut [ItemStack]) {
-        sync_read_items_from_nbt(nbt, stacks);
+    /// Reads the saved items. The holder keeps the returned entries and writes them back.
+    #[must_use = "a save without these entries loses them"]
+    fn read_data(&self, nbt: &NbtCompound, stacks: &mut [ItemStack]) -> Unread<Vec<NbtTag>> {
+        sync_read_items_from_nbt(nbt, stacks)
     }
 
     fn is_valid_slot_for(&self, _slot: usize, _stack: &ItemStack) -> bool {
@@ -156,21 +158,18 @@ pub trait Clearable {
     fn clear(&self);
 }
 
-pub fn sync_read_items_from_nbt(nbt: &NbtCompound, stacks: &mut [ItemStack]) {
-    if let Some(inventory_list) = nbt.get_list("Items") {
-        for tag in inventory_list {
-            if let Some(item_compound) = tag.extract_compound()
-                && let Some(slot_byte) = item_compound.get_byte("Slot")
-            {
-                let slot = slot_byte as usize;
-                if slot < stacks.len()
-                    && let Some(item_stack) = ItemStack::read_item_stack(item_compound)
-                {
-                    stacks[slot] = item_stack;
-                }
-            }
-        }
-    }
+/// Reads the `Items` of a container. The holder keeps the returned entries, which have no slot, in
+/// [`super::UnreadSlots`] and writes them back.
+#[must_use = "a save without these entries loses them"]
+pub fn sync_read_items_from_nbt(
+    nbt: &NbtCompound,
+    stacks: &mut [ItemStack],
+) -> Unread<Vec<NbtTag>> {
+    let items = nbt.get_list("Items").unwrap_or_default();
+    super::read_slot_list(items, |slot, stack| {
+        let target = stacks.get_mut(usize::from(slot));
+        target.map(|target| *target = stack).is_some()
+    })
 }
 
 pub fn sync_write_items_to_nbt(items: &[ItemStack], nbt: &mut NbtCompound) {

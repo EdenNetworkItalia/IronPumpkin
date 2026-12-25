@@ -76,13 +76,14 @@ impl BlockEntity for CrafterBlockEntity {
             metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
-        sync_read_items_from_nbt(
+        let unread = sync_read_items_from_nbt(
             nbt,
             crafter
                 .items
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        crafter.metadata.unread_slots.set(unread);
 
         if let Some(NbtTag::IntArray(disabled)) = nbt.get("disabled_slots") {
             let disabled_array = crafter
@@ -183,7 +184,7 @@ impl BlockEntity for CrafterBlockEntity {
             .items
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        super::apply_container_items_to_slice(stack, &mut *items);
+        super::apply_container_items_to_slice(stack, &mut *items, &self.metadata.unread_slots);
     }
 
     fn collect_pick_item_components(&self, stack: &mut ItemStack) {

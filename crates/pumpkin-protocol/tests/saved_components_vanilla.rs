@@ -6,6 +6,8 @@
 //! give for it:
 //! - `item`: a saved item, and the result of `ItemStack.CODEC` with `OK` or `PARTIAL`;
 //! - `encw`: a saved `can_place_on` with a typed component, its saved form and its hash;
+//! - `comp`: a saved component, `OK`, `PARTIAL` or `NONE`, its saved form, its hash and its bytes for
+//!   a client;
 //! - `unlock`: a lock, a key, and whether `LockCode.unlocksWith` accepts it.
 #![expect(
     clippy::unwrap_used,
@@ -20,12 +22,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    CanBreakImpl, CanPlaceOnImpl, ContainerImpl, DataComponentImpl, LockImpl, PotionContentsImpl,
-    RepairableImpl,
+    CanBreakImpl, CanPlaceOnImpl, ContainerImpl, DataComponentImpl, LockImpl, MapDecorationsImpl,
+    PotionContentsImpl, RepairableImpl, read_data,
 };
 use pumpkin_data::dynamic::{ContentIds, set_data_pack_tags};
 use pumpkin_data::item::Item;
-use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_data::tag::{RegistryKey, Taggable};
 use pumpkin_data::{Block, Enchantment};
 use pumpkin_nbt::MAX_NBT_DEPTH;
@@ -171,8 +173,8 @@ fn an_item_that_does_not_load_in_full_keeps_what_vanilla_keeps() {
 
 #[test]
 fn typed_components_in_a_predicate_have_the_hash_of_vanilla_and_can_be_sent() {
-    // The fork does not hold the whole value of these components.
-    const DIFFERENT: [&str; 4] = ["bees", "bent", "iname_t", "iname_s"];
+    // The fork does not hold the whole value of this component.
+    const DIFFERENT: [&str; 2] = ["iname_t", "iname_s"];
     let mut failures = Vec::new();
     for f in lines("encw") {
         if f[3].starts_with("ERROR") || DIFFERENT.contains(&f[1]) {
@@ -203,6 +205,59 @@ fn typed_components_in_a_predicate_have_the_hash_of_vanilla_and_can_be_sent() {
                 failures.push(format!("{}: the bytes hold another value: {back}", f[1]));
             }
             Ok(_) => {}
+        }
+    }
+    report(&failures);
+}
+
+/// The occupants of a hive, the data of a block entity, the marks of a map and the numbers of a
+/// translated text, each on a stack.
+#[test]
+fn a_component_has_the_saved_form_the_hash_and_the_bytes_of_vanilla() {
+    let mut failures = Vec::new();
+    for f in lines("comp") {
+        let id = DataComponent::try_from_name(&format!("minecraft:{}", f[1])).unwrap();
+        let place = format!("{}:{}", f[1], f[2]);
+        let Some(value) = read_data(id, &parse_snbt(f[2]).unwrap()) else {
+            if f[3] != "NONE" {
+                failures.push(format!("{place}: does not load, vanilla {}", f[4]));
+            }
+            continue;
+        };
+        if f[3] == "NONE" {
+            failures.push(format!(
+                "{place}: loads as {}",
+                to_snbt(&value.write_data())
+            ));
+            continue;
+        }
+        let expected = (parse_snbt(f[4]).unwrap(), f[5].parse::<i32>().unwrap());
+        let wire: Vec<u8> = (0..f[6].len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&f[6][i..i + 2], 16).unwrap())
+            .collect();
+        let mut bytes = Vec::new();
+        if let Err(error) = serialize(id, value.as_ref(), &mut bytes, ContentIds::Real) {
+            failures.push(format!("{place}: {error}"));
+            continue;
+        }
+        if bytes.len() != wire.len() {
+            failures.push(format!("{place}: {} bytes, vanilla {}", bytes.len(), f[6]));
+        }
+        for (form, value) in [
+            ("read", value),
+            ("sent", deserialize(id, &mut &*bytes).unwrap()),
+            ("vanilla bytes", deserialize(id, &mut &*wire).unwrap()),
+        ] {
+            let written = for_client(|| value.write_data());
+            let hash = value.get_hash();
+            if (&written, hash) != (&expected.0, expected.1) {
+                let saved = to_snbt(&written);
+                failures.push(format!(
+                    "{place} {form}: {saved} {hash}, vanilla {} {}",
+                    f[4], f[5]
+                ));
+            }
         }
     }
     report(&failures);
@@ -560,11 +615,15 @@ fn with_component(name: &str, value: &str) -> ItemStack {
     read(&format!(r#"{{id:"stone",components:{{{name}:{value}}}}}"#))
 }
 
-/// Asserts that the next save has the component as it was saved.
+/// Asserts that the next save has the component as it was saved. One that does not load at all
+/// also keeps the name that it was saved with.
 fn assert_saved(stack: &ItemStack, name: &str, value: &str) {
     let saved = stack.to_nbt().unwrap();
+    let components = components(&saved);
     assert_eq!(
-        components(&saved).get(&format!("minecraft:{name}")),
+        components
+            .get(&format!("minecraft:{name}"))
+            .or_else(|| components.get(name)),
         Some(&parse_snbt(value).unwrap()),
         "{name}:{value}"
     );
@@ -608,9 +667,9 @@ fn a_filter_that_does_not_load_stays_and_does_not_widen_the_predicate() {
     }
 }
 
-/// The saved form belongs to the value that was read with it.
+/// The saved form belongs to the value that was read with it. The entries that did not load stay.
 #[test]
-fn a_changed_component_replaces_the_saved_form_that_did_not_load_in_full() {
+fn a_changed_component_replaces_only_the_saved_entries_that_loaded() {
     let value = r#"{"minecraft:sharpness":3,"mymod:gone":1}"#;
     let mut stack = with_component("enchantments", value);
     assert_saved(&stack, "enchantments", value);
@@ -623,7 +682,7 @@ fn a_changed_component_replaces_the_saved_form_that_did_not_load_in_full() {
     assert_saved(
         &stack,
         "enchantments",
-        r#"{"minecraft:sharpness":3,"minecraft:unbreaking":1}"#,
+        r#"{"minecraft:sharpness":3,"minecraft:unbreaking":1,"mymod:gone":1}"#,
     );
 }
 
@@ -646,6 +705,18 @@ fn map_decorations_survive_a_load_a_save_and_a_client() {
     assert_saved(&map, "map_decorations", value);
     let sent = send(&map).unwrap();
     assert_saved(&sent, "map_decorations", value);
+
+    // A client and a load give the marks in any order.
+    let marks = |names: [&str; 2]| {
+        let mark =
+            |name| format!(r#"{name}:{{type:"minecraft:red_x",x:0.0d,z:0.0d,rotation:0.0f}}"#);
+        let value = parse_snbt(&format!("{{{},{}}}", mark(names[0]), mark(names[1]))).unwrap();
+        let mut marks = MapDecorationsImpl::read_data(&value).unwrap();
+        marks.decorations.sort_by_key(|(name, _)| name != names[0]);
+        marks
+    };
+    assert_eq!(marks(["a", "b"]), marks(["b", "a"]));
+    assert_ne!(marks(["a", "b"]), marks(["a", "c"]));
 
     // A mark of a mod that is gone stays in the save, and the client gets the others.
     let with_mod = r#"{"+":{type:"minecraft:red_x",x:1.0d,z:-2.5d,rotation:180.0f},m:{type:"mymod:gone",x:0.0d,z:0.0d,rotation:0.0f}}"#;
@@ -788,6 +859,23 @@ fn a_text_that_does_not_decode_in_full_keeps_its_text() {
             "{text}"
         );
     }
+}
+
+/// A client does not decode a text that names a dialog which it does not have.
+#[test]
+fn a_text_loses_the_click_on_an_unknown_dialog_only_for_a_client() {
+    let click = |dialog: &str| {
+        format!(r#"{{text:"a",click_event:{{action:"show_dialog",dialog:"{dialog}"}}}}"#)
+    };
+    pumpkin_data::dialogs::add_loaded("mypack:here".to_owned());
+    assert_kept_and_sent(&[
+        ("custom_name", &click("mypack:gone"), Some(r#""a""#)),
+        (
+            "custom_name",
+            &click("mypack:here"),
+            Some(&click("mypack:here")),
+        ),
+    ]);
 }
 
 /// Asserts that a save keeps the value of each component, and that a client gets the other value,

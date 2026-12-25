@@ -852,7 +852,8 @@ macro_rules! impl_block_entity_for_cooking {
                     last_recipe: std::sync::Mutex::new(None),
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
-                pumpkin_inventory::sync_read_items_from_nbt(nbt, furnace.items.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
+                let unread = pumpkin_inventory::sync_read_items_from_nbt(nbt, furnace.items.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
+                furnace.metadata.unread_slots.set(unread);
 
                 furnace
             }
@@ -894,7 +895,11 @@ macro_rules! impl_block_entity_for_cooking {
                     .items
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                $crate::block::entities::apply_container_items_to_slice(stack, &mut *items);
+                $crate::block::entities::apply_container_items_to_slice(
+                    stack,
+                    &mut *items,
+                    &self.metadata.unread_slots,
+                );
             }
 
             fn collect_item_components(&self, stack: &mut ItemStack) {

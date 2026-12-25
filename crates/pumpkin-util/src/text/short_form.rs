@@ -1,6 +1,6 @@
-use super::{MAX_TEXT_NESTING, TextComponentBase, TextContent};
-use serde::de::{Error, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use super::{MAX_TEXT_NESTING, TextComponentBase, TextContent, TextNumber};
+use serde::de::{Error, MapAccess, SeqAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::Formatter;
@@ -38,10 +38,24 @@ impl Drop for NestingGuard {
 
 /// A component in `ComponentSerialization.CODEC`'s forms: a string is that
 /// text, a list is its first component with the rest as `extra`, a compound
-/// is the full form. `with_primitives` also takes numbers and booleans as
-/// text, as translation arguments do.
+/// is the full form. `with_primitives` also takes numbers and booleans, as
+/// translation arguments do.
 struct ComponentVisitor {
     with_primitives: bool,
+}
+
+impl ComponentVisitor {
+    fn argument<E: Error>(
+        &self,
+        value: TextNumber,
+        unexpected: Unexpected<'_>,
+    ) -> Result<TextComponentBase, E> {
+        if self.with_primitives {
+            Ok(number(value))
+        } else {
+            Err(E::invalid_type(unexpected, self))
+        }
+    }
 }
 
 fn text(text: String) -> TextComponentBase {
@@ -54,29 +68,12 @@ fn text(text: String) -> TextComponentBase {
     }
 }
 
-/// Java `Float.toString` and `Double.toString`, as `TranslatableContents.getArgument` renders a
-/// float or double argument of NBT or SNBT: `6.0`, `1.0E21`. A JSON datapack file differs in
-/// vanilla: `JsonOps` turns an integral number such as `6.0` into an integer first.
-fn java_decimal<F: std::fmt::Display + std::fmt::LowerExp>(v: F, value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_owned();
+fn number(number: TextNumber) -> TextComponentBase {
+    TextComponentBase {
+        content: Box::new(TextContent::Number(number)),
+        style: Box::default(),
+        extra: Vec::new(),
     }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
-    }
-    let magnitude = value.abs();
-    if magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
-        let plain = v.to_string();
-        return if plain.contains('.') {
-            plain
-        } else {
-            plain + ".0"
-        };
-    }
-    let scientific = format!("{v:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let point = if mantissa.contains('.') { "" } else { ".0" };
-    format!("{mantissa}{point}E{exponent}")
 }
 
 impl<'de> Visitor<'de> for ComponentVisitor {
@@ -91,46 +88,41 @@ impl<'de> Visitor<'de> for ComponentVisitor {
     }
 
     fn visit_bool<E: Error>(self, v: bool) -> Result<Self::Value, E> {
-        if self.with_primitives {
-            Ok(text(v.to_string()))
-        } else {
-            Err(E::invalid_type(serde::de::Unexpected::Bool(v), &self))
-        }
+        self.argument(TextNumber::Boolean(v), Unexpected::Bool(v))
+    }
+
+    fn visit_i8<E: Error>(self, v: i8) -> Result<Self::Value, E> {
+        self.argument(TextNumber::Byte(v), Unexpected::Signed(v.into()))
+    }
+
+    fn visit_i16<E: Error>(self, v: i16) -> Result<Self::Value, E> {
+        self.argument(TextNumber::Short(v), Unexpected::Signed(v.into()))
+    }
+
+    fn visit_i32<E: Error>(self, v: i32) -> Result<Self::Value, E> {
+        self.argument(TextNumber::Int(v), Unexpected::Signed(v.into()))
     }
 
     fn visit_i64<E: Error>(self, v: i64) -> Result<Self::Value, E> {
-        if self.with_primitives {
-            Ok(text(v.to_string()))
-        } else {
-            Err(E::invalid_type(serde::de::Unexpected::Signed(v), &self))
-        }
+        self.argument(TextNumber::integer(v), Unexpected::Signed(v))
     }
 
     fn visit_u64<E: Error>(self, v: u64) -> Result<Self::Value, E> {
-        if self.with_primitives {
-            Ok(text(v.to_string()))
-        } else {
-            Err(E::invalid_type(serde::de::Unexpected::Unsigned(v), &self))
-        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "only for a number that no long holds"
+        )]
+        let value =
+            i64::try_from(v).map_or_else(|_| TextNumber::decimal(v as f64), TextNumber::integer);
+        self.argument(value, Unexpected::Unsigned(v))
     }
 
     fn visit_f32<E: Error>(self, v: f32) -> Result<Self::Value, E> {
-        if self.with_primitives {
-            Ok(text(java_decimal(v, v.into())))
-        } else {
-            Err(E::invalid_type(
-                serde::de::Unexpected::Float(v.into()),
-                &self,
-            ))
-        }
+        self.argument(TextNumber::Float(v.to_bits()), Unexpected::Float(v.into()))
     }
 
     fn visit_f64<E: Error>(self, v: f64) -> Result<Self::Value, E> {
-        if self.with_primitives {
-            Ok(text(java_decimal(v, v)))
-        } else {
-            Err(E::invalid_type(serde::de::Unexpected::Float(v), &self))
-        }
+        self.argument(TextNumber::decimal(v), Unexpected::Float(v))
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -191,6 +183,23 @@ pub(super) fn arguments<'de, D: Deserializer<'de>>(
 ) -> Result<Vec<TextComponentBase>, D::Error> {
     let list = Vec::<Argument>::deserialize(deserializer)?;
     Ok(list.into_iter().map(|c| c.0).collect())
+}
+
+/// Writes a list of translation arguments, each number as a plain one.
+pub(super) fn serialize_arguments<S: Serializer>(
+    arguments: &[TextComponentBase],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    struct Plain<'a>(&'a TextComponentBase);
+    impl Serialize for Plain<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self.0.as_number() {
+                Some(number) => number.serialize(serializer),
+                None => self.0.serialize(serializer),
+            }
+        }
+    }
+    serializer.collect_seq(arguments.iter().map(Plain))
 }
 
 /// A hover event's component, kept as a list of one. An empty list stays
