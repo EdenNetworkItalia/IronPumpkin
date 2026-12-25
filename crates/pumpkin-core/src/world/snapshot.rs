@@ -239,25 +239,30 @@ impl Saves {
         let request = Request::of_players(server, vec![player.clone()]);
         let (ride, write) = self
             .at_tick_point(move |parallel| {
+                let id = leaving.gameprofile.id;
                 let online = request.online();
-                let parts = request.parts();
-                let forest = saves.forest(&request.worlds, &online);
-                let ride = forest.ride_of(&leaving)?;
-                if !can_save(server_storage(&request), &leaving) {
-                    return None;
+                loop {
+                    let parts = request.parts();
+                    let forest = saves.forest(&request.worlds, &online);
+                    let ride = forest.ride_of(&leaving)?;
+                    if forest.place(ride, server_storage(&request)) != Place::File(id) {
+                        return None;
+                    }
+                    // Before the claim: a snapshot that fails leaves the ride in the world.
+                    let snapshot = saves.snapshot(&request, parts, &forest, &online, parallel);
+                    let members = forest.members(ride);
+                    let claimed = claim(members.clone(), RemovalReason::UnloadedWithPlayer);
+                    if claimed.len() < members.len() {
+                        // Something removed one of them since the read.
+                        return_to_world(&claimed);
+                        continue;
+                    }
+                    let part = snapshot.players.iter().find(|part| part.uuid == id);
+                    leaving.keep_ride(
+                        part.and_then(|part| part.data.get_compound("RootVehicle").cloned()),
+                    );
+                    return Some((claimed, saves.write(&request.runtime, snapshot)));
                 }
-                let members = ride.members.iter().map(|&i| forest.nodes[i].entity.clone());
-                let ride = claim_ride(members.collect());
-                if ride.is_empty() {
-                    return None;
-                }
-                let snapshot = saves.snapshot(&request, parts, &forest, &online, parallel);
-                leaving.keep_ride(snapshot.players.iter().find_map(|part| {
-                    (part.uuid == leaving.gameprofile.id)
-                        .then(|| part.data.get_compound("RootVehicle").cloned())
-                        .flatten()
-                }));
-                Some((ride, saves.write(&request.runtime, snapshot)))
             })
             .await
             .ok()
@@ -1046,6 +1051,13 @@ impl Forest {
         ride.map(|ride| &self.rides[ride])
     }
 
+    fn members(&self, ride: &Ride) -> Vec<Arc<dyn EntityBase>> {
+        ride.members
+            .iter()
+            .map(|&index| self.nodes[index].entity.clone())
+            .collect()
+    }
+
     fn uuids(&self, ride: &Ride) -> Vec<Uuid> {
         ride.members
             .iter()
@@ -1133,28 +1145,26 @@ impl Forest {
     }
 }
 
-/// Claims the entities for the player that takes them along and removes them from the lists of
-/// their worlds. Returns none when something else removed the root, the first one, before.
-/// [`World::finish_ride_removal`] does the rest, which fires events.
-pub(super) fn claim_ride(mut ride: Vec<Arc<dyn EntityBase>>) -> Vec<Arc<dyn EntityBase>> {
-    let claim = |entity: &Arc<dyn EntityBase>| {
+/// Claims the entities for a removal and takes them out of the lists of their worlds. Returns the
+/// claimed ones: something else removed the others before. The caller does the rest of the removal,
+/// which fires events.
+pub(super) fn claim(
+    mut entities: Vec<Arc<dyn EntityBase>>,
+    reason: RemovalReason,
+) -> Vec<Arc<dyn EntityBase>> {
+    entities.retain(|entity| {
         let base = entity.get_entity();
-        base.removal_reason
-            .compare_exchange(None, Some(RemovalReason::UnloadedWithPlayer))
-            .is_ok()
-    };
-    let Some(root) = ride.first().cloned() else {
-        return ride;
-    };
-    if !claim(&root) {
-        return Vec::new();
-    }
-    ride.retain(|entity| Arc::ptr_eq(entity, &root) || claim(entity));
-    for entity in &ride {
-        entity.get_entity().removed.store(true, Ordering::Release);
-    }
-    remove_from_lists(&ride);
-    ride
+        let claimed = base
+            .removal_reason
+            .compare_exchange(None, Some(reason))
+            .is_ok();
+        if claimed {
+            base.removed.store(true, Ordering::Release);
+        }
+        claimed
+    });
+    remove_from_lists(&entities);
+    entities
 }
 
 /// Puts entities back into the lists of their worlds, unless something removed them meanwhile.
