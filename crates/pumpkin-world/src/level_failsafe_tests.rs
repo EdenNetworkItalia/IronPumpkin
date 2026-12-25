@@ -445,6 +445,33 @@ async fn new_entities_replace_a_broken_record_after_its_copy() {
     level.shutdown().await;
 }
 
+/// The reader of refused entities waits as long as their chunk is watched, and a world that closes
+/// waits for its tasks.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_close_does_not_wait_for_refused_entities() {
+    let pos = Vector2::new(0, 0);
+    let (folder, entities) = saved_entities(pos, pos).await;
+    let level = open(folder.path());
+    let denied = Denied::new(&entities.join("r.0.0.mca"), 0o000);
+    if denied.is_none() {
+        return;
+    }
+    level.mark_chunks_as_newly_watched(&[pos]);
+    let mut receiver = level.receive_entity_chunks(vec![pos]);
+    let reader = level.clone();
+    level.spawn_task(async move {
+        while receiver.recv().await.is_some() {}
+        drop(reader);
+    });
+    // The first read is over, and the retry waits.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    timeout(Duration::from_secs(5), level.wait_for_tasks())
+        .await
+        .expect("the retry of the refused entities goes on");
+    level.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_io_error_gives_no_empty_entity_chunk() {

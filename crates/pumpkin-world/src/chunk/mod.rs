@@ -309,16 +309,16 @@ impl StoredEntities {
         state.file.count == 0 && state.writing.as_ref().is_none_or(|new| new.count == 0)
     }
 
-    /// Whether the file holds one of these entities, or can hold it after a write that has not
+    /// The entities that the file holds, and the ones that it can hold after a write that has not
     /// ended.
     #[must_use]
-    pub fn holds_any(&self, uuids: &FxHashSet<Uuid>) -> bool {
+    pub fn uuids(&self) -> Vec<Uuid> {
         let state = self.lock();
-        state
-            .writing
-            .iter()
-            .chain([&state.file])
-            .any(|records| records.uuids.iter().any(|uuid| uuids.contains(uuid)))
+        let records = state.writing.iter().chain([&state.file]);
+        records
+            .flat_map(|records| &records.uuids)
+            .copied()
+            .collect()
     }
 
     #[must_use]

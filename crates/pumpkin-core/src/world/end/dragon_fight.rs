@@ -1010,7 +1010,7 @@ impl DragonFight {
         let Some(stage) = fight.respawn_stage else {
             return;
         };
-        if fight.arena_updates != 0 || world.dimension_data_save_lock.try_lock().is_err() {
+        if fight.arena_updates != 0 || world.has_unwritten_snapshot() {
             return;
         }
         let time = fight.respawn_time;
@@ -1941,7 +1941,7 @@ mod tests {
         let original = std::fs::read(&path)?;
         let world = server.try_create_world_with_seed("arena".into(), Dimension::THE_END, None)?;
         assert!(world.dragon_fight.is_none());
-        assert!(world.save_dimension_data(false).await.is_err());
+        assert!(world.save_dimension_data().await.is_err());
         server.unload_world("arena").await?;
         assert!(world.level.cancel_token.is_cancelled());
         assert_eq!(std::fs::read(&path)?, original);

@@ -1680,8 +1680,7 @@ impl Player {
         pending: PendingKills,
     ) -> Result<(), String> {
         let player = self.clone();
-        let storage = server.clone();
-        let save = server.runtime.spawn_blocking(move || {
+        let award = server.runtime.spawn_blocking(move || {
             while let Some(trigger) = pending.pop() {
                 let adv = player
                     .advancements
@@ -1689,16 +1688,15 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 player.award_kill(adv, trigger);
             }
-            storage.player_data_storage.handle_player_leave(&player)
         });
-        let data = save
+        award
             .await
-            .map_err(|e| format!("Player disconnect task failed: {e}"))?
-            .map_err(|e| format!("Failed to save player data: {e}"));
-        server
+            .map_err(|e| format!("Player disconnect task failed: {e}"))?;
+        let data = server
             .player_data_storage
-            .save_moved_entities(server, &self.gameprofile.id)
-            .await;
+            .handle_player_leave(self)
+            .await
+            .map_err(|e| format!("Failed to save player data: {e}"));
         let advancements = server
             .advancement_manager
             .save_player(self)
@@ -1723,10 +1721,7 @@ impl Player {
             self.on_handled_screen_closed();
         }
 
-        let root_vehicle = self
-            .root_vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root_vehicle = self.root_vehicle();
         self.leaving.store(true, Ordering::Release);
         drop(root_vehicle);
         self.leave_vehicle_on_disconnect().await;
@@ -1818,44 +1813,50 @@ impl Player {
     }
 
     /// Vanilla `PlayerList.remove`: a ride without another player leaves the world with its player.
-    /// The player file holds the ride first, because the unload of its chunk can write the chunk
-    /// before the save of the player that leaves. A ride that the file cannot hold stays in the
-    /// world.
+    /// A ride that the player file cannot hold stays in the world.
     async fn leave_vehicle_on_disconnect(self: &Arc<Self>) {
         let entity = &self.living_entity.entity;
-        if let Some(root) = entity.get_root_vehicle()
-            && has_exactly_one_player_passenger(&root)
+        if entity.has_vehicle()
             && let Some(server) = self.world().server.upgrade()
+            && let Some(ride) = server.saves.take_ride(&server, self).await
         {
-            let (storage, player) = (server.clone(), self.clone());
-            let uuid = root.get_entity().entity_uuid;
-            let saved = server
-                .runtime
-                .spawn_blocking(move || storage.player_data_storage.save_ride(&player, uuid, false))
-                .await
-                .unwrap_or(false);
-            // The world ticked during the write, so the ride can have changed or ended.
-            if saved
-                && entity.root_vehicle_id() == root.get_entity().entity_id
-                && let Some(root_vehicle) = self.root_vehicle_nbt()
-            {
-                let store = |data| {
-                    *self
-                        .root_vehicle
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = data;
-                };
-                store(Some(root_vehicle));
-                if !root.get_entity().world.load().remove_ride(&root, self) {
-                    store(None);
-                }
-            }
+            World::finish_ride_removal(&ride, self);
         }
         if let Some(vehicle) = entity.get_vehicle() {
             vehicle
                 .get_entity()
                 .remove_passenger_on_disconnect(self.entity_id());
         }
+    }
+
+    fn root_vehicle(&self) -> std::sync::MutexGuard<'_, Option<NbtCompound>> {
+        self.root_vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The `RootVehicle` data of a ride that is not in the world: the player joins or left with it.
+    pub(crate) fn kept_ride(&self) -> Option<NbtCompound> {
+        self.root_vehicle().clone()
+    }
+
+    pub(crate) fn keep_ride(&self, root_vehicle: Option<NbtCompound>) {
+        *self.root_vehicle() = root_vehicle;
+    }
+
+    /// Forgets the ride of [`Self::kept_ride`], unless the player leaves.
+    pub(crate) fn drop_kept_ride(&self) -> bool {
+        let mut kept = self.root_vehicle();
+        let stays = !self.leaving.load(Ordering::Acquire);
+        if stays {
+            *kept = None;
+        }
+        stays
+    }
+
+    /// The `RootVehicle` data of a player that waits for its vehicle to load from the chunk.
+    pub(crate) fn saved_attach(&self) -> Option<NbtCompound> {
+        self.root_vehicle_uuid.load().map(attach_only_root_vehicle)
     }
 
     /// The `RootVehicle` data of the live ride (vanilla `ServerPlayer.saveParentVehicle`): the
@@ -1878,19 +1879,16 @@ impl Player {
     /// Vanilla `ServerPlayer.loadAndSpawnParentVehicle`.
     pub(crate) fn load_and_spawn_parent_vehicle(self: &Arc<Self>) {
         let entity = &self.living_entity.entity;
-        let stored = || {
-            self.root_vehicle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
         // A player that leaves during the join keeps the data for its save.
         if self.leaving.load(Ordering::Acquire) {
             return;
         }
-        let Some(root_vehicle) = stored().clone() else {
+        let Some(root_vehicle) = self.kept_ride() else {
             return;
         };
         let world = self.world();
+        // A save during the load finds the ride in the player data.
+        world.saves().ride_joins(self);
         let ride = root_vehicle
             .get_compound("Entity")
             .and_then(|ride| world.load_ride(ride));
@@ -1917,18 +1915,7 @@ impl Player {
                 }
             }
         }
-        {
-            // Only now: a save during the load must hold the ride in the player data.
-            let mut stored = stored();
-            if !self.leaving.load(Ordering::Acquire) {
-                *stored = None;
-                return;
-            }
-        }
-        // The player left meanwhile, and its data holds the ride.
-        if let Some(root) = &ride {
-            world.remove_ride(root, self);
-        }
+        world.finish_ride_join(self, ride.as_ref());
     }
 
     pub(crate) fn try_restore_vehicle(self: &Arc<Self>, vehicle: &Arc<dyn EntityBase>) {
@@ -10111,11 +10098,7 @@ impl EntityBase for Player {
         let root_vehicle = if self.living_entity.entity.get_vehicle().is_some() {
             self.root_vehicle_nbt()
         } else {
-            self.root_vehicle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-                .or_else(|| self.root_vehicle_uuid.load().map(attach_only_root_vehicle))
+            self.kept_ride().or_else(|| self.saved_attach())
         };
         if let Some(root_vehicle) = root_vehicle {
             nbt.put_compound("RootVehicle", root_vehicle);

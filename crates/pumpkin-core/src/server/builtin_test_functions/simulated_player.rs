@@ -30,16 +30,11 @@ pub(super) async fn test_simulated_player_is_ephemeral(
         .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
     let uuid = player.gameprofile.id;
 
-    let save_server = server.clone();
-    let save_player = player.clone();
-    tokio::task::spawn_blocking(move || {
-        save_server
-            .player_data_storage
-            .extract_data_and_save_player(&save_player)
-    })
-    .await
-    .map_err(|error| GameTestError::World(error.to_string()))?
-    .map_err(|error| GameTestError::World(error.to_string()))?;
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)
+        .await
+        .map_err(|error| GameTestError::World(error.to_string()))?;
     server
         .advancement_manager
         .save_player(&player)

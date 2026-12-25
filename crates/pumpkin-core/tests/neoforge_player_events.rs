@@ -1692,9 +1692,12 @@ fn one_event_per_fire_site_logout_save_and_stop_tracking() {
     // The disconnect of `lib.rs`: the world drops the player, then the server saves its data.
     support::RUNTIME.block_on(world.remove_player(&leaver, false));
     assert!(world.get_player_by_uuid(leaver.gameprofile.id).is_none());
-    support::server()
-        .player_data_storage
-        .handle_player_leave(&leaver)
+    support::RUNTIME
+        .block_on(
+            support::server()
+                .player_data_storage
+                .handle_player_leave(&leaver),
+        )
         .unwrap();
 
     assert_eq!(entries(&seen), [format!("stop {id}"), "save".to_owned()]);
@@ -1779,9 +1782,12 @@ fn one_event_per_fire_site_player_file_events() {
     });
 
     let saver = support::player("FileSaver");
-    server
-        .player_data_storage
-        .extract_data_and_save_player(&saver)
+    support::RUNTIME
+        .block_on(
+            server
+                .player_data_storage
+                .extract_data_and_save_player(&saver),
+        )
         .unwrap();
 
     // `Server::add_player` loads the data of a joining player.

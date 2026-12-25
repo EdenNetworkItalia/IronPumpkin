@@ -152,6 +152,8 @@ pub struct Level {
     pub chunk_system_tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
+    /// Ends the wait for refused entity chunks when the level closes.
+    refused_retries: CancellationToken,
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
@@ -462,6 +464,7 @@ impl Level {
             let _ = rt_handle.set(handle);
         }
 
+        let cancel_token = CancellationToken::new();
         let level_ref = Arc::new(Self {
             seed,
             biome_zoom_seed: crate::biome::hash_seed(seed.0),
@@ -488,7 +491,8 @@ impl Level {
             tasks: TaskTracker::new(),
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
-            cancel_token: CancellationToken::new(),
+            refused_retries: cancel_token.child_token(),
+            cancel_token,
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             should_unload: AtomicBool::new(false),
@@ -565,8 +569,9 @@ impl Level {
         }
     }
 
-    /// Waits for the tasks of this level, also those that they spawn meanwhile.
+    /// Waits for the tasks of this level before it closes, also those that they spawn meanwhile.
     pub async fn wait_for_tasks(&self) {
+        self.refused_retries.cancel();
         self.tasks.close();
         self.tasks.wait().await;
     }
@@ -1276,7 +1281,7 @@ impl Level {
         let level = self.clone();
         self.spawn_task(async move {
             select! {
-                () = level.cancel_token.cancelled() => return,
+                () = level.refused_retries.cancelled() => return,
                 () = sender.closed() => return,
                 () = tokio::time::sleep(REFUSED_RETRY_DELAY) => {}
             }
@@ -1556,10 +1561,10 @@ impl Level {
             .collect()
     }
 
-    /// The loaded entity chunks whose region file holds one of these entities, or gets it with
-    /// the next write.
+    /// The entities that the region file of each loaded entity chunk holds, or gets with the next
+    /// write.
     #[must_use]
-    pub fn entity_chunks_holding(&self, uuids: &FxHashSet<Uuid>) -> Vec<Vector2<i32>> {
+    pub fn entity_chunk_contents(&self) -> Vec<(Vector2<i32>, Vec<Uuid>)> {
         let chunks: Vec<_> = self
             .loaded_entity_chunks
             .iter()
@@ -1567,26 +1572,25 @@ impl Level {
             .collect();
         chunks
             .into_iter()
-            .filter(|(_, chunk)| {
-                chunk.stored.holds_any(uuids)
-                    || chunk.is_dirty() && {
-                        let mut queued = Vec::new();
-                        for record in chunk
-                            .data
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .iter()
-                        {
-                            entity_record_uuids(record, &mut queued);
-                        }
-                        queued.iter().any(|uuid| uuids.contains(uuid))
+            .map(|(pos, chunk)| {
+                let mut uuids = chunk.stored.uuids();
+                if chunk.is_dirty() {
+                    for record in chunk
+                        .data
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .iter()
+                    {
+                        entity_record_uuids(record, &mut uuids);
                     }
+                }
+                (pos, uuids)
             })
-            .map(|(pos, _)| pos)
             .collect()
     }
 
-    /// Writes the changed entity chunks at `positions` to their region files.
+    /// Writes the changed entity chunks at `positions`. Their region files are on the disk when it
+    /// returns.
     pub async fn save_entity_chunks(
         &self,
         positions: &[Vector2<i32>],
@@ -1597,7 +1601,8 @@ impl Level {
             .collect();
         self.entity_saver
             .save_chunks(&self.level_folder, chunks)
-            .await
+            .await?;
+        self.entity_saver.sync_regions(positions).await
     }
 
     /// Writes the changed entity chunks to their region files. With `sync`, the region files of all

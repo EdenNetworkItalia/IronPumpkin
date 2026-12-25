@@ -693,16 +693,14 @@ impl TestInstanceBlockBlockEntity {
     pub fn reset_test(&self, world: &Arc<World>) -> Option<TextComponent> {
         self.remove_barriers(world);
         self.clear_error_markers();
-        if let Err(message) = self.place_structure(world) {
-            return Some(message);
-        }
-        let feedback = Some(
+        // Vanilla gives no text for a structure that it did not place.
+        let feedback = self.place_structure(world).is_ok().then(|| {
             TextComponent::translate(
                 translation::TEST_INSTANCE_BLOCK_RESET_SUCCESS,
                 vec![self.test_name_component()],
             )
-            .color_named(NamedColor::Green),
-        );
+            .color_named(NamedColor::Green)
+        });
         self.set_cleared();
         feedback
     }
