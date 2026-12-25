@@ -1,0 +1,1150 @@
+//! Counts items and entities before and after every kind of move in the world: block breaks,
+//! block uses, vehicles, mobs, mounts and containers, with two players or a death in between.
+//!
+//! The packets of the players of one world run in parallel (`World::tick`), so two players act on
+//! one block or one entity at the same time. A [`Gate`] in an event handler holds the first actor
+//! until the second one arrives. When the server runs them one after the other, the gate opens
+//! after [`GATE_TIMEOUT`] and the test passes.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test fails on the first missing value"
+)]
+
+mod support;
+
+use std::{
+    marker::PhantomData,
+    sync::{
+        Arc, Barrier, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+use pumpkin_core::{
+    block::{
+        BlockBehaviour, OnScheduledTickArgs,
+        blocks::redstone::dispenser::DispenserBlock,
+        entities::{
+            BlockEntity, furnace::FurnaceBlockEntity,
+            furnace_like_block_entity::CookingBlockEntityBase,
+        },
+    },
+    command::CommandSender,
+    entity::{
+        EntityBase, experience_orb::ExperienceOrbEntity, item::ItemEntity, player::Player,
+        r#type::from_type,
+    },
+    net::java::{JavaClient, neoforge::NegotiatedState},
+    plugin::{
+        BoxFuture, EventHandler, EventPriority, Payload,
+        block::{
+            block_dispense::BlockDispenseEvent, block_drop_item::BlockDropItemEvent,
+            block_place::BlockPlaceEvent,
+        },
+        player::{
+            player_bucket_entity::PlayerBucketEntityEvent, player_drop_item::PlayerDropItemEvent,
+            player_item_damage::PlayerItemDamageEvent,
+        },
+        vehicle::vehicle_destroy::VehicleDestroyEvent,
+    },
+    server::Server,
+};
+use pumpkin_data::{
+    Block, BlockStateId,
+    block_properties::{
+        BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
+        ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
+        StickyPistonLikeProperties, TallSeagrassLikeProperties, WhiteBedLikeProperties,
+    },
+    damage::DamageType,
+    data_component_impl::EquipmentSlot,
+    entity::EntityType,
+    item::Item,
+    item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION,
+};
+use pumpkin_inventory::{Clearable, Inventory, screen_handler::ScreenHandler};
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::{
+    RawPacket,
+    codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt},
+    java::server::play::{
+        SClickSlot, SInteract, SPlayerAction, SUseItemOn, SlotActionType, Status,
+    },
+    packet::MultiVersionJavaPacket,
+};
+use pumpkin_util::{
+    math::{position::BlockPos, vector3::Vector3},
+    permission::PermissionLvl,
+};
+use pumpkin_world::world::BlockFlags;
+use uuid::Uuid;
+
+/// How long the first actor waits for the second one.
+const GATE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Rounds of the races that have no event between the read and the write.
+const ROUNDS: u32 = 400;
+
+/// Lets its callers pass when two of them arrived.
+#[derive(Default)]
+struct Gate {
+    arrived: Mutex<u32>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn meet(&self) {
+        let mut arrived = self.arrived.lock().unwrap();
+        *arrived += 1;
+        self.opened.notify_all();
+        let _guard = self
+            .opened
+            .wait_timeout_while(arrived, GATE_TIMEOUT, |arrived| *arrived < 2)
+            .unwrap();
+    }
+}
+
+struct Blocking<E, F>(F, PhantomData<fn() -> E>);
+
+impl<E, F> EventHandler<E> for Blocking<E, F>
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync,
+{
+    fn handle_blocking<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        event: &'a mut E,
+    ) -> BoxFuture<'a, ()> {
+        (self.0)(event);
+        Box::pin(async {})
+    }
+}
+
+/// Handlers stay registered on the shared server, so each one filters for its own test.
+fn on<E, F>(handler: F)
+where
+    E: Payload + Send + Sync + 'static,
+    F: Fn(&mut E) + Send + Sync + 'static,
+{
+    support::server().plugin_manager.register_with::<E, _>(
+        Arc::new(Blocking(handler, PhantomData)),
+        EventPriority::Normal,
+        true,
+        false,
+    );
+}
+
+fn load_chunk(pos: BlockPos) {
+    let world = support::world();
+    let chunk = pos.chunk_position();
+    let mut loading = world.level.chunk_loading.lock().unwrap();
+    loading.add_force_ticket(chunk);
+    loading.send_change();
+    drop(loading);
+    let deadline = Instant::now() + support::SLOW_RUNNER;
+    while !world.level.is_chunk_loaded(&chunk) {
+        assert!(Instant::now() < deadline, "the chunk of {pos} did not load");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn set(pos: BlockPos, state: BlockStateId) {
+    support::world().set_block_state(&pos, state, BlockFlags::empty());
+}
+
+/// A survival player who stands next to `pos` with an empty inventory.
+fn player_at(name: &str, pos: BlockPos) -> Arc<Player> {
+    let player = support::player_with_writer(name);
+    place_player(&player, pos);
+    player
+}
+
+fn place_player(player: &Player, pos: BlockPos) {
+    player.set_client_loaded(true);
+    player.permission_lvl.store(PermissionLvl::Four);
+    player
+        .living_entity
+        .entity
+        .set_pos(pos.to_f64() + Vector3::new(1.5, 0.0, 0.5));
+}
+
+fn two_players(pos: BlockPos) -> [Arc<Player>; 2] {
+    [player_at("First", pos), player_at("Second", pos)]
+}
+
+fn java(player: &Player) -> &JavaClient {
+    player.client.java().unwrap()
+}
+
+fn matching(stack: &ItemStack, item: &Item) -> u32 {
+    if stack.is_empty() || stack.item.id != item.id {
+        0
+    } else {
+        u32::from(stack.item_count)
+    }
+}
+
+fn in_container(inventory: &dyn Inventory, item: &Item) -> u32 {
+    (0..inventory.size())
+        .map(|slot| matching(&inventory.get_stack(slot), item))
+        .sum()
+}
+
+/// What `player` holds: the inventory with the armor, and the cursor.
+fn held_by(player: &Player, item: &Item) -> u32 {
+    let cursor = with_screen(player, |screen| {
+        matching(&screen.get_behaviour().cursor_stack.lock().unwrap(), item)
+    });
+    cursor + in_container(player.inventory().as_ref(), item)
+}
+
+fn with_screen<R>(player: &Player, read: impl FnOnce(&dyn ScreenHandler) -> R) -> R {
+    let screen = player.current_screen_handler.lock().unwrap().clone();
+    let screen = screen.lock().unwrap();
+    read(&*screen)
+}
+
+fn on_ground(item: &Item) -> u32 {
+    support::world()
+        .entities
+        .load()
+        .iter()
+        .filter(|entity| !entity.get_entity().is_removed())
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+        .map(|entity| matching(&entity.get_item_stack().lock().unwrap(), item))
+        .sum()
+}
+
+fn live_entities(kind: &EntityType) -> u32 {
+    let entities = support::world().entities.load();
+    let count = entities
+        .iter()
+        .filter(|entity| entity.get_entity().entity_type == kind)
+        .count();
+    u32::try_from(count).unwrap()
+}
+
+fn clear_ground() {
+    for entity in support::world().entities.load().iter() {
+        if entity.cast_any().is::<ItemEntity>() {
+            entity.get_entity().remove();
+        }
+    }
+}
+
+fn everywhere(players: &[Arc<Player>], item: &Item) -> u32 {
+    on_ground(item) + players.iter().map(|p| held_by(p, item)).sum::<u32>()
+}
+
+/// Runs `action` for both players at the same time.
+fn race(players: &[Arc<Player>; 2], action: impl Fn(&Arc<Player>) + Sync) {
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for player in players {
+            let (start, action) = (&start, &action);
+            scope.spawn(move || {
+                start.wait();
+                action(player);
+            });
+        }
+    });
+}
+
+fn use_block(player: &Arc<Player>, pos: BlockPos) {
+    let packet = SUseItemOn {
+        hand: VarInt(0),
+        position: pos,
+        face: VarInt(1),
+        cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+        inside_block: false,
+        is_against_world_border: false,
+        sequence: VarInt(1),
+    };
+    let _ = java(player).handle_use_item_on(player, &packet, support::server());
+}
+
+fn interact(player: &Arc<Player>, entity_id: i32) {
+    let packet = SInteract {
+        entity_id: VarInt(entity_id),
+        r#type: VarInt(0),
+        target_position: None,
+        hand: Some(VarInt(0)),
+        sneaking: false,
+    };
+    java(player).handle_interact(player, &packet, support::server());
+}
+
+/// Queues the packet that starts to dig `pos` for both players. The next tick handles it.
+fn start_digging(players: &[Arc<Player>; 2], pos: BlockPos) {
+    let [x, y, z] = [pos.0.x, pos.0.y, pos.0.z].map(i64::from);
+    let packed = ((x & 0x3FF_FFFF) << 38) | ((z & 0x3FF_FFFF) << 12) | (y & 0xFFF);
+    let mut payload = vec![Status::StartedDigging as u8];
+    payload.extend_from_slice(&packed.to_be_bytes());
+    payload.extend_from_slice(&[1, 1]);
+    for player in players {
+        player.inbound_packets.push(RawPacket {
+            id: SPlayerAction::to_id(CURRENT_MC_VERSION),
+            payload: payload.clone().into(),
+        });
+    }
+}
+
+/// Both players use the block at `pos` with `tool`, [`ROUNDS`] times. Returns the rounds that gave
+/// more than `expected` of `item`, and the largest number that one round gave.
+fn use_rounds(
+    pos: BlockPos,
+    state: BlockStateId,
+    tool: &ItemStack,
+    item: &Item,
+    expected: u32,
+) -> (u32, u32) {
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        for player in &players {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+            player.inventory().set_stack(0, tool.clone());
+        }
+        clear_ground();
+        set(pos, state);
+        race(&players, |player| use_block(player, pos));
+        let count = everywhere(&players, item);
+        assert!(count >= expected, "a use gave {count}, not {expected}");
+        copies += u32::from(count > expected);
+        most = most.max(count);
+    }
+    (copies, most)
+}
+
+fn hurt(target: &Arc<dyn EntityBase>, amount: f32, kind: DamageType, by: Option<&Arc<Player>>) {
+    let by = by.map(|player| player.as_ref() as &dyn EntityBase);
+    target.damage_with_context(target.as_ref(), amount, kind, None, by, by);
+}
+
+fn spawn(kind: &'static EntityType, pos: BlockPos) -> Arc<dyn EntityBase> {
+    let world = support::world();
+    let entity = from_type(kind, pos.to_centered_f64(), &world, Uuid::new_v4());
+    assert!(world.spawn_entity(entity.clone()));
+    entity
+}
+
+fn click(player: &Arc<Player>, slot: i16, mode: SlotActionType) {
+    let sync_id = with_screen(player, |screen| i32::from(screen.get_behaviour().sync_id));
+    let packet = SClickSlot {
+        sync_id: VarInt(sync_id),
+        revision: VarInt(0),
+        slot,
+        button: SClickSlot::BUTTON_LEFT,
+        mode,
+        length_of_array: VarInt(0),
+        array_of_changed_slots: Vec::new(),
+        carried_item: OptionalItemStackHash(None),
+    };
+    player.on_slot_click(packet, support::server());
+}
+
+/// `ServerPlayerGameMode.destroyBlock` runs for one player at a time in vanilla: the second one
+/// finds air. Here the packets of both players run in one parallel phase of `World::tick`.
+#[test]
+fn two_players_who_break_a_block_in_one_tick_get_one_drop() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_000, 150, 0);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    set(pos, Block::TORCH.default_state.id);
+    let players = two_players(pos);
+    let gate = Gate::default();
+    // The last event before the block goes, after every check of the block.
+    on::<BlockDropItemEvent, _>(move |event| {
+        if event.block_pos == pos {
+            gate.meet();
+        }
+    });
+
+    start_digging(&players, pos);
+    support::world().tick(support::server());
+
+    assert_eq!(
+        support::world().get_block_state_id(&pos),
+        Block::AIR.default_state.id
+    );
+    assert_eq!(everywhere(&players, &Item::TORCH), 1);
+}
+
+/// The same break without any event handler: only the threads of the tick race.
+#[test]
+fn two_players_who_break_a_block_without_a_plugin_get_one_drop() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_050, 150, 0);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    // The client end of each socket stays open, else the first tick closes the connection.
+    let clients = ["First", "Second"].map(|name| {
+        let client = support::player_with_peer(name, NegotiatedState::default());
+        place_player(&client.0, pos);
+        client
+    });
+    let players = clients.each_ref().map(|(player, _)| player.clone());
+    let (mut copies, mut most) = (0, 0);
+    for round in 0..ROUNDS / 4 {
+        clear_ground();
+        set(pos, Block::TORCH.default_state.id);
+        start_digging(&players, pos);
+        support::world().tick(support::server());
+        let count = everywhere(&players, &Item::TORCH);
+        assert!(
+            count >= 1,
+            "round {round}: no torch, {} is at its place, closed clients: {:?}",
+            support::world().get_block(&pos).name,
+            players.each_ref().map(|player| player.client.closed())
+        );
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most torches)");
+}
+
+/// A shulker box keeps its content in the dropped item, so a second drop copies the content.
+#[test]
+fn two_players_who_break_a_shulker_box_get_one_box() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_100, 150, 0);
+    load_chunk(pos);
+    set(pos, Block::SHULKER_BOX.default_state.id);
+    let world = support::world();
+    let entity = world.get_block_entity(&pos).unwrap();
+    entity
+        .get_inventory()
+        .unwrap()
+        .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    let players = two_players(pos);
+    let gate = Gate::default();
+    // The last event before the block goes, after every check of the block.
+    on::<BlockDropItemEvent, _>(move |event| {
+        if event.block_pos == pos {
+            gate.meet();
+        }
+    });
+
+    race(&players, |player| {
+        player.break_block(&player.world(), &pos);
+    });
+
+    assert_eq!(everywhere(&players, &Item::SHULKER_BOX), 1);
+}
+
+/// A block of two parts drops once, whichever part the player breaks.
+#[test]
+fn a_block_of_two_parts_drops_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_200, 150, 0);
+    load_chunk(pos);
+    load_chunk(pos.add(0, 0, -1));
+    let player = player_at("Halves", pos);
+    let door = |half| {
+        let mut props = OakDoorLikeProperties::default(&Block::OAK_DOOR);
+        props.half = half;
+        props.to_state_id(&Block::OAK_DOOR)
+    };
+    let flower = |half| {
+        let mut props = TallSeagrassLikeProperties::default(&Block::SUNFLOWER);
+        props.half = half;
+        props.to_state_id(&Block::SUNFLOWER)
+    };
+    let bed = |part| {
+        let mut props = WhiteBedLikeProperties::default(&Block::RED_BED);
+        props.part = part;
+        props.to_state_id(&Block::RED_BED)
+    };
+    let mut piston = StickyPistonLikeProperties::default(&Block::PISTON);
+    piston.extended = true;
+    let head = PistonHeadLikeProperties::default(&Block::PISTON_HEAD);
+    let (up, north) = (pos.up(), pos.add(0, 0, -1));
+    let cases = [
+        (
+            door(DoubleBlockHalf::Lower),
+            up,
+            door(DoubleBlockHalf::Upper),
+            &Item::OAK_DOOR,
+        ),
+        (
+            flower(DoubleBlockHalf::Lower),
+            up,
+            flower(DoubleBlockHalf::Upper),
+            &Item::SUNFLOWER,
+        ),
+        (
+            bed(BedPart::Foot),
+            north,
+            bed(BedPart::Head),
+            &Item::RED_BED,
+        ),
+        (
+            piston.to_state_id(&Block::PISTON),
+            north,
+            head.to_state_id(&Block::PISTON_HEAD),
+            &Item::PISTON,
+        ),
+    ];
+
+    let mut wrong = Vec::new();
+    for (first, other_pos, second, item) in cases {
+        for broken in [pos, other_pos] {
+            clear_ground();
+            for ground in [pos.down(), north.down()] {
+                set(ground, Block::GRASS_BLOCK.default_state.id);
+            }
+            set(pos, first);
+            set(other_pos, second);
+            player.break_block(&player.world(), &broken);
+            let count = on_ground(item);
+            if count != 1 {
+                wrong.push((item.registry_key, broken == pos, count));
+            }
+            for clean in [up, north, pos] {
+                set(clean, Block::AIR.default_state.id);
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(item, first part, drops) that are not 1: {wrong:?}"
+    );
+}
+
+/// `AbstractFurnaceBlockEntity.preRemoveSideEffects`: a broken furnace gives the experience of its
+/// recipes.
+#[test]
+fn a_broken_furnace_gives_its_experience() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_250, 150, 0);
+    load_chunk(pos);
+    let player = player_at("Smelter", pos);
+    let mut used = NbtCompound::new();
+    used.put_int("minecraft:iron_ingot_from_smelting_raw_iron", 10);
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("RecipesUsed", used);
+    let stored = FurnaceBlockEntity::from_nbt(&nbt, pos).extract_experience_with(&mut || 0.5);
+    assert_eq!(stored, 7, "ten iron ingots hold experience");
+
+    let world = support::world();
+    set(pos, Block::FURNACE.default_state.id);
+    world.add_block_entity(Arc::new(FurnaceBlockEntity::from_nbt(&nbt, pos)));
+    player.break_block(&world, &pos);
+
+    let given: i32 = world
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+        .map(|orb| orb.value() * orb.count())
+        .sum();
+    assert_eq!(given, stored);
+}
+
+/// `FlowerPotBlock.useWithoutItem`: one plant leaves the pot.
+#[test]
+fn two_players_take_one_plant_out_of_a_pot() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_300, 150, 0);
+    load_chunk(pos);
+    let state = Block::POTTED_POPPY.default_state.id;
+    let found = use_rounds(pos, state, ItemStack::EMPTY, &Item::POPPY, 1);
+    assert_eq!(found, (0, 1), "(rounds with a copy, most poppies)");
+}
+
+/// `PumpkinBlock.useItemOn`: one carving gives four seeds.
+#[test]
+fn two_players_carve_a_pumpkin_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_400, 150, 0);
+    load_chunk(pos);
+    let state = Block::PUMPKIN.default_state.id;
+    let shears = ItemStack::new(1, &Item::SHEARS);
+    let found = use_rounds(pos, state, &shears, &Item::PUMPKIN_SEEDS, 4);
+    assert_eq!(found, (0, 4), "(rounds with a copy, most seeds)");
+}
+
+/// `BeehiveBlock.useItemOn`: one full hive gives three honeycombs.
+#[test]
+fn two_players_shear_a_full_hive_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_500, 150, 0);
+    load_chunk(pos);
+    let mut hive = BeeNestLikeProperties::default(&Block::BEEHIVE);
+    hive.honey_level = 5;
+    let state = hive.to_state_id(&Block::BEEHIVE);
+    let shears = ItemStack::new(1, &Item::SHEARS);
+    let found = use_rounds(pos, state, &shears, &Item::HONEYCOMB, 3);
+    assert_eq!(found, (0, 3), "(rounds with a copy, most honeycombs)");
+}
+
+/// `CaveVines.use`: one ripe vine gives one glow berry.
+#[test]
+fn two_players_pick_a_glow_berry_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_600, 150, 0);
+    load_chunk(pos);
+    set(pos.up(), Block::STONE.default_state.id);
+    let mut vine = CaveVinesLikeProperties::default(&Block::CAVE_VINES);
+    vine.berries = true;
+    let state = vine.to_state_id(&Block::CAVE_VINES);
+    let found = use_rounds(pos, state, ItemStack::EMPTY, &Item::GLOW_BERRIES, 1);
+    assert_eq!(found, (0, 1), "(rounds with a copy, most berries)");
+}
+
+/// `ComposterBlock.extractProduce`: one full composter gives one bone meal.
+#[test]
+fn two_players_empty_a_composter_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_700, 150, 0);
+    load_chunk(pos);
+    let mut composter = ComposterLikeProperties::default(&Block::COMPOSTER);
+    composter.level = 8;
+    let state = composter.to_state_id(&Block::COMPOSTER);
+    let found = use_rounds(pos, state, ItemStack::EMPTY, &Item::BONE_MEAL, 1);
+    assert_eq!(found, (0, 1), "(rounds with a copy, most bone meal)");
+}
+
+/// `DragonEggBlock.teleport`: the egg leaves its place when it appears at the new one.
+#[test]
+fn two_players_who_click_a_dragon_egg_leave_one_egg() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_808, 150, 8);
+    for x in [-16, 0, 16] {
+        for z in [-16, 0, 16] {
+            load_chunk(pos.add(x, 0, z));
+        }
+    }
+    let world = support::world();
+    let players = two_players(pos);
+    let egg = Block::DRAGON_EGG.default_state.id;
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS / 4 {
+        set(pos, egg);
+        race(&players, |player| use_block(player, pos));
+        let mut eggs = 0;
+        for x in -16..=16 {
+            for y in -8..=8 {
+                for z in -16..=16 {
+                    let at = pos.add(x, y, z);
+                    if world.get_block_state_id(&at) == egg {
+                        eggs += 1;
+                        set(at, Block::AIR.default_state.id);
+                    }
+                }
+            }
+        }
+        assert!(eggs >= 1);
+        copies += u32::from(eggs > 1);
+        most = most.max(eggs);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most eggs)");
+}
+
+/// `HorseInventoryMenu.stillValid` asks `LivingEntity.isAlive`: the screen of a dead donkey closes,
+/// whose chest `AbstractChestedHorse.dropEquipment` already emptied on the ground.
+#[test]
+fn a_dead_donkey_gives_its_chest_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(4_900, 150, 0);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    let player = player_at("Rider", pos);
+    let donkey = spawn(&EntityType::DONKEY, pos);
+    let horse = donkey.get_mob().unwrap().as_abstract_horse().unwrap();
+    horse.set_tamed(true);
+    horse.set_chest(true);
+    horse.create_inventory();
+    horse
+        .inventory()
+        .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    horse.open_custom_inventory_screen(&player);
+    let players = [player];
+    assert_ne!(
+        with_screen(&players[0], |screen| screen.get_behaviour().sync_id),
+        0,
+        "the donkey screen is open"
+    );
+
+    hurt(&donkey, 10_000.0, DamageType::GENERIC_KILL, None);
+    assert_eq!(on_ground(&Item::DIAMOND), 64, "the chest drops its content");
+    // The player tick closes a screen that is no longer valid.
+    players[0].tick(support::server());
+    // Slots 0 and 1 are the saddle and the armor.
+    click(&players[0], 2, SlotActionType::QuickMove);
+
+    assert_eq!(everywhere(&players, &Item::DIAMOND), 64);
+}
+
+/// `VehicleEntity.hurtServer` removes the vehicle for the first hit that breaks it.
+#[test]
+fn two_players_who_break_a_vehicle_get_one_item() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_000, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let mut wrong = Vec::new();
+    for (kind, item) in [
+        (&EntityType::OAK_BOAT, &Item::OAK_BOAT),
+        (&EntityType::MINECART, &Item::MINECART),
+        (&EntityType::CHEST_MINECART, &Item::CHEST_MINECART),
+    ] {
+        clear_ground();
+        let alone = spawn(kind, pos);
+        hurt(&alone, 100.0, DamageType::PLAYER_ATTACK, Some(&players[0]));
+        let single = on_ground(item);
+
+        clear_ground();
+        let vehicle = spawn(kind, pos);
+        let id = vehicle.get_entity().entity_id;
+        let gate = Gate::default();
+        on::<VehicleDestroyEvent, _>(move |event| {
+            if event.vehicle_id == id {
+                gate.meet();
+            }
+        });
+        race(&players, |player| {
+            hurt(&vehicle, 100.0, DamageType::PLAYER_ATTACK, Some(player));
+        });
+        let double = on_ground(item);
+        if (single, double) != (1, 1) {
+            wrong.push((item.registry_key, single, double));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(item, drops for one player, drops for two) that are not 1: {wrong:?}"
+    );
+}
+
+/// `ArmorStand.brokenByPlayer` drops the stand and `kill` removes it in one thread.
+#[test]
+fn two_players_who_break_an_armor_stand_get_one_item() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_100, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        clear_ground();
+        let mut stand = spawn(&EntityType::ARMOR_STAND, pos);
+        // The first hit shakes the stand. In the first ticks of a world it breaks it.
+        hurt(&stand, 1.0, DamageType::PLAYER_ATTACK, Some(&players[0]));
+        if stand.get_entity().is_removed() {
+            clear_ground();
+            stand = spawn(&EntityType::ARMOR_STAND, pos);
+        }
+        race(&players, |player| {
+            hurt(&stand, 1.0, DamageType::PLAYER_ATTACK, Some(player));
+        });
+        let count = on_ground(&Item::ARMOR_STAND);
+        assert!(count >= 1);
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most stands)");
+}
+
+/// `Bucketable.bucketMobPickup` discards the mob in the thread that fills the bucket.
+#[test]
+fn two_players_who_scoop_up_an_axolotl_get_one_bucket() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_200, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    for player in &players {
+        player.inventory().set_selected_slot(0);
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::WATER_BUCKET));
+    }
+    let axolotl = spawn(&EntityType::AXOLOTL, pos);
+    let id = axolotl.get_entity().entity_id;
+    let gate = Gate::default();
+    on::<PlayerBucketEntityEvent, _>(move |event| {
+        if event.entity_id == id {
+            gate.meet();
+        }
+    });
+
+    race(&players, |player| interact(player, id));
+
+    assert_eq!(everywhere(&players, &Item::AXOLOTL_BUCKET), 1);
+}
+
+/// `Allay.mobInteract`: the item that the allay holds goes to one player.
+#[test]
+fn two_players_take_one_item_from_an_allay() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_250, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let id = spawn(&EntityType::ALLAY, pos).get_entity().entity_id;
+    let (mut copies, mut most) = (0, 0);
+    // The window is short: one round of 400 gave a copy.
+    for _ in 0..ROUNDS * 20 {
+        for player in &players {
+            player.inventory().clear();
+            player.inventory().set_selected_slot(0);
+        }
+        players[0]
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+        interact(&players[0], id);
+        assert_eq!(
+            everywhere(&players, &Item::DIAMOND),
+            0,
+            "the allay holds it"
+        );
+        race(&players, |player| interact(player, id));
+        let count = everywhere(&players, &Item::DIAMOND);
+        assert!(count >= 1);
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!(
+        (copies, most),
+        (0, 1),
+        "(rounds with a copy, most diamonds)"
+    );
+}
+
+/// The death takes the whole inventory. The placement still holds a copy of the stack from before.
+#[test]
+fn a_player_who_dies_while_placing_a_shulker_box_leaves_one_box() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_350, 150, 0);
+    load_chunk(pos);
+    set(pos, Block::STONE.default_state.id);
+    let players = [player_at("Placer", pos)];
+    players[0].inventory().set_selected_slot(0);
+    players[0]
+        .inventory()
+        .set_stack(0, ItemStack::new(1, &Item::SHULKER_BOX));
+    on::<BlockPlaceEvent, _>(|event| {
+        if event.player.gameprofile.name != "Placer" {
+            return;
+        }
+        // The packet of the attacker runs on another thread of the same phase.
+        let victim: Arc<dyn EntityBase> = event.player.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            hurt(&victim, 10_000.0, DamageType::GENERIC_KILL, None);
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(GATE_TIMEOUT);
+    });
+
+    use_block(&players[0], pos);
+
+    let placed = support::world().get_block(&pos.up()) == &Block::SHULKER_BOX;
+    assert_eq!(
+        everywhere(&players, &Item::SHULKER_BOX) + u32::from(placed),
+        1
+    );
+}
+
+/// `/clone ... move` runs beside the tick. A hopper or a player that takes an item after the
+/// command read its container has it twice.
+#[test]
+fn a_clone_move_keeps_the_count_while_a_hopper_takes() {
+    let _serial = support::serial();
+    let from = BlockPos::new(5_808, 100, 0);
+    load_chunk(from);
+    let world = support::world();
+    let mut sources = Vec::new();
+    for x in 0..8 {
+        for y in 0..16 {
+            for z in 0..8 {
+                let pos = from.add(x, y, z);
+                set(pos, Block::BARREL.default_state.id);
+                let entity = world.get_block_entity(&pos).unwrap();
+                let inventory = entity.clone().get_inventory().unwrap();
+                inventory.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+                sources.push((pos, entity, inventory));
+            }
+        }
+    }
+    let total = u32::try_from(sources.len()).unwrap();
+    let moved = AtomicBool::new(false);
+
+    let taken = std::thread::scope(|scope| {
+        let taker = scope.spawn(|| {
+            let mut taken = 0;
+            while !moved.load(Ordering::Acquire) {
+                for (pos, entity, inventory) in &sources {
+                    let live = world.get_block_entity(pos);
+                    if live.is_some_and(|live| Arc::ptr_eq(&live, entity)) {
+                        taken += u32::from(inventory.remove_stack(0).item_count);
+                    }
+                    // Slower than the command, so both work on the region at the same time.
+                    std::thread::sleep(Duration::from_micros(5));
+                }
+            }
+            taken
+        });
+        let source = CommandSender::Console
+            .into_source(support::server())
+            .with_silent();
+        support::server().command_dispatcher.load().handle_command(
+            &source,
+            "clone 5808 100 0 5815 115 7 5808 100 8 replace move",
+        );
+        moved.store(true, Ordering::Release);
+        taker.join().unwrap()
+    });
+
+    let mut arrived = 0;
+    for (pos, ..) in &sources {
+        assert_eq!(world.get_block(pos), &Block::AIR);
+        let entity = world.get_block_entity(&pos.add(0, 0, 8)).unwrap();
+        arrived += in_container(entity.get_inventory().unwrap().as_ref(), &Item::DIAMOND);
+    }
+    assert_eq!(taken + arrived + on_ground(&Item::DIAMOND), total);
+}
+
+/// `ItemStack.hurtAndBreak` changes the live armor stack. A copy that is written back brings the
+/// armor again that its wearer took off in the meantime.
+#[test]
+fn armor_taken_off_during_a_hit_does_not_come_back() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_300, 150, 0);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let victim = players[1].clone();
+    let slot = victim
+        .inventory()
+        .equipment_slot_index(&EquipmentSlot::CHEST)
+        .unwrap();
+    victim
+        .inventory()
+        .set_slot(slot, ItemStack::new(1, &Item::DIAMOND_CHESTPLATE));
+    let taken_off = AtomicBool::new(false);
+    on::<PlayerItemDamageEvent, _>(move |event| {
+        if event.player.gameprofile.name != "Second" || taken_off.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        // The packet of the wearer runs on another thread of the same phase.
+        let wearer = event.player.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            click(&wearer, 6, SlotActionType::QuickMove);
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(GATE_TIMEOUT);
+    });
+
+    players[0].last_attacked_ticks.store(100, Ordering::Relaxed);
+    let target: Arc<dyn EntityBase> = victim;
+    players[0].attack(&target);
+
+    assert_eq!(everywhere(&players, &Item::DIAMOND_CHESTPLATE), 1);
+}
+
+/// `Inventory.removeFromSelected` takes the stack before anything else can see it.
+#[test]
+fn a_player_who_dies_during_a_drop_drops_the_stack_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_400, 150, 0);
+    load_chunk(pos);
+    let players = [player_at("Dropper", pos)];
+    players[0].inventory().set_selected_slot(0);
+    players[0]
+        .inventory()
+        .set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    on::<PlayerDropItemEvent, _>(|event| {
+        if event.player.gameprofile.name == "Dropper" {
+            let player: Arc<dyn EntityBase> = event.player.clone();
+            hurt(&player, 10_000.0, DamageType::GENERIC_KILL, None);
+        }
+    });
+
+    players[0].drop_held_item(true);
+
+    assert_eq!(everywhere(&players, &Item::DIAMOND), 64);
+}
+
+/// `DispenserBlock.dispenseFrom` splits the live stack. A copy that is written back brings the
+/// stack again that a handler took.
+#[test]
+fn a_stack_taken_during_a_dispense_does_not_come_back() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_500, 150, 0);
+    load_chunk(pos);
+    set(pos, Block::DISPENSER.default_state.id);
+    let world = support::world();
+    let inventory = world
+        .get_block_entity(&pos)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    inventory.set_stack(0, ItemStack::new(64, &Item::ARROW));
+    let taken = Arc::new(Mutex::new(0));
+    let (source, total) = (inventory.clone(), taken.clone());
+    on::<BlockDispenseEvent, _>(move |event| {
+        if event.block_pos == pos {
+            *total.lock().unwrap() += u32::from(source.remove_stack(0).item_count);
+        }
+    });
+
+    DispenserBlock.on_scheduled_tick(OnScheduledTickArgs {
+        world: &world,
+        block: &Block::DISPENSER,
+        state_id: world.get_block_state_id(&pos),
+        position: &pos,
+    });
+
+    let taken = *taken.lock().unwrap();
+    assert_eq!(
+        taken + in_container(inventory.as_ref(), &Item::ARROW) + live_entities(&EntityType::ARROW),
+        64
+    );
+}
+
+/// `ConversionTracker.tick` and `ZombieVillager.tick` ask `LivingEntity.isAlive`: a mob in its
+/// death animation, whose loot is on the ground, does not get up again.
+#[test]
+fn a_dying_mob_does_not_convert() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_608, 150, 8);
+    load_chunk(pos);
+    let world = support::world();
+    let mut found = Vec::new();
+    for (kind, inside, timer, becomes) in [
+        (
+            &EntityType::ZOMBIE,
+            &Block::WATER,
+            "DrownedConversionTime",
+            &EntityType::DROWNED,
+        ),
+        (
+            &EntityType::ZOMBIE_VILLAGER,
+            &Block::AIR,
+            "ConversionTime",
+            &EntityType::VILLAGER,
+        ),
+        (
+            &EntityType::SKELETON,
+            &Block::POWDER_SNOW,
+            "StrayConversionTime",
+            &EntityType::STRAY,
+        ),
+    ] {
+        for x in -1..=1 {
+            for z in -1..=1 {
+                set(pos.add(x, -1, z), Block::STONE.default_state.id);
+                for y in 0..4 {
+                    set(pos.add(x, y, z), inside.default_state.id);
+                }
+            }
+        }
+        let converted = [false, true].map(|dies| {
+            let mob = spawn(kind, pos);
+            let tick = |times| {
+                for _ in 0..times {
+                    mob.tick(mob.as_ref(), support::server());
+                }
+            };
+            // The first ticks see the water and the snow.
+            tick(3);
+            let mut nbt = NbtCompound::new();
+            mob.write_nbt(&mut nbt);
+            nbt.put_int(timer, 5);
+            mob.read_nbt_non_mut(&nbt);
+            if dies {
+                hurt(&mob, 10_000.0, DamageType::GENERIC_KILL, None);
+                assert!(mob.get_living_entity().unwrap().health.load() <= 0.0);
+            }
+            tick(15);
+            let count = live_entities(becomes);
+            for entity in world.entities.load().iter() {
+                let entity = entity.get_entity();
+                if entity.entity_type == becomes || entity.entity_type == kind {
+                    entity.remove();
+                }
+            }
+            count
+        });
+        if converted != [1, 0] {
+            found.push((kind.resource_name, converted));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "(mob, conversions while [alive, dying]) that are not [1, 0]: {found:?}"
+    );
+}
+
+/// Two hoppers under the halves of one double chest tick in parallel (`World::tick` splits the
+/// block entities over the threads), and a third thread fills the chest.
+#[test]
+fn parallel_hoppers_keep_the_count() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(5_700, 150, 0);
+    load_chunk(pos);
+    let world = support::world();
+    let half = |kind| {
+        let mut props = ChestLikeProperties::default(&Block::CHEST);
+        props.r#type = kind;
+        props.to_state_id(&Block::CHEST)
+    };
+    let columns = [(pos, ChestType::Left), (pos.add(1, 0, 0), ChestType::Right)];
+    let mut inventories = Vec::new();
+    let mut hoppers: Vec<Arc<dyn BlockEntity>> = Vec::new();
+    for (chest, kind) in columns {
+        set(chest, half(kind));
+        set(chest.down(), Block::HOPPER.default_state.id);
+        set(chest.add(0, -2, 0), Block::BARREL.default_state.id);
+        hoppers.push(world.get_block_entity(&chest.down()).unwrap());
+        for y in 0..3 {
+            let entity = world.get_block_entity(&chest.add(0, -y, 0)).unwrap();
+            inventories.push(entity.get_inventory().unwrap());
+        }
+    }
+    let chest = inventories[0].clone();
+    for slot in 0..10 {
+        chest.set_stack(slot, ItemStack::new(64, &Item::DIAMOND));
+    }
+    let added = 200;
+
+    std::thread::scope(|scope| {
+        for hopper in &hoppers {
+            let world = &world;
+            scope.spawn(move || {
+                for _ in 0..12_000 {
+                    hopper.tick(world);
+                }
+            });
+        }
+        scope.spawn(|| {
+            for _ in 0..added {
+                chest.update_stack(20, &mut |stack| {
+                    if stack.is_empty() {
+                        *stack = ItemStack::new(1, &Item::DIAMOND);
+                    } else {
+                        stack.increment(1);
+                    }
+                    true
+                });
+                std::thread::yield_now();
+            }
+        });
+    });
+
+    let count: u32 = inventories
+        .iter()
+        .map(|inventory| in_container(inventory.as_ref(), &Item::DIAMOND))
+        .sum();
+    assert_eq!(count, 640 + added);
+    assert!(
+        in_container(inventories[2].as_ref(), &Item::DIAMOND) > 0
+            && in_container(inventories[5].as_ref(), &Item::DIAMOND) > 0,
+        "both hoppers moved items"
+    );
+}
