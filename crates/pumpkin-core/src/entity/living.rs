@@ -1846,6 +1846,63 @@ impl LivingEntity {
         self.clear_unread_effects();
     }
 
+    /// Gives every attribute the base value of a new entity of this type and removes its modifiers.
+    /// The effects and the equipment stay, and so do their modifiers.
+    pub fn reset_attributes(&self) {
+        let mut kept: Vec<(u8, String)> = self
+            .equipment_attribute_modifier_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        for effect in self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+        {
+            let modifiers = effect.attribute_modifiers.iter();
+            kept.extend(modifiers.map(|m| (m.attribute.id, m.id.to_string())));
+        }
+        self.clear_unread_attributes();
+
+        let defaults = crate::content::attributes::default_attributes(self.entity.entity_type);
+        let mut attributes = self
+            .attributes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (attribute, base) in defaults {
+            attributes
+                .entry(attribute.id)
+                .or_insert_with(|| AttributeInstance::new(*base));
+        }
+        let mut reset = Vec::with_capacity(attributes.len());
+        for (id, instance) in attributes.iter_mut() {
+            let default = defaults.iter().find(|(attribute, _)| attribute.id == *id);
+            let base = default
+                .map(|(_, base)| *base)
+                .or_else(|| attributes_by_id(*id).map(|attribute| attribute.default_value));
+            if let Some(base) = base {
+                instance.base_value = base;
+            }
+            let is_kept = |modifier: &str| kept.iter().any(|(a, m)| a == id && m == modifier);
+            instance.modifiers.retain(|modifier| is_kept(&modifier.id));
+            instance
+                .permanent_modifiers
+                .retain(|modifier| is_kept(modifier));
+            instance.mark_dirty();
+            reset.extend(attributes_by_id(*id).cloned());
+        }
+        drop(attributes);
+        crate::entity::attributes::send_attribute_updates_for_living(self, reset);
+        let max_health = self.get_max_health();
+        if self.health.load() > max_health {
+            self.set_health(max_health);
+        }
+    }
+
     pub const fn entity_id(&self) -> i32 {
         self.entity.entity_id
     }
@@ -7701,6 +7758,66 @@ mod fall_damage_tests {
             assert_eq!(living.entity.fall_distance.load(), 0.0);
         }
         world.level.shutdown().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod attribute_reset_tests {
+    use pumpkin_data::{attributes::Attributes, effect::StatusEffect, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    use super::{Effect, LivingEntity};
+    use crate::entity::{
+        Entity,
+        ai::test_support::world,
+        attributes::{Modifier, ModifierOperation},
+    };
+
+    #[tokio::test]
+    async fn a_reset_of_all_attributes_leaves_the_effects_and_their_modifiers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let living = LivingEntity::new(Entity::new(world, Vector3::default(), &EntityType::COW));
+        let speed = living.get_attribute_value(&Attributes::MOVEMENT_SPEED);
+        living.add_effect(Effect {
+            effect_type: &StatusEffect::SPEED,
+            duration: 200,
+            amplifier: 0,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+            blend: false,
+        });
+        let fast = living.get_attribute_value(&Attributes::MOVEMENT_SPEED);
+        assert!(fast > speed);
+        living.set_attribute_base(&Attributes::MAX_HEALTH, 34.0);
+        living.update_attribute(&Attributes::MOVEMENT_SPEED, |instance| {
+            instance.add_or_replace_permanent_modifier(Modifier {
+                id: "plugin:slow".to_owned(),
+                amount: -0.1,
+                operation: ModifierOperation::Add,
+            });
+        });
+
+        living.reset_attributes();
+
+        assert!(living.has_effect(&StatusEffect::SPEED));
+        let close = |value: f64, expected: f64| (value - expected).abs() < 1e-9;
+        assert!(close(
+            living.get_attribute_value(&Attributes::MOVEMENT_SPEED),
+            fast
+        ));
+        assert!(close(
+            living.get_attribute_value(&Attributes::MAX_HEALTH),
+            10.0
+        ));
+        living.remove_effect(&StatusEffect::SPEED);
+        assert!(close(
+            living.get_attribute_value(&Attributes::MOVEMENT_SPEED),
+            speed
+        ));
         Ok(())
     }
 }

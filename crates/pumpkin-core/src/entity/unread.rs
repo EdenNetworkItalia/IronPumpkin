@@ -125,6 +125,11 @@ impl LivingEntity {
         }
     }
 
+    /// Drops the inactive attributes, as a reset of all attributes does.
+    pub(crate) fn clear_unread_attributes(&self) {
+        self.unread().attributes = Unread::default();
+    }
+
     /// Drops the inactive entries of the saved lists `keys`.
     pub(crate) fn forget_unread(&self, keys: &[Box<str>]) {
         let mut unread = self.unread();
