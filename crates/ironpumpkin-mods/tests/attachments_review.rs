@@ -179,14 +179,18 @@ fn started() -> Arc<World> {
     support::world()
 }
 
-/// Runs `f` on a thread and reports whether it returned within two seconds.
+/// Only a deadlock reaches this limit. The first panic message of a process with a backtrace can
+/// take seconds on a busy Windows machine.
+const HANG: Duration = Duration::from_secs(60);
+
+/// Runs `f` on a thread and reports whether it returned.
 fn finishes(f: impl FnOnce() + Send + 'static) -> bool {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         f();
         let _ = tx.send(());
     });
-    rx.recv_timeout(Duration::from_secs(2)).is_ok()
+    rx.recv_timeout(HANG).is_ok()
 }
 
 fn neoforge_client() -> NegotiatedState {
@@ -245,7 +249,7 @@ fn with_data_that_reenters_its_own_type_panics() {
             .and_then(|payload| payload.downcast_ref::<String>().cloned());
         let _ = tx.send(message);
     });
-    let message = rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+    let message = rx.recv_timeout(HANG).unwrap().unwrap();
     assert!(message.contains("review:a"), "{message}");
     // The lock is free after the panic.
     entity.set_data(a(), 1);
