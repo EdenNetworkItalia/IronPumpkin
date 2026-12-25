@@ -431,8 +431,7 @@ async fn new_entities_replace_a_broken_record_after_its_copy() {
         chunk.mark_dirty(true);
         level.write_entity_chunks(vec![(pos, chunk.clone())]).await;
         assert!(!chunk.stored.is_empty());
-        let saved = std::iter::once(uuid::Uuid::from_u128(7)).collect();
-        assert!(chunk.stored.holds_any(&saved));
+        assert!(chunk.stored.uuids().contains(&uuid::Uuid::from_u128(7)));
     }
     assert!(kept_records(&region) == copy, "the copy changed");
     drop(chunk);
