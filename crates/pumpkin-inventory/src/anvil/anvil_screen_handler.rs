@@ -248,12 +248,12 @@ pub fn set_enchantments(result: &mut ItemStack, enchantments: Vec<(&'static Ench
         let stored = StoredEnchantmentsImpl {
             enchantment: Cow::Owned(enchantments),
         };
-        result.set_data_component(stored);
+        result.change_data_component(stored);
     } else {
         let ench = EnchantmentsImpl {
             enchantment: Cow::Owned(enchantments),
         };
-        result.set_data_component(ench);
+        result.change_data_component(ench);
     }
 }
 

@@ -14,7 +14,7 @@ use crate::dynamic::DynamicTaggable;
 use crate::entity_type::EntityType;
 use crate::item::Item;
 use crate::item_stack::ItemStack;
-use crate::item_stack::partial::{entries, field, left_out, text};
+use crate::item_stack::partial::{entries, field, left_out, note_key, text};
 use crate::sound::Sound;
 use crate::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
@@ -300,6 +300,7 @@ fn read_enchantment_levels(data: &NbtTag) -> Option<Vec<(&'static Enchantment, i
         if let Some(entry) = entry(name, level) {
             enchantments.push(entry);
         } else {
+            note_key(name, level);
             left_out(|| format!("leaving out the enchantment {name}"));
         }
     }

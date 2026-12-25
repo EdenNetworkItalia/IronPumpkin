@@ -238,8 +238,8 @@ impl ItemStack {
     pub fn client_form(&self) -> Cow<'_, Self> {
         let only_saved = |(id, value): &PatchEntry| {
             value.as_deref().is_some_and(|value| {
-                value.saved_form().is_some()
-                    && default_component(self.item, *id).is_some_and(|default| value.equal(default))
+                default_component(self.item, *id).is_some_and(|default| value.equal(default))
+                    && value.saved_form().is_some()
             })
         };
         let mut stack = Cow::Borrowed(self);
@@ -354,6 +354,20 @@ impl ItemStack {
         put_patch_entry(self.item, &mut self.patch, id, Some(component));
     }
 
+    /// Sets a value that the game computed from the value that the stack has, as
+    /// `EnchantmentHelper.updateEnchantments` does. The saved entries that did not load stay.
+    pub fn change_data_component<T: DataComponentImpl + 'static>(&mut self, component: T) {
+        let mut component = Some(component);
+        self.edit_data_component(|value: &mut T| {
+            if let Some(component) = component.take() {
+                *value = component;
+            }
+        });
+        if let Some(component) = component {
+            self.set_data_component(component);
+        }
+    }
+
     /// Vanilla `PatchedDataComponentMap.remove`: the patch records a removal only for a
     /// component that the item has by default.
     pub fn remove_data_component(&mut self, to_remove_id: DataComponent) {
@@ -366,7 +380,7 @@ impl ItemStack {
             .get_data_component::<crate::data_component_impl::LoreImpl>()
             .map_or_else(Vec::new, |lore| lore.lines.clone());
         lines.push(line);
-        self.set_lore(lines);
+        self.change_data_component(crate::data_component_impl::LoreImpl { lines });
     }
 
     pub const EMPTY: &'static Self = &Self {
@@ -1078,13 +1092,13 @@ impl ItemStack {
         if let Some(tag) = components {
             for (name, data) in &tag.child_tags {
                 let read = |id: DataComponent| {
-                    let (value, lost_a_part) =
+                    let (value, lost_a_part, entries) =
                         partial::in_component(item.registry_key, id.to_name(), || {
                             read_data(id, data)
                         });
                     let value = value?;
                     let value = if lost_a_part {
-                        PartlyRead::new(value, data.clone()).to_dyn()
+                        PartlyRead::new(value, data.clone(), entries).to_dyn()
                     } else {
                         value
                     };
@@ -1225,7 +1239,7 @@ fn default_component(item: &Item, id: DataComponent) -> Option<&'static dyn Data
 /// the entry holds the saved form that the next save writes back.
 fn is_redundant(item: &Item, id: DataComponent, value: Option<&dyn DataComponentImpl>) -> bool {
     match (default_component(item, id), value) {
-        (Some(default), Some(value)) => value.saved_form().is_none() && value.equal(default),
+        (Some(default), Some(value)) => value.equal(default) && value.saved_form().is_none(),
         (None, None) => true,
         _ => false,
     }
@@ -1245,9 +1259,9 @@ fn put_patch_entry(
     let index = patch.iter().position(|(entry, _)| *entry == id);
     if let (Some(index), Some(new)) = (index, value.as_deref())
         && let Some(old) = patch[index].1.as_deref()
+        && new.equal(old)
         && old.saved_form().is_some()
         && new.saved_form().is_none()
-        && new.equal(old)
     {
         return;
     }

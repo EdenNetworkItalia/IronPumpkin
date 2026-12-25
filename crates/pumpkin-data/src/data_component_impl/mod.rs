@@ -32,9 +32,13 @@ pub trait DataComponentImpl: Send + Sync {
     /// The value as its own type: [`get`] and [`get_mut`] cast to it.
     fn as_any(&self) -> &dyn Any;
     fn as_mut_any(&mut self) -> &mut dyn Any;
-    /// The saved form that a save writes back instead of the value, see `PartlyRead`.
-    fn saved_form(&self) -> Option<&NbtTag> {
+    /// What a save writes for a value that did not load in full, see `PartlyRead`.
+    fn saved_form(&self) -> Option<Cow<'_, NbtTag>> {
         None
+    }
+    /// The saved entries of a list component that did not load.
+    fn unread_items(&self) -> Vec<&NbtTag> {
+        Vec::new()
     }
 }
 
@@ -796,6 +800,7 @@ pub use client_data::strip_unknown;
 pub use combat::*;
 pub use entity_variant::*;
 pub use food::*;
+pub use partly_read::with_unread_items;
 pub use utility::*;
 
 /// [`read_data`] without a partial result, for a value that no save holds: `None` when a part of it

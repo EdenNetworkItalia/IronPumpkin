@@ -7,16 +7,17 @@ use std::sync::Once;
 use pumpkin_data::Enchantment;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{
-    BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, DamageImpl, DataComponentImpl,
-    EnchantmentsImpl,
+    AttributeModifiersImpl, BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, DamageImpl,
+    DataComponentImpl, EnchantmentsImpl, PotionContentsImpl,
 };
 use pumpkin_data::dynamic;
 use pumpkin_data::dynamic_registries::{self, DataComponentTypeDefinition};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{ItemStack, for_client};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_nbt::snbt::parse_snbt;
+use pumpkin_nbt::snbt::{parse_snbt, to_snbt};
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::text::TextComponent;
 
 const BACKPACK: &str =
     r#"{id:"gone:backpack",count:3,components:{"gone:charge":5,"minecraft:custom_data":{a:1}}}"#;
@@ -147,8 +148,8 @@ fn an_unknown_item_stays_inside_a_component() {
     assert_eq!(saved_components(&stack), compound(&expected));
 }
 
-/// The entry `5` is no stack, so the bundle keeps its saved form until its value changes. Both
-/// unknown items look the same to a client.
+/// The entry `5` is no stack, so the bundle keeps its saved form until its value changes, and the
+/// entry then. Both unknown items look the same to a client.
 #[test]
 fn another_unknown_item_changes_a_partly_read_bundle() {
     let mut stack = stone(&format!(r#""minecraft:bundle_contents":[{BACKPACK},5]"#));
@@ -156,7 +157,7 @@ fn another_unknown_item_changes_a_partly_read_bundle() {
     stack
         .edit_data_component(|bundle: &mut BundleContentsImpl| bundle.items[0] = pouch)
         .unwrap();
-    let expected = format!(r#"{{"minecraft:bundle_contents":[{POUCH}]}}"#);
+    let expected = format!(r#"{{"minecraft:bundle_contents":[{POUCH},5]}}"#);
     assert_eq!(saved_components(&stack), compound(&expected));
 }
 
@@ -332,6 +333,61 @@ fn a_copy_of_a_picked_block_gets_no_raw_part() {
     assert_eq!(saved_components(&copy), compound(expected));
     let plain = stone(r#""minecraft:repair_cost":4"#);
     assert!(plain.clone().without_unread().are_equal(&plain));
+}
+
+/// A game action that changes one entry of a list or a map says nothing about the entry of an
+/// absent mod. The game removes such an entry only with the whole component.
+#[test]
+fn a_change_of_a_component_keeps_the_entries_that_did_not_load() {
+    let sword = |enchantments: &str| {
+        read(&format!(
+            r#"{{id:"minecraft:diamond_sword",count:1,components:{{"minecraft:enchantments":{enchantments}}}}}"#
+        ))
+    };
+    let mut stack = sword(r#"{"minecraft:sharpness":2,"gone:x":1}"#);
+    stack.enchant(&Enchantment::UNBREAKING, 3);
+    let expected = sword(r#"{"minecraft:sharpness":2,"minecraft:unbreaking":3,"gone:x":1}"#);
+    assert_eq!(saved_components(&stack), saved_components(&expected));
+    // The stack is the one that the next load gives, so both merge.
+    assert!(stack.are_equal(&expected));
+    assert!(!stack.are_equal(&sword(
+        r#"{"minecraft:sharpness":2,"minecraft:unbreaking":3}"#
+    )));
+    stack.edit_data_component(|value: &mut EnchantmentsImpl| value.enchantment.to_mut().clear());
+    let rest = compound(r#"{"minecraft:enchantments":{"gone:x":1}}"#);
+    assert_eq!(saved_components(&stack), rest);
+    stack.remove_data_component(DataComponent::Enchantments);
+    assert!(!to_snbt(&NbtTag::Compound(stack.to_nbt().unwrap())).contains("gone:"));
+
+    // A line with a part that does not load is still the same line.
+    let text = r#"{text:"b",hover_event:{action:"show_item",id:"gone:hat"}}"#;
+    let mut lore = stone(&format!(r#""minecraft:lore":["a",{text},5]"#));
+    lore.add_lore(TextComponent::text("c"));
+    let expected = format!(r#"{{"minecraft:lore":["a",{text},"c",5]}}"#);
+    assert_eq!(saved_components(&lore), compound(&expected));
+
+    let modifier = |kind: &str, amount: &str| {
+        format!(r#"{{type:"{kind}",id:"a:b",amount:{amount},operation:"add_value"}}"#)
+    };
+    let gone = modifier("gone:luck", "1.0d");
+    let armor = modifier("minecraft:armor", "2.0d");
+    let mut chestplate = stone(&format!(
+        r#""minecraft:attribute_modifiers":[{gone},{armor}]"#
+    ));
+    chestplate.edit_data_component(|value: &mut AttributeModifiersImpl| {
+        value.attribute_modifiers.to_mut()[0].amount = 3.0;
+    });
+    let armor = modifier("minecraft:armor", "3.0d");
+    let expected = format!(r#"{{"minecraft:attribute_modifiers":[{armor},{gone}]}}"#);
+    assert_eq!(saved_components(&chestplate), compound(&expected));
+
+    // The list can also be a field of the component.
+    let mut potion = stone(
+        r#""minecraft:potion_contents":{potion:"gone:brew",custom_effects:[{id:"gone:glow",duration:9}]}"#,
+    );
+    potion.edit_data_component(|value: &mut PotionContentsImpl| value.custom_color = Some(7));
+    let expected = r#"{"minecraft:potion_contents":{potion:"gone:brew",custom_color:7,custom_effects:[{id:"gone:glow",duration:9}]}}"#;
+    assert_eq!(saved_components(&potion), compound(expected));
 }
 
 /// `ItemEnchantments.equals` compares maps, and a save gives its entries in any order.

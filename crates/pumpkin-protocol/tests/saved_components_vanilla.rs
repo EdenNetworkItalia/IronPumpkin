@@ -667,9 +667,9 @@ fn a_filter_that_does_not_load_stays_and_does_not_widen_the_predicate() {
     }
 }
 
-/// The saved form belongs to the value that was read with it.
+/// The saved form belongs to the value that was read with it. The entries that did not load stay.
 #[test]
-fn a_changed_component_replaces_the_saved_form_that_did_not_load_in_full() {
+fn a_changed_component_replaces_only_the_saved_entries_that_loaded() {
     let value = r#"{"minecraft:sharpness":3,"mymod:gone":1}"#;
     let mut stack = with_component("enchantments", value);
     assert_saved(&stack, "enchantments", value);
@@ -682,7 +682,7 @@ fn a_changed_component_replaces_the_saved_form_that_did_not_load_in_full() {
     assert_saved(
         &stack,
         "enchantments",
-        r#"{"minecraft:sharpness":3,"minecraft:unbreaking":1}"#,
+        r#"{"minecraft:sharpness":3,"minecraft:unbreaking":1,"mymod:gone":1}"#,
     );
 }
 

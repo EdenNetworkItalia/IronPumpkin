@@ -474,7 +474,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             current_encs.push((enc, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
         }
 
-        stack.set_data_component(EnchantmentsImpl {
+        stack.change_data_component(EnchantmentsImpl {
             enchantment: Cow::from(current_encs),
         });
         Ok(())
@@ -575,7 +575,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
                 current_encs.push((vanilla, level.min(MAX_ENCHANTMENT_LEVEL as u32) as i32));
             }
 
-            stack.set_data_component(EnchantmentsImpl {
+            stack.change_data_component(EnchantmentsImpl {
                 enchantment: Cow::from(current_encs),
             });
         }
@@ -711,7 +711,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             display: pumpkin_data::data_component_impl::ModifierDisplay::Default,
         });
 
-        stack.set_data_component(AttributeModifiersImpl {
+        stack.change_data_component(AttributeModifiersImpl {
             attribute_modifiers: Cow::Owned(current_mods),
         });
 
