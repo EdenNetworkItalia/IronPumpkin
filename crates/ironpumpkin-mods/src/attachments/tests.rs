@@ -116,7 +116,7 @@ fn only_types_with_a_serializer_are_saved_and_read_back() {
 
     let chunk = ChunkData::empty(0, 0);
     let holder = AttachmentHolder::Chunk(&chunk);
-    let read = map_of(types.read_map(&holder, &nbt));
+    let read = map_of(types.read_map(&holder, &nbt).values);
     assert_eq!(int(&read, saved), Some(7));
     assert_eq!(int(&read, transient), None);
 }
@@ -138,8 +138,10 @@ fn a_holder_without_saved_types_writes_nothing() {
     );
 }
 
+/// `NeoForge` skips these entries. Here they stay as saved, and read again with a type: an
+/// attachment of a mod that returns works again.
 #[test]
-fn unknown_invalid_and_broken_entries_are_skipped_on_read() {
+fn unknown_invalid_and_broken_entries_stay_unread() {
     let saved = leak_entry(
         0,
         "test:read",
@@ -152,20 +154,78 @@ fn unknown_invalid_and_broken_entries_are_skipped_on_read() {
         None,
         AttachmentTypeBuilder::new(|| 0i32),
     );
-    let types = types(&[saved.erased(), transient.erased()]);
+    let returned = leak_entry(
+        0,
+        "othermod:unknown",
+        None,
+        AttachmentTypeBuilder::new(|| 0i32).serialize(int_serializer()),
+    );
+    let mut value = NbtCompound::new();
+    value.put_int("v", 5);
     let mut nbt = NbtCompound::new();
     nbt.put_compound("Not A Key", NbtCompound::new());
-    nbt.put_compound("othermod:unknown", NbtCompound::new());
+    nbt.put_compound("othermod:unknown", value);
     nbt.put_compound("test:read_transient", NbtCompound::new());
-    // `rawChildOrEmpty`: a value that is not a compound reads as an empty compound, and the
-    // serializer fails on it.
     nbt.put("test:read", NbtTag::Int(3));
     let chunk = ChunkData::empty(0, 0);
-    assert!(
-        types
-            .read_map(&AttachmentHolder::Chunk(&chunk), &nbt)
-            .is_empty()
+    let holder = AttachmentHolder::Chunk(&chunk);
+
+    let without = types(&[saved.erased(), transient.erased()]);
+    let read = without.read_map(&holder, &nbt);
+    assert!(read.values.is_empty());
+    let mut unread = NbtCompound::new();
+    for (name, tag, broken) in &read.unread {
+        assert_eq!(broken.is_some(), *name == "test:read", "{name}");
+        unread.put(name, (*tag).clone());
+    }
+    assert_eq!(unread, nbt);
+
+    let with = types(&[returned.erased()]);
+    let read = map_of(with.read_map(&holder, &unread).values);
+    assert_eq!(int(&read, returned), Some(5));
+}
+
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A world without one of its mods holds the same entry in many holders.
+#[test]
+fn an_entry_that_stays_unread_is_logged_once_for_the_run() {
+    let broken = leak_entry(
+        0,
+        "test:logged",
+        None,
+        AttachmentTypeBuilder::new(|| 0i32).serialize(int_serializer()),
     );
+    let types = types(&[broken.erased()]);
+    let mut nbt = NbtCompound::new();
+    nbt.put_compound("gonemod:logged", NbtCompound::new());
+    nbt.put_compound("test:logged", NbtCompound::new());
+    let chunk = ChunkData::empty(0, 0);
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for _ in 0..3 {
+            types.read_map(&AttachmentHolder::Chunk(&chunk), &nbt);
+        }
+    });
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("gonemod:logged").count(), 1, "{log}");
+    assert_eq!(log.matches("test:logged").count(), 1, "{log}");
 }
 
 #[test]
@@ -187,7 +247,11 @@ fn a_serializer_that_skips_a_value_drops_its_key() {
     )]);
     let nbt = types.write_map(&full).unwrap();
     let chunk = ChunkData::empty(0, 0);
-    let read = map_of(types.read_map(&AttachmentHolder::Chunk(&chunk), &nbt));
+    let read = map_of(
+        types
+            .read_map(&AttachmentHolder::Chunk(&chunk), &nbt)
+            .values,
+    );
     let value = value_of::<HashMap<String, i32>>(&read, 0).unwrap();
     assert_eq!(value.get("level"), Some(&4));
 }
@@ -218,7 +282,11 @@ fn a_serializable_type_reads_into_its_default() {
         .write_map(&map_of(vec![(0, Box::new(Counter(5)))]))
         .unwrap();
     let chunk = ChunkData::empty(0, 0);
-    let read = map_of(types.read_map(&AttachmentHolder::Chunk(&chunk), &nbt));
+    let read = map_of(
+        types
+            .read_map(&AttachmentHolder::Chunk(&chunk), &nbt)
+            .values,
+    );
     // `AttachmentType.serializable`: the read starts from the default value.
     assert_eq!(value_of::<Counter>(&read, 0).unwrap().0, 105);
 }
@@ -458,7 +526,7 @@ fn a_panicking_callback_skips_only_its_value() {
     saved.put_compound("test:bad", NbtCompound::new());
     let chunk = ChunkData::empty(0, 0);
     let holder = AttachmentHolder::Chunk(&chunk);
-    let read = map_of(types.read_map(&holder, &saved));
+    let read = map_of(types.read_map(&holder, &saved).values);
     assert_eq!(int(&read, good), Some(7));
     assert_eq!(int(&read, bad), None);
 

@@ -225,8 +225,8 @@ const MANA_ID: i32 = 0;
 const COMBO_ID: i32 = 1;
 
 /// Question 1: an entity compound as `Entity#saveWithoutId` writes it on `NeoForge`, with an
-/// unknown type, a type without serializer and an invalid key, as
-/// `AttachmentHolder#deserializeAttachments` skips them.
+/// unknown type, a type without serializer and an invalid key.
+/// `AttachmentHolder#deserializeAttachments` skips them; here they stay in the save.
 #[test]
 fn a_neoforge_entity_compound_loads_and_saves_back() {
     let world = started();
@@ -240,7 +240,7 @@ fn a_neoforge_entity_compound_loads_and_saves_back() {
     attachments_nbt.put_compound("reviewtest:combo", NbtCompound::new());
     attachments_nbt.put_int("Not A Key", 3);
     let mut nbt = NbtCompound::new();
-    nbt.put_compound(ATTACHMENTS_NBT_KEY, attachments_nbt);
+    nbt.put_compound(ATTACHMENTS_NBT_KEY, attachments_nbt.clone());
 
     let entity = Entity::new(world, Vector3::new(0.5, 80.0, 0.5), &EntityType::PIG);
     entity.read_nbt_non_mut(&nbt);
@@ -249,14 +249,9 @@ fn a_neoforge_entity_compound_loads_and_saves_back() {
 
     let mut out = NbtCompound::new();
     entity.write_nbt(&mut out);
-    let saved = out.get_compound(ATTACHMENTS_NBT_KEY).unwrap();
-    assert_eq!(saved.child_tags.len(), 1, "{saved:?}");
     assert_eq!(
-        saved
-            .get_compound("reviewtest:mana")
-            .unwrap()
-            .get_int("mana"),
-        Some(7)
+        out.get_compound(ATTACHMENTS_NBT_KEY),
+        Some(&attachments_nbt)
     );
 }
 

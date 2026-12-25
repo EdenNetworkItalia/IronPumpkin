@@ -30,6 +30,8 @@ impl JavaClient {
             if let Some(block_entity) = world.get_block_entity(&pick_item.pos) {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
                 block_entity.write_nbt(&mut nbt);
+                // Vanilla `saveCustomOnly` holds the attachments. A client gets no kept entry.
+                crate::plugin::attachments::write_update_tag(&world, &block_entity, &mut nbt);
                 block_entity.remove_components_from_tag(&mut nbt);
                 if !nbt.is_empty() {
                     nbt.put_string("id", block_entity.resource_location().to_string());

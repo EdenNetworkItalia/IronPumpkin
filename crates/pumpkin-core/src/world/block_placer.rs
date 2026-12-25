@@ -49,7 +49,7 @@ impl<'a> WorldBlockPlacer<'a> {
     pub fn finalize(&self) {
         for nbt in &self.block_entity_nbts {
             if let Some(block_entity) = crate::block::entities::block_entity_from_nbt(nbt) {
-                self.world.add_block_entity(block_entity);
+                self.world.add_block_entity_from_nbt(block_entity, nbt);
             }
         }
         if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
@@ -72,7 +72,14 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
         self.changed_positions.push((block_pos, state.id));
     }
 
+    /// The block entity of a structure template or piece.
     fn add_block_entity(&mut self, nbt: NbtCompound) {
+        // `StructureTemplate#placeInWorld` puts a barrier first: the block entity that was there
+        // is gone, with its data.
+        if let (Some(x), Some(y), Some(z)) = (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
+        {
+            self.world.remove_block_entity(&BlockPos::new(x, y, z));
+        }
         self.block_entity_nbts.push(nbt);
     }
 

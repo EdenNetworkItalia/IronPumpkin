@@ -544,7 +544,7 @@ impl CommandExecutor for PlaceStructureExecutor {
                             );
 
                             for nbt in chunk.take_pending_block_entities() {
-                                placer.block_entity_nbts.push(nbt);
+                                BlockPlacer::add_block_entity(&mut placer, nbt);
                             }
                             for (nbt, finalize) in chunk.take_pending_structure_entities() {
                                 placer.structure_entity_nbts.push((nbt, finalize));

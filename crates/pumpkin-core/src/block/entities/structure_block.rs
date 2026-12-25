@@ -257,6 +257,8 @@ pub fn capture_structure_template_from_world(
                     let mut tag = NbtCompound::new();
                     tag.put_string("id", be.resource_location().to_string());
                     be.write_nbt(&mut tag);
+                    // Vanilla `fillFromWorld` saves `saveWithId`, which holds the attachments.
+                    crate::plugin::attachments::write_block_entity(world, &be, &mut tag);
                     tag
                 });
 

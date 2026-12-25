@@ -110,6 +110,7 @@ const MODELLED_ROOT_TAGS: &[&str] = &[
     // The `structures` field and the attachment codec own these two.
     "structures",
     crate::attachments::ATTACHMENTS_NBT_KEY,
+    crate::attachments::REPLACED_NBT_KEY,
     // The `post_processing` field owns the marks: a preserved copy would bring back marks that
     // already ran.
     POST_PROCESSING_TAG,
