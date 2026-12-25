@@ -1,12 +1,15 @@
+use std::cell::RefCell;
 use std::sync::PoisonError;
 
 use dashmap::DashMap;
 use pumpkin_data::chunk::ChunkStatus;
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::{square_f64, vector2::Vector2};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::chunk::ChunkData;
 use crate::chunk::palette::SectionBiomePalette;
+use crate::chunk::unread::PaletteLayer;
 use crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood;
 use crate::generation::biome::corner_offset;
 use crate::level::SyncChunk;
@@ -106,8 +109,82 @@ impl ChunkData {
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(|| {
                 let neighbour = |pos| neighbours.get(&pos).cloned();
+                self.spread_unread_biomes(biome_zoom_seed, |pos| {
+                    Some(neighbours.get(&pos).map_or(self, |chunk| &**chunk))
+                });
                 CachedChunkBiomeResolver::new(self, neighbour, biome_zoom_seed).fill_sections()
             });
+    }
+
+    /// Keeps the raw noise biomes also at the blocks that get their biome from them: an Anvil save
+    /// writes the block biomes only. `source` gives the chunk that stands for a position around
+    /// this one, as in [`CachedChunkBiomeResolver::new`].
+    fn spread_unread_biomes<'a>(
+        &'a self,
+        biome_zoom_seed: i64,
+        source: impl Fn(Vector2<i32>) -> Option<&'a Self>,
+    ) {
+        let own_pos = Vector2::new(self.x, self.z);
+        let has_unread = |chunk: &Self| chunk.section.unread.has_layer(PaletteLayer::NoiseBiomes);
+        let any_unread = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |z| own_pos.add_raw(x, z)))
+            .filter_map(&source)
+            .any(has_unread);
+        if !any_unread {
+            return;
+        }
+        let (min_quart_x, min_quart_z) = (self.x << 2, self.z << 2);
+        // The resolver spreads the numbers of the entries, from 1, in place of the biomes.
+        let entries = RefCell::new(Vec::<(usize, NbtTag)>::new());
+        let numbers = CachedChunkBiomeResolver::from_columns(
+            own_pos,
+            self.section.min_y,
+            self.section.count,
+            biome_zoom_seed,
+            |quart_x, quart_z, lowest_quart_y, column| {
+                let Some(source) = source(Vector2::new(quart_x >> 2, quart_z >> 2)) else {
+                    return;
+                };
+                // The edge of this chunk replaces a chunk that is missing.
+                let (quart_x, quart_z) = if std::ptr::eq(source, self) {
+                    (
+                        quart_x.clamp(min_quart_x, min_quart_x + 3),
+                        quart_z.clamp(min_quart_z, min_quart_z + 3),
+                    )
+                } else {
+                    (quart_x, quart_z)
+                };
+                let unread = &source.section.unread;
+                let min_quart_y = source.section.min_y >> 2;
+                let max_rel_y = (source.section.count * QUART_PER_SECTION).max(1) as i32 - 1;
+                let mut entries = entries.borrow_mut();
+                for (quart_y, number) in (lowest_quart_y..).zip(column) {
+                    let rel_y = (quart_y - min_quart_y).clamp(0, max_rel_y) as usize;
+                    let (x, z) = ((quart_x & 3) as usize, (quart_z & 3) as usize);
+                    let cell = PaletteLayer::NoiseBiomes.index(x, rel_y & 3, z);
+                    let Some(tag) = unread.get(PaletteLayer::NoiseBiomes, rel_y >> 2, cell) else {
+                        continue;
+                    };
+                    let known = entries.iter().position(|(_, entry)| *entry == tag);
+                    let entry = known.unwrap_or_else(|| {
+                        let number = entries.len() + 1;
+                        entries.push((number, tag));
+                        entries.len() - 1
+                    });
+                    *number = u8::try_from(entry + 1).unwrap_or(0);
+                }
+            },
+        )
+        .fill_sections();
+        let entries = entries.into_inner();
+        for (section, numbers) in numbers.iter().enumerate() {
+            self.section.unread.keep_section(
+                PaletteLayer::BlockBiomes,
+                section,
+                &entries,
+                numbers.iter().map(u16::from),
+            );
+        }
     }
 
     /// [`Self::ensure_block_biomes`] for a chunk that generation completes: `biomes` has the noise
@@ -122,6 +199,9 @@ impl ChunkData {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(|| {
+                self.spread_unread_biomes(biome_zoom_seed, |pos| {
+                    (pos == Vector2::new(self.x, self.z)).then_some(self)
+                });
                 CachedChunkBiomeResolver::from_columns(
                     Vector2::new(self.x, self.z),
                     self.section.min_y,

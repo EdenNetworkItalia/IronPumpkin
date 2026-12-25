@@ -54,7 +54,16 @@ public class FeatureOracle {
     static final int SEA_LEVEL = 63;
 
     enum World {
-        DESERT, CAVE, DEEP_DARK, OCEAN, WATER, RIVER, BEACH;
+        DESERT, CAVE, DEEP_DARK, OCEAN, WATER, RIVER, BEACH, HILLS;
+
+        /// The top block of the uneven world: every second chunk is higher. The other worlds are flat.
+        static int hillTop(int x, int z) {
+            return 64 + Math.floorMod(x + 2 * z, 7) + 3 * Math.floorMod(x >> 4, 2);
+        }
+
+        BlockState state(int x, int y, int z) {
+            return state(this == HILLS ? y - hillTop(x, z) + 63 : y);
+        }
 
         BlockState state(int y) {
             return switch (this) {
@@ -63,7 +72,7 @@ public class FeatureOracle {
                 case DEEP_DARK -> y >= -30 && y <= -20 ? Blocks.AIR.defaultBlockState() : Blocks.DEEPSLATE.defaultBlockState();
                 case OCEAN -> y <= 50 ? Blocks.SAND.defaultBlockState() : y <= 62 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
                 case RIVER -> y <= 50 ? Blocks.DIRT.defaultBlockState() : y <= 62 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
-                case BEACH -> y <= 60 ? Blocks.STONE.defaultBlockState() : y <= 63 ? Blocks.SAND.defaultBlockState() : Blocks.AIR.defaultBlockState();
+                case BEACH, HILLS -> y <= 60 ? Blocks.STONE.defaultBlockState() : y <= 63 ? Blocks.SAND.defaultBlockState() : Blocks.AIR.defaultBlockState();
                 case WATER -> y >= 50 && y < 80 ? Blocks.WATER.defaultBlockState() : Blocks.AIR.defaultBlockState();
             };
         }
@@ -90,12 +99,13 @@ public class FeatureOracle {
     }
 
     static void run(String[] args, java.io.PrintStream out) throws Exception {
-        boolean ownMode = args.length > 2 && List.of("terrain-marks", "ocean-ruin", "structure-loot").contains(args[0]);
+        boolean ownMode = args.length > 2 && List.of("terrain-marks", "ocean-ruin", "structure-loot", "structure-blocks", "noise-starts").contains(args[0]);
         if (!ownMode && (args.length != 6 || !List.of("feature", "region", "positions", "marks", "region-marks").contains(args[0]))) {
             System.err.println("usage: FeatureOracle feature|region|positions|marks|region-marks <feature>[:<index>] <world> <seed> <x,y,z> <label>");
             System.err.println("       FeatureOracle terrain-marks overworld|nether <seed> <chunk x,z>...");
             System.err.println("       FeatureOracle ocean-ruin <template> warm|cold <integrity> <rotation> <seed> <x,y,z>");
-            System.err.println("       FeatureOracle structure-loot <structure> <world> <chunk x,z> <seed>...");
+            System.err.println("       FeatureOracle structure-loot|structure-blocks <structure> <world> <chunk x,z> <seed>...");
+            System.err.println("       FeatureOracle noise-starts <structure> <seed> <regions>");
             System.exit(2);
         }
         SharedConstants.tryDetectVersion();
@@ -111,10 +121,14 @@ public class FeatureOracle {
             oceanRuin(args, out);
             return;
         }
-        if (args[0].equals("structure-loot")) {
+        if (args[0].equals("structure-loot") || args[0].equals("structure-blocks")) {
             for (int i = 4; i < args.length; i++) {
-                structureLoot(args[1], World.valueOf(args[2].toUpperCase()), args[3], Long.parseLong(args[i]), out);
+                structureLoot(args[1], World.valueOf(args[2].toUpperCase()), args[3], Long.parseLong(args[i]), args[0].equals("structure-blocks"), out);
             }
+            return;
+        }
+        if (args[0].equals("noise-starts")) {
+            noiseStarts(args[1], Long.parseLong(args[2]), Integer.parseInt(args[3]), out);
             return;
         }
 
@@ -199,7 +213,7 @@ public class FeatureOracle {
             for (int y = MIN_Y; y < MIN_Y + HEIGHT; y++) {
                 for (int z = min; z < max; z++) {
                     BlockState state = source.at(x >> 4, z >> 4).getBlockState(new BlockPos(x, y, z));
-                    if (state != world.state(y)) {
+                    if (state != world.state(x, y, z)) {
                         lines.add("(" + x + ", " + y + ", " + z + ", " + Block.getId(state) + "), // " + state);
                     }
                 }
@@ -416,8 +430,9 @@ public class FeatureOracle {
 
     /// A structure start of `Structure.generate` in a flat world, placed chunk by chunk (x, then z)
     /// with the random of `ChunkGenerator.applyBiomeDecoration`: every loot table with its seed in
-    /// the block entities and the chest minecarts, as one JSON line.
-    static void structureLoot(String name, World world, String chunkArg, long seed, java.io.PrintStream out) throws Exception {
+    /// the block entities and the chest minecarts, as one JSON line. `blocks` adds every block that
+    /// differs from the start world.
+    static void structureLoot(String name, World world, String chunkArg, long seed, boolean blocks, java.io.PrintStream out) throws Exception {
         java.lang.reflect.Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
         unsafeField.setAccessible(true);
         setSeed((sun.misc.Unsafe) unsafeField.get(null), serverLevel.getServer(), seed);
@@ -443,6 +458,21 @@ public class FeatureOracle {
             @Override
             public int getMinY() {
                 return MIN_Y;
+            }
+
+            @Override
+            public net.minecraft.world.level.levelgen.NoiseColumn getBaseColumn(int x, int z, LevelHeightAccessor accessor,
+                net.minecraft.world.level.levelgen.RandomState state) {
+                var column = new net.minecraft.world.level.levelgen.NoiseColumn(MIN_Y, HEIGHT);
+                for (int y = MIN_Y; y < MIN_Y + HEIGHT; y++) {
+                    BlockState block = world.state(x, y, z);
+                    if (block.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock) {
+                        column.setFluid(y, block);
+                    } else if (!block.isAir()) {
+                        column.setSolid(y);
+                    }
+                }
+                return column;
             }
         };
         LevelHeightAccessor height = LevelHeightAccessor.create(MIN_Y, HEIGHT);
@@ -502,7 +532,95 @@ public class FeatureOracle {
             Loot l = loot.get(i);
             line.append(i == 0 ? "" : ",").append("[" + l.pos.getX() + "," + l.pos.getY() + "," + l.pos.getZ() + ",\"" + l.table + "\"," + l.seed + "]");
         }
-        out.println(line.append("]}"));
+        line.append("]");
+        // The number of allays of each marker of a mansion.
+        java.util.Map<BlockPos, Integer> allays = new java.util.TreeMap<>();
+        for (var entity : entities) {
+            if (entity instanceof net.minecraft.world.entity.animal.allay.Allay) {
+                allays.merge(entity.blockPosition(), 1, Integer::sum);
+            }
+        }
+        if (!allays.isEmpty()) {
+            line.append(",\"allays\":[" + allays.entrySet().stream()
+                .map(entry -> "[" + entry.getKey().getX() + "," + entry.getKey().getY() + "," + entry.getKey().getZ() + "," + entry.getValue() + "]")
+                .collect(java.util.stream.Collectors.joining(",")) + "]");
+        }
+        if (blocks) {
+            line.append(changedBlocks(world, chunks.values()));
+        }
+        out.println(line.append("}"));
+    }
+
+    static final String CELLS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_*=()<>[]{}!?#$%&@^~:;,|";
+
+    /// The box around the blocks that differ from the start world, and its cells by y, then z, then
+    /// x: a dot for an unchanged block, else the character of its state id in `palette`.
+    static String changedBlocks(World world, java.util.Collection<ProtoChunk> chunks) {
+        java.util.TreeMap<BlockPos, BlockState> changed = new java.util.TreeMap<>();
+        for (ProtoChunk chunk : chunks) {
+            for (int y = MIN_Y; y < MIN_Y + HEIGHT; y++) {
+                for (int x = chunk.getPos().getMinBlockX(); x <= chunk.getPos().getMaxBlockX(); x++) {
+                    for (int z = chunk.getPos().getMinBlockZ(); z <= chunk.getPos().getMaxBlockZ(); z++) {
+                        BlockPos at = new BlockPos(x, y, z);
+                        BlockState state = chunk.getBlockState(at);
+                        if (state != world.state(x, y, z)) {
+                            changed.put(at, state);
+                        }
+                    }
+                }
+            }
+        }
+        var box = net.minecraft.world.level.levelgen.structure.BoundingBox.encapsulatingPositions(changed.keySet()).orElseThrow();
+        List<Integer> palette = new ArrayList<>();
+        StringBuilder cells = new StringBuilder();
+        for (int y = box.minY(); y <= box.maxY(); y++) {
+            for (int z = box.minZ(); z <= box.maxZ(); z++) {
+                for (int x = box.minX(); x <= box.maxX(); x++) {
+                    BlockState state = changed.get(new BlockPos(x, y, z));
+                    if (state == null) {
+                        cells.append('.');
+                        continue;
+                    }
+                    int id = Block.getId(state);
+                    if (!palette.contains(id)) {
+                        palette.add(id);
+                    }
+                    cells.append(CELLS.charAt(palette.indexOf(id)));
+                }
+            }
+        }
+        return ",\"blocks\":{\"min\":[" + box.minX() + "," + box.minY() + "," + box.minZ() + "],\"size\":[" + box.getXSpan() + "," + box.getYSpan() + ","
+            + box.getZSpan() + "],\"palette\":" + palette.toString().replace(" ", "") + ",\"cells\":\"" + cells + "\"}";
+    }
+
+    /// The starts of a random spread structure in the noise overworld, one JSON line each with the
+    /// box of its pieces before the placement, for the regions `-regions` to `regions`.
+    static void noiseStarts(String name, long seed, int regions, java.io.PrintStream out) {
+        var holder = registries.lookupOrThrow(Registries.STRUCTURE).getOrThrow(ResourceKey.create(Registries.STRUCTURE, Identifier.parse(name)));
+        var structure = holder.value();
+        var set = registries.lookupOrThrow(Registries.STRUCTURE_SET).stream()
+            .filter(other -> other.structures().stream().anyMatch(entry -> entry.structure().value() == structure)).findFirst().orElseThrow();
+        var placement = (net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement) set.placement();
+        var preset = registries.lookupOrThrow(Registries.MULTI_NOISE_BIOME_SOURCE_PARAMETER_LIST)
+            .getOrThrow(net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists.OVERWORLD);
+        ChunkGenerator generator = new NoiseBasedChunkGenerator(net.minecraft.world.level.biome.MultiNoiseBiomeSource.createFromPreset(preset),
+            registries.lookupOrThrow(Registries.NOISE_SETTINGS).getOrThrow(NoiseGeneratorSettings.OVERWORLD));
+        LevelHeightAccessor height = LevelHeightAccessor.create(MIN_Y, HEIGHT);
+        var randomState = net.minecraft.world.level.levelgen.RandomState.createForGenerator(
+            registries.lookupOrThrow(Registries.NOISE), seed, generator, height);
+        for (int x = -regions; x <= regions; x++) {
+            for (int z = -regions; z <= regions; z++) {
+                ChunkPos pos = placement.getPotentialStructureChunk(seed, x * placement.spacing(), z * placement.spacing());
+                var start = structure.generate(holder, net.minecraft.world.level.Level.OVERWORLD, registries, generator, generator.getBiomeSource(),
+                    randomState.createClimateSampler(net.minecraft.world.level.levelgen.densityfunction.SamplerContext.EMPTY_UNCACHED), randomState,
+                    serverLevel.getServer().getStructureTemplateManager(), seed, pos, height, structure.biomes()::contains);
+                if (start != null) {
+                    var box = start.getBoundingBox();
+                    out.println("{\"structure\":\"" + name + "\",\"seed\":" + seed + ",\"chunk\":[" + pos.x() + "," + pos.z() + "],\"box\":["
+                        + box.minX() + "," + box.minY() + "," + box.minZ() + "," + box.maxX() + "," + box.maxY() + "," + box.maxZ() + "]}");
+                }
+            }
+        }
     }
 
     interface ChunkSource {
@@ -513,13 +631,13 @@ public class FeatureOracle {
         ProtoChunk chunk = new ProtoChunk(pos, UpgradeData.EMPTY, LevelHeightAccessor.create(MIN_Y, HEIGHT),
             PalettedContainerFactory.create(registries), null);
         for (int y = MIN_Y; y < MIN_Y + HEIGHT; y++) {
-            BlockState state = world.state(y);
-            if (state.isAir()) {
-                continue;
-            }
             for (int x = 0; x < 16; x++) {
                 for (int z = 0; z < 16; z++) {
-                    chunk.setBlockState(new BlockPos(pos.getMinBlockX() + x, y, pos.getMinBlockZ() + z), state, 0);
+                    BlockPos at = new BlockPos(pos.getMinBlockX() + x, y, pos.getMinBlockZ() + z);
+                    BlockState state = world.state(at.getX(), y, at.getZ());
+                    if (!state.isAir()) {
+                        chunk.setBlockState(at, state, 0);
+                    }
                 }
             }
         }

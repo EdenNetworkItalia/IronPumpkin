@@ -6,7 +6,7 @@ use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::{PistonHeadLikeProperties, PistonType};
 use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::{Block, BlockDirection, BlockState, FacingExt};
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::{Axis, Vector3};
@@ -14,7 +14,7 @@ use pumpkin_util::math::vector3::{Axis, Vector3};
 use crate::block::blocks::piston::piston::PistonProps;
 use crate::entity::{EntityBase, MoverType};
 use crate::world::redstone::moving_block_nbt::MovingBlockData;
-use crate::world::{BlockFlags, World};
+use crate::world::{BlockFlags, UnreadBlock, World};
 
 use super::BlockEntity;
 
@@ -45,6 +45,8 @@ pub struct PistonBlockEntity {
     pub last_ticked: AtomicI64,
     pub extending: bool,
     pub source: bool,
+    /// The saved form of a moved block that this server cannot read in full.
+    unread_state: Option<Box<NbtTag>>,
 }
 
 impl PistonBlockEntity {
@@ -67,6 +69,7 @@ impl PistonBlockEntity {
             last_ticked: AtomicI64::new(0),
             extending,
             source,
+            unread_state: None,
         }
     }
 
@@ -400,8 +403,20 @@ impl PistonBlockEntity {
                 }
             });
             if finished {
+                self.put_unread_state(world);
                 world.update_neighbors(&pos, None);
             }
+        }
+    }
+
+    /// Gives the placed block its saved form.
+    fn put_unread_state(&self, world: &World) {
+        if let Some(state) = &self.unread_state {
+            let block = UnreadBlock {
+                entry: NbtTag::clone(state),
+                block_entity: None,
+            };
+            world.put_unread_block(&self.position, &block);
         }
     }
 
@@ -451,6 +466,7 @@ impl BlockEntity for PistonBlockEntity {
                 if world.finish_moving_block(&pos, flags, || {
                     world.update_from_neighbor_shapes(pushed.id, &pos)
                 }) {
+                    self.put_unread_state(world);
                     world.update_neighbors(&pos, None);
                 }
             }
@@ -476,11 +492,15 @@ impl BlockEntity for PistonBlockEntity {
             last_ticked: AtomicI64::new(0),
             extending: data.extending,
             source: data.source,
+            unread_state: MovingBlockData::unread_state(nbt).map(Box::new),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.data().write(nbt);
+        if let Some(state) = &self.unread_state {
+            MovingBlockData::write_unread_state(nbt, NbtTag::clone(state));
+        }
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {

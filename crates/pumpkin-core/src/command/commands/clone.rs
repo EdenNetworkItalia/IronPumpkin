@@ -10,7 +10,7 @@ use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::world::World;
+use crate::world::{UnreadBlock, World};
 use pumpkin_data::{Block, BlockState, BlockStateId, translation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::PermissionLvl;
@@ -99,6 +99,7 @@ struct CloneBlockInfo {
     dest_pos: BlockPos,
     state_id: BlockStateId,
     block_entity_nbt: Option<NbtCompound>,
+    unread: Option<UnreadBlock>,
     previous_dest_state_id: BlockStateId,
 }
 
@@ -250,13 +251,17 @@ impl CommandExecutor for CloneExecutor {
                     }
 
                     let previous_dest_state_id = to_world.get_block_state_id(&dest_pos);
+                    let unread = from_world.unread_block(&src_pos);
                     if let Some(be) = from_world.get_block_entity(&src_pos) {
                         let mut nbt = NbtCompound::new();
                         be.write_nbt(&mut nbt);
+                        // Vanilla copies `saveCustomOnly`, which holds the attachments.
+                        crate::plugin::attachments::write_block_entity(&from_world, &be, &mut nbt);
                         block_entities_list.push(CloneBlockInfo {
                             dest_pos,
                             state_id,
                             block_entity_nbt: Some(nbt),
+                            unread,
                             previous_dest_state_id,
                         });
                         clear_blocks_list.push_back(src_pos);
@@ -266,6 +271,7 @@ impl CommandExecutor for CloneExecutor {
                             dest_pos,
                             state_id,
                             block_entity_nbt: None,
+                            unread,
                             previous_dest_state_id,
                         };
                         if !state.is_solid() && !state.is_full_cube() {
@@ -336,6 +342,12 @@ impl CommandExecutor for CloneExecutor {
                 let _ = to_world.load_block_entity_nbt(info.dest_pos, tag);
             }
             to_world.set_block_state(&info.dest_pos, info.state_id, default_update_flags);
+        }
+
+        for info in &block_info_list {
+            if let Some(unread) = &info.unread {
+                to_world.put_unread_block(&info.dest_pos, unread);
+            }
         }
 
         if !self.strict {

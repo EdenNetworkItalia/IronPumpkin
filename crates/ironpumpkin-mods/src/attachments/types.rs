@@ -3,14 +3,18 @@
 
 use std::{
     any::Any,
+    collections::BTreeSet,
     sync::{Mutex, OnceLock, PoisonError},
 };
 
-use pumpkin_core::{entity::player::Player, plugin::attachments::AttachmentCell};
+use pumpkin_core::{
+    entity::player::Player,
+    plugin::attachments::{AttachmentCell, AttachmentMap, REPLACED_NBT_KEY, UnreadAttachments},
+};
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::identifier::Identifier;
 use rustc_hash::FxHashMap;
-use tracing::error;
+use tracing::{error, warn};
 
 use super::{
     AttachmentCopyHandler, AttachmentHolder, AttachmentSerializer, AttachmentSyncHandler,
@@ -167,6 +171,35 @@ impl<T: Send + Sync + 'static> ErasedType for TypedEntry<T> {
     }
 }
 
+/// Whether the log line of `case` is new in this run. A world without one of its mods has the
+/// same case in each of its holders.
+fn first_time(case: String) -> bool {
+    // The cases come from saved data, so their number is bounded.
+    const CASES: usize = 1024;
+    static LOGGED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    logged.len() < CASES && logged.insert(case)
+}
+
+/// Logs, once per type, where the saved entry of the type `name` that did not read is now.
+pub(super) fn log_replaced(name: &str, holder: &AttachmentHolder<'_>) {
+    if first_time(format!("replaced {name}")) {
+        warn!(
+            "The saved data attachment {name}, first of {holder:?}, did not read and is now \
+             replaced or removed: the saved value stays in {REPLACED_NBT_KEY} of its holder. \
+             Others of this type are not logged."
+        );
+    }
+}
+
+/// What [`Types::read_map`] made of the saved entries of a holder.
+#[derive(Default)]
+pub(super) struct ReadEntries<'a> {
+    pub(super) values: Vec<(u32, AttachmentValue)>,
+    /// The entries that stay as saved. The index marks an entry of a type that did not read.
+    pub(super) unread: Vec<(&'a str, &'a NbtTag, Option<u32>)>,
+}
+
 /// The frozen attachment types, by index and by name.
 pub(super) struct Types {
     list: Vec<&'static dyn ErasedType>,
@@ -186,7 +219,7 @@ impl Types {
         self.list.get(index as usize).copied()
     }
 
-    fn by_name(&self, name: &str) -> Option<&'static dyn ErasedType> {
+    pub(super) fn by_name(&self, name: &str) -> Option<&'static dyn ErasedType> {
         self.get(*self.by_name.get(name)?)
     }
 
@@ -230,38 +263,91 @@ impl Types {
     }
 
     /// `AttachmentHolder#deserializeAttachments`: the values of the known types with a
-    /// serializer. An invalid key, an unknown type, a type without a serializer and a failed
-    /// read are logged and skipped. The caller stores the values after the reads, so a
+    /// serializer. `NeoForge` logs and skips an invalid key, an unknown type, a type without a
+    /// serializer and a failed read, and reads a value that is not a compound as an empty one.
+    /// Here those entries stay as saved. The caller stores the result after the reads, so a
     /// serializer can read the holder.
-    pub(super) fn read_map(
+    pub(super) fn read_map<'a>(
         &self,
         holder: &AttachmentHolder<'_>,
-        nbt: &NbtCompound,
-    ) -> Vec<(u32, AttachmentValue)> {
-        let mut values = Vec::new();
+        nbt: &'a NbtCompound,
+    ) -> ReadEntries<'a> {
+        let mut read = ReadEntries::default();
         for (key, tag) in &nbt.child_tags {
-            if Identifier::parse(key).is_err() {
-                error!("Encountered invalid data attachment key {key}. Skipping.");
-                continue;
-            }
             let Some(entry) = self.by_name(key).filter(|entry| entry.has_serializer()) else {
-                error!("Encountered unknown or non-serializable data attachment {key}. Skipping.");
+                if first_time(format!("unknown {key}")) {
+                    warn!(
+                        "Unknown or non-serializable data attachment {key}, first seen on \
+                         {holder:?}: it stays in the save, unused. Others of this type are not \
+                         logged."
+                    );
+                }
+                read.unread.push((key, tag, None));
                 continue;
             };
-            // `ValueInput#rawChildOrEmpty`: a value that is not a compound reads as empty.
-            let empty = NbtCompound::new();
-            let child = match tag {
-                NbtTag::Compound(child) => child,
-                _ => &empty,
+            let value = match tag {
+                NbtTag::Compound(child) => entry.read(holder, child),
+                _ => Err("it is not a compound".to_owned()),
             };
-            match entry.read(holder, child) {
-                Ok(value) => values.push((entry.index(), value)),
+            match value {
+                Ok(value) => read.values.push((entry.index(), value)),
                 Err(message) => {
-                    error!("Failed to deserialize data attachment {key}. Skipping. {message}");
+                    if first_time(format!("failed {key} {message}")) {
+                        error!(
+                            "Failed to deserialize data attachment {key}, first of {holder:?}: \
+                             it stays in the save, unused. Others that fail the same way are not \
+                             logged. {message}"
+                        );
+                    }
+                    read.unread.push((key, tag, Some(entry.index())));
                 }
             }
         }
-        values
+        read
+    }
+
+    /// The entries of `nbt` that their type reads, as saved: what `NeoForge` has loaded, and so
+    /// puts in an update tag.
+    pub(super) fn readable(
+        &self,
+        holder: &AttachmentHolder<'_>,
+        nbt: &NbtCompound,
+    ) -> Option<NbtCompound> {
+        let mut readable = NbtCompound::new();
+        for (key, tag) in &nbt.child_tags {
+            if let NbtTag::Compound(child) = tag
+                && let Some(entry) = self.by_name(key)
+                && entry.read(holder, child).is_ok()
+            {
+                readable.put(key, tag.clone());
+            }
+        }
+        (!readable.is_empty()).then_some(readable)
+    }
+
+    /// Drops the kept entries of the types whose values a death or a conversion does not copy.
+    /// The rules of an absent type are not known, so its entry stays.
+    pub(super) fn forget_not_copied(&self, unread: &mut UnreadAttachments) {
+        for entry in &self.list {
+            if entry.has_serializer() && !entry.copy_on_death() {
+                unread.remove(entry.name());
+            }
+        }
+    }
+
+    /// Replaces the unread entries that a value of their type on the holder would be saved
+    /// over, and returns their names.
+    pub(super) fn replace_under_values(&self, map: &mut AttachmentMap) -> Vec<&'static str> {
+        let mut replaced = Vec::new();
+        for entry in &self.list {
+            if entry.has_serializer()
+                && map.contains(entry.index())
+                && map.replace_unread(entry.name())
+            {
+                replaced.push(entry.name());
+            }
+        }
+        replaced
     }
 
     /// `AttachmentInternals.copyAttachments`: the copies of the attachments of `from` with a

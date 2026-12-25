@@ -320,7 +320,7 @@ fn read_compound(bytes: &[u8]) -> Result<NbtCompound, ReadError> {
         return Ok(read_gzip_compound_tag(Cursor::new(bytes))?);
     }
     let plain = &bytes[..bytes.len().min(MAX_PLAIN_NBT_BYTES)];
-    Ok(Nbt::read(&mut NbtReadHelperJava::new(Cursor::new(plain)))?.root_tag)
+    Ok(Nbt::read(&mut NbtReadHelperJava::from_file(Cursor::new(plain)))?.root_tag)
 }
 
 /// Reads an NBT file. A missing file gives `Ok(None)`.

@@ -3,8 +3,9 @@
 //!
 //! The engine calls these functions where `NeoForge` patches vanilla: entity, block entity and
 //! level saving, the player clone on respawn, and the initial sync of an entity, a chunk, a
-//! player and a level. Without installed hooks, which `ironpumpkin-mods` installs only when a
-//! mod registers an attachment type, every function does nothing.
+//! player and a level. `ironpumpkin-mods` installs the hooks only when a mod registers an
+//! attachment type. Without them, a holder keeps its saved attachments and saves them again,
+//! and every other function does nothing.
 
 use std::{
     hash::BuildHasherDefault,
@@ -13,13 +14,15 @@ use std::{
 
 use dashmap::DashMap;
 use pumpkin_data::dynamic::ContentTables;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::{
     identifier::Identifier,
     math::{position::BlockPos, vector2::Vector2},
 };
+use pumpkin_world::attachments::report_kept;
 pub use pumpkin_world::attachments::{
-    ATTACHMENTS_NBT_KEY, AttachmentCell, AttachmentMap, AttachmentValue, Attachments, new_cell,
+    ATTACHMENTS_NBT_KEY, AttachmentCell, AttachmentMap, AttachmentValue, Attachments,
+    REPLACED_NBT_KEY, UnreadAttachments, new_cell,
 };
 use rustc_hash::{FxHashMap, FxHasher};
 
@@ -53,6 +56,13 @@ pub trait AttachmentHooks: Send + Sync {
         block_entity: &Arc<dyn BlockEntity>,
         nbt: &NbtCompound,
     );
+    /// The entries of the saved `attachments` of `block_entity` that its types read, for the
+    /// update tag of a block entity that sleeps in the chunk data.
+    fn readable_block_entity(
+        &self,
+        block_entity: &dyn BlockEntity,
+        attachments: &NbtCompound,
+    ) -> Option<NbtCompound>;
     /// Reads the saved attachments of `world`.
     ///
     /// `NeoForge`: `LevelAttachmentsSavedData.init`.
@@ -180,6 +190,25 @@ impl WorldAttachments {
             })
     }
 
+    /// Gives the slot of `from` to `to`, a block entity at the same position: Pumpkin builds a
+    /// new block entity where `NeoForge` loads into the one that is there.
+    pub fn move_block_entity(&self, from: &Arc<dyn BlockEntity>, to: &Arc<dyn BlockEntity>) {
+        let Some(attachments) = self.block_entity(from) else {
+            return;
+        };
+        let pos = to.get_position();
+        self.block_entities
+            .entry(pos.chunk_position())
+            .or_default()
+            .insert(
+                pos,
+                BlockEntitySlot {
+                    block_entity: Arc::downgrade(to),
+                    attachments,
+                },
+            );
+    }
+
     /// Drops the attachments of the block entity at `pos`.
     pub fn remove_block_entity(&self, pos: &BlockPos) {
         let chunk_pos = pos.chunk_position();
@@ -228,35 +257,92 @@ fn hooks() -> Option<&'static dyn AttachmentHooks> {
     ATTACHMENT_HOOKS.get().copied()
 }
 
-/// See [`AttachmentHooks::write_entity`].
+/// The entries of `saved` for the hooks to read, `None` when the holder keeps the value as it
+/// is: without hooks, or for a value without entries.
+fn readable(saved: &NbtTag) -> Option<&'static dyn AttachmentHooks> {
+    hooks().filter(|_| matches!(saved, NbtTag::Compound(entries) if !entries.is_empty()))
+}
+
+/// See [`AttachmentHooks::write_entity`]. Also writes what the entity keeps.
 pub fn write_entity(entity: &Entity, nbt: &mut NbtCompound) {
     if let Some(hooks) = hooks() {
         hooks.write_entity(entity, nbt);
     }
+    entity.attachments.save_kept(nbt);
 }
 
 /// See [`AttachmentHooks::read_entity`].
 pub fn read_entity(entity: &Entity, nbt: &NbtCompound) {
-    if let Some(hooks) = hooks() {
+    // Before the entries: an entry that does not read now does not take the place of an old one.
+    if let Some(replaced) = nbt.get(REPLACED_NBT_KEY) {
+        entity.attachments.keep_replaced(replaced);
+    }
+    let Some(saved) = nbt.get(ATTACHMENTS_NBT_KEY) else {
+        return;
+    };
+    if let Some(hooks) = readable(saved) {
         hooks.read_entity(entity, nbt);
+    } else {
+        entity.attachments.keep_saved(saved);
+        report_kept(
+            saved,
+            hooks().is_some(),
+            format_args!("the entity {}", entity.entity_uuid),
+        );
     }
 }
 
-/// See [`AttachmentHooks::write_block_entity`].
+/// See [`AttachmentHooks::write_block_entity`]. Also writes what the block entity keeps.
 pub fn write_block_entity(
     world: &World,
     block_entity: &Arc<dyn BlockEntity>,
     nbt: &mut NbtCompound,
 ) {
-    if let Some(hooks) = hooks() {
-        hooks.write_block_entity(world, block_entity, nbt);
+    write_update_tag(world, block_entity, nbt);
+    if let Some(slot) = world.attachments.block_entity(block_entity) {
+        slot.save_kept(nbt);
     }
+}
+
+/// The attachments of `block_entity` in its update tag: the values of its types. What the block
+/// entity keeps never reaches a client.
+pub fn write_update_tag(world: &World, block_entity: &Arc<dyn BlockEntity>, tag: &mut NbtCompound) {
+    if let Some(hooks) = hooks() {
+        hooks.write_block_entity(world, block_entity, tag);
+    }
+}
+
+/// See [`AttachmentHooks::readable_block_entity`]. `saved` is the NBT of the block entity.
+pub fn saved_for_client(
+    block_entity: &dyn BlockEntity,
+    saved: &NbtCompound,
+) -> Option<NbtCompound> {
+    hooks()?.readable_block_entity(block_entity, saved.get_compound(ATTACHMENTS_NBT_KEY)?)
 }
 
 /// See [`AttachmentHooks::read_block_entity`].
 pub fn read_block_entity(world: &World, block_entity: &Arc<dyn BlockEntity>, nbt: &NbtCompound) {
-    if let Some(hooks) = hooks() {
+    if let Some(replaced) = nbt.get(REPLACED_NBT_KEY) {
+        world
+            .attachments
+            .block_entity_or_insert(block_entity)
+            .keep_replaced(replaced);
+    }
+    let Some(saved) = nbt.get(ATTACHMENTS_NBT_KEY) else {
+        return;
+    };
+    if let Some(hooks) = readable(saved) {
         hooks.read_block_entity(world, block_entity, nbt);
+    } else {
+        world
+            .attachments
+            .block_entity_or_insert(block_entity)
+            .keep_saved(saved);
+        report_kept(
+            saved,
+            hooks().is_some(),
+            format_args!("the block entity at {:?}", block_entity.get_position()),
+        );
     }
 }
 
@@ -281,8 +367,10 @@ pub fn clone_player(player: &Player, was_death: bool, keep_dropped: bool) -> Att
     })
 }
 
-/// See [`AttachmentHooks::copy_on_conversion`].
+/// See [`AttachmentHooks::copy_on_conversion`]. The new mob also gets what the old one keeps,
+/// and the hooks then drop the unread entries of the types that a conversion does not copy.
 pub fn copy_on_conversion(from: &Entity, to: &Entity) {
+    from.attachments.copy_kept(&to.attachments);
     if let Some(hooks) = hooks() {
         hooks.copy_on_conversion(from, to);
     }

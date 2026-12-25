@@ -14,17 +14,13 @@ use pumpkin_nbt::{
     tag::NbtTag,
 };
 use pumpkin_util::world_seed::Seed;
-use pumpkin_world::{
-    data::safe_file::{read_gzip_or_old, write_replacing},
-    world_info::{
-        LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoReader,
-        WorldInfoWriter,
-        anvil::AnvilLevelInfo,
-        data_files::{
-            MAP_COLORS_LEN, MapBannerSaveData, MapSavedData, read_map_data, read_raids,
-            read_random_sequences, write_map_data, write_map_index, write_raids,
-            write_random_sequences, write_saved_data,
-        },
+use pumpkin_world::world_info::{
+    LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoReader,
+    WorldInfoWriter,
+    anvil::AnvilLevelInfo,
+    data_files::{
+        MAP_COLORS_LEN, MapBannerSaveData, MapSavedData, read_map_data, read_raids,
+        read_random_sequences, write_map_data, write_raids, write_random_sequences,
     },
 };
 use tempfile::TempDir;
@@ -121,6 +117,8 @@ fn flat_level() -> LevelData {
 #[cfg(unix)]
 #[test]
 fn an_io_error_stops_the_save() {
+    use pumpkin_world::data::safe_file::{read_gzip_or_old, write_replacing};
+
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("a.dat");
     let mut value = NbtCompound::new();
@@ -157,6 +155,8 @@ fn an_io_error_stops_the_save() {
 #[cfg(unix)]
 #[test]
 fn an_io_error_stops_the_start() {
+    use pumpkin_world::world_info::data_files::{write_map_index, write_saved_data};
+
     let level = LevelData::default(Seed(1));
     let names = [
         "level.dat",

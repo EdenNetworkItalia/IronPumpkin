@@ -264,6 +264,7 @@ pub async fn capture_structure(
                 if let Some(block_entity) = world.get_block_entity(&pos) {
                     let mut nbt = NbtCompound::new();
                     block_entity.write_internal(&mut nbt);
+                    crate::plugin::attachments::write_block_entity(world, &block_entity, &mut nbt);
                     entry.put_compound("nbt", nbt);
                 }
                 blocks.push(NbtTag::Compound(entry));

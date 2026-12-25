@@ -1,7 +1,189 @@
 use std::sync::OnceLock;
 
 use super::*;
-use crate::data_component_impl::AttributeModifiersImpl;
+use crate::data_component_impl::{
+    AttributeModifiersImpl, BeesImpl, BlockEntityDataImpl, BucketEntityDataImpl,
+    BundleContentsImpl, ChargedProjectilesImpl, ContainerImpl, EntityDataImpl, PotDecorationsImpl,
+    SulfurCubeContentImpl, UseRemainderImpl, get,
+};
+
+/// The key of the saved `NeoForge` attachments of a holder.
+pub const ATTACHMENTS_NBT_KEY: &str = "neoforge:attachments";
+
+/// The key, beside [`ATTACHMENTS_NBT_KEY`], of the saved entries that did not read and that the
+/// game then replaced or removed. They are never read as attachments again.
+pub const REPLACED_NBT_KEY: &str = "ironpumpkin:replaced_attachments";
+
+/// Whether an attachment type of this name is registered with a serializer. The host sets it at
+/// the freeze of the attachment types. Without it, no attachment reaches a client in an item.
+pub static CLIENT_ATTACHMENT: OnceLock<fn(&str) -> bool> = OnceLock::new();
+
+/// Whether the saved data of a holder can have entries that the server keeps unused.
+fn holds_attachments(nbt: &NbtCompound) -> bool {
+    nbt.child_tags.iter().any(|(key, tag)| {
+        &**key == ATTACHMENTS_NBT_KEY || &**key == REPLACED_NBT_KEY || tag_holds_attachments(tag)
+    })
+}
+
+fn tag_holds_attachments(tag: &NbtTag) -> bool {
+    match tag {
+        NbtTag::Compound(nbt) => holds_attachments(nbt),
+        NbtTag::List(list) => list.iter().any(tag_holds_attachments),
+        _ => false,
+    }
+}
+
+/// Removes the entries that no type reads from saved holder data, at any depth: a bee in a hive
+/// in a chest, for example.
+fn strip_kept(nbt: &mut NbtCompound) {
+    nbt.child_tags.remove(REPLACED_NBT_KEY);
+    if let Some(NbtTag::Compound(mut entries)) = nbt.child_tags.remove(ATTACHMENTS_NBT_KEY) {
+        let known = CLIENT_ATTACHMENT.get();
+        entries
+            .child_tags
+            .retain(|name, _| known.is_some_and(|known| known(name)));
+        if !entries.child_tags.is_empty() {
+            nbt.put_compound(ATTACHMENTS_NBT_KEY, entries);
+        }
+    }
+    for tag in nbt.child_tags.values_mut() {
+        strip_kept_tag(tag);
+    }
+}
+
+fn strip_kept_tag(tag: &mut NbtTag) {
+    match tag {
+        NbtTag::Compound(nbt) => strip_kept(nbt),
+        NbtTag::List(list) => list.iter_mut().for_each(strip_kept_tag),
+        _ => {}
+    }
+}
+
+fn stripped(nbt: &NbtCompound) -> NbtCompound {
+    let mut nbt = nbt.clone();
+    strip_kept(&mut nbt);
+    nbt
+}
+
+/// The stack with the components that a client may get, `None` when none of them, nested
+/// stacks included, has a saved attachment.
+fn client_stack(stack: &ItemStack) -> Option<ItemStack> {
+    let mut client = None;
+    for (index, (_, value)) in stack.patch.iter().enumerate() {
+        if let Some(value) = value.as_deref().and_then(client_component) {
+            client.get_or_insert_with(|| stack.clone()).patch[index].1 = Some(value);
+        }
+    }
+    client
+}
+
+/// The client form of each stack, `None` when no stack changes.
+fn client_stacks<'a>(stacks: impl Iterator<Item = &'a ItemStack>) -> Option<Vec<ItemStack>> {
+    let stacks: Vec<_> = stacks.map(|stack| (stack, client_stack(stack))).collect();
+    stacks.iter().any(|(_, client)| client.is_some()).then(|| {
+        stacks
+            .into_iter()
+            .map(|(stack, client)| client.unwrap_or_else(|| stack.clone()))
+            .collect()
+    })
+}
+
+/// The component with the saved holder data that a client may get, `None` when the value has
+/// no saved attachment. The nested stacks change in the value itself, so the hash that the
+/// server computes of it is the hash of the client.
+pub(super) fn client_component(
+    value: &dyn DataComponentImpl,
+) -> Option<Box<dyn DataComponentImpl>> {
+    match value.get_self_enum() {
+        DataComponent::BlockEntityData => {
+            let data = get::<BlockEntityDataImpl>(value);
+            holds_attachments(&data.nbt).then(|| {
+                BlockEntityDataImpl {
+                    nbt: stripped(&data.nbt),
+                }
+                .to_dyn()
+            })
+        }
+        DataComponent::EntityData => {
+            let data = get::<EntityDataImpl>(value);
+            let nbt = data.nbt.as_ref().filter(|nbt| holds_attachments(nbt))?;
+            Some(
+                EntityDataImpl {
+                    entity_type: data.entity_type,
+                    nbt: Some(stripped(nbt)),
+                }
+                .to_dyn(),
+            )
+        }
+        DataComponent::BucketEntityData => {
+            let data = get::<BucketEntityDataImpl>(value);
+            let nbt = data.nbt.as_ref().filter(|nbt| holds_attachments(nbt))?;
+            Some(
+                BucketEntityDataImpl {
+                    nbt: Some(stripped(nbt)),
+                }
+                .to_dyn(),
+            )
+        }
+        DataComponent::Bees => {
+            let mut bees = get::<BeesImpl>(value).bees.clone();
+            bees.iter().any(tag_holds_attachments).then(|| {
+                bees.iter_mut().for_each(strip_kept_tag);
+                BeesImpl { bees }.to_dyn()
+            })
+        }
+        DataComponent::Container => {
+            let data = get::<ContainerImpl>(value);
+            let stacks = client_stacks(data.items.iter().map(|(_, stack)| stack))?;
+            let slots = data.items.iter().map(|(slot, _)| *slot);
+            Some(
+                ContainerImpl {
+                    items: slots.zip(stacks).collect(),
+                }
+                .to_dyn(),
+            )
+        }
+        DataComponent::BundleContents => {
+            let mut data = get::<BundleContentsImpl>(value).clone();
+            data.items = client_stacks(data.items.iter())?;
+            Some(data.to_dyn())
+        }
+        DataComponent::ChargedProjectiles => {
+            let mut data = get::<ChargedProjectilesImpl>(value).clone();
+            data.projectiles = client_stacks(data.projectiles.iter())?;
+            Some(data.to_dyn())
+        }
+        DataComponent::UseRemainder => {
+            let data = get::<UseRemainderImpl>(value);
+            let remainder = client_stack(data.remainder.as_ref()?)?;
+            let mut data = data.clone();
+            data.remainder = Some(remainder);
+            Some(data.to_dyn())
+        }
+        DataComponent::SulfurCubeContent => {
+            let data = get::<SulfurCubeContentImpl>(value);
+            let item = client_stack(&data.item)?;
+            let mut data = data.clone();
+            data.item = item;
+            Some(data.to_dyn())
+        }
+        DataComponent::PotDecorations => {
+            let data = get::<PotDecorationsImpl>(value);
+            let sides = [&data.back, &data.left, &data.right, &data.front];
+            let client = sides.map(|side| side.as_ref().and_then(client_stack));
+            client.iter().any(Option::is_some).then(|| {
+                let [back, left, right, front] = client;
+                let mut data = data.clone();
+                data.back = back.or(data.back.take());
+                data.left = left.or(data.left.take());
+                data.right = right.or(data.right.take());
+                data.front = front.or(data.front.take());
+                data.to_dyn()
+            })
+        }
+        _ => None,
+    }
+}
 
 /// The enchantment levels of a stack that a hook may change.
 pub type EnchantmentLevels = Vec<(&'static Enchantment, i32)>;

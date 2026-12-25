@@ -72,6 +72,9 @@ pub use spawner::{
     wandering_trader_spawner,
 };
 pub mod stopwatches;
+mod unread_blocks;
+pub use unread_blocks::UnreadBlock;
+pub(crate) use unread_blocks::is_placeholder_at;
 
 use crate::block::RandomTickArgs;
 use crate::plugin::level_events::TickEventHandlers;
@@ -569,6 +572,8 @@ fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
         // A moving block must not be saved without its entity.
         || old == &Block::MOVING_PISTON
         || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
+        // The saved block entity of a missing block has no other owner.
+        || old.is_placeholder()
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -8083,8 +8088,10 @@ impl World {
                                         entities.is_empty()
                                     });
                             }
-                            outgoing_entity =
-                                removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
+                            outgoing_entity = removed.or_else(|| {
+                                let saved = saved.as_ref().filter(|_| !old_block.is_placeholder());
+                                saved.and_then(block_entity_from_nbt)
+                            });
                             self.custom_block_entity_data.remove(position);
                         }
                         true
@@ -9624,8 +9631,14 @@ impl World {
         tag: &NbtCompound,
     ) -> Option<bool> {
         let existing = self.get_block_entity(&pos)?;
+        let attachments_of = |block_entity: &Arc<dyn BlockEntity>| {
+            let mut nbt = NbtCompound::new();
+            crate::plugin::attachments::write_block_entity(self, block_entity, &mut nbt);
+            nbt
+        };
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
+        let attachments_before = attachments_of(&existing);
 
         let mut load_nbt = tag.clone();
         load_nbt.put_string("id", existing.resource_location().to_string());
@@ -9654,13 +9667,11 @@ impl World {
 
         let mut after = NbtCompound::new();
         reloaded.write_nbt(&mut after);
-        let changed = before != after;
 
         reloaded.set_world(Arc::downgrade(self));
-        self.add_block_entity(reloaded.clone());
-        let mut full_nbt = NbtCompound::new();
-        reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        self.add_block_entity_from_nbt(reloaded.clone(), &load_nbt);
+        // Vanilla compares `saveWithoutMetadata`, which holds the attachments.
+        let changed = before != after || attachments_before != attachments_of(&reloaded);
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         if changed {
@@ -9902,6 +9913,9 @@ impl World {
                 pos: *block_pos,
             };
 
+            if is_placeholder_at(chunk, block_pos) {
+                return None;
+            }
             let entity = block_entity_from_nbt(&nbt)?;
             if let Some(weak) = self.weak_self() {
                 entity.set_world(weak);
@@ -9998,6 +10012,9 @@ impl World {
                     })
             })
             .chain(pending.iter().filter_map(|(position, nbt)| {
+                if is_placeholder_at(chunk, position) {
+                    return None;
+                }
                 let relative = position.chunk_relative_position();
                 let state_id = chunk.section.get_block_absolute_y(
                     relative.x as usize,
@@ -10038,6 +10055,54 @@ impl World {
     }
 
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        self.add_block_entity_loaded(block_entity, None);
+    }
+
+    /// [`Self::add_block_entity`] for a block entity built from `nbt`, which also reads the mod
+    /// attachments of `nbt`, as `BlockEntity#loadWithComponents` does. Every path that builds a
+    /// block entity from saved data goes through here.
+    pub fn add_block_entity_from_nbt(&self, block_entity: Arc<dyn BlockEntity>, nbt: &NbtCompound) {
+        self.add_block_entity_loaded(block_entity, Some(nbt));
+    }
+
+    /// `NeoForge` loads data into the block entity that is there, where Pumpkin builds a new one.
+    /// The new one takes over the attachments of the one of its type at its position, the kept
+    /// entries included.
+    fn take_over_attachments(&self, block_entity: &Arc<dyn BlockEntity>) {
+        let pos = block_entity.get_position();
+        if let Some(old) = self.get_live_block_entity(&pos) {
+            if !Arc::ptr_eq(&old, block_entity)
+                && old.resource_location() == block_entity.resource_location()
+            {
+                self.attachments.move_block_entity(&old, block_entity);
+            }
+            return;
+        }
+        // A sleeping block entity has them in its saved NBT.
+        let saved = self
+            .level
+            .read_chunk_sync(&pos.chunk_position(), |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&pos)
+                    .filter(|saved| {
+                        saved.get_string("id") == Some(block_entity.resource_location())
+                    })
+                    .cloned()
+            })
+            .flatten();
+        if let Some(saved) = saved {
+            crate::plugin::attachments::read_block_entity(self, block_entity, &saved);
+        }
+    }
+
+    fn add_block_entity_loaded(
+        &self,
+        block_entity: Arc<dyn BlockEntity>,
+        nbt: Option<&NbtCompound>,
+    ) {
         if let Some(weak) = self.weak_self() {
             // Only live NBT applications resolve sign text. Pending chunk entities
             // load their text before receiving a level in vanilla.
@@ -10050,6 +10115,11 @@ impl World {
         }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
+        // Before the update tag and the save. The attachment readers are mod code: no lock.
+        self.take_over_attachments(&block_entity);
+        if let Some(nbt) = nbt {
+            crate::plugin::attachments::read_block_entity(self, &block_entity, nbt);
+        }
 
         let state = self.get_block_state(&block_pos);
         if let Some(packet) = self.block_entity_data_packet(&block_entity, state.id) {
@@ -10092,7 +10162,7 @@ impl World {
         let mut tag = pumpkin_data::item_stack::for_client(|| block_entity.update_tag(state))?;
         pumpkin_data::data_component_impl::strip_unknown(&mut tag);
         if update_tag_source(block_entity.resource_location()) == UpdateTagSource::SavedData {
-            crate::plugin::attachments::write_block_entity(self, block_entity, &mut tag);
+            crate::plugin::attachments::write_update_tag(self, block_entity, &mut tag);
         }
         Some(tag)
     }

@@ -9,7 +9,7 @@ use pumpkin_data::chunk::ChunkStatus;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Block::MINECRAFT_LEAVES;
 use pumpkin_data::{Block, BlockState, BlockStateId};
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag, unread::Unread};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -20,12 +20,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use thiserror::Error;
+use unread::{PaletteLayer, UnreadPalettes};
 use uuid::Uuid;
 
 pub mod format;
 pub mod io;
 pub mod palette;
 pub mod post_processing;
+pub mod unread;
 
 // TODO
 pub const CHUNK_WIDTH: usize = BlockPalette::SIZE;
@@ -240,6 +242,10 @@ pub struct ChunkEntityData {
     pub activation: std::sync::atomic::AtomicU64,
 
     pub dirty: AtomicBool,
+    /// The saved root tags that this server does not model, and the elements of `Entities` that
+    /// are no entity record.
+    pub unread_tags: Unread<NbtCompound>,
+    pub unread_entities: Unread<Vec<NbtTag>>,
     /// What the region file holds. An empty `data` does not say that the file is empty: an
     /// activation takes the records out of `data`.
     pub stored: StoredEntities,
@@ -355,6 +361,8 @@ impl ChunkEntityData {
             evicted: AtomicBool::new(false),
             activation: AtomicU64::new(0),
             dirty: AtomicBool::new(false),
+            unread_tags: Unread::default(),
+            unread_entities: Unread::default(),
             snapshot: std::sync::Mutex::default(),
         }
     }
@@ -428,6 +436,8 @@ pub struct ChunkSections {
     /// Whether `block_biomes` can differ from what the noise biomes give: single biomes changed, or
     /// a file had them. The pump format stores them only then.
     pub keep_block_biomes: AtomicBool,
+    /// The saved blocks and biomes that this server does not have, at their positions.
+    pub unread: UnreadPalettes,
     pub min_y: i32,
 }
 
@@ -777,6 +787,7 @@ impl ChunkSections {
             biome_sections: RwLock::new(biome_sections),
             block_biomes: RwLock::new(None),
             keep_block_biomes: AtomicBool::new(false),
+            unread: UnreadPalettes::default(),
             min_y,
         }
     }
@@ -804,6 +815,7 @@ impl ChunkSections {
             biome_sections: RwLock::new(biome_sections),
             block_biomes: RwLock::new(None),
             keep_block_biomes: AtomicBool::new(false),
+            unread: UnreadPalettes::default(),
             min_y,
         }
     }
@@ -982,6 +994,9 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            let index = PaletteLayer::Blocks.index(relative_x, relative_y, relative_z);
+            self.unread
+                .forget(PaletteLayer::Blocks, section_index, index);
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1050,6 +1065,9 @@ impl ChunkSections {
                 for z in blocks(relative_z) {
                     for x in blocks(relative_x) {
                         section.set(x, y, z, biome_id);
+                        let index = PaletteLayer::BlockBiomes.index(x, y, z);
+                        self.unread
+                            .forget(PaletteLayer::BlockBiomes, section_index, index);
                     }
                 }
             }
@@ -1062,6 +1080,9 @@ impl ChunkSections {
             .get_mut(section_index)
         {
             section.set(relative_x, relative_y, relative_z, biome_id);
+            let index = PaletteLayer::NoiseBiomes.index(relative_x, relative_y, relative_z);
+            self.unread
+                .forget(PaletteLayer::NoiseBiomes, section_index, index);
         }
     }
 
@@ -1125,7 +1146,15 @@ impl ChunkSections {
             for z in z.clone() {
                 for x in x.clone() {
                     let current = blocks.get(x, relative_y, z);
-                    if current == biome_id || !filter(current) {
+                    if !filter(current) {
+                        continue;
+                    }
+                    // An unknown biome shows as another one. A fill with that one replaces it too.
+                    let index = PaletteLayer::BlockBiomes.index(x, relative_y, z);
+                    let was_unread =
+                        self.unread
+                            .forget(PaletteLayer::BlockBiomes, section_index, index);
+                    if current == biome_id && !was_unread {
                         continue;
                     }
                     blocks.set(x, relative_y, z, biome_id);
@@ -1135,6 +1164,9 @@ impl ChunkSections {
                         .all(|block| block % 4 == NOISE_BIOME_SAMPLE_OFFSET)
                     {
                         cells.set(x / 4, relative_y / 4, z / 4, biome_id);
+                        let cell = PaletteLayer::NoiseBiomes.index(x / 4, relative_y / 4, z / 4);
+                        self.unread
+                            .forget(PaletteLayer::NoiseBiomes, section_index, cell);
                     }
                 }
             }
@@ -1296,6 +1328,10 @@ impl ChunkData {
                 let replaced_id = section.set(rel_x, sub_y, rel_z, new_state_id);
                 if replaced_id != new_state_id {
                     modified = true;
+                    let index = PaletteLayer::Blocks.index(rel_x, sub_y, rel_z);
+                    self.section
+                        .unread
+                        .forget(PaletteLayer::Blocks, section_index, index);
                     changed_columns.insert((rel_x, rel_z));
                     if (has_random_ticks(new_state_id) || has_random_ticking_fluid(new_state_id))
                         && random_tick_sections_guard.is_none()

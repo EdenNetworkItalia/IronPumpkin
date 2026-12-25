@@ -228,6 +228,7 @@ impl Chunk {
     fn build_level_sections(proto_chunk: &ProtoChunk, dimension: &Dimension) -> ChunkSections {
         let total_sections = dimension.height as usize / BlockPalette::SIZE;
         let biome_min_y = biome_coords::from_block(dimension.min_y);
+        let above = &proto_chunk.sections_above;
         let block_sections = (0..total_sections)
             .map(|section_index| {
                 if section_index * BlockPalette::VOLUME >= proto_chunk.flat_block_map.len() {
@@ -238,6 +239,7 @@ impl Chunk {
                     proto_chunk.get_block_state_raw(x as i32, y as i32, z as i32)
                 })
             })
+            .chain(above.iter().map(|(blocks, _)| blocks.clone()))
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let biome_sections = (0..total_sections)
@@ -247,10 +249,14 @@ impl Chunk {
                     proto_chunk.get_biome_id(x as i32, biome_min_y + y as i32, z as i32)
                 })
             })
+            .chain(above.iter().map(|(_, biomes)| biomes.clone()))
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
-        ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y)
+        let mut sections =
+            ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y);
+        sections.unread = proto_chunk.unread.clone();
+        sections
     }
 
     fn build_level_heightmaps(proto_chunk: &ProtoChunk, min_y: i32) -> ChunkHeightmaps {

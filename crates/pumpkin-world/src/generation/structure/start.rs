@@ -169,6 +169,26 @@ pub(crate) const fn mirror_name(mirror: Mirror) -> &'static str {
     }
 }
 
+/// The part of the `structures` tag of a chunk that names structures this server does not have.
+pub(crate) fn unread_structures(structures: &NbtCompound) -> NbtCompound {
+    let mut unread = NbtCompound::new();
+    for name in ["starts", "References"] {
+        let mut kept = NbtCompound::new();
+        for (key, tag) in structures
+            .get_compound(name)
+            .into_iter()
+            .flat_map(|tag| &tag.child_tags)
+            .filter(|(key, _)| StructureKeys::from_name(key).is_none())
+        {
+            kept.put(key, tag.clone());
+        }
+        if !kept.is_empty() {
+            unread.put_compound(name, kept);
+        }
+    }
+    unread
+}
+
 /// Vanilla `ChunkPos.pack`.
 #[must_use]
 pub const fn pack_chunk_pos(x: i32, z: i32) -> i64 {

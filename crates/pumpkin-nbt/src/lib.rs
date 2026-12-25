@@ -69,7 +69,8 @@ pub const INT_ARRAY_ID: u8 = 0x0B;
 /// Numeric identifier for a long-array tag.
 pub const LONG_ARRAY_ID: u8 = 0x0C;
 
-/// Maximum number of elements accepted when decoding a list or array.
+/// Maximum number of elements accepted when decoding a list or array that can come from the
+/// network. [`deserializer::NbtReadHelperJava::from_file`] has no such limit.
 pub const MAX_ARRAY_LENGTH: usize = 512_000;
 /// The most lists and compounds inside each other, the root included, that a reader accepts:
 /// vanilla `NbtAccounter.MAX_STACK_DEPTH`.
