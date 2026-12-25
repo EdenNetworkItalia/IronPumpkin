@@ -1307,3 +1307,65 @@ fn a_stack_copy_slot_reads_and_writes_its_callbacks_through_menu_clicks() {
     );
     assert!(cursor(&player).is_empty());
 }
+
+/// A machine that shows its output in a handler slot at each change of its input.
+#[derive(Default)]
+struct Previewer(AtomicBool);
+
+impl MenuLogic for Previewer {
+    fn slots_changed(&self, menu: &mut MenuAccess<'_>) {
+        if self.0.load(Ordering::Relaxed) {
+            menu.set_item(OUTPUT, stack(1, &Item::DIAMOND));
+        }
+    }
+}
+
+/// The drop key empties the input slot, then the handler refuses the write of `slots_changed`: the
+/// action rolls back, and the dropped stack lies in the world.
+#[test]
+fn a_rolled_back_drop_makes_no_copy() {
+    use ironpumpkin_mods::pumpkin_core::entity::item::ItemEntity;
+    let _serial = support::serial();
+    let player = support::player("RolledBackDrop");
+    player.set_client_loaded(true);
+    let log: Log = Arc::default();
+    let mut handler = Recording::new(ItemStacksResourceHandler::new(1, 64), &log);
+    handler.refuse_insert = true;
+    let handler: Arc<dyn ResourceHandler<ItemResource>> = Arc::new(handler);
+    let shared: Arc<dyn Inventory> = Arc::new(SimpleInventory::new(2));
+    let definition = MenuDefinition::new(WindowType::Furnace, title())
+        .with_container(1)
+        .slot(SlotDefinition::new(SlotSource::MenuContainer, 0))
+        .slot(SlotDefinition::new(SlotSource::Container(shared), 1))
+        .slot(SlotDefinition::new(SlotSource::Handler(handler), 0))
+        .player_inventory()
+        .data(Arc::new(SimpleContainerData::new(4)));
+    let previewer = Arc::new(Previewer::default());
+    let menu = open_menu(&player, definition, previewer.clone()).unwrap();
+    // The fill is an action too, so the preview starts after it.
+    get_open_menu(&player).unwrap().with(|menu| {
+        let container = menu.container().unwrap().clone();
+        container.set_stack(0, stack(5, &Item::NETHER_STAR));
+    });
+    previewer.0.store(true, Ordering::Relaxed);
+    let in_slot = || menu.with(|menu| menu.get_item(0)).item_count;
+    let dropped = || -> u32 {
+        support::world()
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| {
+                entity
+                    .cast_any()
+                    .downcast_ref::<ItemEntity>()
+                    .map(|entity| entity.get_item_stack().lock().unwrap().clone())
+            })
+            .filter(|stack| stack.item.id == Item::NETHER_STAR.id)
+            .map(|stack| u32::from(stack.item_count))
+            .sum()
+    };
+    let before = u32::from(in_slot()) + dropped();
+    click(&player, menu.sync_id(), 0, 1, SlotActionType::Throw);
+    let after = u32::from(in_slot()) + dropped();
+    assert_eq!((before, after), (5, 5), "in the slot {}", in_slot());
+}

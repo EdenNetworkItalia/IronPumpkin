@@ -155,6 +155,12 @@ pub trait InventoryPlayer: Send + Sync {
     /// Gets the player's inventory.
     fn get_inventory(&self) -> Arc<PlayerInventory>;
 
+    /// Takes a stack that the player gets when the current menu action is certain to stay. Returns
+    /// the stack when the player gets it at once.
+    fn hold_item(&self, stack: ItemStack) -> Option<ItemStack> {
+        Some(stack)
+    }
+
     /// Checks if the player has infinite materials (creative mode).
     fn has_infinite_materials(&self) -> bool;
 
@@ -290,7 +296,9 @@ pub trait InventoryPlayer: Send + Sync {
 /// and drops it in the world if there's no room.
 pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
     // TODO: Super weird disconnect logic in vanilla, investigate this later
-    player.get_inventory().offer_or_drop_stack(stack, player);
+    if let Some(stack) = player.hold_item(stack) {
+        player.get_inventory().offer_or_drop_stack(stack, player);
+    }
 }
 
 /// Gives the rest of a move back to the slot it came from, or to the player when the slot has no
@@ -893,6 +901,11 @@ pub trait ScreenHandler: Send + Sync {
         });
     }
 
+    /// The slot of the player inventory that a number key or the offhand key swaps with.
+    fn player_slot(&self, inventory: &Arc<PlayerInventory>, index: usize) -> Arc<dyn Slot> {
+        Arc::new(NormalSlot::new(inventory.clone(), index))
+    }
+
     /// Handles a slot click event.
     ///
     /// Override for custom click handling. Return true to prevent default handling.
@@ -1465,7 +1478,7 @@ pub trait ScreenHandler: Send + Sync {
                 return;
             }
             let player_inventory = player.get_inventory();
-            let button_slot = NormalSlot::new(player_inventory.clone(), button as usize);
+            let button_slot = self.player_slot(&player_inventory, button as usize);
             let button_stack = button_slot.get_stack();
             let source_slot = self.get_behaviour().slots[slot_index as usize].clone();
             let source_stack = source_slot.get_cloned_stack();
@@ -1477,7 +1490,7 @@ pub trait ScreenHandler: Send + Sync {
                     let taken = source_slot.take_stack(source_stack.item_count);
                     if !taken.is_empty() {
                         let taken = finish_take(player, source_slot.as_ref(), taken);
-                        give_back(player, &button_slot, taken);
+                        give_back(player, button_slot.as_ref(), taken);
                     }
                 }
                 return;
@@ -1489,7 +1502,7 @@ pub trait ScreenHandler: Send + Sync {
             if source_stack.is_empty() {
                 let mut moving = button_slot.take_matching(&button_stack, max_count);
                 source_slot.put_in(&mut moving, u8::MAX);
-                give_back(player, &button_slot, moving);
+                give_back(player, button_slot.as_ref(), moving);
             } else if can_grab && source_slot.can_take_items(player) {
                 let mut moving = button_slot.take_matching(&button_stack, max_count);
                 if !moving.is_empty() && source_slot.swap_stack(&source_stack, &mut moving) {
@@ -1497,12 +1510,14 @@ pub trait ScreenHandler: Send + Sync {
                 }
                 // The stack that was in the slot, which gets the place of the other one.
                 if button_stack.item_count > max_count {
-                    player_inventory.insert_stack_anywhere(&mut moving);
-                    if !moving.is_empty() {
-                        player.drop_item(moving, true);
+                    if let Some(mut moving) = player.hold_item(moving) {
+                        player_inventory.insert_stack_anywhere(&mut moving);
+                        if !moving.is_empty() {
+                            player.drop_item(moving, true);
+                        }
                     }
                 } else {
-                    give_back(player, &button_slot, moving);
+                    give_back(player, button_slot.as_ref(), moving);
                 }
             }
         }
