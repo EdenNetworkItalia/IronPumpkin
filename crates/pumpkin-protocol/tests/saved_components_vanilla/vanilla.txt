@@ -876,6 +876,15 @@ unlock	49_lk	{items:"minecraft:Stone"}	{id:"chest",components:{lock:{predicates:
 unlock	49_book	{items:"minecraft:Stone"}	{id:"written_book",components:{written_book_content:{title:"t",author:"a",pages:["x"]}}}	INVALID true
 unlock	49_fw	{items:"minecraft:Stone"}	{id:"firework_rocket",components:{fireworks:{flight_duration:2b}}}	INVALID true
 unlock	49_pot	{items:"minecraft:Stone"}	{id:"potion",components:{potion_contents:{potion:"swiftness"}}}	INVALID true
+comp	bees	[{entity_data:{id:"bee"},ticks_in_hive:1,min_ticks_in_hive:2}]	OK	[{entity_data:{id:"minecraft:bee"},min_ticks_in_hive:2,ticks_in_hive:1}]	701984104	010b0a000102
+comp	bees	[{entity_data:{id:"minecraft:bee",HasNectar:1b},ticks_in_hive:1b,min_ticks_in_hive:2.7d}]	OK	[{entity_data:{HasNectar:1b,id:"minecraft:bee"},min_ticks_in_hive:2,ticks_in_hive:1}]	-1756603961	010b0a0100094861734e656374617201000102
+comp	bees	[{entity_data:{id:"minecraft:bee"},ticks_in_hive:1,min_ticks_in_hive:2,extra:5}]	OK	[{entity_data:{id:"minecraft:bee"},min_ticks_in_hive:2,ticks_in_hive:1}]	701984104	010b0a000102
+comp	bees	[{entity_data:{id:"gone:bee"},ticks_in_hive:1,min_ticks_in_hive:2},{entity_data:{id:"cow"},ticks_in_hive:1,min_ticks_in_hive:2}]	PARTIAL	[{entity_data:{id:"minecraft:cow"},min_ticks_in_hive:2,ticks_in_hive:1}]	-619059764	011e0a000102
+comp	bees	[{entity_data:{id:"minecraft:bee"},ticks_in_hive:1}]	PARTIAL	[]	-1978007022	00
+comp	bees	[{entity_data:{},ticks_in_hive:1,min_ticks_in_hive:2}]	PARTIAL	[]	-1978007022	00
+comp	bees	[{entity_data:"{id:bee}",ticks_in_hive:1,min_ticks_in_hive:2}]	OK	[{entity_data:{id:"minecraft:bee"},min_ticks_in_hive:2,ticks_in_hive:1}]	701984104	010b0a000102
+comp	bees	[]	OK	[]	-1978007022	00
+comp	bees	5	NONE
 comp	map_decorations	{a:{type:"player",x:1d,z:2d,rotation:3f}}	OK	{a:{rotation:3.0f,type:"minecraft:player",x:1.0d,z:2.0d}}	1757442925	0a0a000161050008726f746174696f6e40400000060001783ff00000000000000600017a40000000000000000800047479706500106d696e6563726166743a706c617965720000
 comp	map_decorations	{b:{type:"minecraft:target_x",x:1,z:-2.5f,rotation:180},a:{type:"red_x",x:3d,z:4d,rotation:0f}}	OK	{a:{rotation:0.0f,type:"minecraft:red_x",x:3.0d,z:4.0d},b:{rotation:180.0f,type:"minecraft:target_x",x:1.0d,z:-2.5d}}	-1962671893	0a0a000161050008726f746174696f6e000000000600017840080000000000000600017a401000000000000008000474797065000f6d696e6563726166743a7265645f78000a000162050008726f746174696f6e43340000060001783ff00000000000000600017ac0040000000000000800047479706500126d696e6563726166743a7461726765745f780000
 comp	map_decorations	{a:{type:"gone:x",x:1d,z:2d,rotation:3f},b:{type:"mansion",x:1d,z:2d,rotation:3f}}	PARTIAL	{b:{rotation:3.0f,type:"minecraft:mansion",x:1.0d,z:2.0d}}	1569392526	0a0a000162050008726f746174696f6e40400000060001783ff00000000000000600017a40000000000000000800047479706500116d696e6563726166743a6d616e73696f6e0000

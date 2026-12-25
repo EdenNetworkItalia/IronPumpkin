@@ -373,12 +373,16 @@ impl BeesImpl {
         NbtTag::Compound(occupant)
     }
 
+    /// `BeehiveBlockEntity.Occupant.LIST_CODEC`. An occupant that does not load stays as it is
+    /// saved, so that it also gets into the hive that the item places.
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        let bees = if let NbtTag::List(list) = data {
-            list.clone()
-        } else {
-            Vec::new()
+        let read = |(index, entry): (usize, &NbtTag)| {
+            Self::occupant(entry).unwrap_or_else(|| {
+                left_out(|| format!("bee {index} stays as it is saved"));
+                entry.clone()
+            })
         };
+        let bees = data.extract_list()?.iter().enumerate().map(read).collect();
         Some(Self { bees })
     }
 
