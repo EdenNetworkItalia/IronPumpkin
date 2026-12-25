@@ -1170,6 +1170,13 @@ impl Server {
         DatapackManager::is_feature_enabled(self, feature)
     }
 
+    /// Call it before a thread that can be part of the tick blocks on a plugin, and drop the result
+    /// after: a save that the plugin starts meanwhile does not wait for the end of the tick.
+    #[must_use]
+    pub fn tick_waits_for_plugin(&self) -> impl Drop + use<> {
+        self.saves.tick_waits()
+    }
+
     /// This server as the worlds hold it.
     fn shared(&self) -> Option<Arc<Self>> {
         self.worlds.load().first()?.server.upgrade()

@@ -56,10 +56,19 @@ struct Ticker {
     served: Instant,
 }
 
+impl Ticker {
+    /// Whether the current thread is part of the tick.
+    fn is_current(&self) -> bool {
+        self.thread == std::thread::current().id() || self.pool.current_thread_index().is_some()
+    }
+}
+
 #[derive(Default)]
 struct Jobs {
     ticker: Option<Ticker>,
     waiting: Vec<Slot>,
+    /// How many threads of the tick wait for a plugin.
+    in_plugins: usize,
 }
 
 /// The snapshots of a server: when they run, and the order of their writes. A world without a
@@ -80,6 +89,17 @@ pub struct Saves {
     /// The entities whose last write panicked, in the code of a mod or in ours. Each one stays
     /// live, and its last stored record stays saved.
     unwritable: Mutex<FxHashSet<Uuid>>,
+}
+
+/// The time in which a thread of the tick waits for a plugin.
+pub struct TickWaits(Option<Arc<Saves>>);
+
+impl Drop for TickWaits {
+    fn drop(&mut self) {
+        if let Some(saves) = &self.0 {
+            lock(&saves.jobs).in_plugins -= 1;
+        }
+    }
 }
 
 /// Runs the jobs at the end of each tick as long as it lives, and the last ones when it drops.
@@ -125,10 +145,19 @@ impl Saves {
         }
     }
 
-    /// Runs `job` at the end of the tick, and at once when no ticker runs or when the caller is
-    /// part of the tick, as a plugin handler that saves the server. A tick that does not end
-    /// delays the job for [`STUCK_TICK`]. The argument tells whether the job may use the
-    /// simulation pool. The job fires no event and waits for nothing.
+    /// Marks that this thread waits for a plugin. A Wasm guest runs its calls on another thread, so
+    /// a save that comes from it must not wait for the end of this tick.
+    pub(crate) fn tick_waits(self: &Arc<Self>) -> TickWaits {
+        let mut jobs = lock(&self.jobs);
+        let in_tick = jobs.ticker.as_ref().is_some_and(Ticker::is_current);
+        jobs.in_plugins += usize::from(in_tick);
+        TickWaits(in_tick.then(|| self.clone()))
+    }
+
+    /// Runs `job` at the end of the tick, and at once when no ticker runs or when the tick waits for
+    /// a plugin, whose handler can be the caller. A tick that does not end delays the job for
+    /// [`STUCK_TICK`]. The argument tells whether the job may use the simulation pool. The job
+    /// fires no event and waits for nothing.
     pub(crate) async fn at_tick_point<R: Send + 'static>(
         &self,
         job: impl FnOnce(bool) -> R + Send + 'static,
@@ -154,10 +183,7 @@ impl Saves {
         let mut jobs = lock(&self.jobs);
         let ticker = jobs.ticker.as_ref()?;
         let deadline = ticker.served + STUCK_TICK;
-        if ticker.thread == std::thread::current().id()
-            || ticker.pool.current_thread_index().is_some()
-            || deadline <= Instant::now()
-        {
+        if jobs.in_plugins > 0 || ticker.is_current() || deadline <= Instant::now() {
             return None;
         }
         jobs.waiting.push(job.clone());
