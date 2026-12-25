@@ -175,6 +175,12 @@ pub trait BlockEntity: Any + Send + Sync {
         self.collect_item_components(stack);
     }
 
+    /// [`Self::collect_loot_components`] for the drop of a broken block. A content that goes into
+    /// the item leaves the block entity: a screen or a hopper can still hold the entity.
+    fn take_loot_components(&self, stack: &mut ItemStack, tool: Option<&ItemStack>) {
+        self.collect_loot_components(stack, tool);
+    }
+
     /// Components included even when picking without block entity data.
     fn collect_clone_item_components(&self, _stack: &mut ItemStack) {}
 

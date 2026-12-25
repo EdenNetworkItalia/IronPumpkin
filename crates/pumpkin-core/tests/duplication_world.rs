@@ -1167,6 +1167,81 @@ fn parallel_hoppers_keep_the_count() {
     );
 }
 
+/// A container keeps its content in the dropped box. A player with an open screen does not take
+/// the content again.
+#[test]
+fn a_shulker_box_that_breaks_with_an_open_screen_gives_its_content_once() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_000, 150, 0);
+    load_chunk(pos);
+    set(pos, Block::SHULKER_BOX.default_state.id);
+    let world = support::world();
+    let inventory = world
+        .get_block_entity(&pos)
+        .unwrap()
+        .get_inventory()
+        .unwrap();
+    inventory.set_stack(0, ItemStack::new(64, &Item::DIAMOND));
+    let players = two_players(pos);
+    let viewer = players[1].clone();
+    use_block(&viewer, pos);
+    assert_ne!(
+        with_screen(&viewer, |screen| screen.get_behaviour().sync_id),
+        0,
+        "the box is open"
+    );
+    on::<BlockDropItemEvent, _>(move |event| {
+        if event.block_pos == pos {
+            click(&viewer, 0, SlotActionType::QuickMove);
+        }
+    });
+
+    assert!(players[0].break_block(&world, &pos));
+    click(&players[1], 0, SlotActionType::QuickMove);
+
+    let boxed: u32 = world
+        .entities
+        .load()
+        .iter()
+        .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+        .filter_map(|entity| {
+            let stack = entity.get_item_stack().lock().unwrap().clone();
+            stack.get_data_component::<ContainerImpl>().cloned()
+        })
+        .flat_map(|container| container.items)
+        .map(|(_, stack)| matching(&stack, &Item::DIAMOND))
+        .sum();
+    assert_eq!(boxed + everywhere(&players, &Item::DIAMOND), 64);
+}
+
+/// `Level.destroyBlock` of a mob or a projectile, and the break of a player.
+#[test]
+fn a_player_and_a_mob_who_break_a_block_get_one_drop() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(6_100, 150, 0);
+    load_chunk(pos);
+    set(pos.down(), Block::STONE.default_state.id);
+    let world = support::world();
+    let players = two_players(pos);
+    let (mut copies, mut most) = (0, 0);
+    for _ in 0..ROUNDS {
+        clear_ground();
+        set(pos, Block::TORCH.default_state.id);
+        race(&players, |player| {
+            if player.gameprofile.name == "First" {
+                player.break_block(&world, &pos);
+            } else {
+                world.destroy_block(&pos, true, None);
+            }
+        });
+        let count = on_ground(&Item::TORCH);
+        assert!(count >= 1);
+        copies += u32::from(count > 1);
+        most = most.max(count);
+    }
+    assert_eq!((copies, most), (0, 1), "(rounds with a copy, most torches)");
+}
+
 /// The screen of a dead nautilus closes, like the one of a dead donkey.
 #[test]
 fn the_screen_of_a_dead_nautilus_closes() {

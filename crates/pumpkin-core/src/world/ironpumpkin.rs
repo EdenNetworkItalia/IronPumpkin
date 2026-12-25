@@ -516,25 +516,29 @@ impl World {
             None => (drop, None),
         };
 
+        let mut params = crate::world::loot::LootContextParameters {
+            block_state: Some(state),
+            this_entity: breaker,
+            ..Default::default()
+        };
+        let items = drop.then(|| crate::block::roll_loot(self, block, position, &params));
+        // A handler, or another break at the same time, can have changed the block.
+        let Some((change, replacement)) = self.claim_block(position, state.id) else {
+            return false;
+        };
         // Vanilla skips the break effect for a `BaseFireBlock`.
         if block != &Block::FIRE && block != &Block::SOUL_FIRE {
             let (je_packet, be_packet) = Self::destroy_block_effect(position, state.id);
             self.broadcast_to_chunk_editioned(position.chunk_position(), &je_packet, &be_packet);
         }
-        if drop {
-            let params = crate::world::loot::LootContextParameters {
-                block_state: Some(state),
-                this_entity: breaker,
-                ..Default::default()
-            };
-            crate::block::drop_loot(self, block, position, exp.is_none(), &params);
+        if let Some(items) = items {
+            params.block_entity = change.block_entity();
+            crate::block::drop_rolled_loot(self, block, position, exp.is_none(), &params, items);
             if let Some(exp) = exp {
                 crate::block::drop_experience(self, position, exp);
             }
         }
-        // `getFluidState(pos).createLegacyBlock()`: kelp, seagrass and bubble columns leave water.
-        let (_, fluid_state) = self.get_fluid_and_fluid_state(position);
-        self.set_block_state(position, fluid_state.block_state_id, BlockFlags::NOTIFY_ALL);
+        self.on_block_state_set(position, change, replacement, BlockFlags::NOTIFY_ALL);
         self.emit_game_event_with_context(
             pumpkin_data::game_event::GameEvent::BlockDestroy.name(),
             position.to_centered_f64(),

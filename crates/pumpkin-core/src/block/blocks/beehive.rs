@@ -54,7 +54,7 @@ impl BeehiveBlock {
 
     pub fn creative_drop_stack(
         world: &World,
-        position: &BlockPos,
+        hive: Option<&dyn BlockEntity>,
         broken_block: &Block,
         state_id: BlockStateId,
     ) -> Option<ItemStack> {
@@ -63,8 +63,7 @@ impl BeehiveBlock {
         {
             return None;
         }
-        let entity = world.get_block_entity(position)?;
-        let hive = entity.as_any().downcast_ref::<BeehiveBlockEntity>()?;
+        let hive = hive?.as_any().downcast_ref::<BeehiveBlockEntity>()?;
         let honey_level = BeeNestLikeProperties::from_state_id(state_id).honey_level;
         if hive.is_empty() && honey_level == 0 {
             return None;

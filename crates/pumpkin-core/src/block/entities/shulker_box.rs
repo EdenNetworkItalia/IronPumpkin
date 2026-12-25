@@ -103,16 +103,19 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .items
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let contents: Vec<(u8, ItemStack)> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| !item.is_empty())
-            .map(|(slot, item)| (slot as u8, item.clone()))
-            .collect();
+        Self::set_contents(stack, items.iter().cloned());
+    }
 
-        if !contents.is_empty() {
-            stack.set_data_component(ContainerImpl { items: contents });
-        }
+    fn take_loot_components(&self, stack: &mut ItemStack, _tool: Option<&ItemStack>) {
+        self.metadata.collect_item_components(stack);
+        let items = std::mem::replace(
+            &mut *self
+                .items
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            from_fn(|_| ItemStack::EMPTY.clone()),
+        );
+        Self::set_contents(stack, items.into_iter());
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
@@ -208,6 +211,17 @@ impl ShulkerBoxBlockEntity {
     pub const INVENTORY_SIZE: usize = 27;
     pub const OPEN_ANIMATION_EVENT_TYPE: u8 = 1;
     pub const ID: &'static str = "minecraft:shulker_box";
+
+    fn set_contents(stack: &mut ItemStack, items: impl Iterator<Item = ItemStack>) {
+        let contents: Vec<(u8, ItemStack)> = items
+            .enumerate()
+            .filter(|(_, item)| !item.is_empty())
+            .map(|(slot, item)| (slot as u8, item))
+            .collect();
+        if !contents.is_empty() {
+            stack.set_data_component(ContainerImpl { items: contents });
+        }
+    }
 
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
