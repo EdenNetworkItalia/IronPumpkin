@@ -7823,8 +7823,17 @@ impl Player {
         }
 
         // The items leave the slot before they lie on the ground. A handler can have moved the
-        // stack.
-        let dropped = slot.take_matching(&held, drop_amount);
+        // stack, or the player can have left meanwhile, and its data holds the stack then.
+        let dropped = {
+            let _screen = self
+                .player_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.is_leaving() {
+                return;
+            }
+            slot.take_matching(&held, drop_amount)
+        };
         if !dropped.is_empty() {
             self.throw_item(dropped);
         }
@@ -9154,8 +9163,10 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        // The handlers of the events can close the menu, and open another one.
-        if i32::from(screen_handler.sync_id()) != packet.sync_id.0
+        // The handlers of the events can close the menu, and open another one. The data of a player
+        // that leaves is saved already.
+        if self.is_leaving()
+            || i32::from(screen_handler.sync_id()) != packet.sync_id.0
             || screen_handler.get_behaviour().closed
             || !screen_handler.can_use(self.as_ref())
         {
@@ -11335,6 +11346,10 @@ impl InventoryPlayer for Player {
             }
             world.sync_world_event(pumpkin_data::world::WorldEvent::SoundGrindstoneUsed, pos, 0);
         }
+    }
+
+    fn is_leaving(&self) -> bool {
+        self.is_leaving()
     }
 
     fn listens_to_grindstone_take(&self) -> bool {

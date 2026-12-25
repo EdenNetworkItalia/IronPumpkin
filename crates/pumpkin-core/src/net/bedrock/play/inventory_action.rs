@@ -43,7 +43,9 @@ impl BedrockClient {
                 .player_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for legacy_slot in &packet.legacy_set_item_slots {
+            // The data of a player that leaves holds the stacks.
+            let is_leaving = player.is_leaving();
+            for legacy_slot in packet.legacy_set_item_slots.iter().filter(|_| !is_leaving) {
                 // Legacy slots may name the container instead of its id
                 let mapped_window_id = match i32::from(legacy_slot.container_id) {
                     28 | 29 => WINDOW_ID_INVENTORY, // HotBar or Inventory

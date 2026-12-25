@@ -111,8 +111,9 @@ pub fn give_result(
 
 /// Puts an input that is in no slot back into its slot.
 ///
-/// The player gets it when the screen closed or the slot holds another item. The slot takes any
-/// item: a handler of the event can have replaced the input.
+/// The player gets it when the screen closed or the slot holds another item. The input of a player
+/// that left falls to the ground (`AbstractContainerMenu.dropOrPlaceInInventory`). The slot takes
+/// any item: a handler of the event can have replaced the input.
 pub fn return_input(
     menu: &impl ScreenHandler,
     slot: usize,
@@ -123,7 +124,12 @@ pub fn return_input(
     if !behaviour.closed {
         behaviour.slots[slot].put_in(&mut input, u8::MAX);
     }
-    if !input.is_empty() {
+    if input.is_empty() {
+        return;
+    }
+    if player.is_leaving() {
+        player.drop_item(input, false);
+    } else {
         offer_or_drop_stack(player, input);
     }
 }

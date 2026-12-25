@@ -194,7 +194,7 @@ fn fire_grindstone_take<'a>(
         take.xp,
     );
     event = server.plugin_manager.fire_blocking(&server, event);
-    let (top, bottom, output) = if event.cancelled {
+    let (top, bottom, output) = if event.cancelled || player.is_leaving() {
         (event.top, event.bottom, None)
     } else {
         // As `use_grindstone`: no orbs and no sound without a known grindstone position.

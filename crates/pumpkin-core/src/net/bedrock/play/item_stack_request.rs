@@ -63,7 +63,8 @@ impl BedrockClient {
             let mut responses = Vec::with_capacity(packet.requests.len());
             // The client undoes a refused request, also the actions that the server did before.
             let mut is_out_of_sync = false;
-            let is_usable = !screen_handler.get_behaviour().closed
+            let is_usable = !player.is_leaving()
+                && !screen_handler.get_behaviour().closed
                 && !player.is_spectator()
                 && screen_handler.can_use(player.as_ref());
 

@@ -231,6 +231,12 @@ pub trait InventoryPlayer: Send + Sync {
     /// Performs anvil block damage and plays anvil sound events.
     fn use_anvil(&self) {}
 
+    /// Whether the connection of the player ended. The data of the player is or will be saved, so an
+    /// item that the player gets now can be lost.
+    fn is_leaving(&self) -> bool {
+        false
+    }
+
     /// Whether a handler listens to the anvil craft events. The inputs and the result then leave
     /// the anvil, and the take ends after those events, which fire after the screen-handler lock is
     /// released.

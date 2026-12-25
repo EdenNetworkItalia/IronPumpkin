@@ -29,6 +29,7 @@ fn open_recipe_menu(player: &Player, packet: &SPlaceRecipe) -> Option<SharedScre
             );
         has_recipe_book
             && !player.is_spectator()
+            && !player.is_leaving()
             && i32::from(handler.sync_id()) == i32::from(packet.container_id)
             && handler.can_use(player)
     };

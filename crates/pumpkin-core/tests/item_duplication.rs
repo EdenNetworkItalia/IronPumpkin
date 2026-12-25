@@ -304,6 +304,92 @@ fn a_death_during_a_click_drops_each_item_once() {
     );
 }
 
+/// Ends the connection of the player from another thread and waits for the save, as when a plugin
+/// blocks the tick: the save does not wait for the end of the tick then.
+fn leave(player: &Arc<Player>) {
+    let leaving = player.clone();
+    std::thread::spawn(move || {
+        support::RUNTIME.block_on(async {
+            leaving.remove(true).await;
+            support::server()
+                .player_data_storage
+                .handle_player_leave(&leaving)
+                .await
+                .unwrap();
+        });
+    })
+    .join()
+    .unwrap();
+}
+
+/// The number of `item` in the inventory of the player file.
+fn saved(player: &Player, item: &Item) -> u32 {
+    let data = support::server()
+        .player_data_storage
+        .load_data(&player.gameprofile.id)
+        .unwrap()
+        .unwrap();
+    let id = format!("minecraft:{}", item.registry_key);
+    data.get_list("Inventory")
+        .into_iter()
+        .flatten()
+        .filter_map(|tag| tag.extract_compound())
+        .filter(|stack| stack.get_string("id") == Some(id.as_str()))
+        .map(|stack| u32::try_from(stack.get_int("count").unwrap_or(1)).unwrap())
+        .sum()
+}
+
+/// The connection ends while a handler of the drop event runs. The file holds the stack then, so
+/// the drop does not go on.
+#[test]
+fn a_player_that_leaves_during_a_drop_has_the_stack_once() {
+    let _serial = support::serial();
+    let player = player_at("DropsAndLeaves", 3300.0);
+    player
+        .inventory
+        .set_stack(0, ItemStack::new(64, &Item::GOLD_INGOT));
+    on::<PlayerDropItemEvent, _>(|event| {
+        if named(&event.player, "DropsAndLeaves") {
+            leave(&event.player);
+        }
+    });
+    player.drop_held_item(true);
+    let (saved, ground) = (
+        saved(&player, &Item::GOLD_INGOT),
+        on_the_ground(3300.0, &Item::GOLD_INGOT),
+    );
+    assert_eq!((saved, ground), (64, 0));
+}
+
+/// The connection ends while a handler of the anvil event runs. The inputs are in no slot then, so
+/// the file does not hold them, and they fall to the ground without the output.
+#[test]
+fn a_player_that_leaves_during_an_anvil_take_drops_the_inputs() {
+    let _serial = support::serial();
+    let player = player_at("AnvilAndLeaves", 3550.0);
+    on::<AnvilCraftEventPre, _>(|event| {
+        if named(&event.player, "AnvilAndLeaves") {
+            leave(&event.player);
+        }
+    });
+    let inventory = Arc::new(SimpleInventory::new(3));
+    let mut sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
+    sword.set_damage(1000);
+    inventory.set_stack(0, sword);
+    inventory.set_stack(1, ItemStack::new(3, &Item::DIAMOND));
+    open(
+        &player,
+        AnvilScreenHandler::new(1, &player.inventory, inventory),
+    );
+    player.add_experience_levels(30);
+    click(&player, 1, 2, 0, SlotActionType::Pickup);
+    click(&player, 1, 2, 0, SlotActionType::Pickup);
+    for (item, count) in [(&Item::DIAMOND_SWORD, 1), (&Item::DIAMOND, 3)] {
+        let total = saved(&player, item) + on_the_ground(3550.0, item) + carried(&player, item);
+        assert_eq!(total, count, "{}", item.registry_key);
+    }
+}
+
 /// A handler of the drop event moves the held stack to another slot.
 #[test]
 fn a_drop_handler_that_moves_the_stack_makes_no_copy() {
