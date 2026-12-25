@@ -1,5 +1,5 @@
-use pumpkin_data::translation;
 use crate::server::inactive::name_is_inactive;
+use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};

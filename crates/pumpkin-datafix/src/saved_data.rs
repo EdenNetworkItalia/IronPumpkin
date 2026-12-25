@@ -43,7 +43,8 @@ fn file_name(file: &Path) -> &str {
 }
 
 fn is_map(file: &Path) -> bool {
-    file.parent().is_some_and(|folder| file_name(folder) == "maps")
+    file.parent()
+        .is_some_and(|folder| file_name(folder) == "maps")
         && file_name(file)
             .strip_suffix(".dat")
             .is_some_and(|id| id.parse::<i32>().is_ok())
@@ -185,7 +186,13 @@ fn update_events(tag: &mut NbtTag) {
     match tag {
         NbtTag::List(values) => values.iter_mut().for_each(update_events),
         NbtTag::Compound(component) => {
-            for key in ["bold", "italic", "underlined", "strikethrough", "obfuscated"] {
+            for key in [
+                "bold",
+                "italic",
+                "underlined",
+                "strikethrough",
+                "obfuscated",
+            ] {
                 match component.get_string(key) {
                     Some("true") => component.put_bool(key, true),
                     Some("false") => component.put_bool(key, false),

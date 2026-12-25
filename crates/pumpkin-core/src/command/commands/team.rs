@@ -1,7 +1,6 @@
 use crate::command::argument_builder::{
     ArgumentBuilder, LiteralArgumentBuilder, argument, command, literal,
 };
-use crate::server::inactive::name_is_inactive;
 use crate::command::argument_types::component::ComponentArgumentType;
 use crate::command::argument_types::core::bool::BoolArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
@@ -12,6 +11,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::server::inactive::name_is_inactive;
 use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;

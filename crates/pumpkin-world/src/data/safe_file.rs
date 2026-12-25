@@ -307,7 +307,11 @@ fn copy_original(path: &Path) -> io::Result<()> {
             Ok(_) => number += 1,
             Err(missing) if missing.kind() == ErrorKind::NotFound => {
                 write_atomic(&kept, &bytes)?;
-                warn!("The old format of {} is kept as {}", path.display(), kept.display());
+                warn!(
+                    "The old format of {} is kept as {}",
+                    path.display(),
+                    kept.display()
+                );
                 return Ok(());
             }
             Err(cause) => return Err(cause),

@@ -5,10 +5,7 @@ use crate::command::argument_types::client_parsed::{ClientParsed, WordArgumentTy
 use crate::command::argument_types::component::ComponentArgumentType;
 use crate::command::argument_types::core::integer::IntegerArgumentType;
 use crate::command::argument_types::core::string::StringArgumentType;
-use crate::command::argument_types::objective::{
-    OBJECTIVE_NOT_FOUND_ERROR, ObjectiveArgumentType,
-};
-use crate::server::inactive::name_is_inactive;
+use crate::command::argument_types::objective::{OBJECTIVE_NOT_FOUND_ERROR, ObjectiveArgumentType};
 use crate::command::argument_types::operation::{OperationArgumentType, ScoreboardOperation};
 use crate::command::argument_types::score_holder::{ResolvedScoreHolder, ScoreHolderArgumentType};
 use crate::command::context::command_context::CommandContext;
@@ -18,6 +15,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::command::string_reader::StringReader;
 use crate::command::suggestion::suggestions::{Suggestions, SuggestionsBuilder};
+use crate::server::inactive::name_is_inactive;
 use crate::world::scoreboard::{
     Scoreboard, ScoreboardObjective, ScoreboardScore, ScoreboardTarget, canonical_criterion,
 };

@@ -1,5 +1,5 @@
-use rustc_hash::{FxHashMap, FxHashSet};
 use crate::server::inactive::Inactive;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 

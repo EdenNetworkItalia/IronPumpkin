@@ -221,7 +221,10 @@ mod tests {
         let kept = upgrade_world_layout(&folder, WORLD_LAYOUT_MIGRATION_VERSION + 1)?;
 
         assert_eq!(fs::read(data.join("minecraft/scoreboard.dat"))?, b"old");
-        assert_eq!(fs::read(data.join("mymod/command_storage.dat"))?, b"storage");
+        assert_eq!(
+            fs::read(data.join("mymod/command_storage.dat"))?,
+            b"storage"
+        );
         assert_eq!(kept, [data.join("minecraft/scoreboard.dat_before_upgrade")]);
         assert_eq!(fs::read(&kept[0])?, b"new");
         assert!(data.join("stopwatches.dat").is_dir());

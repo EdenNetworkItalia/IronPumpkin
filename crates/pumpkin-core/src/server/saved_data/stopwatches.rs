@@ -7,8 +7,8 @@ use pumpkin_util::identifier::Identifier;
 use tracing::warn;
 
 use super::codec::number;
-use crate::server::inactive::full_id;
 use super::overlay::MapEntries;
+use crate::server::inactive::full_id;
 use crate::world::stopwatches::Stopwatches;
 
 const STOPWATCHES: &str = "stopwatches";
