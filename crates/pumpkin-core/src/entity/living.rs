@@ -20,7 +20,6 @@ use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicU8,
     Ordering::{Relaxed, SeqCst},
 };
-use tracing::warn;
 use uuid::Uuid;
 
 use super::experience_orb::ExperienceOrbEntity;
@@ -112,6 +111,7 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
+    pub(super) unread: std::sync::Mutex<super::unread::UnreadLivingData>,
     // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
     pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
     pub active_location_effects: std::sync::Mutex<ActiveLocationEffects>,
@@ -549,6 +549,7 @@ impl LivingEntity {
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
+            unread: std::sync::Mutex::default(),
             pairing_effects: std::sync::Mutex::default(),
             active_location_effects: std::sync::Mutex::new(FxHashMap::default()),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
@@ -682,7 +683,7 @@ impl LivingEntity {
             .copied()
             .collect();
 
-        let mut succeeded = false;
+        let mut succeeded = self.clear_unread_effects();
         for effect in effects {
             if self.remove_effect(effect) {
                 succeeded = true;
@@ -1842,6 +1843,7 @@ impl LivingEntity {
         for effect_type in effects_to_remove {
             self.remove_effect(effect_type);
         }
+        self.clear_unread_effects();
     }
 
     pub const fn entity_id(&self) -> i32 {
@@ -4579,6 +4581,7 @@ impl LivingEntity {
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
         self.reset_effects_and_attributes();
+        self.clear_unread_attribute_modifiers();
         crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
         self.last_block_pos.store(None);
 
@@ -4742,16 +4745,15 @@ impl LivingEntity {
     }
 
     fn read_effects_nbt(&self, nbt: &NbtCompound) {
+        self.read_unread_effects(nbt, |id| StatusEffect::from_minecraft_name(id).is_some());
         let mut read_effects = Vec::new();
         for effect in nbt.get_list("active_effects").unwrap_or_default() {
-            if let NbtTag::Compound(effect_nbt) = effect {
-                if let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone()) {
-                    let hidden =
-                        crate::entity::effect::read_hidden_effects(effect.effect_type, effect_nbt);
-                    read_effects.push((effect, hidden));
-                } else {
-                    warn!("Unable to read effect from nbt");
-                }
+            if let NbtTag::Compound(effect_nbt) = effect
+                && let Some(effect) = Effect::create_from_nbt(&mut effect_nbt.clone())
+            {
+                let hidden =
+                    crate::entity::effect::read_hidden_effects(effect.effect_type, effect_nbt);
+                read_effects.push((effect, hidden));
             }
         }
         let mut active_effects = self
@@ -4797,6 +4799,14 @@ impl LivingEntity {
         if let Some(packed) = nbt.get_list("attributes") {
             apply_attributes(self, packed);
         }
+        self.read_unread_attributes(nbt, |id| {
+            Attributes::from_name(id).is_some_and(|attribute| {
+                self.attributes
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&attribute.id)
+            })
+        });
 
         self.read_effects_nbt(nbt);
 

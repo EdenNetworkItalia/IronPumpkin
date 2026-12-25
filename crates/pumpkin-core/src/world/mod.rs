@@ -515,6 +515,9 @@ pub struct World {
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Block ticking chunks whose post-processing marks wait for a neighbour chunk to load.
     pending_post_processing: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    /// Inactive passengers whose vehicle was destroyed. The next save of their chunk makes them
+    /// records of their own.
+    unread_entities: std::sync::Mutex<Vec<(Vector2<i32>, NbtCompound)>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
     custom_data_error: Option<(std::io::ErrorKind, String)>,
@@ -746,6 +749,7 @@ impl World {
             moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             pending_post_processing: std::sync::Mutex::default(),
+            unread_entities: std::sync::Mutex::default(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_data_error,
             custom_block_entity_data: DashMap::default(),
@@ -1444,12 +1448,14 @@ impl World {
     async fn save_entities_by_chunk(
         self: &Arc<Self>,
         chunks: EntityChunkRecords,
+        unread: &mut ironpumpkin::UnreadEntities,
         unloading: bool,
     ) -> Vec<Vector2<i32>> {
         let mut refused = Vec::new();
         for (pos, (was_live, records)) in chunks {
+            let has_unread = unread.is_in(pos);
             loop {
-                let chunk = if records.is_empty() {
+                let chunk = if records.is_empty() && !has_unread {
                     let Some(chunk) = self.level.get_entity_chunk_sync(&pos) else {
                         break;
                     };
@@ -1488,7 +1494,7 @@ impl World {
                 let live = chunk.live.load(Relaxed);
                 // Activation during the snapshot can publish entities absent from this list.
                 let rebuild = live && was_live;
-                if !rebuild && records.is_empty() && !chunk.has_snapshot() {
+                if !rebuild && records.is_empty() && !has_unread && !chunk.has_snapshot() {
                     break;
                 }
                 chunk.take_snapshot(&mut data);
@@ -1496,6 +1502,8 @@ impl World {
                     chunk.mark_snapshot(records.iter().filter_map(|nbt| nbt.get_uuid("UUID")));
                 }
                 merge_entity_records(&mut data, rebuild, records);
+                // After the snapshot marks: no live entity stands for these records.
+                merge_entity_records(&mut data, false, unread.take(pos));
                 // Vanilla `EntityStorage.storeEntities` writes an empty chunk only once.
                 if !data.is_empty() || !chunk.stored.is_empty() {
                     chunk.mark_dirty(true);
@@ -6148,7 +6156,12 @@ impl World {
         player.get_entity().set_rotation(yaw, pitch);
         player.get_entity().last_pos.store(position);
         // Restore health last so pickups only resume at the respawn position.
+        // A player that comes back from the End did not die, so it keeps its inactive data.
+        let unread = alive.then(|| player.living_entity.take_unread());
         player.living_entity.reset_state();
+        if let Some(unread) = unread {
+            player.living_entity.restore_unread(unread);
+        }
 
         player.send_permission_lvl_update();
 
@@ -7698,6 +7711,9 @@ impl World {
             .clone();
         for passenger in passengers {
             base_entity.remove_passenger(passenger.get_entity().entity_id);
+        }
+        if reason.should_destroy() {
+            self.keep_unread_passengers(base_entity);
         }
 
         self.spawn_state.load().remove_entity(self, entity);

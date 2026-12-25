@@ -8217,6 +8217,8 @@ impl Player {
             succeeded = true;
         }
 
+        succeeded |= self.living_entity.clear_unread_effects();
+
         // Need to remove effects afterward here because there would be a deadlock if this is done in the for loop.
         for effect in effect_list {
             self.living_entity.remove_effect(effect);

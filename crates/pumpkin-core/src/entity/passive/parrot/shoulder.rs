@@ -71,7 +71,7 @@ impl Goal for LandOnShoulderGoal {
             .intersects(&owner.get_entity().bounding_box.load())
         {
             let mut nbt = NbtCompound::new();
-            EntityBase::write_nbt(parrot.as_ref(), &mut nbt);
+            EntityBase::save_nbt(parrot.as_ref(), &mut nbt);
             nbt.put_string("id", "minecraft:parrot".to_string());
             if owner.accept_shoulder_parrot(nbt) {
                 self.perched = true;

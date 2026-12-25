@@ -104,6 +104,7 @@ fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     let from_entity = &from_living.entity;
     let to_entity = &to_living.entity;
 
+    from_entity.move_unread_passengers(to_entity);
     to_entity.set_rotation(from_entity.yaw.load(), from_entity.pitch.load());
     to_entity.velocity.store(from_entity.velocity.load());
 
@@ -170,6 +171,7 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     for effect in effects {
         to_living.add_effect(effect);
     }
+    to_living.copy_unread_effects(from_living);
 
     if from_living.is_baby() {
         to.spawn_as_baby();

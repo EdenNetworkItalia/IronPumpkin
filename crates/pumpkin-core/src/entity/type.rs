@@ -425,6 +425,11 @@ pub(crate) fn load_entity_with_passengers(
     let entity = create_entity(entity_type, position, nbt, world);
     for passenger in nbt.get_list("Passengers").unwrap_or_default() {
         if let Some(tag) = passenger.extract_compound()
+            && crate::content::is_inactive_record(tag)
+        {
+            crate::content::warn_unregistered_type(tag);
+            entity.get_entity().keep_unread_passenger(tag.clone());
+        } else if let Some(tag) = passenger.extract_compound()
             && let Some(ty) = entity_type_from_nbt(tag)
             && allowed(ty)
         {

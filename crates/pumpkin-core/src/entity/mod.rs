@@ -113,6 +113,7 @@ pub mod spawn_util;
 pub mod synched_entity_data;
 pub mod tnt;
 pub mod r#type;
+pub(crate) mod unread;
 pub mod vehicle;
 pub mod velocity_transfer;
 pub mod weak_slot;
@@ -358,7 +359,29 @@ pub(crate) fn push_entity<T: EntityBase + ?Sized>(this: &T, entity: &dyn EntityB
 }
 
 pub trait EntityBase: Send + Sync + std::any::Any {
+    /// The live data of the entity, for commands, predicates and plugins. A save uses
+    /// [`Self::save_nbt`].
     fn write_nbt(&self, nbt: &mut NbtCompound) {
+        self.write_own_nbt(nbt);
+        self.get_entity().write_passengers(nbt, false);
+    }
+
+    /// [`Self::write_nbt`] with the inactive data that this server read and does not know.
+    fn save_nbt(&self, nbt: &mut NbtCompound) {
+        self.save_own_nbt(nbt);
+        self.get_entity().write_passengers(nbt, true);
+    }
+
+    /// [`Self::save_nbt`] without the passengers.
+    fn save_own_nbt(&self, nbt: &mut NbtCompound) {
+        self.write_own_nbt(nbt);
+        if let Some(living) = self.get_living_entity() {
+            living.write_unread(nbt);
+        }
+    }
+
+    #[doc(hidden)]
+    fn write_own_nbt(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
         if let Some(living) = self.get_living_entity() {
             living.write_living_nbt(nbt);
@@ -367,7 +390,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             owner.write_nbt(nbt);
         }
         self.write_custom_nbt(nbt);
-        self.get_entity().write_passengers(nbt);
     }
 
     fn write_custom_nbt(&self, _nbt: &mut NbtCompound) {}
@@ -1979,6 +2001,8 @@ pub struct Entity {
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    /// The saved passengers that did not join the world.
+    unread_passengers: std::sync::Mutex<pumpkin_nbt::unread::Unread<Vec<NbtTag>>>,
     pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
@@ -2363,6 +2387,7 @@ impl Entity {
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
+            unread_passengers: std::sync::Mutex::default(),
             tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
             leashed_to: std::sync::Mutex::new(None),
@@ -5850,7 +5875,7 @@ impl Entity {
 
         // Snapshot entity state into NBT before tearing down source-world links.
         let mut nbt = NbtCompound::new();
-        old_arc.write_nbt(&mut nbt);
+        old_arc.save_nbt(&mut nbt);
         nbt.child_tags.remove("Passengers");
         nbt.child_tags.remove("leash");
         nbt.child_tags.remove("RaidId");
@@ -5970,6 +5995,8 @@ impl Entity {
             return None;
         };
         let new_base = new_entity.get_entity();
+        // The old entity keeps them too: a save before the new one is in its world reads it.
+        self.copy_unread_passengers(new_base);
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
         match new_entity.get_mob() {
@@ -7282,23 +7309,31 @@ impl Entity {
         drop(passengers);
     }
 
-    fn write_passengers(&self, nbt: &mut NbtCompound) {
+    /// With `save`, also the inactive data of the passengers and the inactive passengers.
+    fn write_passengers(&self, nbt: &mut NbtCompound, save: bool) {
         let passengers = self
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let passengers: Vec<NbtTag> = passengers
+        let mut passengers: Vec<NbtTag> = passengers
             .iter()
             .filter(|passenger| {
                 passenger.get_player().is_none() && !passenger.get_entity().is_removed()
             })
             .map(|passenger| {
                 let mut tag = NbtCompound::new();
-                passenger.write_nbt(&mut tag);
+                if save {
+                    passenger.save_nbt(&mut tag);
+                } else {
+                    passenger.write_nbt(&mut tag);
+                }
                 NbtTag::Compound(tag)
             })
             .collect();
+        if save {
+            self.write_unread_passengers(&mut passengers);
+        }
         if !passengers.is_empty() {
             nbt.put_list("Passengers", passengers);
         }

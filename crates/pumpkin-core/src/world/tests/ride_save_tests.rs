@@ -549,13 +549,14 @@ async fn a_save_writes_an_empty_chunk_only_after_its_last_entity_left() -> TestR
     let used = world.level.get_entity_chunk(HERE).await;
     let empty = world.level.get_entity_chunk(THERE).await;
     let mut dirty = Vec::new();
+    let mut unread = crate::world::ironpumpkin::UnreadEntities::new(world.clone());
     for step in 0..3 {
         let mut record = NbtCompound::new();
         EntityBase::write_nbt(cow.as_ref(), &mut record);
         let records = if step == 0 { vec![record] } else { Vec::new() };
         let chunks = [(HERE, (true, records)), (THERE, (true, Vec::new()))];
         world
-            .save_entities_by_chunk(chunks.into_iter().collect(), false)
+            .save_entities_by_chunk(chunks.into_iter().collect(), &mut unread, false)
             .await;
         dirty.push((used.is_dirty(), empty.is_dirty()));
         world.level.save_dirty_entity_chunks(false).await?;

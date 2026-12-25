@@ -20,6 +20,7 @@ use tracing::{error, warn};
 use super::{
     Arc, DimensionData, EntityBase, EntityChunkRecords, FxHashMap, FxHashSet, NbtCompound,
     Ordering, Player, RemovalReason, Server, Uuid, Vector2, World,
+    ironpumpkin::UnreadEntities,
 };
 
 /// The time after which a job no longer waits for the tick. The unregister of a proxy waits 10 s
@@ -318,6 +319,7 @@ impl Saves {
                     })
                     .map(|(chunk, index)| (chunk, forest.nodes[index].entity.clone()))
                     .collect();
+                part.unread.collect(&part.records);
                 remove_from_lists(unloaded.iter().map(|(_, entity)| entity));
                 let snapshot = Snapshot::new(Vec::new(), None, vec![part]);
                 (unloaded, saves.write(&runtime, snapshot))
@@ -543,6 +545,12 @@ impl Saves {
             }
         }
 
+        // After the records: a vehicle that is destroyed meanwhile left its passengers in one of
+        // both.
+        for part in worlds.values_mut() {
+            part.unread.collect(&part.records);
+        }
+
         let mut seen = FxHashSet::default();
         let players: Vec<_> = request
             .players
@@ -582,7 +590,13 @@ impl Saves {
         for (&world, part) in worlds {
             let live = forest.live.get(&world).into_iter().flatten().copied();
             let dormant = part.world.level.entity_chunks_with_snapshot();
-            written.extend(live.chain(dormant).map(|pos| Place::Chunk(world, pos)));
+            let unread = part.world.unread_entity_places();
+            let unread = unread.into_iter().map(|(pos, _)| pos);
+            written.extend(
+                live.chain(dormant)
+                    .chain(unread)
+                    .map(|pos| Place::Chunk(world, pos)),
+            );
         }
         let requested = request.players.iter().map(|player| player.gameprofile.id);
         written.extend(requested.map(Place::File));
@@ -639,6 +653,10 @@ impl Saves {
         }
         for (entity, player) in &forest.saved.entities {
             held.push((Place::File(*player), vec![*entity]));
+        }
+        for (&world, part) in worlds {
+            let unread = part.world.unread_entity_places().into_iter();
+            held.extend(unread.map(|(pos, uuids)| (Place::Chunk(world, pos), uuids)));
         }
         let current = held.len();
         for player in online.iter().chain(&request.players) {
@@ -1044,10 +1062,13 @@ impl Forest {
     }
 
     fn uuids(&self, ride: &Ride) -> Vec<Uuid> {
-        ride.members
-            .iter()
-            .map(|&index| self.nodes[index].uuid)
-            .collect()
+        let mut uuids = Vec::new();
+        for &index in &ride.members {
+            let node = &self.nodes[index];
+            uuids.push(node.uuid);
+            node.entity.get_entity().unread_passenger_uuids(&mut uuids);
+        }
+        uuids
     }
 
     /// `Entity.shouldBeSaved`: the file of its only player holds a ride. A ride that no file can
@@ -1068,15 +1089,16 @@ impl Forest {
     fn record(&self, index: usize) -> NbtCompound {
         let node = &self.nodes[index];
         let mut record = NbtCompound::new();
-        node.entity.write_nbt(&mut record);
-        // The live passengers: the ones of the snapshot replace them.
-        record.child_tags.remove("Passengers");
-        let passengers: Vec<_> = node
+        node.entity.save_own_nbt(&mut record);
+        let mut passengers: Vec<_> = node
             .children
             .iter()
             .filter(|&&child| self.nodes[child].player.is_none())
             .map(|&child| NbtTag::Compound(self.record(child)))
             .collect();
+        node.entity
+            .get_entity()
+            .write_unread_passengers(&mut passengers);
         if !passengers.is_empty() {
             record.put_list("Passengers", passengers);
         }
@@ -1091,7 +1113,7 @@ impl Forest {
     ) -> PlayerPart {
         let uuid = player.gameprofile.id;
         let mut data = NbtCompound::new();
-        EntityBase::write_nbt(player.as_ref(), &mut data);
+        player.save_own_nbt(&mut data);
         data.child_tags.remove("RootVehicle");
         let mut fallback = None;
         let vehicle = self
@@ -1236,6 +1258,7 @@ enum PartKind {
 struct WorldPart {
     world: Arc<World>,
     records: EntityChunkRecords,
+    unread: UnreadEntities,
     dimension: Option<DimensionData>,
     kind: PartKind,
     saving: Vec<Saving>,
@@ -1245,6 +1268,7 @@ impl WorldPart {
     fn new(world: Arc<World>, kind: PartKind) -> Self {
         Self {
             records: EntityChunkRecords::default(),
+            unread: UnreadEntities::new(world.clone()),
             dimension: None,
             kind,
             saving: vec![Saving::start(&world)],
@@ -1256,6 +1280,7 @@ impl WorldPart {
         let Self {
             world,
             records,
+            mut unread,
             dimension,
             kind,
             saving,
@@ -1266,8 +1291,9 @@ impl WorldPart {
             super::tests::pause_unload(&world.level, &positions).await;
         }
         let refused = world
-            .save_entities_by_chunk(records, kind == PartKind::Unload)
+            .save_entities_by_chunk(records, &mut unread, kind == PartKind::Unload)
             .await;
+        drop(unread);
         let written = match kind {
             PartKind::All => world.level.save_dirty_entity_chunks(true).await,
             PartKind::Chunks => world.level.save_entity_chunks(&positions).await,
@@ -1330,6 +1356,7 @@ impl Snapshot {
                 for record in records {
                     entity_record_uuids(record, &mut uuids);
                 }
+                part.unread.uuids(*pos, &mut uuids);
                 contents.push((Place::Chunk(key(&part.world), *pos), uuids));
             }
         }
@@ -1360,6 +1387,7 @@ impl Snapshot {
             let mut worlds = self.worlds.iter_mut();
             if let Some(world) = worlds.find(|world| Arc::ptr_eq(&world.world, &part.world)) {
                 world.records.extend(part.records);
+                world.unread.merge(part.unread);
                 world.saving.extend(part.saving);
             } else {
                 self.worlds.push(part);
