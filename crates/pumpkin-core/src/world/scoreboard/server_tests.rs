@@ -488,3 +488,14 @@ async fn an_objective_of_another_world_cannot_be_added_again() -> TestResult {
     shutdown(&server).await;
     Ok(())
 }
+
+#[test]
+fn a_team_update_keeps_the_members() {
+    let mut scoreboard = Scoreboard::default();
+    scoreboard.add_team(&NoTarget, team("red", &["alice"]));
+    scoreboard.update_team(&NoTarget, team("red", &[]));
+    assert_eq!(
+        scoreboard.get_team("red").map(|team| team.players.clone()),
+        Some(vec!["alice".to_string()])
+    );
+}

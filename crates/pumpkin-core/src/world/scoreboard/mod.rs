@@ -557,11 +557,14 @@ impl Scoreboard {
         self.add_team(target, team);
     }
 
-    pub fn update_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
-        if !self.teams.contains_key(&team.name) {
+    /// Changes the settings of a team. Its members stay: they have their own methods, and the
+    /// update packet carries none.
+    pub fn update_team(&mut self, target: &impl ScoreboardTarget, mut team: Team) {
+        let Some(old) = self.teams.get(&team.name) else {
             warn!("Tried to update Team which does not exist, {}", team.name);
             return;
-        }
+        };
+        team.players.clone_from(&old.players);
 
         let parameters = TeamParameters {
             display_name: &team.display_name,
