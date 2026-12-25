@@ -396,7 +396,21 @@ pub fn apply_container_items_to_slice(
             unread_slots.keep(*slot, item);
         }
     }
+    keep_unread_items(stack, unread_slots);
     true
+}
+
+/// Gives the block the entries of the `container` component that did not load.
+fn keep_unread_items(stack: &ItemStack, unread_slots: &UnreadSlots) {
+    let container =
+        stack.get_data_component_by_id(pumpkin_data::data_component::DataComponent::Container);
+    for entry in container
+        .map(|value| value.unread_items())
+        .into_iter()
+        .flatten()
+    {
+        unread_slots.keep_saved(entry.clone());
+    }
 }
 
 pub fn collect_container_items_from_slice(items: &[ItemStack], stack: &mut ItemStack) {

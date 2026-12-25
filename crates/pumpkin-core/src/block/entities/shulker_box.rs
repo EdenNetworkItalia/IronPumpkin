@@ -1,5 +1,6 @@
 use pumpkin_data::block_state::PistonBehavior;
-use pumpkin_data::data_component_impl::ContainerImpl;
+use pumpkin_data::data_component::DataComponent;
+use pumpkin_data::data_component_impl::{ContainerImpl, DataComponentImpl, with_unread_items};
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
@@ -110,10 +111,15 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             .filter(|(_, item)| !item.is_empty())
             .map(|(slot, item)| (slot as u8, item.clone()))
             .collect();
-        contents.extend(self.metadata.unread_slots.stacks());
+        let (past_the_end, unread) = self.metadata.unread_slots.split();
+        contents.extend(past_the_end);
 
-        if !contents.is_empty() {
-            stack.set_data_component(ContainerImpl { items: contents });
+        if !contents.is_empty() || !unread.is_empty() {
+            let contents = ContainerImpl { items: contents }.to_dyn();
+            stack.set_data_component_dyn(
+                DataComponent::Container,
+                with_unread_items(contents, unread),
+            );
         }
     }
 

@@ -196,6 +196,7 @@ impl BlockEntity for CampfireBlockEntity {
                     self.unread_slots.keep(*slot, item);
                 }
             }
+            super::keep_unread_items(stack, &self.unread_slots);
         }
     }
 

@@ -28,6 +28,11 @@ impl UnreadSlots {
         }
     }
 
+    /// Keeps an entry as it was saved.
+    pub fn keep_saved(&self, entry: NbtTag) {
+        self.lock().keep(entry);
+    }
+
     /// Appends the entries to the list `key` of `nbt`.
     pub fn write_into(&self, nbt: &mut NbtCompound, key: &str) {
         let entries = self.lock();
@@ -42,17 +47,19 @@ impl UnreadSlots {
         nbt.put_list(key, list);
     }
 
-    /// The stacks of the entries that load, each with its slot number.
+    /// The stacks of the entries that load, each with its slot number, and the other entries.
     #[must_use]
-    pub fn stacks(&self) -> Vec<(u8, ItemStack)> {
+    pub fn split(&self) -> (Vec<(u8, ItemStack)>, Vec<NbtTag>) {
         let mut list = Vec::new();
         self.lock().write_into(&mut list);
         let mut stacks = Vec::new();
-        let _ = read_slot_list(&list, |slot, stack| {
+        let unread = read_slot_list(&list, |slot, stack| {
             stacks.push((slot, stack));
             true
         });
-        stacks
+        let mut saved = Vec::new();
+        unread.write_into(&mut saved);
+        (stacks, saved)
     }
 }
 

@@ -275,15 +275,19 @@ fn a_player_keeps_unknown_items_and_slots() {
 #[test]
 fn a_shulker_box_keeps_its_items_as_an_item() {
     let _serial = start();
-    let mut expected = items(27);
-    // The item has no place for an entry without a slot number.
-    expected.pop();
-    let mut stack = ItemStack::new(1, &Item::SHULKER_BOX);
-    block_entity("shulker_box", expected.clone()).collect_item_components(&mut stack);
-    let stack = ItemStack::read_item_stack(&stack.to_nbt().unwrap()).unwrap();
-    let placed = block_entity("shulker_box", Vec::new());
-    placed.apply_item_components(&stack);
-    assert_same_entries("placed", saved(&*placed).get_list("Items"), &expected);
+    let all = items(27);
+    // The last one has no slot number. It can also be the only one.
+    let without_slot = all[all.len() - 1..].to_vec();
+    for expected in [all, without_slot] {
+        let mut stack = ItemStack::new(1, &Item::SHULKER_BOX);
+        block_entity("shulker_box", expected.clone()).collect_item_components(&mut stack);
+        let stack = ItemStack::read_item_stack(&stack.to_nbt().unwrap()).unwrap();
+        for id in ["shulker_box", "campfire"] {
+            let placed = block_entity(id, Vec::new());
+            placed.apply_item_components(&stack);
+            assert_same_entries(id, saved(&*placed).get_list("Items"), &expected);
+        }
+    }
 }
 
 /// A Bedrock client gets item names in the actor data of a pot, and has none for an unknown item.
