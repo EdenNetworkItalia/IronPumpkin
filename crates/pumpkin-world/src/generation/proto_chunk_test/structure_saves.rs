@@ -336,6 +336,80 @@ fn a_replaced_block_leaves_no_block_entity() {
     assert_eq!(id(-10), None);
 }
 
+/// A mansion that an older build saved one block higher keeps its height in the chunks that
+/// generate later, whether its start chunk loads before or after the start is computed.
+#[test]
+fn a_saved_mansion_keeps_its_height() {
+    use crate::generation::generator::VanillaGenerator;
+    use crate::generation::structure::start::StructureStart;
+    use pumpkin_data::structures::StructureKeys;
+    use pumpkin_nbt::tag::NbtTag;
+
+    let seed = Seed(1_782_124_772_053_846_960);
+    // A mansion of `testdata/mansion_starts.jsonl` that vanilla starts at y 62.
+    let (start_x, start_z) = (574, 20);
+    let new_generator =
+        || get_world_gen(seed, Dimension::OVERWORLD, false, Vec::new(), String::new());
+    let mansion_height = |world_gen: &WorldGenerator, generator: &VanillaGenerator| {
+        let mut chunk = ProtoChunk::new(start_x + 1, start_z, world_gen);
+        chunk.step_to_biomes(generator);
+        chunk.set_structure_starts(generator);
+        chunk.set_structure_references(generator);
+        let (_, collector) = chunk
+            .structure_references
+            .iter()
+            .find(|(key, _)| *key == StructureKeys::Mansion)
+            .expect("the mansion reaches the next chunk");
+        let mut collector = collector.lock().unwrap();
+        collector.get_bounding_box().min.y
+    };
+
+    let world_gen = new_generator();
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    assert_eq!(mansion_height(&world_gen, generator), 62);
+    let mut start_chunk = ProtoChunk::new(start_x, start_z, &world_gen);
+    start_chunk.step_to_biomes(generator);
+    start_chunk.set_structure_starts(generator);
+    let structures = start_chunk.structure_data();
+    let saved_at = |min_y: i32| {
+        let mut tag = structures
+            .get_compound("starts")
+            .and_then(|starts| starts.get_compound("minecraft:mansion"))
+            .expect("the mansion is saved")
+            .clone();
+        let Some(NbtTag::List(children)) = tag.child_tags.get_mut("Children") else {
+            unreachable!()
+        };
+        for child in children {
+            if let NbtTag::Compound(piece) = child
+                && let Some(NbtTag::IntArray(piece_box)) = piece.child_tags.get_mut("BB")
+            {
+                piece_box[1] += min_y - 62;
+                piece_box[4] += min_y - 62;
+            }
+        }
+        StructureStart::load(StructureKeys::Mansion, &tag).expect("the start loads")
+    };
+
+    // The start is in the cache already.
+    generator
+        .global_structure_cache
+        .add_saved_start(saved_at(63));
+    assert_eq!(mansion_height(&world_gen, generator), 63);
+
+    // The start chunk loads first.
+    let world_gen = new_generator();
+    let WorldGenerator::Noise(generator) = &*world_gen else {
+        unreachable!()
+    };
+    generator
+        .global_structure_cache
+        .add_saved_start(saved_at(63));
+    assert_eq!(mansion_height(&world_gen, generator), 63);
+}
+
 /// A chunk that generation resumes gets its known starts again. The start of an absent mod, and
 /// the references to it, stay as they are.
 #[test]

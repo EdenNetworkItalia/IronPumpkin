@@ -115,21 +115,28 @@ impl Start {
         }
     }
 
-    fn position(mut self) -> StructurePosition {
+    fn position(mut self, saved_height: Option<i32>) -> StructurePosition {
         let (key, seed, (chunk_x, chunk_z)) = (self.key, self.seed, self.chunk);
-        let context = StructureGeneratorContext {
-            seed,
-            chunk_x,
-            chunk_z,
-            random: create_chunk_random(seed, chunk_x, chunk_z),
-            sea_level: 63,
-            min_y: MIN_Y,
-            height: 384,
-            height_sampler: Some(&mut self.world),
-            structure_key: Some(key),
-        };
-        generate_structure_position_checked(key, Structure::get(&key), context, |_| true)
-            .expect("the structure starts")
+        StructurePosition::compute_at_saved_height(
+            saved_height,
+            key,
+            &mut self.world,
+            |height_sampler| {
+                let context = StructureGeneratorContext {
+                    seed,
+                    chunk_x,
+                    chunk_z,
+                    random: create_chunk_random(seed, chunk_x, chunk_z),
+                    sea_level: 63,
+                    min_y: MIN_Y,
+                    height: 384,
+                    height_sampler: Some(height_sampler),
+                    structure_key: Some(key),
+                };
+                generate_structure_position_checked(key, Structure::get(&key), context, |_| true)
+            },
+        )
+        .expect("the structure starts")
     }
 
     /// The chunks that `position` reaches, by x and then z.
@@ -287,7 +294,7 @@ fn block_differences(
 /// The differences between an oracle case and the start that Pumpkin places for it.
 fn differences(case: &serde_json::Value) -> Vec<String> {
     let start = Start::parse(case);
-    let position = start.position();
+    let position = start.position(None);
     let chunks = Start::chunks(&position);
     let mut region = start.region(&chunks);
     start.place(&mut region, &position, chunks);
@@ -450,4 +457,62 @@ fn mansions_start_at_the_vanilla_height_on_noise_terrain() {
             "mansion at {x} {z}"
         );
     }
+}
+
+/// A world of an older build can hold half of a structure. The other half continues it at the
+/// height of the saved start, also where this build computes another height. Older builds started
+/// a mansion one block higher.
+#[test]
+fn a_half_generated_structure_continues_at_its_saved_height() {
+    for (key, saved_height) in [
+        (StructureKeys::Mansion, Some(66)),
+        (StructureKeys::DesertPyramid, None),
+        (StructureKeys::DesertPyramid, Some(71)),
+    ] {
+        let start = Start {
+            key,
+            world: World::Hills,
+            seed: 1,
+            chunk: (5, 5),
+        };
+        let position = start.position(saved_height);
+        let chunks = Start::chunks(&position);
+        let mut whole = start.region(&chunks);
+        start.place(&mut whole, &position, chunks.clone());
+
+        let position = start.position(saved_height);
+        let mut halves = start.region(&chunks);
+        let (first, second): (Vec<_>, Vec<_>) = chunks.iter().partition(|chunk| chunk.0 <= 5);
+        assert!(!first.is_empty() && !second.is_empty());
+        start.place(&mut halves, &position, first);
+        // The restart: the start is built from the seed again, and only its saved box is known.
+        let resumed = start.position(position.min_y());
+        assert_eq!(resumed.min_y(), position.min_y());
+        start.place(&mut halves, &resumed, second);
+
+        assert!(
+            start.changed(&whole) == start.changed(&halves),
+            "{} at {saved_height:?}",
+            key.to_name()
+        );
+    }
+}
+
+/// A resumed chunk whose structure lost its saved start gets no part of it.
+#[test]
+fn a_lost_structure_is_not_continued() {
+    let start = Start {
+        key: StructureKeys::Mansion,
+        world: World::Hills,
+        seed: 1,
+        chunk: (5, 5),
+    };
+    let position = start.position(None);
+    let chunks = Start::chunks(&position);
+    let mut region = start.region(&chunks);
+    for chunk in region.chunks.values_mut() {
+        chunk.lost_structures.push(StructureKeys::Mansion);
+    }
+    start.place(&mut region, &position, chunks);
+    assert!(start.changed(&region).is_empty());
 }
