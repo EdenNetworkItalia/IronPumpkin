@@ -839,9 +839,8 @@ async fn an_unreadable_old_copy_is_kept() -> TestResult {
             Some(data) => write_data(&old, data)?,
             None => {
                 std::fs::create_dir_all(old.parent().ok_or("no folder")?)?;
-                let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(
-                    no_data.clone(),
-                )?;
+                let bytes =
+                    pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(no_data.clone())?;
                 std::fs::write(&old, bytes)?;
             }
         }
@@ -881,7 +880,10 @@ async fn the_timers_and_bars_of_an_old_level_dat_are_loaded() -> TestResult {
             NbtTag::Compound(compound(&[("Name", text("Boss"))])),
         )]),
     );
-    let callback = compound(&[("Type", text("minecraft:function")), ("Name", text("mymod:f"))]);
+    let callback = compound(&[
+        ("Type", text("minecraft:function")),
+        ("Name", text("mymod:f")),
+    ]);
     let event = compound(&[
         ("Name", text("mymod:f")),
         ("TriggerTime", NbtTag::Long(5000)),
@@ -1098,7 +1100,10 @@ async fn a_new_entry_takes_no_inactive_name() -> TestResult {
         ("Objective", text("gone")),
         ("Score", NbtTag::Int(3)),
     ]);
-    let team = entry(&[("Name", text("odd")), ("CollisionRule", text("mymod:ghost"))]);
+    let team = entry(&[
+        ("Name", text("odd")),
+        ("CollisionRule", text("mymod:ghost")),
+    ]);
     write_data(
         &scoreboard,
         compound(&[
@@ -1237,7 +1242,11 @@ fn a_criterion_is_read_as_vanilla_reads_it() {
         canonical_criterion("teamkill.red").as_deref(),
         Some("teamkill.red")
     );
-    for name in ["minecraft.custom:minecraft.nothing", "mymod.mined:stone", "custom"] {
+    for name in [
+        "minecraft.custom:minecraft.nothing",
+        "mymod.mined:stone",
+        "custom",
+    ] {
         assert_eq!(canonical_criterion(name), None, "{name}");
     }
 }
@@ -1309,8 +1318,7 @@ async fn a_bedrock_client_gets_the_saved_boss_bars_when_it_joins() -> TestResult
     let bars = packets
         .iter()
         .filter(|packet| {
-            VarUInt::read(&mut packet.as_ref())
-                .is_ok_and(|id| id.0 == CBossEvent::PACKET_ID as u32)
+            VarUInt::read(&mut packet.as_ref()).is_ok_and(|id| id.0 == CBossEvent::PACKET_ID as u32)
         })
         .count();
     // The bar and the registration of the player for it.
@@ -1373,7 +1381,8 @@ async fn an_objective_of_a_mod_block_works_when_the_block_returns() -> TestResul
         let scoreboard = server.scoreboard.lock().unwrap();
         assert!(scoreboard.get_objective("ore").is_some());
         assert_eq!(
-            scoreboard.get_score_value("alice", "ore").map(|score| score.0),
+            scoreboard
+                .get_score_value("alice", "ore"),
             Some(3)
         );
         assert_eq!(
@@ -1382,6 +1391,46 @@ async fn an_objective_of_a_mod_block_works_when_the_block_returns() -> TestResul
         );
     }
     server.shutdown().await;
+    Ok(())
+}
+
+/// The classes of vanilla 1.20.1 wrote this file: data version 3465, JSON texts, `slot_<n>`.
+#[tokio::test]
+async fn a_scoreboard_that_vanilla_1_20_1_wrote_is_converted() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let path = data_file(folder.path(), "minecraft", "scoreboard.dat");
+    std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+    let original: &[u8] = include_bytes!("fixtures/scoreboard_1_20_1.dat");
+    std::fs::write(&path, original)?;
+    let server = test_support::server(&folder).await?;
+    {
+        let scoreboard = server.scoreboard.lock().unwrap();
+        let kills = scoreboard.get_objective("kills").ok_or("no kills")?;
+        assert_eq!(kills.display_name.clone().get_text(), "Kills");
+        let style = &kills.display_name.0.style;
+        assert_eq!(style.bold, Some(true));
+        assert!(style.click_event.is_some() && style.hover_event.is_some());
+        assert!(scoreboard.get_objective("jumps").is_some());
+        assert_eq!(
+            scoreboard
+                .get_score_value("alice", "kills"),
+            Some(7)
+        );
+        for (slot, objective) in [
+            (ScoreboardDisplaySlot::Sidebar, "kills"),
+            (ScoreboardDisplaySlot::BelowName, "lives"),
+        ] {
+            assert_eq!(scoreboard.get_display_objective(slot), Some(objective));
+        }
+        let team = scoreboard.get_team("red").ok_or("no team")?;
+        assert_eq!(team.player_prefix, TextComponent::text("[R]"));
+        assert_eq!(team.players, ["alice"]);
+    }
+    run(&server, "scoreboard players set alice kills 8");
+    server.shutdown().await;
+    let kept = path.with_file_name("scoreboard.dat_original");
+    assert_eq!(std::fs::read(kept)?, original);
+    assert_eq!(list(&read_data(&path)?, "Objectives").len(), 3);
     Ok(())
 }
 
