@@ -412,6 +412,9 @@ loot_tests! {
     mineshaft_loot_matches_vanilla: "mineshaft";
     stronghold_loot_matches_vanilla: "stronghold";
     fortress_loot_matches_vanilla: "fortress";
+    pillager_outpost_loot_matches_vanilla: "pillager_outpost";
+    ancient_city_loot_matches_vanilla: "ancient_city";
+    trail_ruins_loot_matches_vanilla: "trail_ruins";
     abandoned_camp_loot_matches_vanilla: "abandoned_camp";
     bastion_loot_matches_vanilla: "bastion_remnant";
     village_loot_matches_vanilla: "village_plains";
