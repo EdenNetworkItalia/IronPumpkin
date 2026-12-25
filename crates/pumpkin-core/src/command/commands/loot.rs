@@ -115,29 +115,31 @@ struct LootExecutor {
     source: Source,
 }
 
+/// `LootCommand.distributeToContainer`. Returns whether the container took an item.
 fn distribute_to_container(inventory: &dyn Inventory, mut stack: ItemStack) -> bool {
     let mut changed = false;
-    for i in 0..inventory.size() {
+    for slot in 0..inventory.size() {
         if stack.is_empty() {
             break;
         }
-        let mut slot_stack = inventory.get_stack(i);
-        if slot_stack.is_empty() {
-            inventory.set_stack(i, stack);
-            changed = true;
-            break;
+        if !inventory.is_valid_slot_for(slot, &stack) {
+            continue;
         }
-        if slot_stack.get_item().id == stack.get_item().id {
-            let max_stack_size = stack.get_max_stack_size();
-            let space = max_stack_size.saturating_sub(slot_stack.item_count);
-            if space > 0 {
-                let to_add = stack.item_count.min(space);
-                slot_stack.increment(to_add);
-                stack.decrement(to_add);
-                inventory.set_stack(i, slot_stack);
-                changed = true;
+        changed |= inventory.update_stack(slot, &mut |held| {
+            if held.is_empty() {
+                std::mem::swap(held, &mut stack);
+                return true;
             }
-        }
+            if !held.are_items_and_components_equal(&stack) {
+                return false;
+            }
+            let moved = stack
+                .item_count
+                .min(held.get_max_stack_size().saturating_sub(held.item_count));
+            held.increment(moved);
+            stack.decrement(moved);
+            moved > 0
+        });
     }
     changed
 }
@@ -768,4 +770,28 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         );
 
     dispatcher.register(builder);
+}
+
+#[cfg(test)]
+mod distribute_tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::SimpleInventory;
+
+    #[test]
+    fn a_stack_joins_only_equal_stacks() {
+        let chest = SimpleInventory::new(3);
+        let mut named = ItemStack::new(10, &Item::STONE);
+        named.set_custom_name("keepsake".to_owned());
+        chest.set_stack(0, named.clone());
+        chest.set_stack(1, ItemStack::new(60, &Item::STONE));
+
+        assert!(distribute_to_container(
+            &chest,
+            ItemStack::new(10, &Item::STONE)
+        ));
+        assert!(chest.get_stack(0).are_equal(&named));
+        assert_eq!(chest.get_stack(1).item_count, 64);
+        assert_eq!(chest.get_stack(2).item_count, 6);
+    }
 }
