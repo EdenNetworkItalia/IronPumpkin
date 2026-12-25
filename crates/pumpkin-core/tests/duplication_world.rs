@@ -1841,7 +1841,8 @@ fn an_explosion_and_another_break_give_one_drop() {
     assert!(wrong.is_empty(), "(with a player, torches): {wrong:?}");
 }
 
-/// The content of a chest in an explosion scatters once.
+/// Of two explosions, one gets the chest and the other gets nothing: neither the chest nor its
+/// content appears twice.
 #[test]
 fn a_chest_in_two_explosions_scatters_once() {
     let _serial = support::serial();
@@ -1849,8 +1850,8 @@ fn a_chest_in_two_explosions_scatters_once() {
     load_chunk(pos);
     let world = support::world();
     let players = two_players(pos);
-    let mut most = 0;
-    for _ in 0..ROUNDS / 4 {
+    let (mut chests, mut diamonds) = (0, 0);
+    for _ in 0..ROUNDS {
         clear_ground();
         set(pos, Block::AIR.default_state.id);
         set(pos, Block::CHEST.default_state.id);
@@ -1862,9 +1863,14 @@ fn a_chest_in_two_explosions_scatters_once() {
         race(&players, |_| {
             world.explode(pos.to_centered_f64(), 2.0, ExplosionInteraction::Tnt);
         });
-        most = most.max(on_ground(&Item::DIAMOND));
+        chests = chests.max(on_ground(&Item::CHEST));
+        diamonds = diamonds.max(on_ground(&Item::DIAMOND));
     }
-    assert!((1..=64).contains(&most), "most diamonds: {most}");
+    assert_eq!(chests, 1, "the most chests of a round");
+    assert!(
+        (1..=64).contains(&diamonds),
+        "the most diamonds of a round: {diamonds}"
+    );
 }
 
 /// Calls `take` for the spawn of the first entity of the type `kind`. The result says whether it
