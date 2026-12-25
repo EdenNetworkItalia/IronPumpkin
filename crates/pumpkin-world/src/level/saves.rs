@@ -4,7 +4,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::{
-    Arc, ChunkSaver, ChunkStatus, Dirtiable, FileIO, FxHashMap, Level, SyncChunk,
+    Arc, ChunkSaver, ChunkStatus, Dirtiable, FileIO, FxHashMap, Level, Ordering, SyncChunk,
     Vector2, error, run_cpu,
 };
 use crate::chunk::ChunkWritingError;
@@ -43,6 +43,13 @@ impl Drop for QueuedTerrain {
 }
 
 impl Level {
+    /// Whether chunks may unload: not while `/save-off` holds the region files, unless the level
+    /// closes.
+    pub(crate) fn may_unload(&self) -> bool {
+        self.save_enabled.load(Ordering::Relaxed)
+            || self.shut_down_chunk_system.load(Ordering::Relaxed)
+    }
+
     /// Copies those of `chunks` that changed since their last save, and queues the copies. From now
     /// on a load finds them. The region files get them with [`Self::write_terrain`]: a save writes
     /// other files first. With `parallel` the copies use the Rayon pool of the caller.

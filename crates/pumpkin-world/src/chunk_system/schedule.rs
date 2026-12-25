@@ -1016,7 +1016,8 @@ impl GenerationSchedule {
     }
 
     fn process_unload_queue(&mut self, level: &Level) {
-        if self.unload_chunks.is_empty() {
+        // Vanilla `ChunkMap.tick`: no chunk unloads while `/save-off` holds the region files.
+        if self.unload_chunks.is_empty() || !level.may_unload() {
             return;
         }
 

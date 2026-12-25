@@ -3510,7 +3510,12 @@ impl World {
             // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
-                let cleaned_chunks = self.entity_chunks_to_clean();
+                // The chunks stay too while `/save-off` holds the files.
+                let cleaned_chunks = if self.level.save_enabled.load(Relaxed) {
+                    self.entity_chunks_to_clean()
+                } else {
+                    Vec::new()
+                };
                 if !cleaned_chunks.is_empty() {
                     let world_clone = self.clone();
                     if let Some(server) = self.server.upgrade() {
