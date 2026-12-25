@@ -572,9 +572,34 @@ async fn a_joining_client_gets_the_saved_scoreboard_and_boss_bars() -> TestResul
 
     let server = server(&folder).await?;
     let world = server.worlds.load()[0].clone();
-    let mut client = Client::join(&server, &world, 1)?;
-    server.send_custom_bossbars(&client.player);
-    let packets = client.received().await?;
+    // The real join: a task reads what the client gets while it runs.
+    let Client {
+        player,
+        mut packets,
+    } = Client::admit(&server, &world, 1)?;
+    let reader = tokio::spawn(async move {
+        let mut all = Vec::new();
+        loop {
+            let next = packets.get_raw_packet();
+            let packet = tokio::time::timeout(Duration::from_secs(60), next)
+                .await
+                .ok()?
+                .ok()?;
+            if packet.id == MARKER {
+                return Some(all);
+            }
+            all.push(packet);
+        }
+    });
+    assert!(
+        world
+            .spawn_java_player(&server.basic_config, &player, &server)
+            .await
+    );
+    let java = player.client.java().ok_or("a Java client")?;
+    assert!(java.try_enqueue_raw_packet_direct(MARKER, &[]));
+    java.flush_channel();
+    let packets = reader.await?.ok_or("the client lost the connection")?;
     let mut board = ClientScoreboard::default();
     board.apply(&packets)?;
     assert!(board.objectives.contains("kills"));

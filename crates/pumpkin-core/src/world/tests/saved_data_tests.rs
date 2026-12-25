@@ -3,14 +3,24 @@
 use crate::command::commands::data::{DataAccessor, StorageDataAccessor};
 use crate::command::{CommandSender, CommandSource};
 use crate::entity::ai::test_support;
+use crate::entity::player::Player;
+use crate::net::bedrock::nethernet::{test_client, test_packets};
+use crate::net::{ClientPlatform, GameProfile, PlayerConfig};
 use crate::server::Server;
 use crate::world::World;
 use crate::world::scoreboard::{NoTarget, canonical_criterion};
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::dynamic::BlockDefinition;
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_protocol::NumberFormat;
+use pumpkin_protocol::bedrock::client::boss_event::CBossEvent;
+use pumpkin_protocol::bedrock::server::set_local_player_as_initialized::SSetLocalPlayerAsInitialized;
+use pumpkin_protocol::codec::{var_uint::VarUInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::RenderType;
+use pumpkin_protocol::packet::Packet;
+use pumpkin_protocol::serial::PacketRead;
+use pumpkin_util::GameMode;
 use pumpkin_util::identifier::Identifier;
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_util::text::TextComponent;
@@ -1251,6 +1261,126 @@ async fn an_id_without_a_namespace_is_a_minecraft_id() -> TestResult {
     let server = test_support::server(&folder).await?;
     assert_eq!(try_run(&server, "bossbar get minecraft:boss max"), Ok(100));
     run(&server, "stopwatch query minecraft:watch");
+    server.shutdown().await;
+    Ok(())
+}
+
+/// A Bedrock client gets the saved boss bars when it has loaded the world.
+#[tokio::test]
+async fn a_bedrock_client_gets_the_saved_boss_bars_when_it_joins() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let boss = compound(&[
+        ("Name", text("Boss")),
+        ("Visible", NbtTag::Byte(1)),
+        (
+            "Players",
+            NbtTag::List(vec![NbtTag::IntArray(vec![0, 0, 0, 1])]),
+        ),
+    ]);
+    write_data(
+        &data_file(folder.path(), "minecraft", "custom_boss_events.dat"),
+        compound(&[("mymod:boss", NbtTag::Compound(boss))]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let client = test_client(&server).await?;
+    let profile = GameProfile {
+        id: uuid::Uuid::from_u128(1),
+        name: "Steve".to_string(),
+        properties: arc_swap::ArcSwap::default(),
+        profile_actions: None,
+    };
+    let player = Arc::new(Player::new(
+        Arc::new(ClientPlatform::Bedrock(client.clone())),
+        profile,
+        PlayerConfig::default(),
+        &world,
+        GameMode::Survival,
+    ));
+    assert!(server.admit_player(&world, &player));
+    test_packets(&client).await;
+    client.handle_set_local_player_as_initialized(
+        &player,
+        &SSetLocalPlayerAsInitialized {
+            player_id: VarULong(0),
+        },
+    );
+    let packets = test_packets(&client).await;
+    let bars = packets
+        .iter()
+        .filter(|packet| {
+            VarUInt::read(&mut packet.as_ref())
+                .is_ok_and(|id| id.0 == CBossEvent::PACKET_ID as u32)
+        })
+        .count();
+    // The bar and the registration of the player for it.
+    assert_eq!(bars, 2);
+    server.shutdown().await;
+    Ok(())
+}
+
+/// An objective of a block of an absent mod is inactive, and works again when the mod registers
+/// the block. The registry freezes once a process: nextest gives each test its own.
+#[tokio::test]
+async fn an_objective_of_a_mod_block_works_when_the_block_returns() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let objective = compound(&[
+        ("Name", text("ore")),
+        ("CriteriaName", text("minecraft.mined:mymod.ore")),
+        ("DisplayName", text("Ore")),
+    ]);
+    let score = compound(&[
+        ("Name", text("alice")),
+        ("Objective", text("ore")),
+        ("Score", NbtTag::Int(3)),
+    ]);
+    write_data(
+        &data_file(folder.path(), "minecraft", "scoreboard.dat"),
+        compound(&[
+            (
+                "Objectives",
+                NbtTag::List(vec![NbtTag::Compound(objective)]),
+            ),
+            ("PlayerScores", NbtTag::List(vec![NbtTag::Compound(score)])),
+            (
+                "DisplaySlots",
+                NbtTag::Compound(compound(&[("sidebar", text("ore"))])),
+            ),
+        ]),
+    )?;
+    let server = test_support::server(&folder).await?;
+    assert!(
+        server
+            .scoreboard
+            .lock()
+            .unwrap()
+            .get_objective("ore")
+            .is_none()
+    );
+    server.shutdown().await;
+    drop(server);
+
+    pumpkin_data::dynamic::register_block(BlockDefinition {
+        name: "mymod:ore".to_string(),
+        display: pumpkin_data::Block::STONE.default_state.id,
+        properties: Vec::new(),
+        tags: Vec::new(),
+    })
+    .unwrap();
+    pumpkin_data::dynamic::freeze().unwrap();
+    let server = test_support::server(&folder).await?;
+    {
+        let scoreboard = server.scoreboard.lock().unwrap();
+        assert!(scoreboard.get_objective("ore").is_some());
+        assert_eq!(
+            scoreboard.get_score_value("alice", "ore").map(|score| score.0),
+            Some(3)
+        );
+        assert_eq!(
+            scoreboard.get_display_objective(ScoreboardDisplaySlot::Sidebar),
+            Some("ore")
+        );
+    }
     server.shutdown().await;
     Ok(())
 }
