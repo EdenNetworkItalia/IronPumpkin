@@ -376,6 +376,8 @@ fn vault_rolls_with_the_key_as_the_tool() {
     world.add_block_entity(Arc::new(VaultBlockEntity::new(pos)));
 
     let mut key = ItemStack::new(1, &Item::TRIAL_KEY);
+    player.inventory().set_selected_slot(0);
+    player.inventory().set_stack(0, key.clone());
     let rolls = rolls_of("minecraft:chests/trial_chambers/reward", || {
         VaultBlock.use_with_item(UseWithItemArgs {
             server,

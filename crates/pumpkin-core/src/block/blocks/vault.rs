@@ -1,9 +1,11 @@
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
+use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_macros::pumpkin_block;
+use pumpkin_util::Hand;
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::entities::vault::VaultBlockEntity;
@@ -72,14 +74,35 @@ impl BlockBehaviour for VaultBlock {
             return BlockActionResult::SuccessServer;
         }
 
-        vault_entity.mark_rewarded(player_uuid);
+        props.vault_state = VaultState::Ejecting;
+        let ejecting = props.to_state_id(args.block);
+        if !args.change_block(state_id, ejecting, BlockFlags::NOTIFY_ALL) {
+            return BlockActionResult::Consume;
+        }
+        props.vault_state = VaultState::Active;
+        let active = props.to_state_id(args.block);
+        let close = || {
+            args.world
+                .set_block_state_if(args.position, active, BlockFlags::NOTIFY_ALL, |id| {
+                    id == ejecting
+                });
+        };
 
         // `resolveItemsToEject` rolls with the key stack before it consumes the key.
         let key_stack = args.item_stack.clone();
+        // The key leaves the hand before the loot appears. A handler can have moved it.
+        let hand = if *args.equipment_slot == EquipmentSlot::OFF_HAND {
+            Hand::Left
+        } else {
+            Hand::Right
+        };
+        if !args.player.use_item_for(hand, &key_stack, || true) {
+            close();
+            return BlockActionResult::Consume;
+        }
+        vault_entity.mark_rewarded(player_uuid);
         args.player
             .increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
-        args.item_stack
-            .decrement_unless_creative(args.player.gamemode.load(), 1);
 
         args.world.play_sound(
             Sound::BlockVaultInsertItem,
@@ -90,13 +113,6 @@ impl BlockBehaviour for VaultBlock {
             Sound::BlockVaultOpenShutter,
             SoundCategory::Blocks,
             &args.position.to_f64(),
-        );
-
-        props.vault_state = VaultState::Ejecting;
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL,
         );
 
         args.world.play_sound(
@@ -137,12 +153,7 @@ impl BlockBehaviour for VaultBlock {
             args.world.drop_stack(args.position, stack);
         }
 
-        props.vault_state = VaultState::Active;
-        args.world.set_block_state(
-            args.position,
-            props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL,
-        );
+        close();
 
         BlockActionResult::SuccessServer
     }

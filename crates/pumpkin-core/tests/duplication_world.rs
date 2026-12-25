@@ -71,7 +71,7 @@ use pumpkin_data::{
         BedPart, BeeNestLikeProperties, CaveVinesLikeProperties, ChestLikeProperties, ChestType,
         ComposterLikeProperties, DoubleBlockHalf, OakDoorLikeProperties, PistonHeadLikeProperties,
         RespawnAnchorLikeProperties, StickyPistonLikeProperties, SuspiciousSandLikeProperties,
-        TallSeagrassLikeProperties, WhiteBedLikeProperties,
+        TallSeagrassLikeProperties, VaultLikeProperties, VaultState, WhiteBedLikeProperties,
     },
     damage::DamageType,
     data_component_impl::{
@@ -2536,4 +2536,46 @@ fn a_statue_without_its_place_drops() {
     assert_eq!(support::world().get_block(&pos), &Block::GOLD_BLOCK);
     assert_eq!(live_entities(&EntityType::COPPER_GOLEM), 0);
     assert_eq!(on_ground(&Item::COPPER_GOLEM_STATUE), 1);
+}
+
+/// `VaultBlockEntity.Server.tryInsertKey`: a plugin task that takes the key from the slot at the
+/// same time has the key, or the vault gives its loot.
+#[test]
+fn a_key_taken_during_its_use_opens_no_vault() {
+    let _serial = support::serial();
+    let pos = BlockPos::new(9_400, 150, 8);
+    load_chunk(pos);
+    let players = two_players(pos);
+    let owner = &players[0];
+    let mut props = VaultLikeProperties::default(&Block::VAULT);
+    props.vault_state = VaultState::Active;
+    let vault = props.to_state_id(&Block::VAULT);
+    let (mut opened, mut wrong) = (0, Vec::new());
+    for _ in 0..ROUNDS {
+        clear_ground();
+        set(pos, Block::AIR.default_state.id);
+        set(pos, vault);
+        owner.inventory().clear();
+        owner.inventory().set_selected_slot(0);
+        owner
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::TRIAL_KEY));
+        let taken = Mutex::new(0);
+        race(&players, |player| {
+            if Arc::ptr_eq(player, owner) {
+                use_block(player, pos);
+            } else {
+                let key = owner.inventory().remove_stack(0);
+                *taken.lock().unwrap() = matching(&key, &Item::TRIAL_KEY);
+            }
+        });
+        let loot = u32::from(live_entities(&EntityType::ITEM) > 0);
+        let keys = *taken.lock().unwrap() + held_by(owner, &Item::TRIAL_KEY);
+        opened += loot;
+        if keys + loot != 1 || support::world().get_block_state_id(&pos) != vault {
+            wrong.push((keys, loot));
+        }
+    }
+    assert!(opened > 0, "no round opened the vault");
+    assert!(wrong.is_empty(), "(keys, vault opened): {wrong:?}");
 }
