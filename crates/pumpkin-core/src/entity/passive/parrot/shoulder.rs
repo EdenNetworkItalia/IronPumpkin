@@ -71,7 +71,8 @@ impl Goal for LandOnShoulderGoal {
             .intersects(&owner.get_entity().bounding_box.load())
         {
             let mut nbt = NbtCompound::new();
-            EntityBase::write_nbt(parrot.as_ref(), &mut nbt);
+            // The passengers stay in the world.
+            EntityBase::save_nbt_alone(parrot.as_ref(), &mut nbt);
             nbt.put_string("id", "minecraft:parrot".to_string());
             if owner.accept_shoulder_parrot(nbt) {
                 self.perched = true;
@@ -84,5 +85,56 @@ impl Goal for LandOnShoulderGoal {
     }
     fn controls(&self) -> Controls {
         Controls::empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{Entity, ai::test_support};
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+    use uuid::Uuid;
+
+    /// The parrot goes to the player file, and what it carries stays in the world.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parrot_takes_no_copy_of_its_passenger_to_the_shoulder()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Owner")?;
+        let pos = Vector3::new(8.5, 64.0, 8.5);
+        player.get_entity().set_pos(pos);
+        player.get_entity().on_ground.store(true, Relaxed);
+        let parrot = ParrotEntity::new(Entity::new(world.clone(), pos, &EntityType::PARROT));
+        parrot.set_owner(Some(player.gameprofile.id));
+        let rider = Uuid::new_v4();
+        let mut record = NbtCompound::new();
+        record.put_string("id", "gone:rider".to_owned());
+        record.put_uuid("UUID", rider);
+        parrot.get_entity().keep_unread_passenger(record);
+        assert!(world.spawn_entity(parrot.clone()));
+
+        LandOnShoulderGoal::new(std::sync::Arc::downgrade(&parrot)).tick(parrot.as_ref());
+        assert!(parrot.get_entity().is_removed(), "not on the shoulder");
+        world.save().await?;
+        let mut saved = NbtCompound::new();
+        player.save_nbt(&mut saved);
+        let shoulder = saved
+            .get_compound("ShoulderEntityLeft")
+            .ok_or("no parrot on the shoulder")?;
+        assert!(!shoulder.has("Passengers"));
+        let chunk = world.level.get_entity_chunk(Vector2::new(0, 0)).await;
+        let uuids: Vec<_> = chunk
+            .data
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.get_uuid("UUID"))
+            .collect();
+        assert_eq!(uuids, [Some(rider)]);
+        server.shutdown().await;
+        Ok(())
     }
 }

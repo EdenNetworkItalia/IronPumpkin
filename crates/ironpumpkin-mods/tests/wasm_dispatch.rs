@@ -2143,8 +2143,8 @@ fn a_plugin_forces_a_chunk_while_a_wasm_handler_listens_to_the_chunk_load_event(
     assert!(seen.iter().all(|entry| entry == "W1 - false"), "{seen:?}");
 }
 
-/// `player.remove-effect`, `player.clear-effects` and `living-entity.reset-all-attributes` fire
-/// `EffectParticleModificationEvent` for the effects that stay, after the guest call.
+/// `player.remove-effect` and `player.clear-effects` fire `EffectParticleModificationEvent` for the
+/// effects that stay, after the guest call.
 #[test]
 fn a_plugin_removes_effects_while_a_wasm_handler_listens_to_the_effect_particle_event() {
     let _serial = setup();
@@ -2165,6 +2165,27 @@ fn a_plugin_removes_effects_while_a_wasm_handler_listens_to_the_effect_particle_
     assert!(seen.iter().all(|entry| entry == "W1 - -"), "{seen:?}");
     assert!(!living.has_effect(&StatusEffect::SPEED));
     assert!(!living.has_effect(&StatusEffect::SLOWNESS));
+}
+
+/// `living-entity.reset-all-attributes` leaves the effects.
+#[test]
+fn a_plugin_resets_the_attributes_and_the_effects_stay() {
+    use pumpkin_data::attributes::Attributes;
+
+    let _serial = setup();
+    let player = support::player("AttributeImportPlayer");
+    let living = &player.living_entity;
+    let health = living.get_attribute_base(&Attributes::MAX_HEALTH);
+    living.set_attribute_base(&Attributes::MAX_HEALTH, 34.0);
+    living.add_effect(speed());
+
+    assert_eq!(
+        ipc_returns("import reset-attributes AttributeImportPlayer"),
+        ""
+    );
+
+    assert!(living.has_effect(&StatusEffect::SPEED));
+    assert_eq!(living.get_attribute_base(&Attributes::MAX_HEALTH), health);
 }
 
 /// A native blocking handler of `E` that the test registers on the server.

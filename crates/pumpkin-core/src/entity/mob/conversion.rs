@@ -70,6 +70,12 @@ pub fn convert_to(
         }
         return None;
     }
+    // The passengers of a mob that did not spawn stay on `from`, which stays too.
+    if from_entity.has_unread_passengers() {
+        world
+            .saves()
+            .between_passes(|| from_entity.move_unread_passengers(converted.get_entity()));
+    }
     if let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }
@@ -187,6 +193,7 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     for effect in effects {
         to_living.add_effect(effect);
     }
+    to_living.copy_unread_effects(from_living);
 
     if from_living.is_baby() {
         to.spawn_as_baby();

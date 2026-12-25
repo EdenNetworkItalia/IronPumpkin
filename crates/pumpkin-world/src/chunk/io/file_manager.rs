@@ -1439,7 +1439,6 @@ mod tests {
             ChunkFileManager::<AnvilRegion, FallibleChunk>::new(AnvilChunkConfig::default());
         let pos = Vector2::new(0, 0);
         let uuid = uuid::Uuid::new_v4();
-        let uuids = std::iter::once(uuid).collect();
         let mut record = pumpkin_nbt::compound::NbtCompound::new();
         record.put_string("id", "minecraft:cow".into());
         record.put_uuid("UUID", uuid);
@@ -1469,7 +1468,7 @@ mod tests {
                 .is_ok();
             let stored = &chunk.chunk.stored;
             assert!(!stored.is_writing());
-            assert_eq!(stored.is_empty(), !stored.holds_any(&uuids));
+            assert_eq!(stored.is_empty(), !stored.uuids().contains(&uuid));
             seen.push((saved, stored.is_empty(), chunk.is_dirty()));
         }
         assert_eq!(
@@ -1482,6 +1481,56 @@ mod tests {
             ],
             "(saved, the file is empty, dirty)"
         );
+    }
+
+    /// Saves one record, loads the chunk again, then saves it empty, and returns what each chunk
+    /// knows about its file: `(empty, holds the entity)`.
+    async fn stored_steps<R: RegionFile>(config: R::Config) -> Vec<(bool, bool)> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager = ChunkFileManager::<R, ChunkEntityData>::new(config);
+        let pos = Vector2::new(0, 0);
+        let uuid = uuid::Uuid::new_v4();
+        let mut record = pumpkin_nbt::compound::NbtCompound::new();
+        record.put_string("id", "minecraft:cow".into());
+        record.put_uuid("UUID", uuid);
+        let chunk = Arc::new(entity_chunk(0));
+        let seen = |chunk: &ChunkEntityData| {
+            (
+                chunk.stored.is_empty(),
+                chunk.stored.uuids().contains(&uuid),
+            )
+        };
+        let mut steps = vec![seen(&chunk)];
+        chunk.data.lock().unwrap().push(record);
+        manager
+            .save_chunks(&folder, vec![(pos, chunk.clone())])
+            .await
+            .unwrap();
+        steps.push(seen(&chunk));
+        let (tx, mut rx) = mpsc::channel(1);
+        manager.fetch_chunks(&folder, &[pos], tx).await;
+        let Some(LoadedData::Loaded(loaded)) = rx.recv().await else {
+            panic!("the chunk did not load");
+        };
+        steps.push(seen(&loaded));
+        loaded.data.lock().unwrap().clear();
+        loaded.mark_dirty(true);
+        manager
+            .save_chunks(&folder, vec![(pos, loaded.clone())])
+            .await
+            .unwrap();
+        steps.push(seen(&loaded));
+        steps
+    }
+
+    #[tokio::test]
+    async fn each_format_tells_the_chunk_what_its_file_holds() {
+        let expected = [(true, false), (false, true), (false, true), (true, false)];
+        let anvil = stored_steps::<AnvilRegion>(AnvilChunkConfig::default()).await;
+        assert_eq!(anvil, expected);
+        assert_eq!(stored_steps::<PumpFile>(()).await, expected);
+        assert_eq!(stored_steps::<LinearV2File>(()).await, expected);
     }
 
     #[tokio::test]

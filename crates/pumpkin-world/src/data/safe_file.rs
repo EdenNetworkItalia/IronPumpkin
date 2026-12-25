@@ -382,6 +382,32 @@ pub fn read_gzip_or_old(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
     }
 }
 
+/// As [`read_gzip_or_old`], for a caller that uses no defaults and so saves nothing after an error.
+///
+/// An error changes no file. [`ReadError::Io`] can pass, so it gives no fallback to the older
+/// `_old` copy. An unreadable file is copied and logged only when its `_old` copy is used.
+pub fn read_gzip_or_old_strict(path: &Path) -> Result<Option<NbtCompound>, ReadError> {
+    let failure = match read_existing(path) {
+        Ok(Some(compound)) => {
+            mark_readable(path);
+            return Ok(Some(compound));
+        }
+        Ok(None) => None,
+        Err(error @ ReadError::Io(_)) => return Err(error),
+        Err(error) => Some(error),
+    };
+    let old = old_path(path);
+    match (read_existing(&old), failure) {
+        (Ok(Some(compound)), Some(failure)) => {
+            keep_unreadable(path, &failure);
+            warn!("Using {} instead of {}", old.display(), path.display());
+            Ok(Some(compound))
+        }
+        (Err(error @ ReadError::Io(_)), _) | (_, Some(error)) | (Err(error), None) => Err(error),
+        (Ok(compound), None) => Ok(compound),
+    }
+}
+
 /// Whether a file or its `_old` copy exists. An error of the check counts as an existing file.
 pub fn try_exists_with_old(path: &Path) -> io::Result<bool> {
     Ok(path.try_exists()? || old_path(path).try_exists()?)

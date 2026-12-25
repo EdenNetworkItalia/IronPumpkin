@@ -18,9 +18,12 @@ use pumpkin_world::chunk::ChunkHeightmapType;
 use pumpkin_world::world_info::data_files::{RaidSaveEntry, RaidsData};
 
 use crate::entity::EntityBase;
+use crate::entity::mob::patrol::PatrollingMonster;
 use crate::entity::mob::raider::create_ominous_banner;
 use crate::entity::player::Player;
+use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::r#type::from_type;
+use crate::plugin::player_events::defer;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
 use crate::world::natural_spawner::is_spawn_position_ok;
@@ -459,85 +462,36 @@ impl Raid {
         }
     }
 
-    pub fn spawn_group(&mut self, world: &Arc<World>, pos: BlockPos) {
-        let mut leader_set = false;
-        let group_number = self.groups_spawned + 1;
-        self.total_health = 0.0;
-        let is_bonus_group = self.should_spawn_bonus_group();
-
+    /// Counts the next wave as spawned and returns what [`Wave::spawn`] adds to the world. The
+    /// caller holds the raids, and the spawn fires events.
+    fn start_wave(&mut self, world: &World, pos: BlockPos) -> Wave {
+        let number = self.groups_spawned + 1;
+        let is_bonus = self.should_spawn_bonus_group();
         let difficulty = world.level_info.load().difficulty;
-
+        let mut raiders = Vec::new();
         for raider_type in RaiderType::VALUES {
-            let num_spawns = self.get_default_num_spawns(raider_type, group_number, is_bonus_group)
-                + Self::get_potential_bonus_spawns(
-                    raider_type,
-                    group_number,
-                    difficulty,
-                    is_bonus_group,
-                );
-            let mut ravagers_spawned = 0;
-
-            for _ in 0..num_spawns {
-                let uuid = Uuid::new_v4();
-                let spawn_pos = Vector3::new(
-                    f64::from(pos.0.x) + 0.5,
-                    f64::from(pos.0.y) + 1.0,
-                    f64::from(pos.0.z) + 0.5,
-                );
-                let entity_base = from_type(raider_type.entity_type(), spawn_pos, world, uuid);
-
-                if let Some(mob) = entity_base.get_mob()
-                    && let Some(raider) = mob.as_raider()
-                {
-                    if !leader_set && raider.can_be_leader() {
-                        raider.set_patrol_leader(true);
-                        mob.get_mob_entity().set_item_slot_and_drop_when_killed(
-                            &EquipmentSlot::HEAD,
-                            create_ominous_banner(),
-                        );
-                        self.group_to_leader_map.insert(group_number, uuid);
-                        leader_set = true;
-                    }
-                    raider.apply_raid_buffs(self, group_number, false);
-                }
-
-                self.join_raid(group_number, uuid, &entity_base);
-                world.spawn_entity_non_save(entity_base.clone());
-
-                if *raider_type.entity_type() == EntityType::RAVAGER {
-                    let mut riding_type: Option<&'static EntityType> = None;
-                    if group_number == Self::get_num_groups(Difficulty::Normal) {
-                        riding_type = Some(&EntityType::PILLAGER);
-                    } else if group_number >= Self::get_num_groups(Difficulty::Hard) {
-                        if ravagers_spawned == 0 {
-                            riding_type = Some(&EntityType::EVOKER);
-                        } else {
-                            riding_type = Some(&EntityType::VINDICATOR);
-                        }
-                    }
-                    ravagers_spawned += 1;
-
-                    if let Some(riding_type) = riding_type {
-                        let rider_uuid = Uuid::new_v4();
-                        let rider_base = from_type(riding_type, spawn_pos, world, rider_uuid);
-                        if let Some(mob) = rider_base.get_mob()
-                            && let Some(raider) = mob.as_raider()
-                        {
-                            raider.apply_raid_buffs(self, group_number, false);
-                        }
-                        self.join_raid(group_number, rider_uuid, &rider_base);
-                        world.spawn_entity_non_save(rider_base.clone());
-                        entity_base
-                            .get_entity()
-                            .add_passenger_without_event(entity_base.clone(), rider_base);
-                    }
-                }
-            }
+            let count = self.get_default_num_spawns(raider_type, number, is_bonus)
+                + Self::get_potential_bonus_spawns(raider_type, number, difficulty, is_bonus);
+            raiders.extend((0..count).map(|index| (raider_type, index, Uuid::new_v4())));
         }
-
+        self.group_raider_map
+            .entry(number)
+            .or_default()
+            .extend(raiders.iter().map(|(.., uuid)| *uuid));
+        self.total_health = 0.0;
         self.wave_spawn_pos = None;
         self.groups_spawned += 1;
-        self.update_bossbar(world);
+        Wave {
+            raid: self.id,
+            number,
+            pos: Vector3::new(
+                f64::from(pos.0.x) + 0.5,
+                f64::from(pos.0.y) + 1.0,
+                f64::from(pos.0.z) + 0.5,
+            ),
+            enchant_odds: self.get_enchant_odds(),
+            raiders,
+        }
     }
 
     /// Vanilla `Raid.joinRaid` for a raider that is, or is about to be, in the world.
@@ -826,7 +780,8 @@ impl Raid {
                     .or_else(|| self.find_random_spawn_pos(world, 20));
                 if let Some(spawn_pos) = spawn_pos {
                     self.started = true;
-                    self.spawn_group(world, spawn_pos);
+                    let (wave, world_of_wave) = (self.start_wave(world, spawn_pos), world.clone());
+                    defer(move || wave.spawn(&world_of_wave));
                     if !sound_played {
                         self.play_sound(world, spawn_pos);
                         sound_played = true;
@@ -858,15 +813,16 @@ impl Raid {
                     let players = world.players.load();
                     for player in players.iter() {
                         if self.heroes_of_the_village.contains(&player.gameprofile.id) {
-                            player.add_effect(effect.clone());
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Custom,
-                                pumpkin_data::statistic::CustomStatistic::RaidWin as i32,
-                                1,
-                            );
-                            player.trigger_advancement(
-                                crate::entity::player::advancement::trigger::AdvancementTrigger::HeroOfTheVillage,
-                            );
+                            let (player, effect) = (player.clone(), effect.clone());
+                            defer(move || {
+                                player.add_effect(effect);
+                                player.increment_stat(
+                                    pumpkin_data::statistic::StatisticCategory::Custom,
+                                    pumpkin_data::statistic::CustomStatistic::RaidWin as i32,
+                                    1,
+                                );
+                                player.trigger_advancement(AdvancementTrigger::HeroOfTheVillage);
+                            });
                         }
                     }
                 }
@@ -891,6 +847,90 @@ impl Raid {
                 self.update_bossbar(world);
             }
         }
+    }
+}
+
+/// A wave that a raid has started, as `Raid.spawnGroup`.
+struct Wave {
+    raid: i32,
+    number: i32,
+    pos: Vector3<f64>,
+    enchant_odds: f32,
+    /// Each raider with its index in its type.
+    raiders: Vec<(RaiderType, i32, Uuid)>,
+}
+
+impl Wave {
+    fn spawn(self, world: &Arc<World>) {
+        let mut leader_set = false;
+        for (raider_type, index, uuid) in &self.raiders {
+            let entity = from_type(raider_type.entity_type(), self.pos, world, *uuid);
+            if !leader_set
+                && let Some(mob) = entity.get_mob()
+                && let Some(raider) = mob.as_raider()
+                && raider.can_be_leader()
+            {
+                raider.set_patrol_leader(true);
+                mob.get_mob_entity().set_item_slot_and_drop_when_killed(
+                    &EquipmentSlot::HEAD,
+                    create_ominous_banner(),
+                );
+                leader_set = true;
+            }
+            if !self.join(world, &entity) {
+                return;
+            }
+            world.spawn_entity_non_save(entity.clone());
+
+            if *raider_type == RaiderType::Ravager
+                && let Some(rider_type) = self.ravager_rider(*index)
+            {
+                let rider = from_type(rider_type, self.pos, world, Uuid::new_v4());
+                if !self.join(world, &rider) {
+                    return;
+                }
+                world.spawn_entity_non_save(rider.clone());
+                entity
+                    .get_entity()
+                    .add_passenger_without_event(entity.clone(), rider);
+            }
+        }
+        if let Some(raid) = world.lock_raids().get_mut(self.raid) {
+            raid.update_bossbar(world);
+        }
+    }
+
+    const fn ravager_rider(&self, index: i32) -> Option<&'static EntityType> {
+        if self.number == Raid::get_num_groups(Difficulty::Normal) {
+            Some(&EntityType::PILLAGER)
+        } else if self.number >= Raid::get_num_groups(Difficulty::Hard) {
+            Some(if index == 0 {
+                &EntityType::EVOKER
+            } else {
+                &EntityType::VINDICATOR
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Equips the raider and adds it to the raid. Returns `false` when a handler or a command
+    /// stopped the raid meanwhile.
+    fn join(&self, world: &World, entity: &Arc<dyn EntityBase>) -> bool {
+        let raider = entity.get_mob().and_then(|mob| mob.as_raider());
+        if let Some(raider) = raider {
+            raider.apply_raid_buffs(self.enchant_odds, self.number, false);
+        }
+        let uuid = entity.get_entity().entity_uuid;
+        let mut raids = world.lock_raids();
+        let Some(raid) = raids.get_mut(self.raid).filter(|raid| !raid.is_stopped()) else {
+            return false;
+        };
+        if raider.is_some_and(PatrollingMonster::is_patrol_leader) {
+            raid.set_leader(self.number, uuid);
+        }
+        raid.join_raid(self.number, uuid, entity);
+        true
     }
 }
 

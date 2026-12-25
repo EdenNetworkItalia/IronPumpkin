@@ -78,6 +78,7 @@ impl Ticker {
         let base_on_clock = base.duration_since(clock).as_nanos() as i64;
         let mut schedule = TickSchedule::new();
         server.game_test_driver.set_ticker_running(true);
+        let serves_jobs = server.saves.start_serving(server.simulation_pool.clone());
 
         let park_thread = std::thread::current();
         let stop = server.stop_token.clone();
@@ -164,6 +165,7 @@ impl Ticker {
             }
         }
 
+        drop(serves_jobs);
         server.game_test_driver.set_ticker_running(false);
         debug!("Ticker stopped");
     }

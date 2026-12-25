@@ -24,7 +24,6 @@ use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::Arc;
-use tracing::warn;
 
 use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
@@ -275,14 +274,7 @@ impl NBTStorage for Effect {
 
 impl NBTStorageInit for Effect {
     fn create_from_nbt(nbt: &mut NbtCompound) -> Option<Self> {
-        let Some(effect_id) = nbt.get_string("id") else {
-            warn!("Unable to read effect. Effect id is not present");
-            return None;
-        };
-        let Some(effect_type) = StatusEffect::from_minecraft_name(effect_id) else {
-            warn!("Unable to read effect. Unknown effect type: {effect_id}");
-            return None;
-        };
+        let effect_type = StatusEffect::from_minecraft_name(nbt.get_string("id")?)?;
         Some(read_effect_details(effect_type, nbt))
     }
 }

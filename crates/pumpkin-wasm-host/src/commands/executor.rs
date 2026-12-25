@@ -57,6 +57,7 @@ impl CommandExecutor for WasmCommandExecutor {
         let handler_id = self.handler_id;
         let plugin = Arc::clone(&self.plugin);
 
+        let _tick_waits = self.server.tick_waits_for_plugin();
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 self.plugin
@@ -138,6 +139,7 @@ impl SuggestionProvider for WasmCommandSuggestionProvider {
         let handler_id = self.handler_id;
         let plugin = Arc::clone(&self.plugin);
 
+        let _tick_waits = self.server.tick_waits_for_plugin();
         // The console asks for suggestions from its own thread, outside Tokio
         tokio::task::block_in_place(|| {
             self.server.runtime.block_on(async {

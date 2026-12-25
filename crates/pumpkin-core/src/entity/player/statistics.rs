@@ -2,10 +2,13 @@ pub use pumpkin_data::statistic::{CustomStatistic, StatisticCategory};
 use pumpkin_data::{Block, BlockId, entity::EntityType, item::Item};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_nbt::unread::Unread;
 use rustc_hash::FxHashMap;
 use std::fmt::Debug;
 use std::sync::LazyLock;
-use tracing::{debug, warn};
+use tracing::debug;
+
+use crate::entity::unread::warn_kept;
 
 const STATISTICS: &str = "Statistics";
 
@@ -23,6 +26,8 @@ static CUSTOM_STATISTIC_IDS: LazyLock<FxHashMap<String, i32>> = LazyLock::new(||
 pub struct Statistics {
     /// (Category ID, Statistic ID) -> Value
     pub stats: FxHashMap<(i32, i32), i32>,
+    /// The saved entries that no registry resolves, in the layout of the save.
+    unread: Unread<NbtCompound>,
 }
 
 impl Statistics {
@@ -69,20 +74,39 @@ impl Statistics {
         nbt.put_compound(STATISTICS, stats_compound);
     }
 
+    /// Adds the entries that this server does not resolve to the output of [`Self::write_nbt`].
+    pub(super) fn write_unread(&self, nbt: &mut NbtCompound) {
+        if self.unread.is_empty() {
+            return;
+        }
+        let mut stats = nbt.get_compound(STATISTICS).cloned().unwrap_or_default();
+        let mut unread = NbtCompound::new();
+        self.unread.write_into(&mut unread);
+        for (category, tag) in unread.child_tags {
+            match (stats.child_tags.get_mut(&category), tag) {
+                (Some(NbtTag::Compound(live)), NbtTag::Compound(kept)) => {
+                    for (name, value) in kept.child_tags {
+                        if !live.has(&name) {
+                            live.put(&name, value);
+                        }
+                    }
+                }
+                (Some(_), _) => {}
+                (None, tag) => stats.put(&category, tag),
+            }
+        }
+        nbt.put_compound(STATISTICS, stats);
+    }
+
     /// Reads the layout of [`Self::write_nbt`] and the older `<category id>:<statistic id>` int
-    /// keys. A key that no registry resolves is dropped, with one warning for all of them.
+    /// keys. A key that no registry resolves stays in the save, inactive.
     pub fn read_nbt(&mut self, nbt: &NbtCompound) {
         let Some(stats_compound) = nbt.get_compound(STATISTICS) else {
             return;
         };
-        let (stats, unresolved) = parse_statistics(stats_compound);
+        let (stats, unread) = parse_statistics(stats_compound);
         self.stats.extend(stats);
-        if let Some(first) = unresolved.first() {
-            warn!(
-                "Dropped {} statistics that no registry resolves, the first is {first}",
-                unresolved.len()
-            );
-        }
+        self.unread = unread;
     }
 }
 
@@ -108,35 +132,45 @@ pub fn is_sent_to_client(category: i32, stat: i32) -> bool {
     u16::try_from(stat).is_ok_and(|id| id < generated)
 }
 
-fn parse_statistics(stats_compound: &NbtCompound) -> (FxHashMap<(i32, i32), i32>, Vec<String>) {
+fn parse_statistics(
+    stats_compound: &NbtCompound,
+) -> (FxHashMap<(i32, i32), i32>, Unread<NbtCompound>) {
     let mut stats = FxHashMap::default();
-    let mut unresolved = Vec::new();
+    let mut unread = Unread::<NbtCompound>::default();
+    let mut keep = |key: &str, tag: NbtTag| {
+        warn_kept("statistic", key, "a player");
+        unread.keep(key, tag);
+    };
     for (key, tag) in &stats_compound.child_tags {
         match tag {
             NbtTag::Compound(entries) => {
                 let Some(category) = StatisticCategory::from_registry_key(key) else {
-                    unresolved.push(key.to_string());
+                    keep(key, tag.clone());
                     continue;
                 };
+                let mut unresolved = NbtCompound::new();
                 for (name, tag) in &entries.child_tags {
                     match (tag, stat_id(category, name)) {
                         (NbtTag::Int(value), Some(stat)) => {
                             stats.insert((category as i32, stat), *value);
                         }
-                        _ => unresolved.push(format!("{key}.{name}")),
+                        _ => unresolved.put(name, tag.clone()),
                     }
+                }
+                if !unresolved.is_empty() {
+                    keep(key, NbtTag::Compound(unresolved));
                 }
             }
             NbtTag::Int(value) => match numeric_key(key) {
                 Some(key) => {
                     stats.insert(key, *value);
                 }
-                None => unresolved.push(key.to_string()),
+                None => keep(key, tag.clone()),
             },
-            _ => unresolved.push(key.to_string()),
+            _ => keep(key, tag.clone()),
         }
     }
-    (stats, unresolved)
+    (stats, unread)
 }
 
 /// Parses the key that older Pumpkin versions wrote, `<category id>:<statistic id>`. The ids must

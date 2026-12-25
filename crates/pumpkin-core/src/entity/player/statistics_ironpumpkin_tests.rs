@@ -49,7 +49,7 @@ fn named_statistics_round_trip() {
 }
 
 #[test]
-fn migrates_numeric_keys_and_drops_the_ones_nothing_resolves() {
+fn migrates_numeric_keys_and_keeps_the_ones_nothing_resolves() {
     let mut statistics = NbtCompound::new();
     for (key, value) in [
         (format!("0:{}", Block::STONE.id.as_u16()), 5),
@@ -63,10 +63,15 @@ fn migrates_numeric_keys_and_drops_the_ones_nothing_resolves() {
         statistics.put_int(&key, value);
     }
 
-    let (stats, mut unresolved) = parse_statistics(&statistics);
+    let (stats, unread) = parse_statistics(&statistics);
     assert_eq!(stats, stone_stats().stats);
-    unresolved.sort();
-    assert_eq!(unresolved, ["8:9999", "99:1", "garbage"]);
+    let mut unresolved = NbtCompound::new();
+    unread.write_into(&mut unresolved);
+    let mut expected = NbtCompound::new();
+    for key in ["8:9999", "99:1", "garbage"] {
+        expected.put_int(key, 7);
+    }
+    assert_eq!(unresolved, expected);
 
     let mut nbt = NbtCompound::new();
     nbt.put_compound("Statistics", statistics);
@@ -102,7 +107,7 @@ fn mined_statistics_are_keyed_by_block_id_not_state_id() {
 }
 
 #[test]
-fn drops_names_that_no_registry_resolves() {
+fn keeps_names_that_no_registry_resolves() {
     let mut entries = NbtCompound::new();
     entries.put_int("minecraft:stone", 1);
     entries.put_int("mymod:not_a_block", 1);
@@ -110,7 +115,7 @@ fn drops_names_that_no_registry_resolves() {
     statistics.put_compound("minecraft:mined", entries);
     statistics.put_compound("mymod:not_a_category", NbtCompound::new());
 
-    let (stats, mut unresolved) = parse_statistics(&statistics);
+    let (stats, unread) = parse_statistics(&statistics);
     assert_eq!(
         stats.get(&(
             StatisticCategory::Mined as i32,
@@ -119,11 +124,14 @@ fn drops_names_that_no_registry_resolves() {
         Some(&1)
     );
     assert_eq!(stats.len(), 1);
-    unresolved.sort();
-    assert_eq!(
-        unresolved,
-        ["minecraft:mined.mymod:not_a_block", "mymod:not_a_category"]
-    );
+    let mut unresolved = NbtCompound::new();
+    unread.write_into(&mut unresolved);
+    let mut mined = NbtCompound::new();
+    mined.put_int("mymod:not_a_block", 1);
+    let mut expected = NbtCompound::new();
+    expected.put_compound("minecraft:mined", mined);
+    expected.put_compound("mymod:not_a_category", NbtCompound::new());
+    assert_eq!(unresolved, expected);
 }
 
 #[test]
