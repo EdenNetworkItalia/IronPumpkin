@@ -1128,7 +1128,8 @@ impl ItemStack {
                             } else if let Some(entry) = read(id) {
                                 patch.push(entry);
                             } else {
-                                item_stack.keep_unread(name, data);
+                                // Under the new name, which the game replaces.
+                                item_stack.keep_unread(id.to_name(), data);
                             }
                         }
                         continue;

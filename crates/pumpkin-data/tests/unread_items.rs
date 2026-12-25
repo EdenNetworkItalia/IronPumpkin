@@ -624,3 +624,14 @@ fn enchantments_in_another_order_are_equal() {
     assert!(!first.are_equal(&sword(levels[..2].to_vec())));
     assert!(!first.are_equal(&sword(vec![levels[0], levels[1], (levels[2].0, 2)])));
 }
+
+/// `SwingAnimationComponentSplitFix` makes two components of the old one.
+#[test]
+fn a_new_attack_animation_replaces_the_old_unreadable_one() {
+    let mut stack = stone(r#""minecraft:swing_animation":5"#);
+    let expected = r#"{"minecraft:attack_animation":5,"minecraft:interact_animation":5}"#;
+    assert_eq!(saved_components(&stack), compound(expected));
+    stack.remove_data_component(DataComponent::AttackAnimation);
+    let expected = r#"{"!minecraft:attack_animation":{},"minecraft:interact_animation":5}"#;
+    assert_eq!(saved_components(&stack), compound(expected));
+}
