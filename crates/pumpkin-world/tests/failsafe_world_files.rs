@@ -174,6 +174,8 @@ fn an_io_error_stops_the_start() {
         let dir = world(&level);
         AnvilLevelInfo::backup_level_dat(dir.path()).unwrap();
         write_map_index(dir.path(), 3).unwrap();
+        // The server writes these only for new content.
+        write_saved_data(dir.path(), "random_sequences.dat", NbtCompound::new()).unwrap();
         for dimension in ["overworld", "the_nether"] {
             let folder = dir.path().join("dimensions/minecraft").join(dimension);
             for file in ["chunk_tickets.dat", "raids.dat"] {

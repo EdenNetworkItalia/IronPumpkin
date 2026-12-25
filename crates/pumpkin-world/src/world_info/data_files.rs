@@ -944,28 +944,6 @@ pub fn write_scheduled_events_stub(
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
 }
 
-pub fn write_random_sequences_stub(
-    level_folder: &Path,
-    data_version: i32,
-) -> Result<(), WorldInfoError> {
-    let dir = ensure_minecraft_data_dir(level_folder)?;
-    let path = dir.join("random_sequences.dat");
-    if try_exists_with_old(&path).unwrap_or(true) {
-        return Ok(());
-    }
-
-    let mut inner = NbtCompound::new();
-    inner.put_int("salt", 0);
-    inner.put_compound("sequences", NbtCompound::new());
-    let mut root = NbtCompound::new();
-    root.put_int("DataVersion", data_version);
-    root.put_compound("data", inner);
-
-    let file = File::create(&path)?;
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
-}
-
 /// The content of `random_sequences.dat`, in the shape of vanilla `RandomSequences.CODEC`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RandomSequencesData {
@@ -1807,9 +1785,7 @@ mod random_sequences_tests {
             RandomSequencesData::default()
         );
 
-        // The stub of a new world has no sequence.
-        write_random_sequences_stub(dir.path(), 5023).unwrap();
-        assert!(read_random_sequences(dir.path()).sequences.is_empty());
+        fs::create_dir_all(minecraft_data_dir(dir.path())).unwrap();
 
         let mut good = NbtCompound::new();
         good.put("source", NbtTag::LongArray(vec![1, 2]));

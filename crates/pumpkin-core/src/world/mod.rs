@@ -3502,12 +3502,12 @@ impl World {
             self.level.level_channel.notify();
             let world = self.clone();
             self.level.spawn_task(async move { world.autosave().await });
-            // The random sequences belong to the server: the overworld saves them for all worlds.
+            // The saved data belongs to the server: the overworld saves it for all worlds.
             if self.dimension == Dimension::OVERWORLD
                 && let Some(server) = self.server.upgrade()
-                && let Err(err) = server.save_random_sequences()
             {
-                error!("Failed to save random_sequences.dat: {err}");
+                // The tick does not wait for the write, and the writer logs a failure.
+                drop(server.queue_saved_data());
             }
         }
 

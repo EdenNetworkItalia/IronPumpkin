@@ -21,9 +21,9 @@ use crate::world_info::{
     data_files::{
         find_overworld_data_file, load_world_gen_settings, minecraft_data_dir, read_game_rules,
         read_wandering_trader, read_weather, read_world_clocks, write_custom_boss_events_stub,
-        write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
-        write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
-        write_world_clocks, write_world_gen_settings,
+        write_game_rules, write_scheduled_events_stub, write_scoreboard_stub,
+        write_stopwatches_stub, write_wandering_trader, write_weather, write_world_clocks,
+        write_world_gen_settings,
     },
     default_data_packs, is_readable_data_version, start_checks,
 };
@@ -695,11 +695,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         // scheduled_events.dat
         if let Err(e) = write_scheduled_events_stub(level_folder, data_version) {
             error!("Failed to write scheduled_events.dat: {e}");
-        }
-
-        // random_sequences.dat
-        if let Err(e) = write_random_sequences_stub(level_folder, data_version) {
-            error!("Failed to write random_sequences.dat: {e}");
         }
 
         // scoreboard.dat
@@ -1532,7 +1527,6 @@ mod test {
         let data_dir = temp_dir.path().join("data").join("minecraft");
         let expected_files = [
             "game_rules.dat",
-            "random_sequences.dat",
             "scoreboard.dat",
             "stopwatches.dat",
             "wandering_trader.dat",
